@@ -3,8 +3,8 @@
 //! standard `SPECTER_*` env-var set.
 //!
 //! Lives next to the actuator because resolution runs immediately before `spawner.spawn` — an Effect
-//! waits in its Sub's slot until its turn, so resolving at submit time would hold its bytes the whole
-//! wait; resolving at spawn time preserves "render late" as the architectural invariant.
+//! waits in its watch's slot until its turn, so resolving at submit time would hold its bytes the
+//! whole wait; resolving at spawn time preserves "render late" as the architectural invariant.
 //!
 //! Pure data work — no `std::env`, no `std::process`, no I/O.
 //!
@@ -443,7 +443,7 @@ fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl
 /// Newline-joined render of a multi-value placeholder's source list, no trailing newline. Empty list
 /// (or absent diff) short-circuits to `Cow::Borrowed("")` — distinguishable from "one empty entry"
 /// for shell consumers reading via `while read`, and one fewer `String::new()` allocation per resolve
-/// in the common path where the Sub doesn't reference diff-derived placeholders (five empty
+/// in the common path where the program doesn't reference diff-derived placeholders (five empty
 /// multi-value categories collapse to five borrowed empty strings). Non-empty lists allocate one
 /// `String` and emit `Cow::Owned`.
 ///
@@ -528,7 +528,7 @@ fn build_env<'a>(
     effect: &'a Effect, derived: DerivedValues<'a>, diff_path: Option<&'a Path>,
 ) -> Vec<EnvVar<'a>> {
     let DerivedValues { path_lossy, anchor_lossy, parent_lossy, time_str } = derived;
-    // `event_kind` derives from the fire shape — Subtree/PerFile agree with the originating Sub's
+    // `event_kind` derives from the fire shape — Subtree/PerFile agree with the originating watch's
     // EffectScope by construction, so there is no second source-of-truth to consult.
     let event_kind: &'static str = match effect.target {
         EffectTarget::Subtree { .. } => "dir-subtree",
@@ -1359,7 +1359,7 @@ mod tests {
 
     #[test]
     fn env_diff_lists_empty_when_no_diff() {
-        // `Effect.diff = None` (Sub doesn't reference any diff-derived placeholder and isn't
+        // `Effect.diff = None` (the program doesn't reference any diff-derived placeholder and isn't
         // `per-stable-file`). All five list env vars emit as empty strings — always-emit policy
         // mirrors SPECTER_EXCLUDED and avoids `set -u` surprises in the spawned shell. The
         // `Some(Diff::default())` variant exits the same way through `env_multivalue`'s empty-list
@@ -1747,7 +1747,7 @@ mod tests {
     fn env_multivalue_borrows_empty_string_when_no_entries() {
         // `env_multivalue` short-circuits the empty case to `Cow::Borrowed("")` instead of allocating
         // an empty `String`. The no-diff resolve emits six empty multi-value env vars; this saves
-        // six `String::new()` allocations per resolve on the common path for Subs that don't
+        // six `String::new()` allocations per resolve on the common path for programs that don't
         // reference diff placeholders. One probe per category is enough — they all route through
         // the same helper.
         let effect = make_effect(

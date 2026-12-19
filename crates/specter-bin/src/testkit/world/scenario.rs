@@ -108,7 +108,7 @@ impl Scenario {
         self
     }
 
-    /// How the commands of the `nth` run of the Sub shown as `name` run.
+    /// How the commands of the `nth` run of the watch shown as `name` run.
     #[must_use]
     pub fn command_of(mut self, name: &str, nth: u32, command: Command) -> Self {
         self.commands.push((Some(name.into()), nth, command));
@@ -163,7 +163,7 @@ impl Watch {
         Self::new(Target::Path(path.into()), path)
     }
 
-    /// A dynamic watch: one Sub minted per match of `glob`, named for it.
+    /// A dynamic watch: one watch minted per match of `glob`, named for it.
     #[must_use]
     pub fn pattern(glob: &str) -> Self {
         Self::new(Target::Pattern(glob.into()), glob)
@@ -248,7 +248,7 @@ pub enum At {
     /// `after` ms past the instant that run's last completion was stepped.
     Exit { name: Option<CompactString>, nth: u32, after: u64 },
     /// `after` ms past the instant the first walk to list `path` read it: of any watch where `name`
-    /// is `None`, else of the watch the Sub named `name` stands on.
+    /// is `None`, else of the watch named `name`.
     Read { name: Option<CompactString>, path: CompactString, after: u64 },
 }
 

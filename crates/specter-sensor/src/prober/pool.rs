@@ -229,9 +229,9 @@ impl Prober for WorkerProber {
         // the lock release.
         lock_expected(&self.expected).insert(request.owner(), request.correlation());
         // `queue_tx` is `None` post-shutdown (explicit or Drop). A submit landing here means the
-        // bin ordered Sub teardown after the prober teardown — a controller bug worth a `debug!`
-        // rather than a panic. Routes to the same log statement as the `Err(SendError)` arm so an
-        // operator sees one shape for "prober queue closed; submit dropped" across both
+        // bin ordered the watches' teardown after the prober teardown — a controller bug worth a
+        // `debug!` rather than a panic. Routes to the same log statement as the `Err(SendError)`
+        // arm so an operator sees one shape for "prober queue closed; submit dropped" across both
         // pre-disconnect and post-disconnect calls.
         let Some(queue_tx) = self.queue_tx.as_ref() else {
             tracing::debug!(

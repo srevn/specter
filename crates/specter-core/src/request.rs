@@ -63,8 +63,8 @@ impl SpawnSpec {
 /// What a watch runs: its debounce and what it launches — the unit an edit of its parameters
 /// replaces.
 ///
-/// Carries no watch-identity field, so a Sub cannot express (or leak) a sibling watch's config/mask
-/// — demonstrated unrepresentable:
+/// Carries none of what a watch's tree is read under, so a watch's parameters cannot express (or
+/// leak) a sibling watch's scan or mask — demonstrated unrepresentable:
 ///
 /// ```compile_fail
 /// use specter_core::WatchParameters;
@@ -77,8 +77,8 @@ impl SpawnSpec {
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchParameters {
-    /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its watch's identity:
-    /// an edit of it rebinds the Sub in place.
+    /// The watch's debounce. Unlike the request's `max_settle`, it is no part of what its tree is
+    /// read under: an edit of it rebinds the watch in place.
     pub settle: Duration,
     pub spawn: SpawnSpec,
 }
@@ -86,10 +86,10 @@ pub struct WatchParameters {
 /// What a request is addressed to — the one sum a `[[watch]]` is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WatchTarget {
-    /// One anchor, at its path, on disk or not yet: the Sub fires there.
+    /// One anchor, at its path, on disk or not yet: the watch fires there.
     Path(AttachPath),
-    /// Every match of a pattern: the Sub is a template, anchored at the pattern's prefix, that mints
-    /// a Sub at each match.
+    /// Every match of a pattern: the watch is a dynamic watch, anchored at the pattern's prefix,
+    /// that mints a watch at each match.
     Pattern(PatternSpec),
 }
 
@@ -106,11 +106,11 @@ impl WatchTarget {
 
 /// One watch an operator wants, by its name: its target, and its knobs said once.
 ///
-/// At an anchor the knobs describe the one Sub the request attaches; for a pattern, each Sub its
-/// template mints, while the template's own watch takes its identity from the pattern alone. The
-/// identity of the watch a Sub fires on travels as its preimage — a subtree scan, a ceiling and a
-/// mask — so no request seats a firing Sub on a chain. A request cannot say "minted": it names no
-/// template.
+/// At an anchor the knobs describe the one watch the request attaches; for a pattern, each match
+/// its dynamic watch mints, while the dynamic watch's own walk reads the pattern alone. What a watch
+/// that runs is read under travels as its preimage — a subtree scan, a ceiling and a mask — so no
+/// request seats a watch that runs on a chain. A request cannot say "minted": it names no dynamic
+/// watch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchRequest {
     pub name: CompactString,

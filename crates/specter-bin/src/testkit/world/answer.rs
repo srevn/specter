@@ -72,7 +72,7 @@ pub(super) enum Event {
     },
 }
 
-/// What a run was handed: the subtree's diff, or the files a per-file Sub runs on.
+/// What a run was handed: the subtree's diff, or the files a per-file watch runs on.
 #[derive(Debug)]
 pub(super) enum RunTarget {
     Subtree(String),

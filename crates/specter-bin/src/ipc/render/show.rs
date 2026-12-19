@@ -76,7 +76,7 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 ///
 /// The `state` line says the one wait that governs the state ([`state_lines`]). A `mint` reaction
 /// (discovery template) swaps the spawn-only lines for the template's knobs — no `fires` / `last
-/// fired` (a template never fires, so there are no counters to report), and every minted-Sub value
+/// fired` (a template never fires, so there are no counters to report), and every match's value
 /// labelled as such:
 ///
 /// ```text
@@ -542,7 +542,7 @@ mod tests {
     }
 
     /// A `mint` reaction renders the template knobs under minted-prefixed labels and a `minted
-    /// program` header, with no `fires` / `last fired` lines — the honest swap for a Sub that never
+    /// program` header, with no `fires` / `last fired` lines — the honest swap for a watch that never
     /// fires an Effect.
     #[test]
     fn show_human_mint_renders_template_block_without_fire_lines() {

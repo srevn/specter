@@ -141,7 +141,7 @@ mod tests {
     }
 
     /// `ProgramOp` is exposed as a pure-`Clone` value (the inner `Pipe(Arc<[ExecAction]>)` body
-    /// forbids `Copy`). The plan banks on this — the Effects a Sub emits share one Arc rather than
+    /// forbids `Copy`). The plan banks on this — the Effects a watch emits share one Arc rather than
     /// duplicating stage vectors.
     #[test]
     fn program_op_is_clone_not_copy() {

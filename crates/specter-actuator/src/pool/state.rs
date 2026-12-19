@@ -1,14 +1,14 @@
-//! The pool's state: a slot a Sub, the Subs waiting their turn, and the permits.
+//! The pool's state: a slot a watch, the watches waiting their turn, and the permits.
 //!
 //! All mutations happen on the controller thread. Each step's wait thread reports a [`ReapedStep`]
 //! through the state's `reap_tx`; the controller's run pulls it off its receiver and routes it to
 //! [`ActuatorState::on_reap`].
 //!
-//! A Sub's Effects run one at a time, in the order they were submitted: its [`Slot`] holds the plan
-//! whose step runs and, behind it, the Effects that wait. A Sub whose slot runs nothing has an Effect
-//! waiting, and waits in `ready_queue` for a permit; a plan's end sends its Sub to the queue's back,
-//! so Subs take turns where permits are short. The pool coalesces nothing: every Effect it is handed
-//! becomes a plan, and every plan is answered ([`UnansweredEffect`]).
+//! A watch's Effects run one at a time, in the order they were submitted: its [`Slot`] holds the
+//! plan whose step runs and, behind it, the Effects that wait. A watch whose slot runs nothing has
+//! an Effect waiting, and waits in `ready_queue` for a permit; a plan's end sends its watch to the
+//! queue's back, so watches take turns where permits are short. The pool coalesces nothing: every
+//! Effect it is handed becomes a plan, and every plan is answered ([`UnansweredEffect`]).
 //!
 //! # Programs, cursors, and accounting
 //!
@@ -68,7 +68,7 @@ enum SpawnFailureCause {
 }
 
 /// A step of a plan ended: the pool's own message, from the step's wait thread to the controller.
-/// It names the step's Sub, whose slot runs one plan at a time.
+/// It names the step's watch, whose slot runs one plan at a time.
 pub(super) struct ReapedStep {
     watch: WatchId,
     outcome: EffectOutcome,
@@ -130,8 +130,8 @@ struct RunningPlan {
     plan: Plan,
 }
 
-/// A Sub's slot: the plan whose step runs, if any, and behind it the Effects that wait, oldest first.
-/// A Sub's plans run one at a time because its slot holds one.
+/// A watch's slot: the plan whose step runs, if any, and behind it the Effects that wait, oldest
+/// first. A watch's plans run one at a time because its slot holds one.
 struct Slot {
     running: Option<RunningPlan>,
     pending: VecDeque<Effect>,
@@ -146,7 +146,7 @@ pub(crate) struct ActuatorState<'a> {
     engine: &'a dyn EffectCompleteSender,
     reap_tx: Sender<ReapedStep>,
     slots: BTreeMap<WatchId, Slot>,
-    /// The Subs whose slot runs nothing and has an Effect waiting, in the order their turns came.
+    /// The watches whose slot runs nothing and has an Effect waiting, in the order their turns came.
     ready_queue: VecDeque<WatchId>,
     permits: Permits,
 }
@@ -179,8 +179,8 @@ impl<'a> ActuatorState<'a> {
         self.running_stages().next().is_some()
     }
 
-    /// Submit handler: `effect` joins its Sub's slot behind what waits there, then the pump runs. A
-    /// Sub with nothing in the pool is given a slot, and its turn in the queue.
+    /// Submit handler: `effect` joins its watch's slot behind what waits there, then the pump runs.
+    /// A watch with nothing in the pool is given a slot, and its turn in the queue.
     pub(super) fn on_submit(&mut self, effect: Effect) {
         tracing::trace!(watch = %effect.watch_name, file = effect.file().map(display), "submit");
         match self.slots.entry(effect.watch) {
@@ -304,7 +304,7 @@ impl<'a> ActuatorState<'a> {
         }
     }
 
-    /// While a permit is free, starts the oldest Effect of the Sub at the queue's front.
+    /// While a permit is free, starts the oldest Effect of the watch at the queue's front.
     fn pump(&mut self) {
         while let Some(&watch) = self.ready_queue.front() {
             let Some(permit) = self.permits.try_acquire() else {
@@ -315,7 +315,7 @@ impl<'a> ActuatorState<'a> {
                 .slots
                 .get_mut(&watch)
                 .and_then(|slot| slot.pending.pop_front())
-                .expect("a queued Sub has an Effect waiting");
+                .expect("a queued watch has an Effect waiting");
             self.start_plan(effect, permit);
         }
     }
@@ -621,7 +621,7 @@ mod tests {
     // ---------- reaps ----------
 
     /// A reap whose slot runs no plan names nothing — a breach of the one-report-per-step rule. It
-    /// sends nothing and moves nothing: not the slot it names, nor another Sub's plan.
+    /// sends nothing and moves nothing: not the slot it names, nor another watch's plan.
     #[test]
     fn a_reap_naming_no_running_plan_changes_nothing() {
         let rig = Rig::new(1);
@@ -780,7 +780,7 @@ mod tests {
 
     // ---------- the queue ----------
 
-    /// A Sub's Effects start in the order they were submitted, whatever their files' order.
+    /// A watch's Effects start in the order they were submitted, whatever their files' order.
     #[test]
     fn a_watchs_effects_start_in_the_order_they_were_submitted() {
         let rig = Rig::new(4);
@@ -796,8 +796,8 @@ mod tests {
         assert_eq!(rig.started(), [1, 2, 3]);
     }
 
-    /// Subs take turns where permits are short: a plan's end sends its Sub to the queue's back,
-    /// behind a Sub that waited, so with one permit A's three Effects and B's one start A, B, A, A.
+    /// Watches take turns where permits are short: a plan's end sends its watch to the queue's back,
+    /// behind a watch that waited, so with one permit A's three Effects and B's one start A, B, A, A.
     #[test]
     fn watches_take_turns_where_permits_are_short() {
         let rig = Rig::new(1);
@@ -819,7 +819,7 @@ mod tests {
         assert_eq!(rig.started(), [1, 9, 2, 3]);
     }
 
-    /// Thirty thousand Effects of one Sub whose turn has not come leave one slot, queued once.
+    /// Thirty thousand Effects of one watch whose turn has not come leave one slot, queued once.
     #[test]
     fn thirty_thousand_effects_of_one_watch_leave_one_slot_queued_once() {
         let rig = Rig::new(1);
@@ -873,7 +873,7 @@ mod tests {
         state.slots.get_mut(&watch).expect("the plan's slot").running = None;
     }
 
-    /// A state dropped with a plan running, another Sub's Effect waiting for the permit, signals
+    /// A state dropped with a plan running, another watch's Effect waiting for the permit, signals
     /// the running step SIGTERM then SIGKILL, and abandons its plan with no tripwire: the engine
     /// sink ends with the state.
     #[test]

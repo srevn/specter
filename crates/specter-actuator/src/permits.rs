@@ -5,7 +5,7 @@
 //! reliably released even on panic.
 //!
 //! Non-blocking acquire is load-bearing for the controller: it must never block on a permit,
-//! otherwise shutdown signals couldn't be processed mid-block. A Sub the pump finds no permit for
+//! otherwise shutdown signals couldn't be processed mid-block. A watch the pump finds no permit for
 //! keeps its place at the queue's front.
 
 use crossbeam::channel::{Receiver, Sender, TrySendError, bounded};

@@ -1762,9 +1762,9 @@ mod tests {
 
     // ---- @-in-name rejection ----
 
-    /// `@` is reserved for the synthesized `<template_name>@<matched_path>` shape of minted Subs. A
-    /// static [[watch]] with `@` in its name would collide with that scheme on a discovery template
-    /// sharing the substring; reject at config-load.
+    /// `@` is reserved for the synthesized `<template_name>@<matched_path>` shape of a dynamic
+    /// watch's matches. A static [[watch]] with `@` in its name would collide with that scheme on a
+    /// dynamic watch sharing the substring; reject at config-load.
     #[test]
     fn at_sign_in_static_name_rejected() {
         let toml = format!(
@@ -1969,9 +1969,9 @@ mod tests {
         );
     }
 
-    /// Dynamic watches accept `pattern` (per-Sub include filter) and `exclude` (per-Sub exclude list)
-    /// the same way static watches do — they're orthogonal to the path-pattern dispatch and scope
-    /// the *minted* watches.
+    /// Dynamic watches accept `pattern` (an include filter) and `exclude` (an exclude list) the same
+    /// way static watches do — they're orthogonal to the path-pattern dispatch and scope the *minted*
+    /// watches.
     #[test]
     fn dynamic_watch_carries_scan_pattern_and_excludes() {
         let toml = "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\n\

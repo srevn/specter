@@ -1,13 +1,13 @@
 //! Integration regression: plan-atomicity across a hot-reload-shaped submit.
 //!
 //! Operators can change a watch's `actions` list via SIGHUP while a plan is in flight; the engine
-//! emits a new Effect with the new program, which waits in its Sub's slot behind the plan in flight.
-//! The invariant under test: **once started, a plan runs all its ops before the next Effect of its
-//! Sub starts**, regardless of new submits. Equivalently: `Effect.program` is a frozen snapshot —
-//! the in-flight step's `effect.program.ops()[N+1]` is sourced from the same `Arc` installed at plan
-//! start, never from a later submit's program.
+//! emits a new Effect with the new program, which waits in its watch's slot behind the plan in
+//! flight. The invariant under test: **once started, a plan runs all its ops before the next Effect
+//! of its watch starts**, regardless of new submits. Equivalently: `Effect.program` is a frozen
+//! snapshot — the in-flight step's `effect.program.ops()[N+1]` is sourced from the same `Arc`
+//! installed at plan start, never from a later submit's program.
 //!
-//! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same Sub carrying
+//! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same watch carrying
 //! the new plan. This test drives it end-to-end through real subprocesses.
 
 use super::{Harness, next_correlation};
@@ -16,8 +16,8 @@ use specter_core::EffectOutcome;
 use specter_core::testkit::non_zero;
 use std::time::Duration;
 
-/// A 2-step `plan_a` is in flight; a fresh submit for the same Sub arrives with `plan_b` carrying a
-/// different argv. The actuator must finish `plan_a` (both steps) before `plan_b` spawns; the
+/// A 2-step `plan_a` is in flight; a fresh submit for the same watch arrives with `plan_b` carrying
+/// a different argv. The actuator must finish `plan_a` (both steps) before `plan_b` spawns; the
 /// marker-file order on disk witnesses the structural Arc-snapshot freeze.
 ///
 /// Concretely:
@@ -50,7 +50,7 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     let plan_a = steps_program([touch("a0", "0.2"), touch("a1", "0.05")]);
     let plan_b = steps_program([touch("b0", "0.05")]);
 
-    // Effect 1 (plan_a) and Effect 2 (plan_b) share a Sub, so submit-2 hits the same slot. Distinct
+    // Effect 1 (plan_a) and Effect 2 (plan_b) share a watch, so submit-2 hits the same slot. Distinct
     // correlations preserve engine-side identity.
     let (watch, file) = (7, 7);
     harness.submit(per_file_effect(watch, file, next_correlation(), plan_a, dir.path()));

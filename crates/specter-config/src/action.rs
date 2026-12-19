@@ -104,7 +104,7 @@ impl Tail {
 
 /// Walk a validated `[Action]` sequence and emit the equivalent [`ActionProgram`]. The Arc is the
 /// same allocation that the request's [`specter_core::SpawnSpec`] and every emitted `Effect.program`
-/// reference — one shared CFG-shaped op program per validated Sub.
+/// reference — one shared CFG-shaped op program per validated watch.
 ///
 /// Returns [`ProgramError`] on builder-hygiene violations (unreachable from a correct lowering pass);
 /// the caller maps these to validation issues so an internal bug surfaces as a config-load error

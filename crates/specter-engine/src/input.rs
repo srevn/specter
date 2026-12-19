@@ -28,7 +28,7 @@ pub enum Input {
     /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no
     /// view and no watch is vouched for across them.
     SensorOverflow,
-    /// The watches the operator wants, whole: the engine brings the Subs requests made to them.
+    /// The watches the operator wants, whole: the engine brings the watches requests made to them.
     Watches(WatchSet),
     /// Arm the operator `absorb` window on each watch `watch` fires on, its own or, a dynamic
     /// watch's, each of its matches': its next fireable burst, or the one in flight, advances the

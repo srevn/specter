@@ -3,8 +3,8 @@
 //! Both verbs open a connection, write a [`WireRequest::Subscribe`], read + validate the
 //! [`ResponsePayload::SubscribeAck`] line, and then loop reading line-delimited [`WireLine`]s. The
 //! pre-loop work is identical; this module owns it: `tail` opens the whole stream ([`open`]), `wait`
-//! one watch's ([`open_watch`]), which also hands back the Sub the daemon resolved the watch's name
-//! to.
+//! one watch's ([`open_watch`]), which also hands back the number the daemon resolved the watch's
+//! name to.
 //!
 //! The post-ack stream loop diverges between the two verbs:
 //!
@@ -48,10 +48,10 @@ pub(crate) fn open(verb: Verb<'_>) -> Result<Subscription, ExitCode> {
     handshake(verb, None).map(|(subscription, _)| subscription)
 }
 
-/// Open the stream of the watch `name`, and the Sub the daemon resolved the name to. The name is
+/// Open the stream of the watch `name`, and the number the daemon resolved the name to. The name is
 /// resolved atomically inside the Subscribe handler (closes the historical resolve-then-subscribe
 /// race window — `disable` either lands before, producing `WireErrorCode::UnknownSub`, or after,
-/// surfacing as `SubDetached` on the stream). An ack that names no Sub answers no named subscribe:
+/// surfacing as `SubDetached` on the stream). An ack that names no watch answers no named subscribe:
 /// it fails here, where a wait reading it would never see its watch's own detach.
 pub(crate) fn open_watch(
     verb: Verb<'_>, name: CompactString,
@@ -63,7 +63,7 @@ pub(crate) fn open_watch(
 }
 
 /// Open a daemon connection, ship the Subscribe request, validate the ack, and return a
-/// [`Subscription`] ready for the stream loop beside the Sub the ack names.
+/// [`Subscription`] ready for the stream loop beside the watch the ack names.
 ///
 /// Every failure path fails `verb` (`tail` / `wait`) under its prefix: the connect stage through
 /// [`Verb::dial`] (the seam shared with the one-shot verbs), the remaining transport stages through
@@ -147,7 +147,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
-    /// A named subscribe whose ack names no Sub fails at the handshake: a wait holding no target
+    /// A named subscribe whose ack names no watch fails at the handshake: a wait holding no target
     /// would read past its watch's own detach to the timeout.
     #[test]
     fn open_watch_refuses_an_ack_that_names_no_watch() {

@@ -22,8 +22,8 @@ A dynamic watch — a `path` holding a glob, see
 match, each listed as `<name>@<path>`. The verbs take the dynamic watch's own
 name and reach every match it holds when they are asked. A match's own name
 is refused by `disable` and `absorb`, and taken by `show` and `wait`.
-On the wire the dynamic watch's Sub is its *template*, and each match's Sub
-is *minted* by it: a match's `sub_attached` carries its template's number in
+On the wire a dynamic watch is its matches' *template*, and each match is
+*minted* by it: a match's `sub_attached` carries its template's number in
 `minted_by`, as each of its lines does under `-o json`.
 
 ## The socket

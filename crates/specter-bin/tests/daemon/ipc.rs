@@ -265,7 +265,7 @@ enabled   = false
 
 // ---------- show round-trip (Active) ---------------------------------
 
-/// End-to-end `show <name>` for an attached Sub. Returns `Show { status: "active", name: ... }`.
+/// End-to-end `show <name>` for an attached watch. Returns `Show { status: "active", name: ... }`.
 #[test]
 fn show_round_trip_active_path() {
     let sb = Sandbox::new();
@@ -577,8 +577,8 @@ fn tail_streams_sub_fired_after_touch() {
 // ---------- tail -o json line round-trips via serde -----------------
 
 /// `tail -o json` emits the wire shape losslessly. The streamed line parses as a JSON object carrying
-/// its envelope (its time and its level), the `diag` tag and the expected per-Sub fields: the wire's
-/// line survives the broker → wire → stdout round-trip.
+/// its envelope (its time and its level), the `diag` tag and the expected fields of a watch's line:
+/// the wire's line survives the broker → wire → stdout round-trip.
 #[test]
 fn tail_json_output_round_trips_via_serde() {
     let sb = Sandbox::new();
@@ -637,9 +637,9 @@ fn tail_json_output_round_trips_via_serde() {
 /// the proof — but this test bounds it against any future refactor that reorders the ack push and
 /// the role flip, or that lets the fan-out path observe a partially-transitioned conn.
 ///
-/// Per-Sub Subscribe (`name = "orderwatch"`) so the post-ack wire carries only events naming that
-/// Sub: ambient `profile`-keyed diagnostics (e.g. teardown `ProfileReaped`) cannot pollute the
-/// assertion.
+/// A Subscribe to one watch (`name = "orderwatch"`) so the post-ack wire carries only events naming
+/// that watch: ambient `profile`-keyed diagnostics (e.g. teardown `ProfileReaped`) cannot pollute
+/// the assertion.
 ///
 /// **Settle sized for parallel-test load.** The settle window (300ms) is comfortably larger than
 /// the worst-case subscribe handshake under heavy `nextest` parallelism. A smaller window (e.g. the
@@ -677,11 +677,11 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
         "ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
     );
 
-    // Next line MUST be SubFired. The per-Sub name filter on the broker drops every other variant
-    // (`profile`-keyed diagnostics never match a name filter), and our setup emits no other per-Sub
-    // event in the post-ack window (SubAttached fired pre-connect; no detach/rebind/effect-complete
-    // races are in play). A back-pressure `_missed` cannot appear either: the channel is drained
-    // synchronously line-by-line.
+    // Next line MUST be SubFired. The broker's filter on the watch's name drops every other variant
+    // (`profile`-keyed diagnostics never match a name filter), and our setup emits no other event
+    // of the watch's in the post-ack window (SubAttached fired pre-connect; no
+    // detach/rebind/effect-complete races are in play). A back-pressure `_missed` cannot appear
+    // either: the channel is drained synchronously line-by-line.
     let mut second = String::new();
     reader.read_line(&mut second).expect("read second line (SubFired from racing touch)");
     let second_value: serde_json::Value =
@@ -753,13 +753,13 @@ fn wait_kind_fire_timeout_exits_124() {
 
 // ---------- wait <unknown> exits 1 -----------------------------------
 
-/// `wait <ghost>` against a daemon that has no such Sub exits `1` (subscribe-side `ERR_UNKNOWN_SUB`).
-/// Server-side name resolution is atomic with `add_subscriber` so the wait client cannot silently
-/// wait forever on a typo.
+/// `wait <ghost>` against a daemon that has no such watch exits `1` (subscribe-side
+/// `ERR_UNKNOWN_SUB`). Server-side name resolution is atomic with `add_subscriber` so the wait client
+/// cannot silently wait forever on a typo.
 #[test]
 fn wait_unknown_sub_exits_one() {
     let sb = Sandbox::new();
-    // Empty config — no Subs in the registry.
+    // Empty config — no watches in the registry.
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE));
 
@@ -846,10 +846,9 @@ fn wait_fire_observing_detach_exits_two() {
 
 // ---------- wait on a dynamic watch returns at a minted fire --------
 
-/// `wait <dynamic> --kind fire` returns at the first fire of a Sub the watch minted: a line about a
-/// minted Sub belongs to its template's stream. Ready once the match's row reads `idle` — minted,
-/// its Seed pinned, its anchor watched: a write landing before then becomes its baseline and never
-/// fires.
+/// `wait <dynamic> --kind fire` returns at the first fire of a match the watch minted: a line about
+/// a match belongs to its template's stream. Ready once the match's row reads `idle` — minted, its
+/// Seed pinned, its anchor watched: a write landing before then becomes its baseline and never fires.
 #[test]
 fn wait_on_a_dynamic_watch_exits_zero_at_a_minted_fire() {
     let sb = Sandbox::new();
@@ -906,7 +905,7 @@ actions = [{{ exec = ["true"] }}]
 // observable state changes through subsequent `status` snapshots.
 
 /// Helper: poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches
-/// through its own ticks, such as a minted Sub's Seed pinning.
+/// through its own ticks, such as a match's Seed pinning.
 fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
     socket: &Path, predicate: F, deadline: Duration,
 ) -> Option<Vec<ListRowSnapshot>> {
@@ -979,9 +978,9 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 
 // ---------- disable suppresses fires; enable restores them ----------
 
-/// The `disable_runtime ↔ engine` invariant end-to-end: a watched anchor touched while the Sub is
+/// The `disable_runtime ↔ engine` invariant end-to-end: a watched anchor touched while the watch is
 /// in `disabled_runtime` produces no `SubFired`; the same anchor touched after `enable` re-attaches
-/// the Sub with a fresh baseline that fires on the next operator-driven change.
+/// the watch with a fresh baseline that fires on the next operator-driven change.
 ///
 /// Sibling to [`disable_then_enable_cycle_round_trips_through_status`]: that test pins the counter
 /// shape (`sub_total`, `sub_disabled_runtime`); this one pins the behavioural contract the counters
@@ -1006,8 +1005,8 @@ fn disable_suppresses_fires_enable_restores_them() {
         ResponseSnapshot::Ok,
     ));
 
-    // Touch while disabled. The Sub is gone from the engine; the watch is reaped; the kqueue /
-    // inotify watch FD is closed by the dispatched `Unwatch` op. No fire path can reach the broker.
+    // Touch while disabled. The watch is gone from the engine, and reaped; the kqueue / inotify watch
+    // FD is closed by the dispatched `Unwatch` op. No fire path can reach the broker.
     touch_unique(&anchor, "while-disabled");
     // Settle window is 50ms; a fire — were one to occur — would surface well inside one second. The
     // deadline is the upper bound on "we waited long enough for a real fire to land", not a tight
@@ -1018,14 +1017,14 @@ fn disable_suppresses_fires_enable_restores_them() {
         wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(1))
     {
         panic!(
-            "disabled Sub must not emit SubFired on a touch\noffending line: {line}\n\
+            "a disabled watch must not emit SubFired on a touch\noffending line: {line}\n\
              --- daemon log ---\n{}",
             sb.log_contents(),
         );
     }
 
-    // Enable. The watches wanted hold the name again, and it attaches anew: the new Sub starts with
-    // no runs, over a watch whose first read is its baseline.
+    // Enable. The watches wanted hold the name again, and it attaches anew: the new watch starts
+    // with no runs, over a watch whose first read is its baseline.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"cycler"}"#).expect("enable");
     assert!(matches!(
         serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
@@ -1037,7 +1036,7 @@ fn disable_suppresses_fires_enable_restores_them() {
     assert!(
         wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(8))
             .is_some(),
-        "re-enabled Sub must fire on the next operator-driven change",
+        "a re-enabled watch must fire on the next operator-driven change",
     );
 
     let _ = tail.kill();
@@ -1048,9 +1047,9 @@ fn disable_suppresses_fires_enable_restores_them() {
 
 // ---------- IPC disable emission order: SubDetached then ProfileReaped ----------
 
-/// IPC `disable` of a single-Sub watch drives two diagnostics in causal order: `SubDetached(Removed)`
-/// first, then `ProfileReaped`. The engine emits them in that order, in one edge (`detach_sub`),
-/// and the broker's dispatch loop preserves insertion order; the contract holds end-to-end at the
+/// IPC `disable` of a static watch drives two diagnostics in causal order: `SubDetached(Removed)`
+/// first, then `ProfileReaped`. The engine emits them in that order, in one edge (`detach`), and
+/// the broker's dispatch loop preserves insertion order; the contract holds end-to-end at the
 /// streamed subscriber.
 ///
 /// Distinct from the unit-level emission-order assertions in `engine`: this pin closes the wire
@@ -1137,11 +1136,11 @@ fn disable_client_unknown_name_exits_one() {
 
 // ---------- disable typo with @-bearing name returns unknown_sub ----
 
-/// `disable foo@/some/path` against a daemon with no such Sub returns `Err { code: "unknown_sub" }`
-/// — a typo (an `@`-bearing name the registry doesn't index) reports the structural truth (the name
-/// does not resolve), not a misleading minted-Sub classification. Whether a Sub is minted is a
-/// property of the resolved Sub; this case never reaches that gate because the lookup is empty. The
-/// genuine minted-Sub gate is exercised at the driver-handler layer.
+/// `disable foo@/some/path` against a daemon with no such watch returns `Err { code: "unknown_sub"
+/// }` — a typo (an `@`-bearing name the registry doesn't index) reports the structural truth (the
+/// name does not resolve), not a misleading match's classification. Whether a watch is a match is a
+/// property of the resolved watch; this case never reaches that gate because the lookup is empty.
+/// The genuine match's gate is exercised at the driver-handler layer.
 #[test]
 fn disable_unknown_minted_shape_name_returns_unknown_sub() {
     let sb = Sandbox::new();
@@ -1373,7 +1372,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_watch() {
 
 // ---------- wait --kind detach happy path ----------------------------
 
-/// `wait <name> --kind detach` matches when the engine reaps the Sub. Exit `0`, same matched-render
+/// `wait <name> --kind detach` matches when the engine reaps the watch. Exit `0`, same matched-render
 /// semantics as `--kind fire`.
 #[test]
 fn wait_kind_detach_happy_path_exits_zero() {

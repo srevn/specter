@@ -162,7 +162,7 @@ fn hidden_temporary(scenario: Scenario, from: impl Fn(u64) -> At) -> Scenario {
         .at(from(200 * 29), Op::rename("w/.target.tmp", "w/target.txt"))
 }
 
-/// A Sub that never fired.
+/// A watch that never fired.
 #[test]
 fn an_entry_outside_the_scope_a_watch_never_fired() {
     hidden_temporary(watch(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
@@ -176,7 +176,7 @@ fn an_entry_outside_the_scope_a_watch_never_fired() {
     );
 }
 
-/// A Sub that never fired; the entry is excluded by name.
+/// A watch that never fired; the entry is excluded by name.
 #[test]
 fn an_excluded_entry_a_watch_never_fired() {
     let scan =
@@ -194,7 +194,7 @@ fn an_excluded_entry_a_watch_never_fired() {
         );
 }
 
-/// The Sub's last run failed.
+/// The watch's last run failed.
 #[test]
 fn an_entry_outside_the_scope_the_last_run_failed() {
     hidden_temporary(primed(watch(DEFAULT)), |after| At::exit(1, 1500 + after))

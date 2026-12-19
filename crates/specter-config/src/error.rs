@@ -66,8 +66,9 @@ pub enum IssueKind {
     EventsEmpty,
     DuplicateEventClass,
     /// Reserved-character violation in the user-supplied `name` field. Currently emitted when `name`
-    /// contains `@`, which the engine reserves for the `<template_name>@<matched_path>` shape of
-    /// minted Subs. Distinct from [`Self::EmptyName`] (empty name) and [`Self::DuplicateName`].
+    /// contains `@`, which the engine reserves for the `<template_name>@<matched_path>` shape of a
+    /// dynamic watch's matches. Distinct from [`Self::EmptyName`] (empty name) and
+    /// [`Self::DuplicateName`].
     InvalidName,
     /// `path` of a dynamic `[[watch]]` failed `PatternSpec::parse`; the detail carries the
     /// [`specter_core::PatternError`] it says.

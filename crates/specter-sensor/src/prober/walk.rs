@@ -1791,7 +1791,7 @@ mod tests {
     // ---------------------------------------------------------------- non-UTF-8 filename omission
     //
     // A non-UTF-8 dirent name is permanently unaddressable: snapshot keys (`CompactString`),
-    // obligation chains, config patterns and attach paths are all UTF-8, so no `Sub` can ever name
+    // obligation chains, config patterns and attach paths are all UTF-8, so no watch can ever name
     // the entry or anything beneath it. The walk leaves it out as out of scope and keeps the level
     // whole; denying the level instead would wedge every proof over its directory. Its churn lands
     // on the parent's resource, the blindspot an excluded file has. Linux-only: APFS rejects

@@ -22,7 +22,7 @@ use tempfile::TempDir;
 /// In-place file edit (`>` redirect, no rename) fires a `content` change on the per-file FD the
 /// engine asks for where its mask hears files (`watched_as`).
 ///
-/// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
+/// The setup mirrors what the engine produces for a `subtree-root` watch with default events
 /// (`STRUCTURE | CONTENT`):
 /// - Parent dir watched with STRUCTURE (Dir-only fflags: `NOTE_WRITE` | `NOTE_EXTEND` | `NOTE_LINK`).
 /// - Per-leaf file watched with CONTENT (File-only fflags: `NOTE_WRITE` | `NOTE_EXTEND`).
@@ -39,7 +39,7 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
 
     let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
 
-    // Engine's typical registration for a subtree-root × default events Sub: dir with STRUCTURE,
+    // Engine's typical registration for a subtree-root × default events watch: dir with STRUCTURE,
     // file with CONTENT.
     let dir_resource = key(1);
     let file_resource = key(2);

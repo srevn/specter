@@ -346,7 +346,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// 1. A name the loader holds off already is refused with [`WireErrorCode::NotDisabled`] — the
     ///    verb's precondition (the watch is runtime-enabled) is violated. It goes first: a watch
-    ///    held off is detached, so the engine holds no Sub by its name, and the admission would
+    ///    held off is detached, so the engine holds no watch by its name, and the admission would
     ///    answer that no watch holds it.
     /// 2. [`Self::admit_watch`] admits a watch.
     ///

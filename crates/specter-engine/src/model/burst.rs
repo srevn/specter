@@ -495,7 +495,7 @@ pub(crate) struct Run {
     failures: Option<Failures>,
 }
 
-/// How a Sub's commands of one fire ended: how many there were, and the failures among them.
+/// How a watch's commands of one fire ended: how many there were, and the failures among them.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct RunEnd {
     pub commands: NonZeroU32,

@@ -71,7 +71,7 @@ fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow 
     }
 }
 
-/// Construct a row for a non-attached Sub (runtime-disabled or TOML-disabled). Every engine-derived
+/// Construct a row for a non-attached watch (runtime-disabled or TOML-disabled). Every engine-derived
 /// field is `None`; only `name` and `disabled` are set.
 fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
     ListRow {
@@ -184,7 +184,7 @@ mod tests {
         );
     }
 
-    /// A burst a change woke that settled on the baseline is counted suppressed on the Sub's row,
+    /// A burst a change woke that settled on the baseline is counted suppressed on the watch's row,
     /// from its watch's count.
     #[test]
     fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
@@ -209,7 +209,7 @@ mod tests {
     }
 
     /// Attached row carries every engine-derived field: state, its number, fire counters (`Some(0)`
-    /// for a never-fired Sub), settle ms, and a null `minted_by` for static Subs.
+    /// for a never-fired watch), settle ms, and a null `minted_by` for a static watch.
     #[test]
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
@@ -220,15 +220,15 @@ mod tests {
         assert_eq!(row.name, "only");
         assert!(row.state.is_some(), "attached row carries state");
         assert!(row.sub.is_some(), "attached row carries its number");
-        assert_eq!(row.fire_count, Some(0), "never-fired Sub carries Some(0), not None");
+        assert_eq!(row.fire_count, Some(0), "a never-fired watch carries Some(0), not None");
         assert_eq!(row.dedup_suppressed_count, Some(0));
         assert!(row.settle_ms.is_some(), "attached row carries settle_ms");
         assert_eq!(
             row.reaction,
             Some(WireReactionKind::Spawn),
-            "static Sub discriminates as spawn",
+            "a static watch discriminates as spawn",
         );
-        assert!(row.minted_by.is_none(), "static Sub has no minted_by");
+        assert!(row.minted_by.is_none(), "a static watch has no minted_by");
         assert!(row.disabled.is_none(), "attached row's disabled is None");
     }
 
@@ -252,7 +252,7 @@ mod tests {
         assert!(row.sub.is_some(), "attached ⇒ its number present");
     }
 
-    /// A minted Sub's row names its template.
+    /// A match's row names its template.
     #[test]
     fn list_minted_sub_carries_minted_by() {
         let harness = minted(["a"]);
@@ -267,7 +267,7 @@ mod tests {
             .rows
             .iter()
             .find(|row| row.name == "disc@/srv/a")
-            .expect("the minted Sub has a row");
+            .expect("the match has a row");
         assert_eq!(row.minted_by, Some(template));
     }
 }

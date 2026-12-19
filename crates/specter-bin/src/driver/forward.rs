@@ -133,12 +133,12 @@ fn log(diagnostic: &Diagnostic) {
 /// What a [`Diagnostic`] is about, as a filtered stream reads it ([`DiagnosticSub`]): the `about`
 /// [`super::Hub::dispatch_to_subscribers`] takes, projected here so the hub never names
 /// [`Diagnostic`] internals. A `profile`-keyed line (`ProfileReaped`, `ProfileParked`, …) is about
-/// no Sub and reaches unfiltered subscribers only.
+/// no watch and reaches unfiltered subscribers only.
 ///
 /// Total over the [`Diagnostic`] enum — a new core variant is a compile error here. The verbose
-/// `None`-arm enumeration is deliberate: a future variant carrying a Sub that this function silently
-/// projects to `None` would be a `wait` bug; the exhaustive `match` forces the author to pick a side
-/// at the point of variant introduction.
+/// `None`-arm enumeration is deliberate: a future variant carrying a watch that this function
+/// silently projects to `None` would be a `wait` bug; the exhaustive `match` forces the author to
+/// pick a side at the point of variant introduction.
 pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<DiagnosticSub> {
     use Diagnostic as D;
     match diagnostic {
@@ -151,7 +151,7 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
             Some(DiagnosticSub { watch: sub.id, minted_by: sub.minted_by })
         }
 
-        // A Sub the engine no longer holds names no template.
+        // A watch the engine no longer holds names no template.
         D::EffectCompleteForUnknownSub { sub, .. } => {
             Some(DiagnosticSub { watch: *sub, minted_by: None })
         }
@@ -236,9 +236,9 @@ mod tests {
         assert_eq!(log.take_lines(), expected);
     }
 
-    /// Every per-Sub [`Diagnostic`] variant projects to its Sub, a line about a Sub the engine holds
-    /// with the template that minted it, a reap with both the match and its template, and a pass's
-    /// line to its template. A regression here is a `wait <name>` bug.
+    /// Every [`Diagnostic`] variant about a watch projects to it, a line about a watch the engine
+    /// holds with the template that minted it, a reap with both the match and its template, and a
+    /// pass's line to its template. A regression here is a `wait <name>` bug.
     #[test]
     fn diagnostic_sub_pairs_each_line_with_its_template() {
         let (watch, template) = (key(1), key(2));
@@ -277,7 +277,7 @@ mod tests {
         ] {
             assert_eq!(diagnostic_sub(&line), about(watch, Some(template)), "{line:?}");
         }
-        // A Sub the engine no longer holds names no template.
+        // A watch the engine no longer holds names no template.
         assert_eq!(
             diagnostic_sub(&Diagnostic::EffectCompleteForUnknownSub {
                 sub: watch,
@@ -302,7 +302,7 @@ mod tests {
     }
 
     /// `profile`-keyed and metadata-only variants project to `None` — they reach unfiltered
-    /// subscribers, never filtered ones. Catches a future variant that carries a Sub but lands in
+    /// subscribers, never filtered ones. Catches a future variant that carries a watch but lands in
     /// the wrong arm.
     #[test]
     fn diagnostic_sub_profile_keyed_returns_none() {

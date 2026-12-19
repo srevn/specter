@@ -90,7 +90,7 @@ crate::words!(WatchStateDiscriminant {
     ActivePostFire: "active_post_fire"
 });
 
-/// Why a Sub was detached from the engine, as [`Diagnostic::SubDetached`] says it, so an operator
+/// Why a watch was detached from the engine, as [`Diagnostic::SubDetached`] says it, so an operator
 /// tells the lifecycle paths apart without inferring the trigger from the lines around it.
 ///
 /// - [`Self::Removed`]: the watches the operator wants no longer name it.
@@ -98,11 +98,11 @@ crate::words!(WatchStateDiscriminant {
 ///   scan, `max_settle` or events: it is detached, and a watch of another number attached under its
 ///   name. An edit of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`]
 ///   and no `SubDetached`.
-/// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this minted Sub anchors
-///   at, and the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match
-///   replaced under its name is still found, so its Sub outlives the replace with its run history.
-/// - [`Self::TemplateDetached`]: the template that minted this Sub was detached, whatever detached
-///   it, and the set it minted follows it.
+/// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at, and
+///   the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match replaced
+///   under its name is still found, so its watch outlives the replace with its run history.
+/// - [`Self::TemplateDetached`]: the dynamic watch that minted this match was detached, whatever
+///   detached it, and its matches follow it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DetachReason {
     Removed,
@@ -172,15 +172,16 @@ pub enum MintEntry {
 
 crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
 
-/// Who a line about a Sub the engine holds is about, as the step that made the line held it: a reader
-/// after the step cannot ask the registry, which the same step may have taken the Sub out of.
+/// Who a line about a watch the engine holds is about, as the step that made the line held it: a
+/// reader after the step cannot ask the registry, which the same step may have taken the watch out
+/// of.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubRef {
     #[serde(rename = "sub")]
     pub id: WatchId,
-    /// The watch's name: a declared Sub's `[[watch]].name`, a minted one's `<template>@<path>`.
+    /// The watch's name: a declared watch's `[[watch]].name`, a match's `<template>@<path>`.
     pub name: CompactString,
-    /// The template that minted it; `None` for a declared Sub.
+    /// The dynamic watch that minted it; `None` for a declared watch.
     pub minted_by: Option<WatchId>,
 }
 
@@ -273,7 +274,7 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given step.
 ///
-/// A line about a Sub the engine holds carries its [`SubRef`]; a line about one it does not hold,
+/// A line about a watch the engine holds carries its [`SubRef`]; a line about one it does not hold,
 /// its number alone.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
@@ -298,8 +299,8 @@ pub enum Diagnostic {
         correlation: CorrelationId,
         outcome: EffectOutcome,
     },
-    /// An `EffectComplete` no run awaits for a Sub the registry no longer holds, and how its command
-    /// ended.
+    /// An `EffectComplete` no run awaits for a watch the registry no longer holds, and how its
+    /// command ended.
     EffectCompleteForUnknownSub { sub: WatchId, correlation: CorrelationId, outcome: EffectOutcome },
     /// A burst's walk found nothing at the watch's anchor, which is lost: the watch looks down its
     /// path for it. A walk rooted below the anchor that finds its root gone narrates nothing: the
@@ -419,18 +420,18 @@ pub enum Diagnostic {
     /// seeing it should tune the load condition (`max_queued_events` saturation, a slow actuator
     /// blocking the watcher's drain).
     SensorOverflow,
-    /// A Sub entered the registry on `profile`, a declared Sub or a minted one: the first line about
-    /// it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
+    /// A watch entered the registry under `profile`, a declared watch or a match: the first line
+    /// about it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
     SubAttached {
         #[serde(flatten)]
         sub: SubRef,
         profile: WatchId,
     },
-    /// A Sub emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
-    /// emission, and the per-leaf emission count for a `PerStableFile` Sub — the diagnostic
-    /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. `forced` is what
-    /// the burst's deadline cut short where it forced the run; a forced conclusion that runs nothing
-    /// — a view its baseline holds, a fold — says nothing of its deadline.
+    /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
+    /// emission, and the per-leaf emission count for a `PerStableFile` one — the diagnostic
+    /// aggregates the pass so a one-watch-many-files burst is one wire event, not N. `forced` is
+    /// what the burst's deadline cut short where it forced the run; a forced conclusion that runs
+    /// nothing — a view its baseline holds, a fold — says nothing of its deadline.
     SubFired {
         #[serde(flatten)]
         sub: SubRef,
@@ -438,7 +439,7 @@ pub enum Diagnostic {
         count: NonZeroU32,
         forced: Option<ForcedWindow>,
     },
-    /// A Sub's run ended with `failures.count` of its `commands` failed, the last of them as
+    /// A watch's run ended with `failures.count` of its `commands` failed, the last of them as
     /// `failures.last` says. Said once a run, at its last completion, which need not be a failure's;
     /// a run whose commands all exited Ok says nothing.
     RunFailed {
@@ -451,7 +452,7 @@ pub enum Diagnostic {
     },
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
-    /// its Sub's reaction. The fold counterpart of [`Self::SubFired`] — one emission per folded
+    /// its watch's reaction. The fold counterpart of [`Self::SubFired`] — one emission per folded
     /// episode, where a concluded burst whose view differs from its baseline folds.
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
@@ -464,13 +465,13 @@ pub enum Diagnostic {
     /// **not** carried (an `Instant` has no clean wire wall-clock at this layer — `show` renders
     /// the expiry from live watch state instead).
     AbsorbArmed { profile: WatchId, mode: AbsorbMode },
-    /// A Sub was removed from the engine; `reason` demuxes the origin. Emitted once per Sub removal
-    /// — the operator-facing lifecycle signal that complements [`Self::SubAttached`] /
+    /// A watch was removed from the engine; `reason` demuxes the origin. Emitted once per removal —
+    /// the operator-facing lifecycle signal that complements [`Self::SubAttached`] /
     /// [`Self::SubRebound`].
     ///
     /// Distinct from siblings:
     /// - [`Self::DiscoverySubReaped`] — the template's line for a match it reaps, carrying the path;
-    ///   this variant is the reaped Sub's own `(sub, profile, reason)`.
+    ///   this variant is the reaped match's own `(sub, profile, reason)`.
     /// - [`Self::SubRebound`] — its parameters rebound in place: its history stands, and it says no
     ///   `SubDetached`. A replace is a detach and an attach, its `SubDetached` saying
     ///   [`DetachReason::Replaced`].
@@ -480,39 +481,39 @@ pub enum Diagnostic {
         profile: WatchId,
         reason: DetachReason,
     },
-    /// A Sub's [`crate::WatchParameters`] were rebound in place: the watches the operator wants name
-    /// it where it sits with others, so its next fire runs them.
+    /// A watch's [`crate::WatchParameters`] were rebound in place: the watches the operator wants
+    /// name it where it sits with others, so its next fire runs them.
     ///
-    /// A template's rebind reaches every Sub it minted at once and makes one line, naming the
-    /// template: a count of the Subs it reached would repeat the minted set's size at that instant,
-    /// and a line per Sub would be noise at fan-out.
+    /// A dynamic watch's rebind reaches each of its matches at once and makes one line, naming the
+    /// dynamic watch: a count of the matches it reached would repeat its set's size at that instant,
+    /// and a line a match would be noise at fan-out.
     SubRebound {
         #[serde(flatten)]
         sub: SubRef,
     },
-    /// `template`'s pass matched `path` and minted a Sub for it. `kind` is the kind the Tree stamped
-    /// on the match's slot; `entry` is how the match entered the template's set — an enumeration
-    /// pins cold, an appearance owes its first fire — so the line answers "why did / didn't this
-    /// mint react".
+    /// `template`'s pass matched `path` and minted a watch for it. `kind` is the kind the Tree
+    /// stamped on the match's slot; `entry` is how the match entered the template's set — an
+    /// enumeration pins cold, an appearance owes its first fire — so the line answers "why did /
+    /// didn't this mint react".
     DiscoveryMinted { template: WatchId, path: LossyPath, kind: ResourceKind, entry: MintEntry },
     /// `template`'s pass matched a terminus no watch is put on, which `kind` names, and minted
     /// nothing there. Once per template lifetime: later unsupported matches under the same template
     /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
     /// or a directory that takes the name mints.
     DiscoveryUnsupportedAnchorKind { template: WatchId, path: LossyPath, kind: UnwatchableKind },
-    /// `template`'s minted set grew past the warning threshold to `count` Subs: the pattern is
-    /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
-    /// Once per template lifetime.
+    /// `template`'s matches grew past the warning threshold to `count`: the pattern is matching more
+    /// targets than typical (likely too broad, e.g. `/*` without further constraint). Once per
+    /// template lifetime.
     DiscoveryFanoutThreshold { template: WatchId, count: usize },
-    /// The Sub `template` minted at `path` was reaped: the pass's certified match set no longer holds
-    /// its match. A match that appears again is minted afresh, under a new number; a *replaced* one
-    /// never reaches here — its slot survives the replace, so the dedup finds the Sub still attached,
-    /// and its own watch finds the replacement. The Sub's [`Self::SubDetached`] follows, under
+    /// The watch `template` minted at `path` was reaped: the pass's certified match set no longer
+    /// holds its match. A match that appears again is minted afresh, under a new number; a *replaced*
+    /// one never reaches here — its slot survives the replace, so the dedup finds the watch still
+    /// attached, and the watch finds the replacement. Its [`Self::SubDetached`] follows, under
     /// [`DetachReason::MatchVanished`].
     DiscoverySubReaped { template: WatchId, sub: WatchId, path: LossyPath },
     /// A discovery pass went on without the directory at `path`, which its walk had cause to read
     /// and could not: `template`'s matches there are unknown until the directory can be read, and
-    /// the Subs it minted beneath it stand as they are. One per template and directory, at the
+    /// the matches it minted beneath it stand as they are. One per template and directory, at the
     /// discovery burst's ceiling.
     DiscoveryDenied { template: WatchId, path: LossyPath },
     /// A burst-lifecycle helper was invoked on a watch whose state did not match the helper's typed

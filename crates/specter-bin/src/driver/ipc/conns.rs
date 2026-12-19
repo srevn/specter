@@ -66,7 +66,7 @@ pub(in crate::driver) const RESPONSE_TOO_BIG_RESERVE: usize = 1024;
 /// `ACCEPT_CAP` with it.
 pub(in crate::driver) const ACCEPT_CAP: usize = WRITE_QUEUE_HIGH_WATER - RESPONSE_TOO_BIG_RESERVE;
 
-/// What a line is about, as a filtered stream reads it: a Sub, and the template that minted it.
+/// What a line is about, as a filtered stream reads it: a watch, and the template that minted it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::driver) struct DiagnosticSub {
     pub(in crate::driver) watch: WatchId,
@@ -74,7 +74,7 @@ pub(in crate::driver) struct DiagnosticSub {
 }
 
 impl DiagnosticSub {
-    /// Whether a stream filtered on `filter` takes the line: the line is about that Sub, or about
+    /// Whether a stream filtered on `filter` takes the line: the line is about that watch, or about
     /// one it minted.
     fn reaches(self, filter: WatchId) -> bool {
         self.watch == filter || self.minted_by == Some(filter)
@@ -493,7 +493,7 @@ mod tests {
         assert!(conn.write_queue.is_empty());
     }
 
-    /// `try_dispatch_diagnostic` returns `Skipped` when the filter is on another Sub than the line
+    /// `try_dispatch_diagnostic` returns `Skipped` when the filter is on another watch than the line
     /// is about. The unfiltered-tail (filter=None) path is covered by
     /// `try_dispatch_diagnostic_pushes_on_unfiltered_sub`.
     #[test]
@@ -508,8 +508,8 @@ mod tests {
         assert!(conn.write_queue.is_empty());
     }
 
-    /// A conn filtered on a template takes a line about a Sub it minted — the dynamic watch's stream
-    /// — and skips one about a Sub another template minted.
+    /// A conn filtered on a template takes a line about a match it minted — the dynamic watch's
+    /// stream — and skips one about a match another template minted.
     #[test]
     fn try_dispatch_diagnostic_filtered_on_a_template_takes_what_it_minted() {
         let (mut conn, _peer) = fresh_conn();
@@ -527,7 +527,7 @@ mod tests {
             DispatchOutcome::Skipped,
         );
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
-        assert_eq!(queued, line, "the minted Sub's line alone is queued");
+        assert_eq!(queued, line, "the match's line alone is queued");
     }
 
     /// Happy path: an unfiltered Sub-mode conn under the capacity cap accepts the diag bytes verbatim

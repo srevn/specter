@@ -1,7 +1,7 @@
 //! `Effect`, [`EffectCompletion`], and friends.
 //!
 //! No baseline/current snapshot on `Effect`: the engine reads what a run left once it is over rather
-//! than trust a snapshot taken at emission time. A diff is carried only when the Sub's program
+//! than trust a snapshot taken at emission time. A diff is carried only when the watch's program
 //! references diff-derived placeholders (Subtree, optional) or the fire is per-stable-file
 //! (mandatory).
 //!
@@ -54,7 +54,7 @@ pub struct Effect {
 /// shape; shared identity/payload stays flat on [`Effect`].
 #[derive(Clone, Debug)]
 pub enum EffectTarget {
-    /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff the Sub needs a
+    /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff the program needs a
     /// diff-derived placeholder and a baseline existed.
     Subtree { diff: Option<Arc<Diff>> },
     /// Per-stable-file fire. `target_path == anchor_path.join(segment)`. `diff` is mandatory: the
@@ -141,7 +141,7 @@ pub enum Termination {
     Stopped,
 }
 
-/// How many of a Sub's commands of one fire failed, and how the last of them ended.
+/// How many of a watch's commands of one fire failed, and how the last of them ended.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Failures {
     #[serde(rename = "failed")]

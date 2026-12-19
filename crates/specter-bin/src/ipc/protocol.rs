@@ -41,7 +41,7 @@ use std::num::NonZeroU32;
 ///
 /// The type carries name-only addressing by construction: no variant holds a key, so clients cannot
 /// round-trip a slotmap key whose generation has since expired engine-side (a fresh disable/enable
-/// would reuse the slot index and the cached id would silently resolve to a different Sub). The
+/// would reuse the slot index and the cached id would silently resolve to a different watch). The
 /// structural floor lives in the field shapes, not in a missing `Serialize` impl — both directions
 /// of the wire round-trip the same JSON object.
 ///
@@ -70,13 +70,13 @@ pub(crate) enum WireRequest {
     },
     /// Arm an `absorb` window on each tree the named watch fires on — its own, or each one a dynamic
     /// watch's template minted onto — folding the next fireable burst there into the baseline instead
-    /// of firing (the signal that an expected replication is absorbed). `name` resolves to the
-    /// watch's Sub driver-side; the wire carries no id, same name-only addressing as every other
-    /// verb. `duration_ms` is the window length: `None` ⇒ the engine's default (one `settle`
-    /// interval, consume-on-first); `Some(ms)` ⇒ a time-boxed window. The wire has no `Duration`
-    /// type, so the duration rides as a scalar millisecond count (matching [`WireTime`]'s
-    /// hand-rolled-scalar discipline); the driver rebuilds the `Duration` — and clamps it — before
-    /// lifting `Input::ArmAbsorb`.
+    /// of firing (the signal that an expected replication is absorbed). `name` resolves to the watch
+    /// driver-side; the wire carries no id, same name-only addressing as every other verb.
+    /// `duration_ms` is the window length: `None` ⇒ the engine's default (one `settle` interval,
+    /// consume-on-first); `Some(ms)` ⇒ a time-boxed window. The wire has no `Duration` type, so the
+    /// duration rides as a scalar millisecond count (matching [`WireTime`]'s hand-rolled-scalar
+    /// discipline); the driver rebuilds the `Duration` — and clamps it — before lifting
+    /// `Input::ArmAbsorb`.
     Absorb {
         name: CompactString,
         #[serde(default)]
@@ -84,8 +84,8 @@ pub(crate) enum WireRequest {
     },
     Reload,
     /// Subscribe to the diagnostic stream. `name` is optional — `None` is an unfiltered tail;
-    /// `Some(n)` scopes the subscription to the watch `n` names: the lines about its Sub, and about
-    /// each Sub it minted. Resolving the name in the Subscribe handler collapses the historical
+    /// `Some(n)` scopes the subscription to the watch `n` names: the lines about it, and about each
+    /// match it minted. Resolving the name in the Subscribe handler collapses the historical
     /// resolve-then-subscribe race window for the `wait` verb.
     Subscribe {
         #[serde(default)]
@@ -115,7 +115,7 @@ pub(crate) enum ResponsePayload {
     Status(StatusResponse),
     List(ListResponse),
     Show(ShowResponse),
-    /// Ack for a Subscribe; `sub` carries the resolved number when the request named a Sub, `None`
+    /// Ack for a Subscribe; `sub` carries the resolved number when the request named a watch, `None`
     /// for the unfiltered tail.
     SubscribeAck {
         sub: Option<WatchId>,
@@ -136,20 +136,21 @@ pub(crate) enum ResponsePayload {
 /// diagnostic fan-out favors forgiveness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireErrorCode {
-    /// The verb named no Sub the engine holds: `absorb`, `disable` and a named subscribe resolve
+    /// The verb named no watch the engine holds: `absorb`, `disable` and a named subscribe resolve
     /// through the engine alone, so a disabled watch answers it too — save to `disable`, which
     /// answers [`Self::NotDisabled`] for a watch disabled at runtime.
     UnknownSub,
-    /// `disable` or `absorb` named a Sub a dynamic watch minted, which neither verb addresses: its
-    /// template's next pass would mint it again. The verbs take the dynamic watch's own name.
+    /// `disable` or `absorb` named a match a dynamic watch minted, which neither verb addresses:
+    /// its template's next pass would mint it again. The verbs take the dynamic watch's own name.
     /// `enable` never returns it — a minted name is never disabled.
     MintedSubNoOp,
-    /// `enable` / `disable` precondition: the targeted Sub is not in the state the verb expects
-    /// (`enable` against a Sub that is not runtime-disabled, or `disable` against one already
+    /// `enable` / `disable` precondition: the targeted watch is not in the state the verb expects
+    /// (`enable` against a watch that is not runtime-disabled, or `disable` against one already
     /// disabled).
     NotDisabled,
-    /// `enable` cleared the runtime override but the Sub is also TOML-disabled (or absent from the
-    /// file entirely) — the daemon cannot re-attach until the operator edits the config and reloads.
+    /// `enable` cleared the runtime override but the watch is also TOML-disabled (or absent from
+    /// the file entirely) — the daemon cannot re-attach until the operator edits the config and
+    /// reloads.
     TomlDisabled,
     /// `reload` found a config the daemon refuses — unreadable, not TOML, or invalid — and runs on
     /// the one it holds. `error` is the loader's message, as the log says it.
@@ -203,7 +204,7 @@ specter_core::words!(WireErrorCode {
     ShuttingDown: "shutting_down"
 });
 
-/// Why an operator-declared Sub is currently not in the engine registry. Surfaced on
+/// Why an operator-declared watch is currently not in the engine registry. Surfaced on
 /// [`ListRow::disabled`] and [`ShowResponse::Disabled::source`] so operators distinguish "I disabled
 /// this via IPC and haven't re-enabled" from "the TOML has `enabled = false`".
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -239,7 +240,7 @@ pub(crate) struct StatusResponse {
     pub(crate) sub_total: usize,
     /// The watches the config declares with `enabled = false`.
     pub(crate) sub_disabled_toml: usize,
-    /// Operator-runtime-disabled Subs (`disabled_runtime.len()`).
+    /// Operator-runtime-disabled watches (`disabled_runtime.len()`).
     pub(crate) sub_disabled_runtime: usize,
     /// Watches at work — a burst in flight, or a watch waiting for a name of its path — and the runs
     /// kept past their watches, whose commands are still out.
@@ -310,7 +311,7 @@ pub(crate) enum WireConfigWatch {
     Unresolved { why: String },
 }
 
-/// `specter list` response — every attached Sub, each match of a dynamic watch under its
+/// `specter list` response — every attached watch, each match of a dynamic watch under its
 /// `<template_name>@<matched_path>` among them, and every runtime- and TOML-disabled watch: one row
 /// per name, alphabetically.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -321,9 +322,9 @@ pub(crate) struct ListResponse {
 /// One row in [`ListResponse`]. Fields scoped per row type:
 ///
 /// - Attached `spawn` rows fill every field; `disabled` is `None`.
-/// - Attached `mint` rows (discovery templates) carry `None` fire stats — a template mints Subs and
-///   never fires an Effect, so there is no history to report; the `reaction` discriminator attributes
-///   the n/a.
+/// - Attached `mint` rows (dynamic watches) carry `None` fire stats — a dynamic watch mints matches
+///   and never fires an Effect, so there is no history to report; the `reaction` discriminator
+///   attributes the n/a.
 /// - Runtime-disabled rows fill `name` + `disabled = Some(Runtime)`; engine-derived fields are `None`
 ///   (the engine holds no watch by the name, so it has no state, anchor or counters).
 /// - TOML-disabled rows fill `name` + `disabled = Some(Toml)`; same reason.
@@ -333,18 +334,18 @@ pub(crate) struct ListResponse {
 /// fire" / "not attached" (`None`, split by `reaction` / `disabled`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ListRow {
-    /// Operator-facing name. Static Subs: `[[watch]].name`. Minted Subs:
+    /// Operator-facing name. A static watch's: `[[watch]].name`. A match's:
     /// `<template_name>@<matched_path>`.
     pub(crate) name: String,
     /// Eight-phase operator-display state. `None` for non-attached rows.
     pub(crate) state: Option<StateLabel>,
     /// Anchor path. `None` for non-attached rows (no watch, no resource).
     pub(crate) anchor: Option<LossyPath>,
-    /// Wall-clock projection of the Sub's last Effect emission. `None` for never-fired Subs, `mint`
-    /// rows, and non-attached rows.
+    /// Wall-clock projection of the watch's last Effect emission. `None` for a never-fired watch,
+    /// `mint` rows, and non-attached rows.
     pub(crate) last_fired_at: Option<WireTime>,
-    /// How the Sub's last run ended, and when. `None` before a first run has ended, for `mint` rows,
-    /// and for non-attached rows.
+    /// How the watch's last run ended, and when. `None` before a first run has ended, for `mint`
+    /// rows, and for non-attached rows.
     pub(crate) last_run: Option<WireLastRun>,
     /// Cumulative Effect emissions. `None` for `mint` rows and non-attached rows.
     pub(crate) fire_count: Option<u64>,
@@ -354,13 +355,13 @@ pub(crate) struct ListRow {
     /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle`]). `None` for
     /// non-attached rows.
     pub(crate) settle_ms: Option<u64>,
-    /// Which reaction kind this row's Sub carries — `spawn` (fires a program) or `mint` (a discovery
-    /// template; its row's fire-stat `None`s are structural, not "never fired"). `None` for
-    /// non-attached rows.
+    /// Which reaction kind this row's watch carries — `spawn` (fires a program) or `mint` (a
+    /// discovery template; its row's fire-stat `None`s are structural, not "never fired"). `None`
+    /// for non-attached rows.
     pub(crate) reaction: Option<WireReactionKind>,
     /// Disable-source discriminator. `None` for attached rows.
     pub(crate) disabled: Option<DisabledSource>,
-    /// The Sub, by its number. `None` for non-attached rows.
+    /// The watch, by its number. `None` for non-attached rows.
     pub(crate) sub: Option<WatchId>,
     /// The dynamic watch a match was minted by, by its number
     /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch and for non-attached
@@ -380,9 +381,9 @@ pub(crate) enum ShowResponse {
     /// The engine holds a watch by the name — the full [`SubDetails`] block, boxed: it outweighs
     /// the other two arms many times over.
     Active(Box<SubDetails>),
-    /// Sub is operator-declared but not attached. `source` says why.
+    /// The watch is operator-declared but not attached. `source` says why.
     Disabled { name: String, source: DisabledSource },
-    /// Sub is not operator-declared at all (no `[[watch]]`, no runtime disable record).
+    /// The watch is not operator-declared at all (no `[[watch]]`, no runtime disable record).
     Unknown { name: String },
 }
 
@@ -401,17 +402,17 @@ impl InfallibleSerialize for WireRequest {}
 /// [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for ResponsePayload {}
 
-/// `specter show <name>` detail block for an attached Sub.
+/// `specter show <name>` detail block for an attached watch.
 ///
 /// The per-reaction payload (`scope` / `program` / fire and absorb stats, or the mint knobs and the
 /// matches' windows) lives on the flattened [`WireReaction`], internally tagged `reaction` — a third
 /// inline tag alongside `kind` and `status`, same one-flat-object discipline. The top-level fields
-/// are exactly the ones that hold for *any* attached Sub.
+/// are exactly the ones that hold for *any* attached watch.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct SubDetails {
     /// Operator-facing name.
     pub(crate) name: String,
-    /// The Sub, by its number.
+    /// The watch, by its number.
     pub(crate) sub: WatchId,
     /// The state and what it waits for, flattened — see [`StateAccount`].
     #[serde(flatten)]
@@ -436,15 +437,15 @@ pub(crate) struct SubDetails {
 
 /// Per-reaction `show` payload — the wire projection of what a watch does
 /// ([`specter_engine::ReactionAccount`]), honest per variant: a `spawn` row reports its own program,
-/// fire history and absorb window; a `mint` row (a template) reports the knobs its minted Subs
+/// fire history and absorb window; a `mint` row (a dynamic watch) reports the knobs its matches
 /// inherit, how many it holds and the absorb windows across them, and carries no fire or fold stats
 /// of its own — a template fires attachments, never Effects, and its own watch, which reconciles,
 /// is never armed.
 ///
 /// Internally tagged `reaction` and flattened into [`SubDetails`], so every payload key lands in
 /// the same flat JSON object as the rest of the detail block. The `spawn` keys are bare (they
-/// describe *this* Sub's reaction); every `mint` key carries the `minted_` prefix (they describe
-/// the *minted* Subs) — the prefix keeps each key self-describing and keeps the template knob
+/// describe *this* watch's reaction); every `mint` key carries the `minted_` prefix (they describe
+/// its *matches*) — the prefix keeps each key self-describing and keeps the template knob
 /// `minted_settle_ms` from colliding with the top-level `settle_ms` in the flattened object.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "reaction", rename_all = "snake_case")]
@@ -474,16 +475,16 @@ pub(crate) enum WireReaction {
         absorb_count: u64,
     },
     Mint {
-        /// Minted Subs' debounce — the template's `settle` knob (the `[[watch]].settle` the operator
+        /// The matches' debounce — the template's `settle` knob (the `[[watch]].settle` the operator
         /// declared; the template's own debounce is the top-level `settle_ms`).
         minted_settle_ms: u64,
-        /// Minted Subs' `max_settle`, from the identity each minted watch is built from.
+        /// The matches' `max_settle`, which each is read under.
         minted_max_settle_ms: u64,
-        /// Minted Subs' effect scope.
+        /// The matches' effect scope.
         minted_scope: EffectScope,
-        /// Minted Subs' mask, from the same identity.
+        /// The matches' mask, which each is read under.
         minted_events: ClassSet,
-        /// Minted Subs' program, rendered like the `spawn` payload's `program`.
+        /// The matches' program, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,
         /// How many matches it holds ([`specter_engine::ReactionAccount::Mint`]'s `minted_count`).
         minted_live: usize,

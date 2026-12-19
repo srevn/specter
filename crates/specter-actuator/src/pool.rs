@@ -446,12 +446,12 @@ mod tests {
     #[test]
     fn per_watch_serializes_two_per_file_effects() {
         let mut harness = Harness::new(non_zero(4));
-        // Same Sub, two files: two per-file Effects, one slot.
+        // One watch, two files: two per-file Effects, one slot.
         harness.submit(per_file_effect(7, 1, 1, true_program(), Path::new("/")));
         harness.submit(per_file_effect(7, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
-        assert_eq!(harness.spawner.spawns().len(), 1, "a Sub's Effects run one at a time");
+        assert_eq!(harness.spawner.spawns().len(), 1, "a watch's Effects run one at a time");
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         let spawns2 = harness.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(spawns2.len(), 2, "second spawn after first reap");
@@ -463,11 +463,11 @@ mod tests {
     #[test]
     fn per_watch_does_not_serialize_distinct_watches() {
         let mut harness = Harness::new(non_zero(4));
-        // Distinct Subs run beside each other.
+        // Distinct watches run beside each other.
         harness.submit(per_file_effect(1, 1, 1, true_program(), Path::new("/")));
         harness.submit(per_file_effect(2, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(2, Duration::from_secs(1));
-        assert_eq!(spawns.len(), 2, "distinct Subs run concurrently");
+        assert_eq!(spawns.len(), 2, "distinct watches run concurrently");
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         harness.spawner.complete(spawns[1].pid, EffectOutcome::Ok).unwrap();
         harness.wait_for_effect_completes(2, Duration::from_secs(1));
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(
             harness.spawner.spawns().len(),
             1,
-            "Subtree and PerFile for the same Sub serialize"
+            "Subtree and PerFile for the same watch serialize"
         );
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         let spawns2 = harness.wait_for_spawns(2, Duration::from_secs(1));
@@ -892,19 +892,19 @@ mod tests {
         harness.shutdown();
     }
 
-    /// Multi-step plan + cap=1 + concurrent fresh Sub: the plan holds its permit to its end, so the
-    /// concurrent Sub's plan starts only after the multi-step plan terminates. A submit the
-    /// controller takes between a step's end and its report is `pool/state.rs`'s
+    /// Multi-step plan + cap=1 + another watch's plan beside it: the plan holds its permit to its
+    /// end, so the other watch's plan starts only after the multi-step plan terminates. A submit
+    /// the controller takes between a step's end and its report is `pool/state.rs`'s
     /// `a_plan_keeps_its_permit_between_its_steps`.
     #[test]
     fn multi_step_plan_runs_to_terminus_before_concurrent_watch_starts() {
         let mut harness = Harness::new(non_zero(1)); // cap=1: one global permit
-        // Sub A: 2-step plan. Step 0 spawns, holding the only permit.
+        // Watch A: 2-step plan. Step 0 spawns, holding the only permit.
         let plan = steps_program([["/bin/true"]; 2]);
         harness.submit(per_file_effect(5, 5, 1, plan, Path::new("/")));
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
 
-        // Sub B: 1-step plan submitted concurrently. Has to wait for the permit.
+        // Watch B: 1-step plan submitted concurrently. Has to wait for the permit.
         harness.submit(per_file_effect(6, 6, 2, true_program(), Path::new("/")));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(harness.spawner.spawns().len(), 1, "B is blocked on the only permit");

@@ -61,7 +61,7 @@ pub(super) fn project_wall(driver_state: &DriverState, at: Instant) -> WireTime 
     )
 }
 
-/// Project how a Sub's last run ended, at `at` ([`specter_engine::FireHistory::last_run`]), onto
+/// Project how a watch's last run ended, at `at` ([`specter_engine::FireHistory::last_run`]), onto
 /// the wire: the `list` row's and the `show` detail block's `last_run`.
 pub(super) fn project_last_run(
     driver_state: &DriverState, (at, end): (Instant, RunEnd),

@@ -136,7 +136,7 @@ mod tests {
         match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "watched");
-                assert!(details.minted_by.is_none(), "static Sub has no minted_by");
+                assert!(details.minted_by.is_none(), "a static watch has no minted_by");
                 match details.reaction {
                     WireReaction::Spawn {
                         program,

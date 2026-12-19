@@ -698,7 +698,7 @@ settle    = "50ms"
             }
             other => panic!("expected Err(WireErrorCode::ShuttingDown) for Disable, got {other:?}"),
         }
-        // The Sub stayed attached — the gate refused the verb before the engine surface mutated.
+        // The watch stayed attached — the gate refused the verb before the engine surface mutated.
         assert!(
             rig.driver.engine.watch("build").is_some(),
             "Disable refused without touching engine state",
@@ -1301,7 +1301,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let engine = &rig.driver.engine;
             let logs = engine.watch("logs").expect("the template stays");
             assert_eq!(logs.id(), template, "the template keeps its id");
-            assert_eq!(matches(engine), minted, "and so does every Sub it minted");
+            assert_eq!(matches(engine), minted, "and so does every match it minted");
             let edited = Config::from_str(&runs("echo")).expect("the edit parses");
             let new_program = edited
                 .watches()
@@ -2346,7 +2346,8 @@ actions = [{ exec = ["true"] }]
         assert_eq!(rig.driver.driver_state.reload_count, 0);
     }
 
-    /// Disable happy path over IPC: removes the Sub from the engine and records the runtime override.
+    /// Disable happy path over IPC: removes the watch from the engine and records the runtime
+    /// override.
     #[test]
     fn ipc_disable_static_watch_detaches_and_records_override() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2413,7 +2414,7 @@ actions = [{ exec = ["true"] }]
         assert!(rig.driver.loader.disabled_runtime().is_empty());
     }
 
-    /// Disable against a minted Sub refuses with [`WireErrorCode::MintedSubNoOp`], naming the dynamic
+    /// Disable against a match refuses with [`WireErrorCode::MintedSubNoOp`], naming the dynamic
     /// watch it is a match of.
     #[test]
     fn ipc_disable_minted_sub_returns_minted_sub_no_op() {
@@ -2442,10 +2443,10 @@ actions = [{ exec = ["true"] }]
         assert_eq!(rig.driver.engine.watch(&name).map(WatchAccount::id), Some(a));
     }
 
-    /// A discovery **template** is an operator-declared Sub and carries the full disable/enable
-    /// surface — only the minted set is the refusal class. Disable detaches it (cascading any minted
-    /// Subs engine-side) and records the override; enable clears the override and attaches it again
-    /// as a template, as the start's step did.
+    /// A **dynamic watch** is an operator-declared watch and carries the full disable/enable surface
+    /// — only its matches are the refusal class. Disable detaches it (cascading its matches
+    /// engine-side) and records the override; enable clears the override and attaches it again as a
+    /// template, as the start's step did.
     #[test]
     fn ipc_disable_and_enable_discovery_template_round_trip() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2579,8 +2580,8 @@ actions = [{ exec = ["true"] }]
         }
     }
 
-    /// `absorb` against a minted Sub refuses with [`WireErrorCode::MintedSubNoOp`] — minted Subs
-    /// vanish and re-mint with the match set, the same reason `disable` refuses them.
+    /// `absorb` against a match refuses with [`WireErrorCode::MintedSubNoOp`] — matches vanish and
+    /// re-mint with the match set, the same reason `disable` refuses them.
     #[test]
     fn ipc_absorb_minted_sub_returns_minted_sub_no_op() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2599,8 +2600,8 @@ actions = [{ exec = ["true"] }]
         }
     }
 
-    /// `absorb` against a live static Sub acks `Ok` and arms a window on the Sub's watch — the engine
-    /// step lands an `AbsorbWindow` the `show` projection can later surface.
+    /// `absorb` against a live static watch acks `Ok` and arms a window on it — the engine step lands
+    /// an `AbsorbWindow` the `show` projection can later surface.
     #[test]
     fn ipc_absorb_static_watch_acks_ok_and_arms_window() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2623,7 +2624,7 @@ actions = [{ exec = ["true"] }]
             },
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(absorbing(&rig), "absorb verb armed a window on the Sub's watch");
+        assert!(absorbing(&rig), "absorb verb armed a window on the watch");
     }
 
     /// `absorb` is shutdown-gated: after a SIGINT arms `first_termination`, the verb refuses with

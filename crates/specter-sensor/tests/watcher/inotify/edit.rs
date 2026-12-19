@@ -25,7 +25,7 @@ use tempfile::TempDir;
 /// An in-place file edit (`>` redirect, no rename) fires a `content` change on the per-file wd the
 /// engine asks for where its mask hears files (`watched_as`).
 ///
-/// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
+/// The setup mirrors what the engine produces for a `subtree-root` watch with default events
 /// (`STRUCTURE | CONTENT`):
 /// - Parent dir watched with STRUCTURE (Dir-only mask: `IN_CREATE | IN_DELETE | IN_MOVED_FROM |
 ///   IN_MOVED_TO`).

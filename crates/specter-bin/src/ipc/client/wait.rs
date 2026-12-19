@@ -125,13 +125,13 @@ enum Match {
     Skip,
 }
 
-/// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the Sub the
-/// daemon resolved the watch's name to: any fire on the stream is the watch's, its own or a match's,
-/// but only the target's own detach decides — on a dynamic watch's stream a match's reap is not the
-/// watch leaving.
+/// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the number
+/// the daemon resolved the watch's name to: any fire on the stream is the watch's, its own or a
+/// match's, but only the target's own detach decides — on a dynamic watch's stream a match's reap
+/// is not the watch leaving.
 ///
-/// A new per-Sub diagnostic variant reaches the `Skip` arm by default; that's the right behaviour —
-/// only Fire/Detach are wait-actionable.
+/// A new diagnostic variant about a watch reaches the `Skip` arm by default; that's the right
+/// behaviour — only Fire/Detach are wait-actionable.
 fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) -> Match {
     match (kind, diagnostic) {
         (WaitKind::Fire, Some(Diagnostic::SubFired { .. })) => Match::Matched,
@@ -177,7 +177,7 @@ mod tests {
     use specter_core::{DetachReason, Diagnostic, SubRef};
     use std::num::NonZeroU32;
 
-    /// The slot whose first key is the Sub the daemon resolved the waited watch's name to.
+    /// The slot whose first key is the number the daemon resolved the waited watch's name to.
     const TARGET: u64 = 1;
 
     /// The waited watch, as a line about it names it.
@@ -256,7 +256,7 @@ mod tests {
     }
 
     /// `SubRebound` (a watch's parameters rebound in place, neither a fire nor a detach) is `Skip`
-    /// for both kinds — the Sub is alive and in the engine, the operator's wait should continue.
+    /// for both kinds — the watch is alive and in the engine, the operator's wait should continue.
     #[test]
     fn classify_subrebound_is_skip_for_both_kinds() {
         assert!(matches!(classify(WaitKind::Fire, Some(&sub_rebound()), key(TARGET)), Match::Skip));

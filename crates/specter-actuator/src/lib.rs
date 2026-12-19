@@ -1,11 +1,12 @@
-//! `specter-actuator` — subprocess pool, a queue a Sub, env vars.
+//! `specter-actuator` — subprocess pool, a queue a watch, env vars.
 //!
 //! The actuator's surface is intentionally narrow: a single [`SubprocessActuator`] consumes
-//! [`specter_core::Effect`]s over a channel, runs each Sub's one at a time in the order they arrive,
-//! the Subs taking turns for a global count of permits (default `2 × num_cpus`), spawns children
-//! via `std::process::Command`, materializes the diff temp file when the [`specter_core::Effect`]
-//! carries a [`specter_core::Diff`], reaps children in per-process wait threads, and ships effect
-//! completions back to the engine through an [`EffectCompleteSender`] wired in at constructor time.
+//! [`specter_core::Effect`]s over a channel, runs each watch's one at a time in the order they
+//! arrive, the watches taking turns for a global count of permits (default `2 × num_cpus`), spawns
+//! children via `std::process::Command`, materializes the diff temp file when the
+//! [`specter_core::Effect`] carries a [`specter_core::Diff`], reaps children in per-process wait
+//! threads, and ships effect completions back to the engine through an [`EffectCompleteSender`] wired
+//! in at constructor time.
 //!
 //! A non-zero exit, a signal or a failed spawn all surface as
 //! [`specter_core::EffectOutcome::Failed`]; the engine refuses to re-baseline on Failed. Shutdown

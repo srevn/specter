@@ -92,7 +92,7 @@ fn hung(watch: Watch) -> Scenario {
         .until(17_000)
 }
 
-/// A per-file Sub alone, structure-only, over `a.txt`.
+/// A per-file watch alone, structure-only, over `a.txt`.
 fn per_file() -> Scenario {
     on(Watch::at("w").per_file().events(STRUCTURE)).with(Op::write("w/a.txt", 1))
 }

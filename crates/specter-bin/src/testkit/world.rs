@@ -12,13 +12,13 @@
 //! are, a set whole: the scenario's first watches at once, then each later attach or detach the set
 //! one request apart, each a reload of its own. A forward is observed whole: a rest it passes through
 //! is no arrival, since nothing outside the forward could see it. A command is not spawned. Each
-//! Effect is a command, and a Sub's commands run one at a time in the order the step emitted them,
-//! as the actuator runs a Sub's plans. Permits are not modelled: Subs run beside each other, as the
-//! actuator's do while it has a permit free. A command's completion is stepped when the scenario
-//! says it ends, or, where it would run past the deadline its watch's program sets, as it dies of
-//! its stop there ([`Command`]). A Sub fires only once its last command has ended: a refusal at its
-//! anchor, parking its watch mid-run, is the one way past that, and no scenario makes one, so a fire
-//! that meets its Sub's command still running panics. An overflow is the scenario's
+//! Effect is a command, and a watch's commands run one at a time in the order the step emitted them,
+//! as the actuator runs a watch's plans. Permits are not modelled: watches run beside each other,
+//! as the actuator's do while it has a permit free. A command's completion is stepped when the
+//! scenario says it ends, or, where it would run past the deadline its watch's program sets, as it
+//! dies of its stop there ([`Command`]). A watch fires only once its last command has ended: a
+//! refusal at its anchor, parking its watch mid-run, is the one way past that, and no scenario makes
+//! one, so a fire that meets its watch's command still running panics. An overflow is the scenario's
 //! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
 //! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
 //! The reactor's wake is not modelled: a note is stepped in the instant it was raised. A walk emitted
@@ -95,7 +95,7 @@ struct World {
     /// Notes the watcher queued after an instant's drain, which the next instant steps first.
     queued: Vec<WatcherEvent>,
     completions: Vec<Completion>,
-    /// How the commands of each Sub's `k`-th run run, by the name the answer shows it under.
+    /// How the commands of each watch's `k`-th run run, by the name the answer shows it under.
     commands: BTreeMap<(CompactString, u32), Command>,
     marks: Marks,
     /// The names the scenario declares its watches under, in its order: the first is the one an `At`
@@ -201,7 +201,7 @@ struct Read {
     response: ProbeResponse,
 }
 
-/// The command of `effect`, the `nth` run's of the Sub shown as `name`, ending at `at` with
+/// The command of `effect`, the `nth` run's of the watch shown as `name`, ending at `at` with
 /// `outcome`.
 struct Completion {
     at: u64,
@@ -622,8 +622,8 @@ impl World {
         self.unread.push(Walk { number, owner, emitted: self.clock.now, request });
     }
 
-    /// Fire `run`, one Sub's Effects in one step: each Effect's command starts as the one before it
-    /// ends, its deadline from its own start.
+    /// Fire `run`, one watch's Effects in one step: each Effect's command starts as the one before
+    /// it ends, its deadline from its own start.
     fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
         let lead = &run[0];
         let name = self.root.shorten(&lead.watch_name);
@@ -953,7 +953,7 @@ impl Root {
         }
     }
 
-    /// A Sub's name as the answer shows it: a minted Sub's path from the root.
+    /// A watch's name as the answer shows it: a match's path from the root.
     fn shorten(&self, name: &str) -> CompactString {
         name.replace(&format!("{}/", self.0.display()), "").into()
     }

@@ -1581,8 +1581,9 @@ mod tests {
             outs
         }
 
-        /// [`engine_with_root_watch`], and what its attach left to answer: its Seed's read. Every read
-        /// the actions answer is a walk of the subtree, which a listing answers as a walker does.
+        /// [`engine_with_root_watch`], and what its attach left to answer: its Seed's read. Every
+        /// read the actions answer is a walk of the subtree, which a listing answers as a walker
+        /// does.
         fn fresh_engine_with_watch() -> (Engine, specter_core::WatchId, ResourceId, Instant, Last) {
             let (engine, watch, resource, now) = engine_with_root_watch();
             let probe = engine.probe_correlation(watch);
@@ -1604,7 +1605,7 @@ mod tests {
                 let (mut engine, watch, resource, mut t, mut last) =
                     fresh_engine_with_watch();
 
-                // attach_sub's Seed reads at its birth: its probe is outstanding before any action.
+                // An attach's Seed reads at its birth: its probe is outstanding before any action.
                 let mut outstanding = u32::from(last.probe.is_some());
 
                 for action in actions {

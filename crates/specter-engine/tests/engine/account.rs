@@ -315,5 +315,5 @@ fn a_dynamic_watch_counts_the_watches_it_minted() {
     let ReactionAccount::Mint { minted_count, .. } = harness.watch("disc").reaction() else {
         panic!("a dynamic watch mints a watch a match")
     };
-    assert_eq!(minted_count, 1, "one live minted Sub attributes to disc");
+    assert_eq!(minted_count, 1, "one live match attributes to disc");
 }
