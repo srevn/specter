@@ -654,11 +654,11 @@ mod tests {
         assert!(tree.get(parent).is_some());
     }
 
-    /// Reaping a leaf unlinks it from its parent's `children`, which may orphan the parent. The
-    /// cascade walks up and reaps each ancestor nothing holds any longer, stopping at the first one
-    /// something still holds. With the slots `ensure_path` made above the leaf held only by the chain
-    /// to it, the cascade frees every slot of the chain on a single `try_reap` of the leaf, and `/`
-    /// stands.
+    /// Reaping a leaf unlinks it from its parent's `children`, which may leave the parent held by
+    /// nothing. The cascade walks up and reaps each ancestor nothing holds any longer, stopping at
+    /// the first one something still holds. With the slots `ensure_path` made above the leaf held
+    /// only by the chain to it, the cascade frees every slot of the chain on a single `try_reap` of
+    /// the leaf, and `/` stands.
     #[test]
     fn try_reap_cascades_through_ancestors_held_by_nothing() {
         let mut tree = Tree::default();

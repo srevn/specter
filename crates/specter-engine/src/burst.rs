@@ -297,7 +297,7 @@ impl Engine {
     /// already past pops in the tick that armed it or the next, and nothing here reads the clock.
     ///
     /// No walk is in flight when it is called: a `Verifying` slot reaching the phase overwrite armed
-    /// would orphan its correlation.
+    /// would strand its correlation.
     pub(crate) fn transition_to_batching(&mut self, watch: WatchId, out: &mut StepOutput) {
         if !self.require(watch, BurstHelper::TransitionToBatching, out) {
             return;
@@ -458,13 +458,13 @@ impl Engine {
         if !self.require(id, BurstHelper::TransitionToVerifying, out) {
             return;
         }
-        // No probe may already be in flight — the construct-armed slot below would orphan its
+        // No probe may already be in flight — the construct-armed slot below would strand its
         // correlation. Holds by representability (the gated prior phase, `Batching` / `Draining`,
         // carries no slot); the assert is the loud dev/CI backstop.
         debug_assert!(
             self.probe_correlation(id).is_none(),
             "transition_to_verifying with a probe already in flight \
-             (the construct-armed slot would orphan the prior correlation, \
+             (the construct-armed slot would strand the prior correlation, \
              watch = {id:?})",
         );
 
@@ -497,8 +497,8 @@ impl Engine {
 
         // Re-resolve mutably to arm — the same loud contract as the read above and
         // `transition_to_rebasing`'s single arm. Both loud resolutions and the choke's correlation
-        // read-back are co-required: read-back stops an orphaned wire, the loud resolutions stop a
-        // silent no-probe wedge — neither subsumes the others.
+        // read-back are co-required: read-back stops a stranded correlation on the wire, the loud
+        // resolutions stop a silent no-probe wedge — neither subsumes the others.
         let Some(burst) = self.watches.get_mut(id).and_then(Watch::pre_fire_burst_mut) else {
             unreachable!(
                 "transition_to_verifying: watch {id:?} not \
@@ -625,7 +625,7 @@ impl Engine {
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
     /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
     /// strict policy and avoids the latent bug where a stray call mints a correlation and emits a
-    /// Probe op while failing to write the phase — orphaning the correlation, whose late response
+    /// Probe op while failing to write the phase — stranding the correlation, whose late response
     /// would stale-detect against an unarmed state.
     pub(crate) fn transition_to_rebasing(
         &mut self, watch: WatchId, target: ResourceId, obligation: ProofObligation, now: Instant,
@@ -637,7 +637,7 @@ impl Engine {
         debug_assert!(
             self.probe_correlation(watch).is_none(),
             "transition_to_rebasing with a probe already in flight \
-             (the construct-armed slot would orphan the prior correlation, \
+             (the construct-armed slot would strand the prior correlation, \
              watch = {watch:?})",
         );
 
@@ -1293,7 +1293,7 @@ mod tests {
     }
 
     /// `finish_burst_to_idle` reached with a *genuinely armed* `Active(PreFire(Verifying))` (the
-    /// slot in flight, NOT pre-consumed) is loud rather than silently orphaning its correlation:
+    /// slot in flight, NOT pre-consumed) is loud rather than silently stranding its correlation:
     /// its entry assert trips in a debug build, and in a release one the slot's own tripwire as the
     /// burst is dropped.
     #[test]

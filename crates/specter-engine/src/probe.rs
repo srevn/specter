@@ -27,7 +27,7 @@
 //!    the choke is a pure `&self` state→wire projection, with no accumulator drain. It reads engine
 //!    state, so it homes here without the SRP compromise the prior stateless `emit_*` constructors
 //!    carried. Read-back and the launch sites' loud arm are **co-required**, not redundant: read-back
-//!    guarantees no orphaned correlation reaches the wire; the loud arm guarantees an arm-guard miss
+//!    guarantees no stranded correlation reaches the wire; the loud arm guarantees an arm-guard miss
 //!    is a crash, not a silent no-probe wedge. Neither subsumes the other. The gate (item 2) is the
 //!    response-side twin — same one-resolution shape, disjoint concern (route demux vs. wire
 //!    emission), so emission never depends on the response-shaped route enum.
@@ -234,8 +234,8 @@ impl Engine {
     /// coincides with one (every verify / rebase window). Every consume routes through the
     /// crate-private `cancel_owner_probe` — the same disarm-then-`Cancel` choke every internal
     /// abandon site uses — so the read is consumed (not forgotten, not leaked) and a graceful exit
-    /// is silent. The guard stays fully effective: a genuine mid-`step` orphan still panics during
-    /// that step, long before any shutdown drain runs.
+    /// is silent. The guard stays fully effective: a slot dropped armed mid-`step` still panics
+    /// during that step, long before any shutdown drain runs.
     ///
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
@@ -269,7 +269,7 @@ impl Engine {
     /// [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed slot, with the
     /// launch site's post-gate `unreachable!()` closing the residual hole — a carrier that reaches
     /// emission having never armed. So a missed arm is a crash, never a silent no-probe wedge; a
-    /// missed read-back would instead orphan a threaded correlation. Neither half is redundant.
+    /// missed read-back would instead strand a threaded correlation. Neither half is redundant.
     pub(crate) fn emit_owner_probe(&self, owner: WatchId, out: &mut StepOutput) {
         if let Some(request) = self.probe_emission_request(owner) {
             out.push_probe_op(ProbeOp::Probe { request });

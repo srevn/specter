@@ -16,7 +16,7 @@
 //! exactly one slot, so two simultaneous probes for one carrier are unconstructable. The slot is
 //! **linear** (non-`Copy`, non-`Clone`): it is born armed with the phase that sends its read
 //! ([`ProbeSlot::armed`]) and nothing arms it again, and the [`Drop`] tripwire guards its *destroy*
-//! — a slot dropped while still armed orphans its correlation (its response would then be rejected
+//! — a slot dropped while still armed strands its correlation (its response would then be rejected
 //! as stale even though the engine asked for it), so it crashes loudly. Convention is not relied on.
 
 use specter_core::ProbeCorrelation;
@@ -29,7 +29,7 @@ use specter_core::ProbeCorrelation;
 /// consumed where it lives, never via a snapshot.
 ///
 /// [`Self::disarm`] is the one consume, and the [`Drop`] tripwire guards *destroy*: a slot reaching
-/// drop still armed orphans its correlation — its response would stale-detect even though the engine
+/// drop still armed strands its correlation — its response would stale-detect even though the engine
 /// asked for it, silently drifting a fire — and crashes loudly in every build.
 #[derive(Debug, Default)]
 pub(crate) struct ProbeSlot {
@@ -40,13 +40,13 @@ pub(crate) struct ProbeSlot {
 /// consumed: the engine emitted a probe whose response will now stale-detect, silently drifting the
 /// fire it gates. It crashes loudly in every build (operator-visible, fail-stop) rather than letting
 /// a daemon whose whole purpose is a trustworthy absence-of-change proof carry on with a broken one.
-/// The engine does no I/O, so there is no fallback log; the panic carries the orphaned correlation
+/// The engine does no I/O, so there is no fallback log; the panic carries the stranded correlation
 /// for triage.
 ///
 /// `!panicking()` is the *only* reason the crash is conditional: a second panic while already
 /// unwinding aborts the process and masks the first failure — strictly less diagnosable, the opposite
-/// of the intent. The engine `step` is single-threaded, so an orphan observed only during an
-/// unrelated unwind is moot — no further step runs, **because no `catch_unwind` wraps the engine
+/// of the intent. The engine `step` is single-threaded, so a stranded correlation met only during
+/// an unrelated unwind is moot — no further step runs, **because no `catch_unwind` wraps the engine
 /// driver: a mid-`step` panic terminates the process** (the driver's `run`/`tick` carry a matching
 /// no-`catch_unwind` note). The `catch_unwind`s that *do* exist are all on threads that hold no
 /// `ProbeSlot`; this silence-in-unwind carve-out depends on that separation.
@@ -68,7 +68,7 @@ impl Drop for ProbeSlot {
         }
         panic!(
             "ProbeSlot dropped while armed: probe correlation \
-             {correlation:?} orphaned — a probe-bearing state \
+             {correlation:?} stranded — a probe-bearing state \
              variant was destroyed or overwritten without a \
              preceding disarm; the response path \
              (take_owner_probe) or an abandon site \
@@ -143,9 +143,9 @@ mod tests {
     }
 
     /// Dropping an **armed** slot (not during an unwind) trips the linearity tripwire: it panics,
-    /// and the payload names both the "dropped while armed" class and the orphaned correlation.
+    /// and the payload names both the "dropped while armed" class and the stranded correlation.
     #[test]
-    fn drop_while_armed_panics_with_orphaned_correlation() {
+    fn drop_while_armed_panics_with_stranded_correlation() {
         let panicked = catch_unwind(AssertUnwindSafe(|| {
             let _slot = ProbeSlot::armed(correlation(42));
             // `_slot` drops here, still armed → tripwire fires.
@@ -162,7 +162,7 @@ mod tests {
         );
         assert!(
             message.contains(&format!("{:?}", correlation(42))),
-            "payload must carry the orphaned correlation, got: {message}",
+            "payload must carry the stranded correlation, got: {message}",
         );
     }
 
