@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
     FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
-    ReapTrigger, ResourceId, ResourceKind, TimerId, WatchId, WindowTrigger, diff_leaf,
+    ReapTrigger, ResourceId, ResourceKind, SettleSpec, TimerId, WatchId, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -452,8 +452,8 @@ impl Engine {
     /// Active(PreFire(_))` and `burst.phase == PreFirePhase::Batching { timer == popped_id }`. The
     /// defensive early returns below cover a timer stepped by hand, past `pop_expired`.
     pub(crate) fn on_settle_expired(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        let (Some(burst), Some(settle)) =
-            (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle(watch))
+        let (Some(burst), Some(SettleSpec { settle, .. })) =
+            (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
         else {
             return;
         };
@@ -679,7 +679,7 @@ impl Engine {
         // Collected before the first arm, which takes a watch of the registry `firing` reads.
         let firing: SmallVec<[WatchId; 4]> = self.watches.firing(watch).collect();
         for id in firing {
-            let Some(settle) = self.settle(id) else {
+            let Some(SettleSpec { settle, .. }) = self.settle_spec(id) else {
                 continue;
             };
             let (expiry, mode) = match duration {
@@ -853,8 +853,8 @@ impl Engine {
         &mut self, watch: WatchId, authority: &ProofAuthority, sent: Instant, now: Instant,
         out: &mut StepOutput,
     ) {
-        let (Some(burst), Some(settle)) =
-            (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle(watch))
+        let (Some(burst), Some(SettleSpec { settle, .. })) =
+            (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
         else {
             return;
         };

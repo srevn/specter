@@ -11,7 +11,7 @@ use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
     BurstHelper, ClassSet, Diagnostic, DirSnapshot, NonEmptyPathSet, ProofObligation, ResourceId,
-    WatchId, WatchStateDiscriminant, WindowTrigger,
+    SettleSpec, WatchId, WatchStateDiscriminant, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -114,7 +114,9 @@ impl Engine {
             return;
         }
         // `require` proved the watch live and Idle: a settle to rest on.
-        let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
+        let (Some(SettleSpec { settle, max_settle }), Some(watch)) =
+            (self.settle_spec(id), self.watches.get_mut(id))
+        else {
             return;
         };
         // A watch at rest holds its anchor, and its claim on it with it: the claim is made before
@@ -129,7 +131,7 @@ impl Engine {
         );
         // Birth consult: a Seed burst born under a live `absorb` window freezes the fold latch, so
         // a conclusion that would have run folds instead.
-        let (max_settle, fold_latched) = (watch.max_settle(), watch.is_absorb_window_live(now));
+        let fold_latched = watch.is_absorb_window_live(now);
         // Every pre-fire burst birth begins from the drained standing obligation — a semantic feature
         // on the Seed path, not defensive padding: what was parked testifies to activity no run
         // answered, so it asks this Seed for quiet — preserving the testimony across an Abandon →
@@ -179,12 +181,14 @@ impl Engine {
             return;
         }
         // `require` proved the watch live and Idle: a settle to rest on.
-        let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
+        let (Some(SettleSpec { settle, max_settle }), Some(watch)) =
+            (self.settle_spec(id), self.watches.get_mut(id))
+        else {
             return;
         };
         // Birth consult: a Standard burst born under a live `absorb` window freezes the fold latch,
         // so its eventual fire folds into the baseline instead.
-        let (max_settle, fold_latched) = (watch.max_settle(), watch.is_absorb_window_live(now));
+        let fold_latched = watch.is_absorb_window_live(now);
         // Every pre-fire burst birth begins from the drained standing obligation: what a prior
         // terminal that read nothing parked is owed every closing read of this burst, so the region
         // it named cannot mtime-skip against the stale baseline.
@@ -254,7 +258,7 @@ impl Engine {
                 }
             };
         }
-        let Some(settle) = self.settle(watch) else {
+        let Some(SettleSpec { settle, .. }) = self.settle_spec(watch) else {
             return DriveOutcome::Dropped;
         };
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
@@ -298,7 +302,7 @@ impl Engine {
             self.probe_correlation(watch).is_none(),
             "transition_to_batching with a probe in flight (watch = {watch:?})",
         );
-        let Some(settle) = self.settle(watch) else {
+        let Some(SettleSpec { settle, .. }) = self.settle_spec(watch) else {
             return;
         };
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
@@ -348,7 +352,7 @@ impl Engine {
         &mut self, watch: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
         out: &mut StepOutput,
     ) {
-        let Some(settle) = self.settle(watch) else {
+        let Some(SettleSpec { settle, .. }) = self.settle_spec(watch) else {
             return;
         };
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
@@ -750,13 +754,15 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         }
-        let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
+        let (Some(SettleSpec { settle, max_settle }), Some(watch)) =
+            (self.settle_spec(id), self.watches.get_mut(id))
+        else {
             self.finish_burst_to_idle(id, out);
             return;
         };
         // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
         // folds the burst it restarts.
-        let (max_settle, fold_latched) = (watch.max_settle(), watch.is_absorb_window_live(now));
+        let fold_latched = watch.is_absorb_window_live(now);
         let parked = watch.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         // A residual that holds anything is a burst's, which drops here.

@@ -70,7 +70,7 @@ impl<'e> WatchAccount<'e> {
     /// walk's.
     #[must_use]
     pub fn settle(self) -> Duration {
-        self.engine.watches.settle(self.watch)
+        self.engine.watches.settle_spec(self.watch).settle
     }
 
     /// Its state by its word alone: [`Self::state`] without what it waits for.

@@ -13,12 +13,11 @@ use crate::model::watch::Watch;
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use specter_core::{
-    CorrelationId, ResourceId, ResourceKind, StateLabel, SubRef, Termination, WatchId,
+    CorrelationId, ResourceId, ResourceKind, SettleSpec, StateLabel, SubRef, Termination, WatchId,
     WatchParameters,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::time::Duration;
 
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
 /// claim and no view, so nothing said of its tree reaches it. Its completions count it down
@@ -243,14 +242,16 @@ impl Watches {
         }
     }
 
-    /// The settle `watch`'s windows open for: that of the parameters it runs ([`Self::parameters`]),
-    /// or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]).
+    /// What `watch`'s bursts are timed by: the settle of the parameters it runs
+    /// ([`Self::parameters`]), or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]); and the
+    /// ceiling it holds ([`Watch::max_settle`]).
     #[must_use]
-    pub(crate) fn settle(&self, watch: &Watch) -> Duration {
-        match watch.reaction() {
+    pub(crate) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
+        let settle = match watch.reaction() {
             Reaction::Spawn { origin, .. } => self.parameters(origin).settle,
             Reaction::Mint { .. } => DISCOVERY_SETTLE,
-        }
+        };
+        SettleSpec { settle, max_settle: watch.max_settle() }
     }
 
     /// The watches anchored at `resource`, in their filing's order: no run kept past its watch among
@@ -635,7 +636,7 @@ mod tests {
         };
         assert!(runs(a) && runs(b), "each match runs the new program");
         assert_eq!(
-            [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle(filed))),
+            [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle_spec(filed).settle)),
             [Some(settle); 2],
             "and the new settle",
         );

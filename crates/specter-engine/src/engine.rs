@@ -12,11 +12,12 @@ use crate::timer::{TimerEntry, TimerHeap};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ReapTrigger, ResourceId, ResourceKind, ScanPath, TimerId, WatchId, WatchRequest, Watcher,
+    ReapTrigger, ResourceId, ResourceKind, ScanPath, SettleSpec, TimerId, WatchId, WatchRequest,
+    Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// `pub(crate)` field visibility lets sibling modules read/write engine state directly. External
 /// consumers go through the public methods.
@@ -190,12 +191,12 @@ impl Engine {
         })
     }
 
-    /// The settle `id`'s windows open for ([`Watches::settle`]): a match's is its dynamic watch's.
-    /// Read where a timer or a window is armed, so a rebind moves the next one and leaves an armed
-    /// one as it is. `None` for a number the registry lacks.
+    /// What `id`'s bursts are timed by ([`Watches::settle_spec`]): a match's settle is its dynamic
+    /// watch's. Read where a timer or a window is armed, so a rebind moves the next one and leaves
+    /// an armed one as it is. `None` for a number the registry lacks.
     #[must_use]
-    pub(crate) fn settle(&self, id: WatchId) -> Option<Duration> {
-        self.watches.get(id).map(|watch| self.watches.settle(watch))
+    pub(crate) fn settle_spec(&self, id: WatchId) -> Option<SettleSpec> {
+        self.watches.get(id).map(|watch| self.watches.settle_spec(watch))
     }
 
     /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. The read it

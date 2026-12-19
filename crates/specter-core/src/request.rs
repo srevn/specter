@@ -18,6 +18,17 @@ use compact_str::CompactString;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What a watch's bursts are timed by: the quiet a window waits for, and the bound a burst that finds
+/// none is concluded at.
+///
+/// Neither field bounds the other: a config's validation holds the order it accepts, and a bound
+/// inside its window concludes the burst at the bound.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettleSpec {
+    pub settle: Duration,
+    pub max_settle: Duration,
+}
+
 /// What a watch launches when its tree settles: the program and its scope.
 ///
 /// Construction-sealed: [`Self::new`] derives `needs_diff` once from the scope and the program's

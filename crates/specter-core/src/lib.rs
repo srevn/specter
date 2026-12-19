@@ -43,7 +43,9 @@ pub use prober::{
     ProofObligation,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
-pub use request::{EffectScope, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget};
+pub use request::{
+    EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+};
 pub use scan::{
     Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan, SubtreeScanBuilder,
 };
