@@ -230,7 +230,7 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
 
     let refused = harness.attach(anchor_request("outer", "/p"));
 
-    assert_eq!(said(&refused), ["pending_path_look_failed", "profile_parked"]);
+    assert_eq!(said(&refused), ["pending_path_look_failed", "watch_parked"]);
     harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
     let read = harness.conclude("watch");
     assert!(read.effects().is_empty(), "the tree it finds runs nothing: {read:?}");

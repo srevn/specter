@@ -12,8 +12,8 @@ use crate::model::tree::Tree;
 use crate::model::watch::Watch;
 use slotmap::SlotMap;
 use specter_core::{
-    CorrelationId, ResourceId, ResourceKind, SettleSpec, StateLabel, SubRef, Termination, WatchId,
-    WatchParameters,
+    CorrelationId, ResourceId, ResourceKind, SettleSpec, StateLabel, Termination, WatchId,
+    WatchParameters, WatchRef,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -26,7 +26,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(crate) struct OrphanRun {
     /// The watch as a line says it: `run_failed`, and `held by … (removed; its commands still run)`.
-    pub(crate) sub: SubRef,
+    pub(crate) sub: WatchRef,
     /// Where the watch stood: the slot that lists the run's number until it ends, and the place the
     /// hold climbs from.
     pub(crate) anchor: ResourceId,
@@ -41,7 +41,7 @@ pub(crate) enum OrphanVerdict {
     /// Counted; the run has more in flight.
     Decremented,
     /// Its last completion: the watch it was, and how its commands ended. The run is gone.
-    Ended(SubRef, RunEnd),
+    Ended(WatchRef, RunEnd),
     /// No run is kept under the number, or the one kept did not mint the Effect.
     Unawaited,
 }

@@ -208,7 +208,7 @@ impl<'a> ActuatorState<'a> {
                 }
             }
             None => {
-                tracing::error!(sub = %watch, ?outcome, "a reap names no running plan; dropped");
+                tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
             }
         }
         self.pump();
@@ -219,9 +219,9 @@ impl<'a> ActuatorState<'a> {
     /// phase 3's SIGKILL fan-out won't re-signal an already-reaped step. A reap with no plan running
     /// is logged and dropped, as in [`Self::on_reap`].
     pub(super) fn on_reap_drop(&mut self, ReapedStep { watch, outcome }: ReapedStep) {
-        tracing::trace!(sub = %watch, ?outcome, "reap drop");
+        tracing::trace!(id = %watch, ?outcome, "reap drop");
         let Some(plan) = self.take_running(watch) else {
-            tracing::error!(sub = %watch, ?outcome, "a reap names no running plan; dropped");
+            tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
             return;
         };
         self.finish(plan, outcome);

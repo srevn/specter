@@ -53,7 +53,7 @@ fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow 
         settle_ms: Some(millis(watch.settle_spec().settle)),
         reaction: Some(WireReactionKind::Mint),
         disabled: None,
-        sub: Some(watch.id()),
+        id: Some(watch.id()),
         minted_by: watch.minted_by(),
     };
     match watch.reaction() {
@@ -83,7 +83,7 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
         settle_ms: None,
         reaction: None,
         disabled: Some(source),
-        sub: None,
+        id: None,
         minted_by: None,
     }
 }
@@ -131,17 +131,17 @@ mod tests {
         let attached = &response.rows[0];
         assert!(attached.disabled.is_none(), "engine row carries no disabled");
         assert!(attached.state.is_some(), "engine row carries state");
-        assert!(attached.sub.is_some(), "engine row carries its number");
+        assert!(attached.id.is_some(), "engine row carries its number");
 
         let runtime = &response.rows[1];
         assert_eq!(runtime.disabled, Some(DisabledSource::Runtime));
         assert!(runtime.state.is_none());
-        assert!(runtime.sub.is_none());
+        assert!(runtime.id.is_none());
 
         let toml = &response.rows[2];
         assert_eq!(toml.disabled, Some(DisabledSource::Toml));
         assert!(toml.state.is_none());
-        assert!(toml.sub.is_none());
+        assert!(toml.id.is_none());
     }
 
     /// A watch disabled at runtime whose block a reload then holds off is held off twice: its one
@@ -217,7 +217,7 @@ mod tests {
 
         assert_eq!(row.name, "only");
         assert!(row.state.is_some(), "attached row carries state");
-        assert!(row.sub.is_some(), "attached row carries its number");
+        assert!(row.id.is_some(), "attached row carries its number");
         assert_eq!(row.fire_count, Some(0), "a never-fired watch carries Some(0), not None");
         assert_eq!(row.dedup_suppressed_count, Some(0));
         assert!(row.settle_ms.is_some(), "attached row carries settle_ms");
@@ -247,12 +247,12 @@ mod tests {
         assert_eq!(row.dedup_suppressed_count, None);
         assert!(row.last_fired_at.is_none());
         assert!(row.state.is_some(), "the template row is attached");
-        assert!(row.sub.is_some(), "attached ⇒ its number present");
+        assert!(row.id.is_some(), "attached ⇒ its number present");
     }
 
     /// A match's row names its template.
     #[test]
-    fn list_minted_sub_carries_minted_by() {
+    fn list_minted_watch_carries_minted_by() {
         let harness = minted(["a"]);
         let template = harness.watch("disc").id();
 

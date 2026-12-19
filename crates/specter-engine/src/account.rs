@@ -10,8 +10,8 @@ use crate::model::{
 use crate::path::empty_path;
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
-    ScopeAccount, SettleSpec, StateAccount, StateLabel, SubRef, UnwatchedAccount, WatchId,
-    WatchParameters, WindowAccount, millis,
+    ScopeAccount, SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
+    WatchRef, WindowAccount, millis,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -202,7 +202,7 @@ impl<'e> WatchAccount<'e> {
 
     /// Who a line about it names: what a reader sets a step's lines against.
     #[must_use]
-    pub fn reference(self) -> SubRef {
+    pub fn reference(self) -> WatchRef {
         self.watch.reference(self.id)
     }
 

@@ -6,9 +6,9 @@
 //!   beside it, a link retargeted, a mode changed via `fs::set_permissions`, one that locks the file
 //!   out among them, a FIFO made at its name; SIGHUP via `nix::sys::signal::kill`.
 //! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
-//!   took and says what asked for the last, and `sub_total` and `list` what it holds. A reload the
-//!   daemon refuses is said by its log alone, where a test waits for it or counts it, and so is the
-//!   config the start and a reload each took, read once the daemon has exited.
+//!   took and says what asked for the last, and `attached_count` and `list` what it holds. A reload
+//!   the daemon refuses is said by its log alone, where a test waits for it or counts it, and so is
+//!   the config the start and a reload each took, read once the daemon has exited.
 
 use super::{
     PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox, StatusResponseSnapshot,
@@ -53,7 +53,7 @@ fn watches_config(sb: &Sandbox, count: usize) -> String {
 /// for its path is a tree at work.
 fn wait_for_start(socket: &Path) -> StatusResponseSnapshot {
     assert!(wait_for_socket(socket, PATIENCE), "the daemon binds its socket");
-    poll_status_until(socket, |answer| answer.profile_active == 0, PATIENCE)
+    poll_status_until(socket, |answer| answer.watch_active == 0, PATIENCE)
         .expect("the daemon's watches read their trees")
 }
 
@@ -85,17 +85,17 @@ fn wait_for_log<F: Fn(&str) -> bool>(
 }
 
 /// What the daemon holds of its config: the reloads it took, what asked for the last and the watches
-/// it holds — `status`'s `reload_count`, `last_reload_via` and `sub_total` — then the reloads it
-/// refused, which its log alone says.
+/// it holds — `status`'s `reload_count`, `last_reload_via` and `attached_count` — then the reloads
+/// it refused, which its log alone says.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Tally(u64, Option<ReloadTriggerSnapshot>, usize, usize);
 
 /// The daemon's [`Tally`] now.
 fn tally(sb: &Sandbox) -> Tally {
-    let StatusResponseSnapshot { reload_count, last_reload_via, sub_total, .. } =
+    let StatusResponseSnapshot { reload_count, last_reload_via, attached_count, .. } =
         status(&sb.socket);
     let refusal_count = sb.log_contents().matches(REFUSAL).count();
-    Tally(reload_count, last_reload_via, sub_total, refusal_count)
+    Tally(reload_count, last_reload_via, attached_count, refusal_count)
 }
 
 /// Wait for the daemon to hold `owed`, then for it to go on holding it past [`NO_RELOAD_WINDOW`]: a
@@ -126,7 +126,7 @@ fn edit_triggers_reload() {
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("auto-reload triggered on edit");
     assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Auto));
-    assert_eq!(taken.sub_total, 2, "the reload attached b");
+    assert_eq!(taken.attached_count, 2, "the reload attached b");
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -147,7 +147,7 @@ fn an_edit_with_a_sighup_inside_its_settle_reloads_once_or_twice() {
     send_sighup(daemon.child_mut());
 
     // The edit taken, then the window for a reload still owed.
-    poll_status_until(&sb.socket, |answer| answer.sub_total == 2, PATIENCE)
+    poll_status_until(&sb.socket, |answer| answer.attached_count == 2, PATIENCE)
         .expect("the edit is taken");
     thread::sleep(NO_RELOAD_WINDOW);
     let reloads = status(&sb.socket).reload_count;
@@ -180,7 +180,7 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     thread::sleep(NO_RELOAD_WINDOW);
     let held = status(&sb.socket);
     assert_eq!(
-        (held.reload_count, held.sub_total),
+        (held.reload_count, held.attached_count),
         (0, 1),
         "auto-reload fired despite --no-config-watch"
     );
@@ -190,7 +190,7 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("SIGHUP-driven reload still works");
     assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Sighup));
-    assert_eq!(taken.sub_total, 2, "the reload attached b");
+    assert_eq!(taken.attached_count, 2, "the reload attached b");
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -211,13 +211,13 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     wait_for_log(&sb.log, |s| s.contains(REFUSAL), PATIENCE).expect("parse-fail logged");
     let refused = status(&sb.socket);
     assert_eq!(refused.reload_count, 0, "the refusal is not counted");
-    assert_eq!(refused.sub_total, 1, "the running config stands");
+    assert_eq!(refused.attached_count, 1, "the running config stands");
 
     // Step 2: write a valid two-watch config; expect a clean reload.
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("subsequent valid edit still reloads");
-    assert_eq!(taken.sub_total, 2, "the reload attached b");
+    assert_eq!(taken.attached_count, 2, "the reload attached b");
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -245,7 +245,7 @@ fn enabled_toggle_round_trips_via_auto_reload() {
     let disabled = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("the disable is taken");
     assert_eq!(
-        (disabled.sub_total, disabled.sub_disabled_toml),
+        (disabled.attached_count, disabled.watch_disabled_toml),
         (0, 1),
         "the disable detaches the watch, and the file holds it off"
     );
@@ -255,7 +255,7 @@ fn enabled_toggle_round_trips_via_auto_reload() {
     let enabled = poll_status_until(&sb.socket, |s| s.reload_count == 2, PATIENCE)
         .expect("the re-enable is taken");
     assert_eq!(
-        (enabled.sub_total, enabled.sub_disabled_toml),
+        (enabled.attached_count, enabled.watch_disabled_toml),
         (1, 0),
         "the re-enable attaches the watch again"
     );
@@ -563,7 +563,7 @@ fn a_config_edited_while_a_watch_alike_to_its_own_runs() {
     fs::write(&sb.config, &edited).expect("edit the config in place");
     poll_status_until(
         &sb.socket,
-        |answer| answer.reload_count == 1 && answer.profile_active == 1,
+        |answer| answer.reload_count == 1 && answer.watch_active == 1,
         PATIENCE,
     )
     .expect("the reload, and the command out");

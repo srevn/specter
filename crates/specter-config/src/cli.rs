@@ -230,7 +230,7 @@ pub struct TailArgs {
     #[command(flatten)]
     pub client: ClientArgs,
 
-    /// Restrict the stream to one or more diagnostic tags (e.g. `sub_fired`, `sub_detached`).
+    /// Restrict the stream to one or more diagnostic tags (e.g. `watch_fired`, `watch_detached`).
     /// Repeatable; case-sensitive. Empty (the default) streams every tag.
     #[arg(long, value_parser = tag(), hide_possible_values = true)]
     pub filter: Vec<DiagnosticTag>,
@@ -294,9 +294,9 @@ pub enum ColorWhen {
 /// Event class for `specter wait`.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, ValueEnum)]
 pub enum WaitKind {
-    /// The watch fires (`sub_fired`); on a dynamic watch, any of its matches does.
+    /// The watch fires (`watch_fired`); on a dynamic watch, any of its matches does.
     Fire,
-    /// The watch itself leaves the daemon (`sub_detached`): `disable`, its removal from the config,
+    /// The watch itself leaves the daemon (`watch_detached`): `disable`, its removal from the config,
     /// or an edit that replaces it — never a match's reap.
     Detach,
 }
@@ -478,11 +478,12 @@ mod tests {
 
     #[test]
     fn tail_collects_repeated_filter() {
-        let cli = parse(&["specter", "tail", "--filter", "sub_fired", "--filter", "sub_detached"])
-            .unwrap();
+        let cli =
+            parse(&["specter", "tail", "--filter", "watch_fired", "--filter", "watch_detached"])
+                .unwrap();
         match cli.command {
             Command::Tail(args) => {
-                assert_eq!(args.filter, [DiagnosticTag::SubFired, DiagnosticTag::SubDetached]);
+                assert_eq!(args.filter, [DiagnosticTag::WatchFired, DiagnosticTag::WatchDetached]);
             }
             other => panic!("expected Tail, got {other:?}"),
         }

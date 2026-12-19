@@ -394,7 +394,7 @@ mod tests {
     }
 
     /// The watch side labels want of kernel memory as pressure too; the engine routes every watch
-    /// failure alike, so the class is what `watch_op_rejected` reports.
+    /// failure alike, so the class is what `kernel_watch_refused` reports.
     #[test]
     fn watch_classifier_labels_want_of_kernel_memory_as_pressure() {
         assert_eq!(

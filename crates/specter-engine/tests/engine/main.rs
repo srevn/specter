@@ -24,7 +24,7 @@ use specter_core::testkit::target_path;
 use specter_core::{
     ChildEntry, ClassSet, DescentWitness, DetachReason, Diagnostic, DirChild, DirSnapshot,
     LossyPath, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, StateAccount,
-    StateLabel, SubRef, WatchRequest,
+    StateLabel, WatchRef, WatchRequest,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
@@ -81,9 +81,9 @@ fn said(out: &StepOutput) -> Vec<&'static str> {
                     | Diagnostic::PendingPathUnwatchable { .. }
                     | Diagnostic::PendingPathLookFailed { .. }
                     | Diagnostic::PendingPathMaterialized { .. }
-                    | Diagnostic::ProfileParked { .. }
-                    | Diagnostic::ProfileClaimPurged { .. }
-                    | Diagnostic::WatchOpRejected { .. }
+                    | Diagnostic::WatchParked { .. }
+                    | Diagnostic::WatchClaimPurged { .. }
+                    | Diagnostic::KernelWatchRefused { .. }
             )
         })
         .map(|line| line.tag().as_str())
@@ -100,11 +100,11 @@ fn lifted(out: &StepOutput) -> Option<(StateLabel, DescentWitness)> {
 
 /// Each watch `out` says it detached, with why and how many of its commands its removal left running,
 /// in the order it says them.
-fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason, Option<NonZeroU32>)> {
+fn detached(out: &StepOutput) -> Vec<(WatchRef, DetachReason, Option<NonZeroU32>)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::SubDetached { sub, reason, running, .. } => {
+            Diagnostic::WatchDetached { sub, reason, running, .. } => {
                 Some((sub.clone(), *reason, *running))
             }
             _ => None,

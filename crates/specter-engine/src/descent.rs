@@ -329,10 +329,10 @@ impl Engine {
                     failure,
                 });
                 out.diagnostics
-                    .push(Diagnostic::ProfileParked { profile: id, recovery: Some(prefix) });
+                    .push(Diagnostic::WatchParked { profile: id, recovery: Some(prefix) });
             }
             (DescentFinding::Refused(_), _) => {
-                out.diagnostics.push(Diagnostic::ProfileParked { profile: id, recovery: prefix });
+                out.diagnostics.push(Diagnostic::WatchParked { profile: id, recovery: prefix });
             }
             // A look's finding is met below a directory the watch stands on, at a slot its anchor
             // holds live: a miss says nothing rather than a line with no place.

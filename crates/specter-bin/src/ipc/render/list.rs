@@ -1,7 +1,7 @@
 //! `specter list -o human` renderer — column-padded table.
 //!
 //! Default columns: `NAME STATE ANCHOR LAST_FIRED FIRES LAST_RUN REACTION DISABLED`. `--wide` adds:
-//! `SUB_ID DEDUP_SUPPRESSED SETTLE`.
+//! `ID DEDUP_SUPPRESSED SETTLE`.
 //!
 //! `&[Column]` of `fn` pointers is the dispatch — no trait, no generics, no `Box`. Adding a column
 //! is one `Column { header, render }` literal. The two column sets are `const &[Column]` so the
@@ -115,7 +115,7 @@ const ALL_COLUMNS: &[Column] = &[
     Column { header: "LAST_RUN", render: col_last_run },
     Column { header: "REACTION", render: col_reaction },
     Column { header: "DISABLED", render: col_disabled },
-    Column { header: "SUB_ID", render: col_sub_id },
+    Column { header: "ID", render: col_id },
     Column { header: "DEDUP_SUPPRESSED", render: col_dedup },
     Column { header: "SETTLE", render: col_settle },
 ];
@@ -197,8 +197,8 @@ fn col_disabled(row: &ListRow) -> Cell {
     present_or_missing(row.disabled, |source| Cell::styled(source.to_string(), style::OFF))
 }
 
-fn col_sub_id(row: &ListRow) -> Cell {
-    present_or_missing(row.sub, |id| Cell::styled(id.to_string(), style::SECONDARY))
+fn col_id(row: &ListRow) -> Cell {
+    present_or_missing(row.id, |id| Cell::styled(id.to_string(), style::SECONDARY))
 }
 
 fn col_dedup(row: &ListRow) -> Cell {
@@ -235,7 +235,7 @@ mod tests {
             settle_ms: Some(500),
             reaction: Some(WireReactionKind::Spawn),
             disabled: None,
-            sub: Some(key(11)),
+            id: Some(key(11)),
             minted_by: None,
         }
     }
@@ -253,7 +253,7 @@ mod tests {
             settle_ms: Some(150),
             reaction: Some(WireReactionKind::Mint),
             disabled: None,
-            sub: Some(key(33)),
+            id: Some(key(33)),
             minted_by: None,
         }
     }
@@ -270,7 +270,7 @@ mod tests {
             settle_ms: None,
             reaction: None,
             disabled: Some(source),
-            sub: None,
+            id: None,
             minted_by: None,
         }
     }
@@ -289,30 +289,35 @@ mod tests {
     }
 
     /// Default columns include `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`, `FIRES`, `LAST_RUN`,
-    /// `REACTION` and `DISABLED`, and NOT the three wide-only columns (`SUB_ID`, `DEDUP_SUPPRESSED`,
+    /// `REACTION` and `DISABLED`, and NOT the three wide-only columns (`ID`, `DEDUP_SUPPRESSED`,
     /// `SETTLE`).
     #[test]
     fn list_table_default_columns_excludes_wide_only() {
         let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
         render(&mut out, &response, false, Styler::Plain);
+        let header: Vec<&str> = out.lines().next().expect("a header").split_whitespace().collect();
         for label in
             ["NAME", "STATE", "ANCHOR", "LAST_FIRED", "FIRES", "LAST_RUN", "REACTION", "DISABLED"]
         {
-            assert!(out.contains(label), "missing column {label}: {out}");
+            assert!(header.contains(&label), "missing column {label}: {out}");
         }
-        for wide in ["SUB_ID", "DEDUP_SUPPRESSED", "SETTLE"] {
-            assert!(!out.contains(wide), "default mode must not include wide column {wide}: {out}");
+        for wide in ["ID", "DEDUP_SUPPRESSED", "SETTLE"] {
+            assert!(
+                !header.contains(&wide),
+                "default mode must not include wide column {wide}: {out}"
+            );
         }
     }
 
     /// `--wide` adds the three extra columns. The default columns remain present (wide is additive,
     /// not replacing).
     #[test]
-    fn list_table_wide_adds_sub_dedup_settle() {
+    fn list_table_wide_adds_id_dedup_settle() {
         let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
         render(&mut out, &response, true, Styler::Plain);
+        let header: Vec<&str> = out.lines().next().expect("a header").split_whitespace().collect();
         for label in [
             "NAME",
             "STATE",
@@ -321,11 +326,11 @@ mod tests {
             "FIRES",
             "REACTION",
             "DISABLED",
-            "SUB_ID",
+            "ID",
             "DEDUP_SUPPRESSED",
             "SETTLE",
         ] {
-            assert!(out.contains(label), "missing column {label}: {out}");
+            assert!(header.contains(&label), "missing column {label}: {out}");
         }
     }
 

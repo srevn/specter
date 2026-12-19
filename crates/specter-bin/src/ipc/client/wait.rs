@@ -2,18 +2,18 @@
 //!
 //! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
 //! daemon resolves the name as the connection subscribes, and an unknown name fails the Subscribe
-//! at once with `WireErrorCode::UnknownSub`. It then reads streamed lines until one's diagnostic
+//! at once with `WireErrorCode::UnknownWatch`. It then reads streamed lines until one's diagnostic
 //! matches the requested `--kind` (or the deadline fires, or the stream ends without a match).
 //!
 //! # Exit codes
 //!
 //! - `0` — matched the requested kind. The matching event renders to stdout for the operator's
 //!   confirmation (one human line).
-//! - `1` — connect / subscribe failure (including the daemon's structured `WireErrorCode::UnknownSub`
-//!   error response), or the stream ended without a match (daemon shutdown closed the conn, peer
-//!   terminated mid-stream, etc.).
+//! - `1` — connect / subscribe failure (including the daemon's structured
+//!   `WireErrorCode::UnknownWatch` error response), or the stream ended without a match (daemon
+//!   shutdown closed the conn, peer terminated mid-stream, etc.).
 //! - `2` — precondition violated mid-wait: `--kind fire` observed the watch's own
-//!   [`Diagnostic::SubDetached`] before the requested fire. The watch is gone; no fire is coming,
+//!   [`Diagnostic::WatchDetached`] before the requested fire. The watch is gone; no fire is coming,
 //!   an indefinite wait would hang for an event that will never arrive.
 //! - `124` — deadline elapsed (POSIX `timeout(1)` convention).
 //!
@@ -118,7 +118,7 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
 enum Match {
     /// The event is the one the operator was waiting for. Render + exit `0`.
     Matched,
-    /// `--kind fire` observed the watch's own [`Diagnostic::SubDetached`]. The watch is gone; no
+    /// `--kind fire` observed the watch's own [`Diagnostic::WatchDetached`]. The watch is gone; no
     /// fire is coming. Exit `2`.
     DetachBeforeFire,
     /// Not an event this wait decides on — keep reading: a match's own detach, the stream's marker.
@@ -129,8 +129,8 @@ enum Match {
 /// carries no other line about the watch.
 const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
     match kind {
-        WaitKind::Fire => &[DiagnosticTag::SubFired, DiagnosticTag::SubDetached],
-        WaitKind::Detach => &[DiagnosticTag::SubDetached],
+        WaitKind::Fire => &[DiagnosticTag::WatchFired, DiagnosticTag::WatchDetached],
+        WaitKind::Detach => &[DiagnosticTag::WatchDetached],
     }
 }
 
@@ -143,11 +143,11 @@ const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
 /// other line is.
 fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) -> Match {
     match (kind, diagnostic) {
-        (WaitKind::Fire, Some(Diagnostic::SubFired { .. })) => Match::Matched,
-        (WaitKind::Detach, Some(Diagnostic::SubDetached { sub, .. })) if sub.id == target => {
+        (WaitKind::Fire, Some(Diagnostic::WatchFired { .. })) => Match::Matched,
+        (WaitKind::Detach, Some(Diagnostic::WatchDetached { sub, .. })) if sub.id == target => {
             Match::Matched
         }
-        (WaitKind::Fire, Some(Diagnostic::SubDetached { sub, .. })) if sub.id == target => {
+        (WaitKind::Fire, Some(Diagnostic::WatchDetached { sub, .. })) if sub.id == target => {
             Match::DetachBeforeFire
         }
         _ => Match::Skip,
@@ -160,8 +160,8 @@ fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) ->
 ///
 /// One-shot — `wait` exits after the first match — so the render buffer is allocated locally rather
 /// than threaded from `run`. The 256-byte initial capacity mirrors `tail`'s reused buffer so a
-/// long-field event (e.g. a match's [`Diagnostic::SubDetached`], whose name holds a deep path) does
-/// not grow on the first hit.
+/// long-field event (e.g. a match's [`Diagnostic::WatchDetached`], whose name holds a deep path)
+/// does not grow on the first hit.
 fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut buf = String::with_capacity(256);
@@ -183,19 +183,19 @@ mod tests {
     use super::{Match, classify, tags};
     use specter_config::WaitKind;
     use specter_core::testkit::key;
-    use specter_core::{DetachReason, Diagnostic, SubRef};
+    use specter_core::{DetachReason, Diagnostic, WatchRef};
     use std::num::NonZeroU32;
 
     /// The slot whose first key is the number the daemon resolved the waited watch's name to.
     const TARGET: u64 = 1;
 
     /// The waited watch, as a line about it names it.
-    fn target() -> SubRef {
-        SubRef { id: key(TARGET), name: "build".into(), minted_by: None }
+    fn target() -> WatchRef {
+        WatchRef { id: key(TARGET), name: "build".into(), minted_by: None }
     }
 
-    fn sub_fired() -> Diagnostic {
-        Diagnostic::SubFired {
+    fn watch_fired() -> Diagnostic {
+        Diagnostic::WatchFired {
             sub: target(),
             profile: key(TARGET),
             count: NonZeroU32::MIN,
@@ -203,30 +203,30 @@ mod tests {
         }
     }
 
-    fn sub_detached(reason: DetachReason) -> Diagnostic {
-        Diagnostic::SubDetached { sub: target(), profile: key(TARGET), reason, running: None }
+    fn watch_detached(reason: DetachReason) -> Diagnostic {
+        Diagnostic::WatchDetached { sub: target(), profile: key(TARGET), reason, running: None }
     }
 
-    /// `--kind fire` against `SubFired` matches — the happy path.
+    /// `--kind fire` against `WatchFired` matches — the happy path.
     #[test]
     fn classify_fire_matches_subfired() {
         assert!(matches!(
-            classify(WaitKind::Fire, Some(&sub_fired()), key(TARGET)),
+            classify(WaitKind::Fire, Some(&watch_fired()), key(TARGET)),
             Match::Matched
         ));
-        assert!(tags(WaitKind::Fire).contains(&sub_fired().tag()), "the stream carries it");
+        assert!(tags(WaitKind::Fire).contains(&watch_fired().tag()), "the stream carries it");
     }
 
-    /// `--kind detach` against the target's `SubDetached` matches regardless of reason. Operators
+    /// `--kind detach` against the target's `WatchDetached` matches regardless of reason. Operators
     /// waiting for "this watch left" don't differentiate the cause.
     #[test]
     fn classify_detach_matches_subdetached_any_reason() {
         for reason in DetachReason::ALL {
             assert!(matches!(
-                classify(WaitKind::Detach, Some(&sub_detached(reason)), key(TARGET)),
+                classify(WaitKind::Detach, Some(&watch_detached(reason)), key(TARGET)),
                 Match::Matched,
             ));
-            assert!(tags(WaitKind::Detach).contains(&sub_detached(reason).tag()));
+            assert!(tags(WaitKind::Detach).contains(&watch_detached(reason).tag()));
         }
     }
 
@@ -235,7 +235,7 @@ mod tests {
     /// failure) so scripts can branch on the cause.
     #[test]
     fn classify_fire_observes_detach_returns_detach_before_fire() {
-        let detached = sub_detached(DetachReason::Removed);
+        let detached = watch_detached(DetachReason::Removed);
         assert!(matches!(
             classify(WaitKind::Fire, Some(&detached), key(TARGET)),
             Match::DetachBeforeFire,
@@ -247,8 +247,8 @@ mod tests {
     /// and read on, where the target's own detach decides.
     #[test]
     fn classify_skips_a_match_detach_for_both_kinds() {
-        let reaped = Diagnostic::SubDetached {
-            sub: SubRef { id: key(7), name: "build@/srv/a".into(), minted_by: Some(key(TARGET)) },
+        let reaped = Diagnostic::WatchDetached {
+            sub: WatchRef { id: key(7), name: "build@/srv/a".into(), minted_by: Some(key(TARGET)) },
             profile: key(7),
             reason: DetachReason::MatchVanished,
             running: None,

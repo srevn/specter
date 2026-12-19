@@ -8,8 +8,8 @@
 //! uptime              0:02:13
 //! started             2026-05-23T11:41:02Z
 //! reloads             3 (last 2026-05-23T11:43:00Z via sighup)
-//! subs                12 attached · 1 disabled (toml) · 2 disabled (runtime)
-//! profiles            4 active
+//! watches             12 attached · 1 disabled (toml) · 2 disabled (runtime)
+//! active              4
 //! discovery           1 template
 //! kernel              205 watches of a share of 16349
 //! config              /etc/specter.toml (watched)
@@ -43,19 +43,19 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler
     let _ = writeln!(
         out,
         "{}{} attached {} {} disabled (toml) {} {} disabled (runtime)",
-        label_cell(styler, "subs"),
-        response.sub_total,
+        label_cell(styler, "watches"),
+        response.attached_count,
         styler.paint(style::DELIMITER, "·"),
-        response.sub_disabled_toml,
+        response.watch_disabled_toml,
         styler.paint(style::DELIMITER, "·"),
-        response.sub_disabled_runtime,
+        response.watch_disabled_runtime,
     );
-    let _ = writeln!(out, "{}{} active", label_cell(styler, "profiles"), response.profile_active);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "active"), response.watch_active);
     let _ = writeln!(
         out,
         "{}{}",
         label_cell(styler, "discovery"),
-        counted(response.discovery_active, "template", "templates"),
+        counted(response.discovery_attached, "template", "templates"),
     );
     // The kernel's watches go under `kernel`, as templates under `discovery`: a `watches` label would
     // count the operator's.
@@ -134,11 +134,11 @@ mod tests {
             start_wall: WireTime::from(UNIX_EPOCH),
             reload_count: 0,
             last_reload: None,
-            sub_total: 0,
-            sub_disabled_toml: 0,
-            sub_disabled_runtime: 0,
-            profile_active: 0,
-            discovery_active: 0,
+            attached_count: 0,
+            watch_disabled_toml: 0,
+            watch_disabled_runtime: 0,
+            watch_active: 0,
+            discovery_attached: 0,
             kernel_watch_held: 0,
             kernel_watch_share: None,
             config_path: LossyPath::from(Path::new("/etc/specter.toml")),
@@ -155,14 +155,14 @@ mod tests {
         render(&mut out, &fresh_status(), Styler::Plain);
         assert!(out.starts_with("specter status\n"), "header present");
         for label in
-            ["uptime", "started", "reloads", "subs", "profiles", "discovery", "config", "socket"]
+            ["uptime", "started", "reloads", "watches", "active", "discovery", "config", "socket"]
         {
             assert!(out.contains(label), "missing label {label:?} in:\n{out}");
         }
         assert!(out.contains("/tmp/specter-test.sock"), "socket path appears");
         assert!(out.contains("/etc/specter.toml"), "config path appears");
 
-        let one = StatusResponse { discovery_active: 1, ..fresh_status() };
+        let one = StatusResponse { discovery_attached: 1, ..fresh_status() };
         let mut out = String::new();
         render(&mut out, &one, Styler::Plain);
         assert!(

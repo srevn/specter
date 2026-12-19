@@ -435,7 +435,7 @@ impl Engine {
         &mut self, watch: WatchId, kind: TimerKind, id: TimerId, now: Instant, out: &mut StepOutput,
     ) {
         if !is_timer_referenced(&self.watches, watch, kind, id) {
-            out.diagnostics.push(Diagnostic::StaleTimer { id });
+            out.diagnostics.push(Diagnostic::StaleTimer { timer: id });
             return;
         }
         match kind {
@@ -489,9 +489,9 @@ impl Engine {
     ///
     /// A run kept past its watch has no baseline, and is told how the command ended alone. Its last
     /// completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and that nothing
-    /// of the watch is left ([`Diagnostic::ProfileReaped`]), and rests what it held
+    /// of the watch is left ([`Diagnostic::WatchReaped`]), and rests what it held
     /// ([`Engine::sweep_draining`]). A completion neither a watch nor a kept run awaits is said by
-    /// its number alone ([`Diagnostic::EffectCompleteForUnknownSub`]).
+    /// its number alone ([`Diagnostic::EffectCompleteForUnknownWatch`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
@@ -556,12 +556,12 @@ impl Engine {
                                 failures,
                             });
                         }
-                        out.diagnostics.push(Diagnostic::ProfileReaped { profile: id });
+                        out.diagnostics.push(Diagnostic::WatchReaped { profile: id });
                         self.sweep_draining(out);
                     }
                     OrphanVerdict::Unawaited => {
-                        out.diagnostics.push(Diagnostic::EffectCompleteForUnknownSub {
-                            sub: id,
+                        out.diagnostics.push(Diagnostic::EffectCompleteForUnknownWatch {
+                            id,
                             correlation,
                             outcome,
                         });

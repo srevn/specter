@@ -21,7 +21,9 @@ use std::time::Duration;
 use specter_config::DisplayDuration;
 use specter_core::{Failures, Termination};
 
-use crate::ipc::protocol::{ShowResponse, SubDetails, WireAbsorbWindow, WireLastRun, WireReaction};
+use crate::ipc::protocol::{
+    ShowResponse, WatchDetails, WireAbsorbWindow, WireLastRun, WireReaction,
+};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell, unwatchable_kind};
 
@@ -67,7 +69,7 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// last fired          2026-05-23T11:43:00Z
 /// last run            2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
 /// absorbing           until 2026-05-23T11:50:00Z (persist)
-/// sub_id              1234
+/// id                  1234
 ///
 /// program (2 ops):
 ///   [0] exec /bin/build (timeout 4h)  ok→#1 fail→terminate
@@ -95,12 +97,12 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// minted scope        subtree-root
 /// minted events       structure, content
 /// absorbing           2 of 3 matches, until 2026-05-23T11:50:00Z (persist)
-/// sub_id              1234
+/// id                  1234
 ///
 /// minted program (1 op):
 ///   [0] exec /bin/rotate (timeout 4h)  ok→escape fail→terminate
 /// ```
-fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
+fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
     out.reserve(512);
     let _ = writeln!(out, "{}", styler.paint(style::LABEL, details.name.as_str()));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(details.name.len().max(40))));
@@ -218,7 +220,7 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     if let Some(template) = details.minted_by {
         let _ = writeln!(out, "{}{}", label_cell(styler, "minted_by"), template);
     }
-    let _ = writeln!(out, "{}{}", label_cell(styler, "sub_id"), details.sub);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "id"), details.id);
     out.push('\n');
     // The program header is a section label, painted `LABEL` like the others; the lines below it
     // stay plain — the daemon pre-renders each as an opaque string the renderer does not re-tokenize.
@@ -446,7 +448,7 @@ const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
 mod tests {
     use super::render;
     use crate::ipc::protocol::{
-        DisabledSource, ShowResponse, SubDetails, WireAbsorbWindow, WireLastRun,
+        DisabledSource, ShowResponse, WatchDetails, WireAbsorbWindow, WireLastRun,
         WireMintedAbsorbing, WireReaction,
     };
     use crate::ipc::render::style::Styler;
@@ -460,7 +462,7 @@ mod tests {
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
-    fn details(name: &str, program: Vec<String>) -> SubDetails {
+    fn details(name: &str, program: Vec<String>) -> WatchDetails {
         details_full(name, program, None, 0)
     }
 
@@ -470,10 +472,10 @@ mod tests {
     /// [`mint_details`].
     fn details_full(
         name: &str, program: Vec<String>, absorb: Option<WireAbsorbWindow>, absorb_count: u64,
-    ) -> SubDetails {
-        SubDetails {
+    ) -> WatchDetails {
+        WatchDetails {
             name: name.to_string(),
-            sub: key(1),
+            id: key(1),
             state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/etc/specter")),
             unwatched: UnwatchedAccount {
@@ -499,10 +501,10 @@ mod tests {
 
     /// A template's detail block over three matches, none absorbing — the `mint` payload the
     /// honest-render tests read.
-    fn mint_details(name: &str, minted_program: Vec<String>) -> SubDetails {
-        SubDetails {
+    fn mint_details(name: &str, minted_program: Vec<String>) -> WatchDetails {
+        WatchDetails {
             name: name.to_string(),
-            sub: key(1),
+            id: key(1),
             state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/srv/logs")),
             unwatched: UnwatchedAccount {
@@ -920,7 +922,7 @@ mod tests {
     /// matches take.
     #[test]
     fn show_human_prints_a_settle_as_it_is_set() {
-        let line = |details: SubDetails, label: &str| {
+        let line = |details: WatchDetails, label: &str| {
             let mut out = String::new();
             render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             out.lines().find(|line| line.starts_with(label)).map(str::to_owned)

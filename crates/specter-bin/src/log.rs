@@ -225,7 +225,7 @@ mod tests {
     /// two multi-byte characters; and an event with no message.
     fn corpus() {
         levels();
-        tracing::info!("sub_fired  watch=w  count=1");
+        tracing::info!("watch_fired  watch=w  count=1");
         let path = Path::new("/srv/a b/\x1b[31mred");
         tracing::info!(path = %path.display(), "a display field");
         tracing::info!(?path, "a debug field");
@@ -375,7 +375,7 @@ mod tests {
             ("  INFO", " an info's message"),
             (" DEBUG", " a debug's message"),
             (" TRACE", " a trace's message"),
-            ("  INFO", " sub_fired  watch=w  count=1"),
+            ("  INFO", " watch_fired  watch=w  count=1"),
             ("  INFO", " a display field path=/srv/a b/\x1b[31mred"),
             ("  INFO", " a debug field path=\"/srv/a b/\\u{1b}[31mred\""),
             (

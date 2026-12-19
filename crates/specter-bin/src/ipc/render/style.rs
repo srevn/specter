@@ -36,7 +36,7 @@ use crate::ipc::wire::{WireLevel, WireTime};
 pub(crate) const LABEL: Style = Style::new().bold();
 
 /// Structural punctuation — the `=` between a key and its value, the `·` separators on the status
-/// `subs` line, the `─` rule rows.
+/// `watches` line, the `─` rule rows.
 pub(crate) const DELIMITER: Style = Style::new().dimmed();
 
 /// The `-` placeholder for an absent value (`list` cells, `show` lines). De-emphasised so populated

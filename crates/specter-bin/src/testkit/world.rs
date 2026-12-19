@@ -103,9 +103,9 @@ struct World {
     names: Vec<CompactString>,
     /// The watches last stepped as wanted: what each later attach and detach steps one request off.
     wanted: WatchSet,
-    /// Each watch a `sub_attached` line named, in the order the answer lists the watches of one step
-    /// in: the scenario's, a watch at the place its name is first declared, and a match after them
-    /// all, as it arrived.
+    /// Each watch a `watch_attached` line named, in the order the answer lists the watches of one
+    /// step in: the scenario's, a watch at the place its name is first declared, and a match after
+    /// them all, as it arrived.
     tracked: Vec<Tracked>,
     events: Vec<(u64, Event)>,
     trace: Vec<String>,
@@ -220,7 +220,7 @@ struct Marks {
     reads: BTreeMap<(Option<CompactString>, CompactString), u64>,
 }
 
-/// A watch the scenario attached, one a `sub_attached` line: by the name the answer shows it under,
+/// A watch the scenario attached, one a `watch_attached` line: by the name the answer shows it under,
 /// and by the engine's, which the door finds it by.
 struct Tracked {
     name: CompactString,
@@ -667,7 +667,7 @@ impl World {
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
         match diagnostic {
-            Diagnostic::SubAttached { sub, .. } => {
+            Diagnostic::WatchAttached { sub, .. } => {
                 let place = |name: &str| {
                     self.names.iter().position(|named| named == name).unwrap_or(self.names.len())
                 };
@@ -682,7 +682,7 @@ impl World {
                 };
                 self.tracked.insert(at, tracked);
             }
-            Diagnostic::SubDetached { sub, profile: watch, .. } => {
+            Diagnostic::WatchDetached { sub, profile: watch, .. } => {
                 let tracked = self
                     .tracked
                     .iter_mut()
@@ -691,7 +691,7 @@ impl World {
                 tracked.hold = Hold::Leaving(*watch);
                 notes.push(variant(diagnostic));
             }
-            Diagnostic::WatchOpRejected { resource, failure } => {
+            Diagnostic::KernelWatchRefused { resource, failure } => {
                 assert!(
                     !matches!(failure, WatchFailure::Pressure { .. }),
                     "a watch wanted a resource ({failure:?}): the world ran short",
@@ -701,7 +701,7 @@ impl World {
             Diagnostic::BoundNotAsRead { resource, .. } => {
                 notes.push(format!("{} bound not as read", self.slot(*resource)));
             }
-            Diagnostic::SubFired { .. }
+            Diagnostic::WatchFired { .. }
             | Diagnostic::StaleTimer { .. }
             | Diagnostic::EventClassDropped { .. }
             | Diagnostic::EventNoConsumer { .. } => {}
@@ -718,8 +718,8 @@ impl World {
         for tracked in &mut self.tracked {
             if let Hold::Leaving(watch) = tracked.hold
                 && lines.iter().any(|line| match line {
-                    Diagnostic::SubDetached { profile, running: None, .. }
-                    | Diagnostic::ProfileReaped { profile } => *profile == watch,
+                    Diagnostic::WatchDetached { profile, running: None, .. }
+                    | Diagnostic::WatchReaped { profile } => *profile == watch,
                     _ => false,
                 })
             {

@@ -98,7 +98,7 @@ inherited parent environment.
 | `SPECTER_RENAMED_FROM`  | mirrors `${specter.renamed_from}` (newline-separated; filled where argv names a change list or the watch is per-file) |
 | `SPECTER_RENAMED_TO`    | mirrors `${specter.renamed_to}` (newline-separated; filled where argv names a change list or the watch is per-file) |
 | `SPECTER_EVENT_KIND`    | `dir-subtree` or `file`                                              |
-| `SPECTER_FORCED`        | `0` or `1` — `1` where `max_settle` ran the command before the tree settled; `sub_fired`'s `forced` says what last changed |
+| `SPECTER_FORCED`        | `0` or `1` — `1` where `max_settle` ran the command before the tree settled; `watch_fired`'s `forced` says what last changed |
 | `SPECTER_CORRELATION`   | this command's number, rising; a line about a command no run awaits names it (`correlation`) |
 | `SPECTER_DIFF_PATH`     | a file listing the run's changes (below), set where the lists are filled; the same file through each action of one list, removed when its last action ends |
 

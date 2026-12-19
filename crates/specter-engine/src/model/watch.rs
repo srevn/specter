@@ -15,8 +15,8 @@ use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, ProbeCorrelation, ProbeFailure,
-    ResourceId, ResourceKind, ScanConfig, StateLabel, SubRef, Termination, TimerId,
-    UnwatchableKind, WatchId, WatchParameters, WatchRequest, WatchStateDiscriminant, WatchTarget,
+    ResourceId, ResourceKind, ScanConfig, StateLabel, Termination, TimerId, UnwatchableKind,
+    WatchId, WatchParameters, WatchRef, WatchRequest, WatchStateDiscriminant, WatchTarget,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -655,8 +655,8 @@ impl Watch {
 
     /// Who a line about this watch is about, under its number `id`.
     #[must_use]
-    pub(crate) fn reference(&self, id: WatchId) -> SubRef {
-        SubRef { id, name: Arc::clone(&self.name), minted_by: self.minted_by() }
+    pub(crate) fn reference(&self, id: WatchId) -> WatchRef {
+        WatchRef { name: Arc::clone(&self.name), id, minted_by: self.minted_by() }
     }
 
     /// Have it run `parameters`: a watch a request declared takes them as its own, and a dynamic
@@ -1231,7 +1231,8 @@ impl Watch {
             WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase {
                 PostFirePhase::Awaiting(run) => {
                     // Its name moved, where a line's reference clones it ([`Self::reference`]).
-                    let sub = SubRef { id, name: self.name, minted_by: self.reaction.minted_by() };
+                    let sub =
+                        WatchRef { name: self.name, id, minted_by: self.reaction.minted_by() };
                     Some(OrphanRun { sub, anchor: self.anchor, kind, run })
                 }
                 PostFirePhase::Rebasing { .. } => None,

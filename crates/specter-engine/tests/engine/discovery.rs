@@ -8,8 +8,8 @@ use specter_core::testkit::{target_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
-    ProofAuthority, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, SubRef,
-    UnwatchableKind, WatchId, WatchRequest,
+    ProofAuthority, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, UnwatchableKind,
+    WatchId, WatchRef, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -150,7 +150,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     let matches = ["disc@/srv/a/log", "disc@/srv/b/log"];
     assert_eq!(minted(&harness, "disc"), matches);
     let attached = out.diagnostics.iter().filter(|line| {
-        matches!(line, Diagnostic::SubAttached { sub, .. } if sub.minted_by == Some(template))
+        matches!(line, Diagnostic::WatchAttached { sub, .. } if sub.minted_by == Some(template))
     });
     assert_eq!(attached.count(), 2, "each match's attach line names its dynamic watch");
     for name in matches {
@@ -187,7 +187,7 @@ fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
 
     assert_eq!(harness.watcher().asks()[asked..], ["/data/x", "/data/y"]);
     assert_eq!(harness.watcher().looks()[looked..], [""; 0], "a listing is a finding");
-    assert_eq!(said(&pass), ["watch_op_rejected", "profile_parked"], "{:?}", pass.diagnostics);
+    assert_eq!(said(&pass), ["kernel_watch_refused", "watch_parked"], "{:?}", pass.diagnostics);
     assert!(harness.watch("disc@/data/x").is_probing(), "held at its answer, its Seed reads");
     let parked = StateAccount::Parked { resumes_at: Some(path("/data")) };
     assert_eq!(harness.watch("disc@/data/y").state(harness.now()), parked);
@@ -787,10 +787,17 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
 
     let x = harness.watch("disc@/data/x").id();
     // Spelled out, not taken off the door: the door's reference is built as the line's is.
-    let sub =
-        SubRef { id: x, name: "disc@/data/x".into(), minted_by: Some(harness.watch("disc").id()) };
-    let line =
-        Diagnostic::SubFired { sub: sub.clone(), profile: x, count: NonZeroU32::MIN, forced: None };
+    let sub = WatchRef {
+        id: x,
+        name: "disc@/data/x".into(),
+        minted_by: Some(harness.watch("disc").id()),
+    };
+    let line = Diagnostic::WatchFired {
+        sub: sub.clone(),
+        profile: x,
+        count: NonZeroU32::MIN,
+        forced: None,
+    };
     assert!(fired.diagnostics.contains(&line), "{:?}", fired.diagnostics);
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
@@ -958,7 +965,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     let gone = harness.conclude("disc");
 
-    let detach = Diagnostic::SubDetached {
+    let detach = Diagnostic::WatchDetached {
         sub: old.clone(),
         profile: old.id,
         reason: DetachReason::MatchVanished,

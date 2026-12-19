@@ -133,7 +133,7 @@ impl Engine {
     /// ([`Self::claim_anchor`]) and is held at that claim's answer, having seen of its path what
     /// the entry says — an enumeration pins cold, an appearance is measured against absence and runs.
     ///
-    /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `SubAttached`.
+    /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `WatchAttached`.
     pub(crate) fn mint(
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
         out: &mut StepOutput,
@@ -168,12 +168,12 @@ impl Engine {
         });
     }
 
-    /// File `watch` and narrate [`Diagnostic::SubAttached`] — the one point a watch enters the
+    /// File `watch` and narrate [`Diagnostic::WatchAttached`] — the one point a watch enters the
     /// registry, for either entry, and the line's sole emitter.
     fn register(&mut self, watch: Watch, out: &mut StepOutput) -> WatchId {
         let id = self.watches.insert(&mut self.tree, watch);
         let sub = self.watches.get(id).expect("a watch is held from its filing").reference(id);
-        out.diagnostics.push(Diagnostic::SubAttached { sub, profile: id });
+        out.diagnostics.push(Diagnostic::WatchAttached { sub, profile: id });
         id
     }
 
@@ -201,7 +201,7 @@ impl Engine {
     /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. The read it
     /// has in flight is cancelled, each claim it holds is let go by its key — its view's, its
     /// anchor's, and the one above its anchor, on its prefix — and nothing of it is kept but a run
-    /// it started ([`Watches::remove`]). Its [`Diagnostic::SubDetached`] says `reason`, and what
+    /// it started ([`Watches::remove`]). Its [`Diagnostic::WatchDetached`] says `reason`, and what
     /// that run has still running; a number the registry does not hold is a breach, loud in a debug
     /// build, and detaches nothing.
     ///
@@ -218,7 +218,7 @@ impl Engine {
         };
         // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
         // lines read as what its detach caused.
-        out.diagnostics.push(Diagnostic::SubDetached {
+        out.diagnostics.push(Diagnostic::WatchDetached {
             sub: watch.reference(id),
             profile: id,
             reason,

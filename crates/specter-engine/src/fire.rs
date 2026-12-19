@@ -92,7 +92,7 @@ impl Engine {
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none. A
     /// watch that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
-    /// ([`Diagnostic::SubFired`], counting a per-file run's files); its run ends at
+    /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends at
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
@@ -168,7 +168,7 @@ impl Engine {
             "every correlation a fire mints is one of its Effects",
         );
         let len = NonZeroU32::new(pushed)?;
-        out.diagnostics.push(Diagnostic::SubFired {
+        out.diagnostics.push(Diagnostic::WatchFired {
             sub: watch.reference(id),
             profile: id,
             count: len,

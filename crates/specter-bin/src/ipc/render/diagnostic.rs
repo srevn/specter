@@ -28,8 +28,8 @@
 //! ([`crate::ipc::client::tail::run`] reuses one buffer for the lifetime of the subscription).
 
 use specter_core::{
-    Diagnostic, EffectOutcome, Failures, ForcedWindow, ProbeFailure, SubRef, Termination,
-    WatchFailure,
+    Diagnostic, EffectOutcome, Failures, ForcedWindow, ProbeFailure, Termination, WatchFailure,
+    WatchRef,
 };
 use std::fmt::{self, Display, Write as _};
 
@@ -51,7 +51,7 @@ pub(crate) fn render(out: &mut String, line: &WireLine<'_>, styler: Styler) {
     let (level, body) = (line.level(), line.body());
     let hue = style::level(level);
     let tag_hue = match body.diagnostic() {
-        Some(Diagnostic::SubFired { .. }) => style::FIRED,
+        Some(Diagnostic::WatchFired { .. }) => style::FIRED,
         _ => hue,
     };
     let _ = write!(
@@ -119,8 +119,8 @@ impl<W: fmt::Write> fmt::Write for EscapeWriter<'_, W> {
 ///
 /// Field order mirrors the variant's declaration order so the human form and the JSON form present
 /// fields in the same sequence, but for a line about a watch: it leads with the watch's name, as
-/// `watch=`, and prints the watch's number and its template's on `sub_attached` alone, the line that
-/// pairs them with the name.
+/// `watch=`, and prints the watch's number and its template's on `watch_attached` alone, the line
+/// that pairs them with the name.
 ///
 /// A value core carries as one word or number prints through its `Display`, as the wire carries it;
 /// a value the wire carries as an object prints as its token ([`probe_failure_token`] and its
@@ -131,9 +131,9 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "owner", owner)?;
             field(out, styler, "correlation", correlation)
         }
-        Diagnostic::StaleTimer { id } => field(out, styler, "id", id),
+        Diagnostic::StaleTimer { timer } => field(out, styler, "timer", timer),
         Diagnostic::EffectCompleteUnawaited {
-            sub: SubRef { name, .. },
+            sub: WatchRef { name, .. },
             profile: watch,
             correlation,
             outcome,
@@ -143,8 +143,8 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
-        Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome } => {
-            field(out, styler, "sub", sub)?;
+        Diagnostic::EffectCompleteForUnknownWatch { id, correlation, outcome } => {
+            field(out, styler, "id", id)?;
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
@@ -161,7 +161,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         }
         Diagnostic::EventOnUnwatchedResource { resource }
         | Diagnostic::EventNoConsumer { resource } => field(out, styler, "resource", resource),
-        Diagnostic::WatchOpRejected { resource, failure } => {
+        Diagnostic::KernelWatchRefused { resource, failure } => {
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
@@ -196,12 +196,12 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "profile", watch)?;
             field(out, styler, "mode", mode)
         }
-        Diagnostic::ProfileReaped { profile: watch } => field(out, styler, "profile", watch),
-        Diagnostic::ProfileParked { profile: watch, recovery } => {
+        Diagnostic::WatchReaped { profile: watch } => field(out, styler, "profile", watch),
+        Diagnostic::WatchParked { profile: watch, recovery } => {
             field(out, styler, "profile", watch)?;
             optional_field(out, styler, "recovery", *recovery)
         }
-        Diagnostic::ProfileClaimPurged { profile: watch, claim, resource, failure } => {
+        Diagnostic::WatchClaimPurged { profile: watch, claim, resource, failure } => {
             field(out, styler, "profile", watch)?;
             field(out, styler, "claim", claim)?;
             field(out, styler, "resource", resource)?;
@@ -230,20 +230,20 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "unread", unread)
         }
         Diagnostic::SensorOverflow => Ok(()),
-        Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile: watch } => {
+        Diagnostic::WatchAttached { sub: WatchRef { id, name, minted_by }, profile: watch } => {
             field(out, styler, "watch", name)?;
-            field(out, styler, "sub", id)?;
+            field(out, styler, "id", id)?;
             field(out, styler, "profile", watch)?;
             optional_field(out, styler, "minted_by", *minted_by)
         }
-        Diagnostic::SubFired { sub: SubRef { name, .. }, profile: watch, count, forced } => {
+        Diagnostic::WatchFired { sub: WatchRef { name, .. }, profile: watch, count, forced } => {
             field(out, styler, "watch", name)?;
             field(out, styler, "profile", watch)?;
             field(out, styler, "count", count)?;
             optional_field(out, styler, "forced", forced.as_ref().map(forced_window_token))
         }
         Diagnostic::RunFailed {
-            sub: SubRef { name, .. },
+            sub: WatchRef { name, .. },
             profile: watch,
             commands,
             failures: Failures { count, last },
@@ -254,13 +254,20 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "failed", count)?;
             field(out, styler, "last", termination_token(*last))
         }
-        Diagnostic::SubDetached { sub: SubRef { name, .. }, profile: watch, reason, running } => {
+        Diagnostic::WatchDetached {
+            sub: WatchRef { name, .. },
+            profile: watch,
+            reason,
+            running,
+        } => {
             field(out, styler, "watch", name)?;
             field(out, styler, "profile", watch)?;
             field(out, styler, "reason", reason)?;
             optional_field(out, styler, "running", *running)
         }
-        Diagnostic::SubRebound { sub: SubRef { name, .. } } => field(out, styler, "watch", name),
+        Diagnostic::WatchRebound { sub: WatchRef { name, .. } } => {
+            field(out, styler, "watch", name)
+        }
         Diagnostic::DiscoveryMinted { template, path, kind, entry } => {
             field(out, styler, "template", template)?;
             field(out, styler, "path", path)?;
@@ -342,7 +349,7 @@ mod tests {
     use crate::testkit::{stream_lines, strip_ansi};
     use specter_core::testkit::key;
     use specter_core::{
-        Diagnostic, ForcedWindow, ProbeFailure, ResourceKind, SubRef, WatchId, WindowTrigger,
+        Diagnostic, ForcedWindow, ProbeFailure, ResourceKind, WatchId, WatchRef, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -354,8 +361,12 @@ mod tests {
     #[test]
     fn a_values_control_characters_are_written_as_their_escapes() {
         let watch: WatchId = key(1);
-        let fired = Diagnostic::SubFired {
-            sub: SubRef { id: watch, name: "logs@/\x1b[31m\nINFO forged".into(), minted_by: None },
+        let fired = Diagnostic::WatchFired {
+            sub: WatchRef {
+                id: watch,
+                name: "logs@/\x1b[31m\nINFO forged".into(),
+                minted_by: None,
+            },
             profile: watch,
             count: NonZeroU32::MIN,
             forced: Some(ForcedWindow {
@@ -368,7 +379,7 @@ mod tests {
         assert_eq!(
             rendered,
             format!(
-                "1970-01-01T00:00:00Z  info   sub_fired  watch=logs@/\\x1b[31m\\x0aINFO forged  \
+                "1970-01-01T00:00:00Z  info   watch_fired  watch=logs@/\\x1b[31m\\x0aINFO forged  \
                  profile={watch}  count=1  forced=event(/srv/a\\x09\\u{{9b}}\\b)\n"
             ),
         );
@@ -397,8 +408,8 @@ mod tests {
     #[test]
     fn a_line_wears_its_levels_hue_and_strips_to_plain() {
         let at = || WireTime::from(UNIX_EPOCH);
-        let fired = Diagnostic::SubFired {
-            sub: SubRef { id: key(11), name: "watch".into(), minted_by: None },
+        let fired = Diagnostic::WatchFired {
+            sub: WatchRef { id: key(11), name: "watch".into(), minted_by: None },
             profile: key(22),
             count: NonZeroU32::new(3).expect("three"),
             forced: None,

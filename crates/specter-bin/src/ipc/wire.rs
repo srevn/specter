@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use specter_core::{Diagnostic, SubRef, WatchFailure};
+use specter_core::{Diagnostic, WatchFailure, WatchRef};
 use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -265,7 +265,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
     match diagnostic {
         // A violated invariant of the daemon's own.
         Diagnostic::AnchorKindMismatch { .. }
-        | Diagnostic::WatchOpRejected { failure: WatchFailure::Invariant { .. }, .. } => {
+        | Diagnostic::KernelWatchRefused { failure: WatchFailure::Invariant { .. }, .. } => {
             WireLevel::Error
         }
 
@@ -273,15 +273,15 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         // command failed, an overflow, a race the daemon recovered from.
         Diagnostic::StaleTimer { .. }
         | Diagnostic::EffectCompleteUnawaited { .. }
-        | Diagnostic::EffectCompleteForUnknownSub { .. }
+        | Diagnostic::EffectCompleteForUnknownWatch { .. }
         | Diagnostic::ProbeVanished { .. }
         | Diagnostic::ProbeFailed { .. }
         | Diagnostic::EventOnUnwatchedResource { .. }
-        | Diagnostic::WatchOpRejected { failure: WatchFailure::Unwatchable { .. }, .. }
+        | Diagnostic::KernelWatchRefused { failure: WatchFailure::Unwatchable { .. }, .. }
         | Diagnostic::PendingPathLookFailed { .. }
         | Diagnostic::PendingPathUnwatchable { .. }
-        | Diagnostic::ProfileParked { .. }
-        | Diagnostic::ProfileClaimPurged { .. }
+        | Diagnostic::WatchParked { .. }
+        | Diagnostic::WatchClaimPurged { .. }
         | Diagnostic::SpliceCrossedUncovered { .. }
         | Diagnostic::QuiescenceCeilingUnreadable { .. }
         | Diagnostic::QuiescenceUnreadable { .. }
@@ -294,22 +294,22 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 
         // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted.
         Diagnostic::PendingPathMaterialized { .. }
-        | Diagnostic::ProfileReaped { .. }
-        | Diagnostic::SubAttached { sub: SubRef { minted_by: None, .. }, .. }
-        | Diagnostic::SubFired { .. }
+        | Diagnostic::WatchReaped { .. }
+        | Diagnostic::WatchAttached { sub: WatchRef { minted_by: None, .. }, .. }
+        | Diagnostic::WatchFired { .. }
         | Diagnostic::QuiescenceAbsorbed { .. }
         | Diagnostic::AbsorbArmed { .. }
-        | Diagnostic::SubDetached { .. }
-        | Diagnostic::SubRebound { .. } => WireLevel::Info,
+        | Diagnostic::WatchDetached { .. }
+        | Diagnostic::WatchRebound { .. } => WireLevel::Info,
 
         // What a reader of the daemon's own steps wants: a stale probe answer is a supersede the
         // response gate is built for (an overflow's reseed, an arrival after a cancel, a fresh mint),
         // none an operator's to act on.
         Diagnostic::StaleProbeResponse { .. }
-        | Diagnostic::WatchOpRejected { failure: WatchFailure::Pressure { .. }, .. }
+        | Diagnostic::KernelWatchRefused { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
-        | Diagnostic::SubAttached { sub: SubRef { minted_by: Some(_), .. }, .. }
+        | Diagnostic::WatchAttached { sub: WatchRef { minted_by: Some(_), .. }, .. }
         | Diagnostic::DiscoveryMinted { .. } => WireLevel::Debug,
 
         // One an event: an event a mask or a proof object drops, one no watch consumes, one a running
@@ -588,8 +588,8 @@ mod tests {
         );
         assert_words(
             [
-                (WireErrorCode::UnknownSub, "unknown_sub"),
-                (WireErrorCode::MintedSubNoOp, "minted_sub_no_op"),
+                (WireErrorCode::UnknownWatch, "unknown_watch"),
+                (WireErrorCode::MintedWatchNoOp, "minted_watch_no_op"),
                 (WireErrorCode::NotDisabled, "not_disabled"),
                 (WireErrorCode::TomlDisabled, "toml_disabled"),
                 (WireErrorCode::ReloadRefused, "reload_refused"),

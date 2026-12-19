@@ -65,7 +65,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     };
     assert!(effect.forced, "the deadline cut the appearance's window short");
     let fired = out.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::SubFired { forced, .. } => Some(forced),
+        Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
     assert_eq!(fired, Some(&Some(ForcedWindow { by: WindowTrigger::Event, path: None })));
@@ -129,7 +129,7 @@ fn a_refused_lookup_parks_and_is_said_once() {
 
     let attached = harness.attach(request("watch", "/var/private/x", NO_EVENTS));
 
-    assert_eq!(said(&attached), ["pending_path_look_failed", "profile_parked"]);
+    assert_eq!(said(&attached), ["pending_path_look_failed", "watch_parked"]);
     assert!(
         attached.diagnostics.iter().any(|line| matches!(
             line,
@@ -271,7 +271,7 @@ fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
         let [Diagnostic::PendingPathUnwatchable { segment, kind: named, .. }] = found
             .diagnostics
             .iter()
-            .filter(|line| line.tag() != DiagnosticTag::SubAttached)
+            .filter(|line| line.tag() != DiagnosticTag::WatchAttached)
             .collect::<Vec<_>>()[..]
         else {
             panic!("{kind:?}: its line alone: {:?}", found.diagnostics)

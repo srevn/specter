@@ -12,7 +12,7 @@ use specter_engine::{AbsorbWindow, Engine, ReactionAccount, WatchAccount};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{
-    DisabledSource, ShowResponse, SubDetails, WireAbsorbWindow, WireMintedAbsorbing, WireReaction,
+    DisabledSource, ShowResponse, WatchDetails, WireAbsorbWindow, WireMintedAbsorbing, WireReaction,
 };
 use crate::loader::Loader;
 
@@ -41,7 +41,7 @@ pub(crate) fn show(
 
 /// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — an
 /// instant on the wall clock, and a program as the config spells it.
-fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) -> SubDetails {
+fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) -> WatchDetails {
     let reaction = match watch.reaction() {
         ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
             WireReaction::Spawn {
@@ -70,9 +70,9 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
         },
     };
     let SettleSpec { settle, max_settle } = watch.settle_spec();
-    SubDetails {
+    WatchDetails {
         name: watch.name().to_string(),
-        sub: watch.id(),
+        id: watch.id(),
         state: watch.state(now),
         anchor: watch.anchor().into(),
         unwatched: watch.unwatched(),
@@ -113,7 +113,7 @@ mod tests {
     use std::str::FromStr;
     use std::time::{Duration, Instant};
 
-    /// An engine-attached name returns `Active` with a populated `SubDetails`; `last_fired_at` is
+    /// An engine-attached name returns `Active` with a populated `WatchDetails`; `last_fired_at` is
     /// `None` until first fire.
     #[test]
     fn show_active_returns_full_details() {
@@ -322,7 +322,7 @@ mod tests {
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
-        assert_eq!((details.sub, details.minted_by), (a, Some(template)));
+        assert_eq!((details.id, details.minted_by), (a, Some(template)));
         assert!(
             matches!(details.state, StateAccount::Verifying { .. }),
             "its own Seed reads: {:?}",

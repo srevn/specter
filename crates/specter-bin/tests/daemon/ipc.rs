@@ -30,12 +30,12 @@ fn status_round_trip() {
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let status = poll_status_until(&sb.socket, |answer| answer.profile_active == 0, PATIENCE)
+    let status = poll_status_until(&sb.socket, |answer| answer.watch_active == 0, PATIENCE)
         .expect("the config file's own watch reads the file");
-    assert_eq!(status.sub_total, 0, "empty config ⇒ zero attached");
-    assert_eq!(status.sub_disabled_toml, 0);
-    assert_eq!(status.sub_disabled_runtime, 0);
-    assert_eq!(status.discovery_active, 0);
+    assert_eq!(status.attached_count, 0, "empty config ⇒ zero attached");
+    assert_eq!(status.watch_disabled_toml, 0);
+    assert_eq!(status.watch_disabled_runtime, 0);
+    assert_eq!(status.discovery_attached, 0);
     assert_eq!(status.reload_count, 0, "no reload triggered yet");
     assert_eq!(
         (status.last_reload_at, status.last_reload_via),
@@ -344,7 +344,7 @@ fn show_round_trip_unknown_exit_code() {
 // 1. `spawn_client_stream` — spawns one client subprocess (`tail` / `wait`) with its stdout piped
 //    through a `mpsc::Receiver<String>` populated by a background reader thread. Lets the main test
 //    thread `recv_timeout` for "the next streamed line" without polling.
-// 2. Reload-driven watch removal — one trigger for `SubDetached` in the wait-detach tests; an IPC
+// 2. Reload-driven watch removal — one trigger for `WatchDetached` in the wait-detach tests; an IPC
 //    `disable` is the other.
 
 /// Spawn a `specter <verb> [args...]` client with stdout/stderr piped. Returns the [`Child`] plus
@@ -464,7 +464,7 @@ fn tail_unknown_filter_exits_two() {
         stderr.contains("invalid value '_missed' for '--filter <FILTER>'"),
         "stderr must explain the rejection: {stderr}"
     );
-    assert!(stderr.contains("sub_fired"), "stderr must list the tags: {stderr}");
+    assert!(stderr.contains("watch_fired"), "stderr must list the tags: {stderr}");
 }
 
 // ---------- subscribe arm shares the dial connect seam --------------
@@ -528,13 +528,13 @@ fn subscribe_arm_shares_dial_connect_seam() {
     );
 }
 
-// ---------- tail sees a SubFired arrive end-to-end ------------------
+// ---------- tail sees a WatchFired arrive end-to-end ------------------
 
-/// `tail --filter sub_fired` over an attached watch + an operator file touch streams one matching
+/// `tail --filter watch_fired` over an attached watch + an operator file touch streams one matching
 /// line to stdout. Proves the streaming surface end-to-end: engine emits Diagnostic ⇒ broker fans
 /// out ⇒ per-conn thread writes wire JSON ⇒ tail client reads + renders.
 #[test]
-fn tail_streams_sub_fired_after_touch() {
+fn tail_streams_watch_fired_after_touch() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
     fs::write(&sb.config, one_watch_config("watcher", &anchor, 50)).expect("write config");
@@ -545,13 +545,15 @@ fn tail_streams_sub_fired_after_touch() {
     // tail must subscribe BEFORE the touch lands or the broker dispatches into thin air. A short
     // sleep covers the spawn → write Subscribe → ack round trip; the wait_for_line deadline is the
     // structural backstop if subscribe slips.
-    let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
+    let (mut tail, rx) =
+        spawn_client_stream(&sb, "tail", &["--filter", "watch_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
 
     touch_unique(&anchor, "tail2");
 
-    let line = wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(8));
-    assert!(line.is_some(), "tail never observed a SubFired line within the deadline");
+    let line =
+        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(8));
+    assert!(line.is_some(), "tail never observed a WatchFired line within the deadline");
 
     // Kill the indefinite stream cleanly.
     let _ = tail.kill();
@@ -575,33 +577,35 @@ fn tail_json_output_round_trips_via_serde() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
-    let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
+    let (mut tail, rx) =
+        spawn_client_stream(&sb, "tail", &["--filter", "watch_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
     touch_unique(&anchor, "tail3");
 
-    let line = wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(8))
-        .expect("tail observed a SubFired line");
+    let line =
+        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(8))
+            .expect("tail observed a WatchFired line");
 
     // Parse as a generic JSON value so the test does not duplicate the bin's pub(crate) line shape.
     let value: serde_json::Value =
         serde_json::from_str(line.trim_end()).expect("streamed line must be valid JSON");
-    assert_eq!(value.get("diag").and_then(|x| x.as_str()), Some("sub_fired"));
+    assert_eq!(value.get("diag").and_then(|x| x.as_str()), Some("watch_fired"));
     assert_eq!(value.get("level").and_then(|x| x.as_str()), Some("info"), "a fire is info: {line}");
     assert!(
         value.get("at").and_then(serde_json::Value::as_str).is_some_and(|at| at.ends_with('Z')),
         "a line carries its RFC 3339 time: {line}",
     );
     assert!(
-        value.get("sub").and_then(serde_json::Value::as_u64).is_some(),
-        "SubFired line carries a numeric sub id: {line}",
+        value.get("id").and_then(serde_json::Value::as_u64).is_some(),
+        "WatchFired line carries a numeric id: {line}",
     );
     assert!(
         value.get("profile").and_then(serde_json::Value::as_u64).is_some(),
-        "SubFired line carries a numeric profile id: {line}",
+        "WatchFired line carries a numeric profile id: {line}",
     );
     assert!(
         value.get("count").and_then(serde_json::Value::as_u64).is_some(),
-        "SubFired line carries a numeric count: {line}",
+        "WatchFired line carries a numeric count: {line}",
     );
 
     let _ = tail.kill();
@@ -663,19 +667,19 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
         "ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
     );
 
-    // Next line MUST be SubFired. The broker's filter on the watch's name drops every other variant
+    // Next line MUST be WatchFired. The broker's filter on the watch's name drops every other variant
     // (`profile`-keyed diagnostics never match a name filter), and our setup emits no other event
-    // of the watch's in the post-ack window (SubAttached fired pre-connect; no
+    // of the watch's in the post-ack window (WatchAttached fired pre-connect; no
     // detach/rebind/effect-complete races are in play). A back-pressure `_missed` cannot appear
     // either: the channel is drained synchronously line-by-line.
     let mut second = String::new();
-    reader.read_line(&mut second).expect("read second line (SubFired from racing touch)");
+    reader.read_line(&mut second).expect("read second line (WatchFired from racing touch)");
     let second_value: serde_json::Value =
         serde_json::from_str(second.trim_end()).expect("second line is valid JSON");
     assert_eq!(
         second_value.get("diag").and_then(serde_json::Value::as_str),
-        Some("sub_fired"),
-        "second wire line must be SubFired (proves the subscriber \
+        Some("watch_fired"),
+        "second wire line must be WatchFired (proves the subscriber \
          was registered ahead of the burst's emission — the \
          observable shadow of the ack-before-fanout fence); got {second}",
     );
@@ -691,7 +695,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
 // ---------- wait --kind fire happy path ------------------------------
 
 /// `wait <name> --kind fire` against an attached watch + an operator file touch exits `0` once the
-/// burst settles and `SubFired` arrives.
+/// burst settles and `WatchFired` arrives.
 #[test]
 fn wait_kind_fire_happy_path_exits_zero() {
     let sb = Sandbox::new();
@@ -739,11 +743,11 @@ fn wait_kind_fire_timeout_exits_124() {
 
 // ---------- wait <unknown> exits 1 -----------------------------------
 
-/// `wait <ghost>` against a daemon that has no such watch exits `1` (the subscribe's `unknown_sub`).
-/// The daemon resolves the name as the connection subscribes, so the wait client cannot silently
-/// wait forever on a typo.
+/// `wait <ghost>` against a daemon that has no such watch exits `1` (the subscribe's
+/// `unknown_watch`). The daemon resolves the name as the connection subscribes, so the wait client
+/// cannot silently wait forever on a typo.
 #[test]
-fn wait_unknown_sub_exits_one() {
+fn wait_unknown_watch_exits_one() {
     let sb = Sandbox::new();
     // Empty config — no watches in the registry.
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
@@ -761,7 +765,7 @@ fn wait_unknown_sub_exits_one() {
 // ---------- wait race-window closed ----------------------------------
 
 /// `specter wait <name>` invoked AFTER an IPC reload that drops the watch from the TOML exits `1`
-/// immediately. Server-side name resolution sees the empty registry and returns `unknown_sub`; no
+/// immediately. Server-side name resolution sees the empty registry and returns `unknown_watch`; no
 /// event window can keep the client waiting. The same structural guarantee covers the disable
 /// race-window — a name resolves to its number on the driver thread as the connection subscribes.
 #[test]
@@ -781,17 +785,17 @@ fn wait_race_window_closed_via_reload() {
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["gone"]);
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
-        .expect("wait must exit immediately on unknown_sub");
+        .expect("wait must exit immediately on unknown_watch");
     assert_eq!(exit.code(), Some(1), "wait on a removed name must exit 1; got {exit:?}");
 
     let daemon_exit = terminate(daemon);
     assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
 }
 
-// ---------- wait --kind fire observes SubDetached exits 2 -----------
+// ---------- wait --kind fire observes WatchDetached exits 2 -----------
 
-/// `wait <name> --kind fire` that observes a `SubDetached` for the target before any fire exits `2`
-/// ("target detached before fire"). Distinct from `124` (timeout) and `1` (subscribe error).
+/// `wait <name> --kind fire` that observes a `WatchDetached` for the target before any fire exits
+/// `2` ("target detached before fire"). Distinct from `124` (timeout) and `1` (subscribe error).
 ///
 /// The detach is reached here via an IPC reload that drops the watch from the TOML — the classify
 /// arm doesn't care WHICH reason the engine attached to the detach; an IPC `disable` would land the
@@ -805,11 +809,11 @@ fn wait_fire_observing_detach_exits_two() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
-    // Subscribe BEFORE the reload so the SubDetached lands on a live stream.
+    // Subscribe BEFORE the reload so the WatchDetached lands on a live stream.
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["victim", "--kind", "fire"]);
     thread::sleep(Duration::from_millis(400));
 
-    // Reload removes the watch ⇒ engine emits SubDetached.
+    // Reload removes the watch ⇒ engine emits WatchDetached.
     fs::write(&sb.config, "").expect("rewrite to empty config");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
     let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
@@ -822,7 +826,7 @@ fn wait_fire_observing_detach_exits_two() {
     assert_eq!(
         exit.code(),
         Some(2),
-        "wait --kind fire on SubDetached must exit 2; got {exit:?}\n--- daemon log ---\n{}",
+        "wait --kind fire on WatchDetached must exit 2; got {exit:?}\n--- daemon log ---\n{}",
         sb.log_contents(),
     );
 
@@ -923,9 +927,9 @@ fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
 
 // ---------- disable + enable cycle -----------------------------------
 
-/// `disable foo` flips `status.sub_disabled_runtime` 0→1; a follow-up `enable foo` flips it back
-/// to 0. The engine attaches foo initially (`status.sub_total=1`), the disable detaches it
-/// (`sub_total=0`), the enable re-attaches it (`sub_total=1`).
+/// `disable foo` flips `status.watch_disabled_runtime` 0→1; a follow-up `enable foo` flips it back
+/// to 0. The engine attaches foo initially (`status.attached_count=1`), the disable detaches it
+/// (`attached_count=0`), the enable re-attaches it (`attached_count=1`).
 #[test]
 fn disable_then_enable_cycle_round_trips_through_status() {
     let sb = Sandbox::new();
@@ -937,8 +941,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 
     // Initial state: foo attached, no runtime overrides.
     let initial = status(&sb.socket);
-    assert_eq!(initial.sub_total, 1, "engine attached foo");
-    assert_eq!(initial.sub_disabled_runtime, 0);
+    assert_eq!(initial.attached_count, 1, "engine attached foo");
+    assert_eq!(initial.watch_disabled_runtime, 0);
 
     // Disable.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
@@ -946,8 +950,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let post_disable = status(&sb.socket);
-    assert_eq!(post_disable.sub_disabled_runtime, 1, "status reflects disable");
-    assert_eq!(post_disable.sub_total, 0, "engine detached foo");
+    assert_eq!(post_disable.watch_disabled_runtime, 1, "status reflects disable");
+    assert_eq!(post_disable.attached_count, 0, "engine detached foo");
 
     // Enable.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable");
@@ -955,8 +959,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let post_enable = status(&sb.socket);
-    assert_eq!(post_enable.sub_disabled_runtime, 0);
-    assert_eq!(post_enable.sub_total, 1, "engine re-attached foo");
+    assert_eq!(post_enable.watch_disabled_runtime, 0);
+    assert_eq!(post_enable.attached_count, 1, "engine re-attached foo");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -965,12 +969,12 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 // ---------- disable suppresses fires; enable restores them ----------
 
 /// The `disable_runtime ↔ engine` invariant end-to-end: a watched anchor touched while the watch is
-/// in `disabled_runtime` produces no `SubFired`; the same anchor touched after `enable` re-attaches
+/// in `disabled_runtime` produces no `WatchFired`; the same anchor touched after `enable` re-attaches
 /// the watch with a fresh baseline that fires on the next operator-driven change.
 ///
 /// Sibling to [`disable_then_enable_cycle_round_trips_through_status`]: that test pins the counter
-/// shape (`sub_total`, `sub_disabled_runtime`); this one pins the behavioural contract the counters
-/// stand for.
+/// shape (`attached_count`, `watch_disabled_runtime`); this one pins the behavioural contract the
+/// counters stand for.
 #[test]
 fn disable_suppresses_fires_enable_restores_them() {
     let sb = Sandbox::new();
@@ -980,9 +984,10 @@ fn disable_suppresses_fires_enable_restores_them() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
-    // Subscribe once for the full cycle. A filter scoped to SubFired means the test only observes
+    // Subscribe once for the full cycle. A filter scoped to WatchFired means the test only observes
     // the behavioural witness — Detach / Reap / Rebound noise stays off the stream.
-    let (mut tail, rx) = spawn_client_stream(&sb, "tail", &["--filter", "sub_fired", "-o", "json"]);
+    let (mut tail, rx) =
+        spawn_client_stream(&sb, "tail", &["--filter", "watch_fired", "-o", "json"]);
     thread::sleep(Duration::from_millis(400));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"cycler"}"#).expect("disable");
@@ -997,13 +1002,13 @@ fn disable_suppresses_fires_enable_restores_them() {
     // Settle window is 50ms; a fire — were one to occur — would surface well inside one second. The
     // deadline is the upper bound on "we waited long enough for a real fire to land", not a tight
     // latency claim. On failure, the offending line plus the daemon's own log pin down WHEN the fire
-    // happened — a `sub_fired` queued on the stream before the disable is a pre-existing fire (e.g.
+    // happened — a `watch_fired` queued on the stream before the disable is a pre-existing fire (e.g.
     // a spurious one at attach), not a disable-suppression breach.
     if let Some(line) =
-        wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(1))
+        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(1))
     {
         panic!(
-            "a disabled watch must not emit SubFired on a touch\noffending line: {line}\n\
+            "a disabled watch must not emit WatchFired on a touch\noffending line: {line}\n\
              --- daemon log ---\n{}",
             sb.log_contents(),
         );
@@ -1020,7 +1025,7 @@ fn disable_suppresses_fires_enable_restores_them() {
 
     touch_unique(&anchor, "after-enable");
     assert!(
-        wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(8))
+        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(8))
             .is_some(),
         "a re-enabled watch must fire on the next operator-driven change",
     );
@@ -1034,8 +1039,8 @@ fn disable_suppresses_fires_enable_restores_them() {
 // ---------- disable client exits 1 on unknown name -----------------
 
 /// `specter disable <ghost>` invoked as a subprocess exits `1` with stderr carrying the structured
-/// `unknown_sub:` prefix. Pins the client wiring (`lib.rs` dispatch → `ipc::client::disable::run` →
-/// `connect::one_shot_unit`) end-to-end.
+/// `unknown_watch:` prefix. Pins the client wiring (`lib.rs` dispatch → `ipc::client::disable::run`
+/// → `connect::one_shot_unit`) end-to-end.
 #[test]
 fn disable_client_unknown_name_exits_one() {
     let sb = Sandbox::new();
@@ -1052,21 +1057,21 @@ fn disable_client_unknown_name_exits_one() {
         .expect("spawn disable client");
     assert_eq!(output.status.code(), Some(1), "unknown name must exit 1; got {:?}", output.status);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unknown_sub"), "stderr must carry the structured code: {stderr}");
+    assert!(stderr.contains("unknown_watch"), "stderr must carry the structured code: {stderr}");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- disable typo with @-bearing name returns unknown_sub ----
+// ---------- disable typo with @-bearing name returns unknown_watch ----
 
-/// `disable foo@/some/path` against a daemon with no such watch returns `Err { code: "unknown_sub"
+/// `disable foo@/some/path` against a daemon with no such watch returns `Err { code: "unknown_watch"
 /// }` — a typo (an `@`-bearing name the registry doesn't index) reports the structural truth (the
 /// name does not resolve), not a misleading match's classification. Whether a watch is a match is a
 /// property of the resolved watch; this case never reaches that gate because the lookup is empty.
 /// The genuine match's gate is exercised at the driver-handler layer.
 #[test]
-fn disable_unknown_minted_shape_name_returns_unknown_sub() {
+fn disable_unknown_minted_shape_name_returns_unknown_watch() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE));
@@ -1077,7 +1082,7 @@ fn disable_unknown_minted_shape_name_returns_unknown_sub() {
         serde_json::from_str(reply.trim_end()).expect("parse response");
     match response {
         ResponseSnapshot::Err { code, error } => {
-            assert_eq!(code, "unknown_sub", "typo reports structural truth");
+            assert_eq!(code, "unknown_watch", "typo reports structural truth");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
         other => panic!("expected Err, got {other:?}"),
@@ -1130,7 +1135,7 @@ enabled   = false
 
     // After reload, override still recorded (TOML-disabled retention).
     let post_reload = status(&sb.socket);
-    assert_eq!(post_reload.sub_disabled_runtime, 1, "TOML-disabled retention kept the override");
+    assert_eq!(post_reload.watch_disabled_runtime, 1, "TOML-disabled retention kept the override");
 
     // Step 3: enable returns toml_disabled.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 1");
@@ -1189,7 +1194,10 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
     ));
 
     let after = status(&sb.socket);
-    assert_eq!(after.sub_disabled_runtime, 0, "prune dropped the override whose TOML row vanished");
+    assert_eq!(
+        after.watch_disabled_runtime, 0,
+        "prune dropped the override whose TOML row vanished"
+    );
 
     // Sanity: subsequent enable returns not_disabled (proves the override is gone, not merely hidden
     // from the projection).
@@ -1247,10 +1255,10 @@ enabled   = false
 
     let after = status(&sb.socket);
     assert_eq!(
-        after.sub_disabled_runtime, 1,
+        after.watch_disabled_runtime, 1,
         "TOML-disabled row anchors the override; prune retains it",
     );
-    assert_eq!(after.sub_disabled_toml, 1, "TOML carries foo as enabled=false");
+    assert_eq!(after.watch_disabled_toml, 1, "TOML carries foo as enabled=false");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -1284,9 +1292,9 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_watch() {
     ));
 
     let after = status(&sb.socket);
-    assert_eq!(after.sub_total, 0, "foo stays detached across the reload");
+    assert_eq!(after.attached_count, 0, "foo stays detached across the reload");
     assert_eq!(
-        after.sub_disabled_runtime, 1,
+        after.watch_disabled_runtime, 1,
         "override survives — TOML still carries foo as active",
     );
 
@@ -1319,7 +1327,11 @@ fn wait_kind_detach_happy_path_exits_zero() {
 
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
         .expect("wait must exit on detach");
-    assert_eq!(exit.code(), Some(0), "wait --kind detach on SubDetached must exit 0; got {exit:?}");
+    assert_eq!(
+        exit.code(),
+        Some(0),
+        "wait --kind detach on WatchDetached must exit 0; got {exit:?}"
+    );
 
     let daemon_exit = terminate(daemon);
     assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");

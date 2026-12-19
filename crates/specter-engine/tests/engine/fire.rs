@@ -496,7 +496,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         panic!("an Effect a file: {:?}", fired.effects())
     };
     let counted = fired.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::SubFired { count, .. } => Some(count.get()),
+        Diagnostic::WatchFired { count, .. } => Some(count.get()),
         _ => None,
     });
     assert_eq!(counted, Some(2), "the run's line counts both files");
@@ -554,7 +554,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
         .diagnostics
         .iter()
         .filter(|line| {
-            matches!(line, Diagnostic::RunFailed { .. } | Diagnostic::ProfileReaped { .. })
+            matches!(line, Diagnostic::RunFailed { .. } | Diagnostic::WatchReaped { .. })
         })
         .collect();
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Stopped };
@@ -567,7 +567,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
                 commands: NonZeroU32::MIN,
                 failures,
             },
-            &Diagnostic::ProfileReaped { profile: watch },
+            &Diagnostic::WatchReaped { profile: watch },
         ],
         "the run's line names the watch the registry no longer holds, before the reap",
     );

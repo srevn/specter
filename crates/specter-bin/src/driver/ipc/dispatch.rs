@@ -246,7 +246,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    [`WireErrorCode::AlreadySubscribed`] so the operator sees a deterministic failure rather
     ///    than an invisible state mutation.
     /// 2. **Unknown-name gate.** A `Some(name)` that names none of the operator's watches
-    ///    ([`project::watch`]) returns [`WireErrorCode::UnknownSub`]. The conn stays in `Requests`
+    ///    ([`project::watch`]) returns [`WireErrorCode::UnknownWatch`]. The conn stays in `Requests`
     ///    (no role flip), so it may subscribe again.
     /// 3. **Ack-then-flip.** With `conn.role` still in `Requests`, any concurrent
     ///    `dispatch_to_subscribers` call skips this conn — no diagnostic can interleave between the
@@ -277,7 +277,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             self.respond(
                 token,
                 &ResponsePayload::Err {
-                    code: WireErrorCode::UnknownSub,
+                    code: WireErrorCode::UnknownWatch,
                     error: format!("no watch named {requested}"),
                 },
             );
@@ -286,7 +286,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // Ack-then-flip: enqueue the ack while `conn.role == Requests` (fan-out skips this conn);
         // flip iff the ack landed (a Refused or ConnGone outcome means the conn is already on its
         // way out and the role flip would be a no-op against a gone conn or a flush-in-progress one).
-        let ack = ResponsePayload::SubscribeAck { sub: resolved };
+        let ack = ResponsePayload::SubscribeAck { id: resolved };
         if matches!(self.ipc.enqueue_response(token, &ack), EnqueueOutcome::Accepted) {
             // Structural invariant: an `Accepted` outcome means the conn was in the map at enqueue
             // time, and the same `&mut self.ipc` borrow continues here — nothing between the two
@@ -319,18 +319,18 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 
     /// The watch a mutating verb addresses by `name`, by its number — a declared watch or a dynamic
-    /// one — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownSub`] for a
-    /// name none of the operator's watches holds ([`project::watch`]),
-    /// [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for one of its matches.
+    /// one — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownWatch`] for
+    /// a name none of the operator's watches holds ([`project::watch`]),
+    /// [`WireErrorCode::MintedWatchNoOp`] naming the dynamic watch for one of its matches.
     fn admit_watch(&mut self, token: Token, name: &str) -> Option<WatchId> {
         let (code, error) = match project::watch(&self.engine, name) {
-            None => (WireErrorCode::UnknownSub, format!("no watch named {name}")),
+            None => (WireErrorCode::UnknownWatch, format!("no watch named {name}")),
             Some(watch) => {
                 let Some(template) = watch.template() else {
                     return Some(watch.id());
                 };
                 (
-                    WireErrorCode::MintedSubNoOp,
+                    WireErrorCode::MintedWatchNoOp,
                     format!(
                         "{name} is a match of the dynamic watch {}; \
                          address the watch by its own name",

@@ -13,9 +13,9 @@ impl Engine {
     /// part of either pass. Once the set stands, what a leaver held back or stood between is rested
     /// ([`Self::sweep_draining`]).
     ///
-    /// Each leaver's `sub_detached`, with what follows from it, is said in the names' order; then
-    /// each `sub_rebound` or `sub_attached`, in the names' order. A replaced watch's two lines are
-    /// in one step, apart.
+    /// Each leaver's `watch_detached`, with what follows from it, is said in the names' order; then
+    /// each `watch_rebound` or `watch_attached`, in the names' order. A replaced watch's two lines
+    /// are in one step, apart.
     pub(crate) fn on_watches(&mut self, wanted: &WatchSet, out: &mut StepOutput) {
         // Every leaver before any arrival, since a replaced watch's successor takes its name.
         // Collected first: a detach writes the registry this reads.
@@ -40,7 +40,7 @@ impl Engine {
                     if let Some(watch) = self.watches.get_mut(id)
                         && watch.rebind(&request.parameters)
                     {
-                        out.diagnostics.push(Diagnostic::SubRebound { sub: watch.reference(id) });
+                        out.diagnostics.push(Diagnostic::WatchRebound { sub: watch.reference(id) });
                     }
                 }
                 None => self.attach(request, out),

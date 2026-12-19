@@ -23,11 +23,11 @@ pub(crate) fn status(
         start_wall: WireTime::from(driver_state.start_wall),
         reload_count: driver_state.reload_count,
         last_reload: driver_state.last_reload.map(WireLastReload::from),
-        sub_total: watches(engine).count(),
-        sub_disabled_toml: loader.current_config().disabled().len(),
-        sub_disabled_runtime: loader.disabled_runtime().len(),
-        profile_active: engine.active_count(),
-        discovery_active: watches(engine)
+        attached_count: watches(engine).count(),
+        watch_disabled_toml: loader.current_config().disabled().len(),
+        watch_disabled_runtime: loader.disabled_runtime().len(),
+        watch_active: engine.active_count(),
+        discovery_attached: watches(engine)
             .filter(|watch| matches!(watch.reaction(), ReactionAccount::Mint { .. }))
             .count(),
         kernel_watch_held: kernel_watches.held,
@@ -105,11 +105,11 @@ mod tests {
             response.last_reload.is_none(),
             "fresh state has never reloaded ⇒ paired field absent"
         );
-        assert_eq!(response.sub_total, 0);
-        assert_eq!(response.sub_disabled_toml, 0);
-        assert_eq!(response.sub_disabled_runtime, 0);
-        assert_eq!(response.profile_active, 0);
-        assert_eq!(response.discovery_active, 0);
+        assert_eq!(response.attached_count, 0);
+        assert_eq!(response.watch_disabled_toml, 0);
+        assert_eq!(response.watch_disabled_runtime, 0);
+        assert_eq!(response.watch_active, 0);
+        assert_eq!(response.discovery_attached, 0);
         assert_eq!(response.config_path, LossyPath::from(Path::new("/etc/specter.toml")));
         assert_eq!(response.socket_path, LossyPath::from(Path::new("/tmp/specter-test.sock")));
     }
@@ -177,7 +177,7 @@ mod tests {
         loader.disable("bar".into());
 
         let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
-        assert_eq!(response.sub_disabled_runtime, 2);
+        assert_eq!(response.watch_disabled_runtime, 2);
     }
 
     #[test]
@@ -190,14 +190,14 @@ mod tests {
         ]));
 
         let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
-        assert_eq!(response.sub_disabled_toml, 1, "one TOML-disabled watch");
+        assert_eq!(response.watch_disabled_toml, 1, "one TOML-disabled watch");
     }
 
-    /// `discovery_active` counts templates — the operator's "how many patterns" view. Two dynamic
-    /// blocks and one static watch attach; the count is exactly the template count while `sub_total`
-    /// carries all three.
+    /// `discovery_attached` counts templates — the operator's "how many patterns" view. Two dynamic
+    /// blocks and one static watch attach; the count is exactly the template count while
+    /// `attached_count` carries all three.
     #[test]
-    fn status_discovery_active_counts_templates() {
+    fn status_discovery_attached_counts_templates() {
         let config = config_from_watches(&[
             ("logs_a", "/srv/a/*/log", true),
             ("logs_b", "/srv/b/*/log", true),
@@ -212,8 +212,8 @@ mod tests {
             NONE_HELD,
             Instant::now(),
         );
-        assert_eq!(response.discovery_active, 2, "one per template");
-        assert_eq!(response.sub_total, 3, "templates count in the registry total too");
+        assert_eq!(response.discovery_attached, 2, "one per template");
+        assert_eq!(response.attached_count, 3, "templates count in the registry total too");
     }
 
     /// The `config` line says why the daemon holds no watch on its config file, or how the one it

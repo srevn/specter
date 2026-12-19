@@ -462,7 +462,7 @@ impl Engine {
     /// does not rest on this slot's refusal already, as one that stood on the slot never does. A
     /// watch that rests on it asks again at each change of the directory it stands on, which is how
     /// a replaced directory or a repaired file is found, and a refusal that only repeats says
-    /// nothing. [`Diagnostic::ProfileClaimPurged`] is said of a claim its watch stood on: one that
+    /// nothing. [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on: one that
     /// awaited the refused answer never stood.
     fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         let claims = self.claims(resource);
@@ -474,7 +474,7 @@ impl Engine {
             ClaimKey::Descendant(_) => true,
         });
         if news {
-            out.diagnostics.push(Diagnostic::WatchOpRejected { resource, failure });
+            out.diagnostics.push(Diagnostic::KernelWatchRefused { resource, failure });
         }
         // Unbound before any claim goes: a release then asks no narrowed union of the watch the
         // sensor refused, and the last one lets it go.
@@ -486,7 +486,7 @@ impl Engine {
                         continue;
                     };
                     if watch.state().holds_anchor() {
-                        out.diagnostics.push(Diagnostic::ProfileClaimPurged {
+                        out.diagnostics.push(Diagnostic::WatchClaimPurged {
                             profile: id,
                             claim: ClaimKind::Anchor,
                             resource,
@@ -501,7 +501,7 @@ impl Engine {
                 ClaimKey::Prefix(id) => {
                     release_watch(&mut self.tree, resource, claim, out);
                     if self.watches.get_mut(id).is_some_and(|w| w.leave_prefix(resource)) {
-                        out.diagnostics.push(Diagnostic::ProfileClaimPurged {
+                        out.diagnostics.push(Diagnostic::WatchClaimPurged {
                             profile: id,
                             claim: ClaimKind::Prefix,
                             resource,

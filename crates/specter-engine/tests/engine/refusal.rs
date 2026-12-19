@@ -15,13 +15,13 @@ use std::path::Path;
 /// The watches whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
 fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<WatchId> {
     let refused = out.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::WatchOpRejected { resource, .. } => Some(*resource),
+        Diagnostic::KernelWatchRefused { resource, .. } => Some(*resource),
         _ => None,
     });
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::ProfileClaimPurged { profile: watch, claim: kind, resource, .. }
+            Diagnostic::WatchClaimPurged { profile: watch, claim: kind, resource, .. }
                 if *kind == claim && Some(*resource) == refused =>
             {
                 Some(*watch)
@@ -46,7 +46,7 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     harness.refuse_next("/src", PRESSURE);
     let overflow = harness.step(Input::SensorOverflow);
 
-    assert_eq!(said(&overflow), ["watch_op_rejected", "profile_claim_purged", "profile_parked"]);
+    assert_eq!(said(&overflow), ["kernel_watch_refused", "watch_claim_purged", "watch_parked"]);
     assert_eq!(purges(&overflow, ClaimKind::Anchor), [build.id]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("build").state(harness.now()), parked);
@@ -99,7 +99,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
 
     let attached = harness.attach(request("watch", "/var/log", ClassSet::CONTENT));
 
-    assert_eq!(said(&attached), ["watch_op_rejected"]);
+    assert_eq!(said(&attached), ["kernel_watch_refused"]);
     assert_eq!(harness.watcher().held(), ["/", "/var/log"]);
     harness.read("watch");
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
@@ -107,7 +107,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     harness.disk_mut().remove("/var/log");
     let lost = harness.inject("/var/log", FsEvent::Gone(Departure::Removed));
 
-    assert_eq!(said(&lost), ["watch_op_rejected", "profile_parked"]);
+    assert_eq!(said(&lost), ["kernel_watch_refused", "watch_parked"]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"]);
@@ -130,7 +130,7 @@ fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() 
 
     assert_eq!(
         said(&overflow),
-        ["watch_op_rejected", "profile_claim_purged", "watch_op_rejected", "profile_parked"]
+        ["kernel_watch_refused", "watch_claim_purged", "kernel_watch_refused", "watch_parked"]
     );
     assert_eq!(purges(&overflow, ClaimKind::Prefix), [watch]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
@@ -159,8 +159,8 @@ fn watches_refused_one_directory_in_one_step_are_told_one_refusal() {
     let attached = harness.step(watches(wanted));
 
     assert_eq!(harness.watcher().asks(), ["/w", "/", "/w"]);
-    let rests = ["profile_parked"; 3];
-    assert_eq!(said(&attached), [&["watch_op_rejected"; 2][..], &rests[..]].concat());
+    let rests = ["watch_parked"; 3];
+    assert_eq!(said(&attached), [&["kernel_watch_refused"; 2][..], &rests[..]].concat());
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     for name in ["a", "b", "c"] {
         assert_eq!(harness.watch(name).state(harness.now()), parked, "{name}");
@@ -182,7 +182,7 @@ fn a_watch_whose_next_directory_refuses_keeps_where_it_stood() {
     let made = harness.inject("/a", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/a/b"], "asked for once");
-    assert_eq!(said(&made), ["watch_op_rejected", "profile_parked"]);
+    assert_eq!(said(&made), ["kernel_watch_refused", "watch_parked"]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/a")) };
     assert_eq!(harness.watch("c").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/a"]);
@@ -200,7 +200,7 @@ fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
     let attached = harness.attach(anchor_request("a", "/w/a"));
 
     assert_eq!(harness.watcher().asks(), ["/w", "/"]);
-    assert_eq!(said(&attached), ["watch_op_rejected", "watch_op_rejected", "profile_parked"]);
+    assert_eq!(said(&attached), ["kernel_watch_refused", "kernel_watch_refused", "watch_parked"]);
     assert_eq!(harness.watch("a").state(harness.now()), StateAccount::Parked { resumes_at: None });
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
@@ -217,7 +217,7 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     let attached = harness.attach(request("d", "/p/d", ClassSet::CONTENT));
 
     assert_eq!(harness.watcher().asks(), ["/p/d", "/p", "/p/d"]);
-    assert_eq!(said(&attached), ["watch_op_rejected", "watch_op_rejected", "profile_parked"]);
+    assert_eq!(said(&attached), ["kernel_watch_refused", "kernel_watch_refused", "watch_parked"]);
     assert!(attached.probe_ops().is_empty(), "no read sent or cancelled");
     let parked = StateAccount::Parked { resumes_at: Some(path("/p")) };
     assert_eq!(harness.watch("d").state(harness.now()), parked);

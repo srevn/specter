@@ -50,7 +50,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
 
     let removal = harness.detach("A");
 
-    let detached = Diagnostic::SubDetached {
+    let detached = Diagnostic::WatchDetached {
         sub: a,
         profile: watch,
         reason: DetachReason::Removed,
@@ -84,7 +84,7 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
 
     let edit = harness.step(watches([watch]));
 
-    assert_eq!(edit.diagnostics[..], [Diagnostic::SubRebound { sub: a }], "one line");
+    assert_eq!(edit.diagnostics[..], [Diagnostic::WatchRebound { sub: a }], "one line");
     assert_eq!(harness.watch("A").label(), StateLabel::Batching, "its burst rests on");
     assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a"], "and none let go");
@@ -136,7 +136,7 @@ fn a_max_settle_edit_bounds_the_next_burst_and_leaves_an_armed_deadline() {
 
     let edit = harness.step(watches([watch]));
 
-    assert_eq!(edit.diagnostics[..], [Diagnostic::SubRebound { sub: a }], "one line");
+    assert_eq!(edit.diagnostics[..], [Diagnostic::WatchRebound { sub: a }], "one line");
     assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "and the deadline the burst armed");
 }
 
@@ -149,7 +149,7 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
     harness.attach(request("test", "/var/w"));
     harness.read("test");
-    let sub = harness.watch("test").id();
+    let watch = harness.watch("test").id();
     harness.disk_mut().write("/var/w/big.bin", 2);
     harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
     let fired = harness.conclude("test");
@@ -164,7 +164,7 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     let late = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
 
     let correlation = effect.correlation;
-    let unknown = Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome };
+    let unknown = Diagnostic::EffectCompleteForUnknownWatch { id: watch, correlation, outcome };
     assert_eq!(late.diagnostics[..], [unknown], "its line alone");
     assert_eq!(harness.engine().active_count(), 0, "it wakes nothing");
 }
@@ -267,7 +267,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 
     let out = harness.step(watches([edit]));
 
-    assert_eq!(out.diagnostics[..], [Diagnostic::SubRebound { sub: disc }], "one line");
+    assert_eq!(out.diagnostics[..], [Diagnostic::WatchRebound { sub: disc }], "one line");
     assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
     assert_eq!(matches.map(|name| harness.watch(name).id()), minted, "each match keeps its number");
 
@@ -381,8 +381,8 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::SubDetached { sub, .. } => Some(("detached", &*sub.name)),
-            Diagnostic::SubAttached { sub, .. } => Some(("attached", &*sub.name)),
+            Diagnostic::WatchDetached { sub, .. } => Some(("detached", &*sub.name)),
+            Diagnostic::WatchAttached { sub, .. } => Some(("attached", &*sub.name)),
             _ => None,
         })
         .collect();

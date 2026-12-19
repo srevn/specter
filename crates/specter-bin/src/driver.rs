@@ -321,8 +321,8 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
         EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-        ResourceId, SpawnSpec, StateLabel, SubRef, WatchFailure, WatchId, WatchOutcome,
-        WatchParameters, WatchRequest,
+        ResourceId, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchParameters,
+        WatchRef, WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -605,7 +605,7 @@ settle    = "50ms"
                     serde_json::from_slice(&line).expect("a line is JSON");
                 let kind = value["diag"].as_str().expect("a line says its kind");
                 if kinds.contains(&kind) {
-                    let name = value["name"].as_str().expect("a watch's line names it");
+                    let name = value["watch"].as_str().expect("a watch's line names it");
                     said.push((kind.to_owned(), name.to_owned()));
                 }
             }
@@ -1013,7 +1013,7 @@ settle    = "50ms"
             &WireRequest::Subscribe { name: None, tags: Vec::new() },
         );
         match reply {
-            ResponsePayload::SubscribeAck { sub: None } => {}
+            ResponsePayload::SubscribeAck { id: None } => {}
             other => panic!("expected SubscribeAck(None) mid-shutdown, got {other:?}"),
         }
     }
@@ -1482,10 +1482,10 @@ actions = [{{ exec = ["{exec}"] }}]
                 watch_lines(
                     &mut rig,
                     &mut stream,
-                    &["sub_attached", "sub_detached", "sub_rebound"],
+                    &["watch_attached", "watch_detached", "watch_rebound"],
                     3
                 ),
-                ["sub_detached", "sub_attached", "sub_detached"]
+                ["watch_detached", "watch_attached", "watch_detached"]
                     .map(|kind| (kind.to_owned(), "toggled".to_owned())),
                 "the stream says the toggles alone"
             );
@@ -1673,8 +1673,8 @@ actions   = [{{ exec = ["true"] }}]
         rig.driver.forward(fired, Instant::now());
 
         assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["sub_fired"], 1),
-            [("sub_fired".to_owned(), "w".to_owned())],
+            watch_lines(&mut rig, &mut stream, &["watch_fired"], 1),
+            [("watch_fired".to_owned(), "w".to_owned())],
         );
     }
 
@@ -1736,8 +1736,8 @@ actions   = [{{ exec = ["true"] }}]
             "the run is completed, on the watch the reload sat on"
         );
         assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["sub_fired", "sub_attached"], 2),
-            [("sub_fired", CONFIG_WATCH), ("sub_attached", "w")]
+            watch_lines(&mut rig, &mut stream, &["watch_fired", "watch_attached"], 2),
+            [("watch_fired", CONFIG_WATCH), ("watch_attached", "w")]
                 .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
         );
     }
@@ -1749,7 +1749,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
-        let mut stream = subscribe(&mut rig, vec![DiagnosticTag::SubAttached]);
+        let mut stream = subscribe(&mut rig, vec![DiagnosticTag::WatchAttached]);
         let added =
             "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
         std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
@@ -1757,8 +1757,8 @@ actions   = [{{ exec = ["true"] }}]
         rig.driver.forward(concluded, now);
 
         assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["sub_fired", "sub_attached"], 1),
-            [("sub_attached".to_owned(), "w".to_owned())],
+            watch_lines(&mut rig, &mut stream, &["watch_fired", "watch_attached"], 1),
+            [("watch_attached".to_owned(), "w".to_owned())],
         );
     }
 
@@ -1781,8 +1781,8 @@ actions   = [{{ exec = ["true"] }}]
             "the run is completed"
         );
         assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["sub_fired", "run_failed"], 2),
-            [("sub_fired", CONFIG_WATCH), ("run_failed", CONFIG_WATCH)]
+            watch_lines(&mut rig, &mut stream, &["watch_fired", "run_failed"], 2),
+            [("watch_fired", CONFIG_WATCH), ("run_failed", CONFIG_WATCH)]
                 .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
         );
     }
@@ -1866,7 +1866,7 @@ actions   = [{{ exec = ["true"] }}]
         match reply {
             ResponsePayload::Status(status) => {
                 assert_eq!(status.socket_path, LossyPath::from(expected_socket));
-                assert_eq!(status.sub_total, 0);
+                assert_eq!(status.attached_count, 0);
                 assert_eq!(
                     (status.kernel_watch_held, status.kernel_watch_share),
                     (1, None),
@@ -1892,7 +1892,7 @@ actions   = [{{ exec = ["true"] }}]
             &WireRequest::Subscribe { name: None, tags: Vec::new() },
         );
         match reply {
-            ResponsePayload::SubscribeAck { sub: None } => {}
+            ResponsePayload::SubscribeAck { id: None } => {}
             other => panic!("expected SubscribeAck(None), got {other:?}"),
         }
         // One ConnRole::Sub conn is one subscriber.
@@ -1907,7 +1907,7 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     /// Subscribe { name: Some("nope") } against an empty engine returns `Err { code:
-    /// WireErrorCode::UnknownSub }` and DOES NOT flip the conn role.
+    /// WireErrorCode::UnknownWatch }` and DOES NOT flip the conn role.
     #[test]
     fn ipc_subscribe_unknown_name_errors_without_registering() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1926,13 +1926,13 @@ actions   = [{{ exec = ["true"] }}]
         );
         match reply {
             ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownSub);
+                assert_eq!(code, WireErrorCode::UnknownWatch);
                 assert!(
                     error.contains("no watch named nope"),
                     "error carries the resolution detail; got {error:?}",
                 );
             }
-            other => panic!("expected Err(WireErrorCode::UnknownSub), got {other:?}"),
+            other => panic!("expected Err(WireErrorCode::UnknownWatch), got {other:?}"),
         }
         // The conn stays alive as a Requests conn: no role flip happened.
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
@@ -1948,7 +1948,7 @@ actions   = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
 
-        let expected_sub = rig.driver.engine.watch("build").expect("build attached").id();
+        let build = rig.driver.engine.watch("build").expect("build attached").id();
 
         let mut client = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -1960,14 +1960,14 @@ actions   = [{{ exec = ["true"] }}]
             },
         );
         match reply {
-            ResponsePayload::SubscribeAck { sub: Some(sub) } => assert_eq!(sub, expected_sub),
+            ResponsePayload::SubscribeAck { id: Some(id) } => assert_eq!(id, build),
             other => panic!("expected SubscribeAck(Some), got {other:?}"),
         }
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
         assert!(matches!(
             conn.role,
-            ConnRole::Sub { filter: StreamFilter { watch: Some(sub), .. }, .. }
-                if sub == expected_sub
+            ConnRole::Sub { filter: StreamFilter { watch: Some(watch), .. }, .. }
+                if watch == build
         ));
     }
 
@@ -1987,7 +1987,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut client = ipc_connect(&rig);
 
-        // First Subscribe: `name = None` → unfiltered tail. The handler acks with `sub = None` and
+        // First Subscribe: `name = None` → unfiltered tail. The handler acks with `id = None` and
         // flips the conn role to a `Sub` whose filter names no watch, its missed window closed.
         let reply1 = ipc_round_trip(
             &mut rig,
@@ -1995,8 +1995,8 @@ actions   = [{{ exec = ["true"] }}]
             &WireRequest::Subscribe { name: None, tags: Vec::new() },
         );
         assert!(
-            matches!(reply1, ResponsePayload::SubscribeAck { sub: None }),
-            "first Subscribe acks with sub=None; got {reply1:?}",
+            matches!(reply1, ResponsePayload::SubscribeAck { id: None }),
+            "first Subscribe acks with id=None; got {reply1:?}",
         );
 
         // First accepted conn lands on `TOKEN_CONN_BASE`.
@@ -2278,7 +2278,7 @@ actions   = [{{ exec = ["true"] }}]
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        let sub = rig.driver.engine.watch("build").expect("build attached").id();
+        let build = rig.driver.engine.watch("build").expect("build attached").id();
 
         let mut client = ipc_connect(&rig);
         let _ = ipc_round_trip(
@@ -2303,8 +2303,8 @@ actions   = [{{ exec = ["true"] }}]
 
         // Dispatch a line said at at_drop — drops (combined would overflow).
         let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
-        let diagnostic = Diagnostic::SubAttached {
-            sub: SubRef { id: sub, name: "build".into(), minted_by: None },
+        let diagnostic = Diagnostic::WatchAttached {
+            sub: WatchRef { id: build, name: "build".into(), minted_by: None },
             profile: WatchId::default(),
         };
         let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
@@ -2454,7 +2454,7 @@ actions = [{ exec = ["true"] }]
         );
         match reply {
             ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownSub);
+                assert_eq!(code, WireErrorCode::UnknownWatch);
                 assert!(error.contains("no watch named ghost"));
             }
             other => panic!("expected Err, got {other:?}"),
@@ -2463,7 +2463,7 @@ actions = [{ exec = ["true"] }]
     }
 
     #[test]
-    fn ipc_disable_unknown_dynamic_shape_name_returns_unknown_sub() {
+    fn ipc_disable_unknown_dynamic_shape_name_returns_unknown_watch() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
@@ -2477,7 +2477,7 @@ actions = [{ exec = ["true"] }]
         );
         match reply {
             ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownSub);
+                assert_eq!(code, WireErrorCode::UnknownWatch);
                 assert!(error.contains("no watch named template@/tmp/x"));
             }
             other => panic!("expected Err, got {other:?}"),
@@ -2485,10 +2485,10 @@ actions = [{ exec = ["true"] }]
         assert!(rig.driver.loader.disabled_runtime().is_empty());
     }
 
-    /// Disable against a match refuses with [`WireErrorCode::MintedSubNoOp`], naming the dynamic
+    /// Disable against a match refuses with [`WireErrorCode::MintedWatchNoOp`], naming the dynamic
     /// watch it is a match of.
     #[test]
-    fn ipc_disable_minted_sub_returns_minted_sub_no_op() {
+    fn ipc_disable_minted_watch_returns_minted_watch_no_op() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
@@ -2502,7 +2502,7 @@ actions = [{ exec = ["true"] }]
             ipc_round_trip(&mut rig, &mut client, &WireRequest::Disable { name: name.clone() });
         match reply {
             ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::MintedSubNoOp);
+                assert_eq!(code, WireErrorCode::MintedWatchNoOp);
                 assert!(
                     error.contains("a match of the dynamic watch disc"),
                     "the refusal names the watch: {error:?}",
@@ -2627,10 +2627,10 @@ actions = [{ exec = ["true"] }]
     }
 
     /// `absorb` against a name absent from the engine registry refuses with
-    /// [`WireErrorCode::UnknownSub`] — the same name-resolution gate `disable` carries, minus the
+    /// [`WireErrorCode::UnknownWatch`] — the same name-resolution gate `disable` carries, minus the
     /// `disabled_runtime` interaction.
     #[test]
-    fn ipc_absorb_unknown_name_returns_unknown_sub() {
+    fn ipc_absorb_unknown_name_returns_unknown_watch() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
@@ -2644,17 +2644,17 @@ actions = [{ exec = ["true"] }]
         );
         match reply {
             ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownSub);
+                assert_eq!(code, WireErrorCode::UnknownWatch);
                 assert!(error.contains("no watch named ghost"), "got {error:?}");
             }
-            other => panic!("expected Err(UnknownSub), got {other:?}"),
+            other => panic!("expected Err(UnknownWatch), got {other:?}"),
         }
     }
 
-    /// `absorb` against a match refuses with [`WireErrorCode::MintedSubNoOp`] — matches vanish and
-    /// re-mint with the match set, the same reason `disable` refuses them.
+    /// `absorb` against a match refuses with [`WireErrorCode::MintedWatchNoOp`] — matches vanish
+    /// and re-mint with the match set, the same reason `disable` refuses them.
     #[test]
-    fn ipc_absorb_minted_sub_returns_minted_sub_no_op() {
+    fn ipc_absorb_minted_watch_returns_minted_watch_no_op() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
@@ -2666,8 +2666,8 @@ actions = [{ exec = ["true"] }]
         let reply =
             ipc_round_trip(&mut rig, &mut client, &WireRequest::Absorb { name, duration_ms: None });
         match reply {
-            ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::MintedSubNoOp),
-            other => panic!("expected Err(MintedSubNoOp), got {other:?}"),
+            ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::MintedWatchNoOp),
+            other => panic!("expected Err(MintedWatchNoOp), got {other:?}"),
         }
     }
 
@@ -2731,7 +2731,7 @@ actions = [{ exec = ["true"] }]
     }
 
     /// The verbs read the operator's watches, and the daemon's own is none of them: `list` holds no
-    /// row of it and `status` counts it in no `subs`, and `show`, `disable`, `absorb` and `wait`
+    /// row of it and `status` counts it in no `watches`, and `show`, `disable`, `absorb` and `wait`
     /// answer its name as one no `[[watch]]` declares, though the engine holds it.
     #[test]
     fn ipc_verbs_answer_the_daemons_own_watch_as_unknown() {
@@ -2752,7 +2752,7 @@ actions = [{ exec = ["true"] }]
             other => panic!("expected List, got {other:?}"),
         }
         match ipc_round_trip(&mut rig, &mut client, &WireRequest::Status) {
-            ResponsePayload::Status(status) => assert_eq!(status.sub_total, 1),
+            ResponsePayload::Status(status) => assert_eq!(status.attached_count, 1),
             other => panic!("expected Status, got {other:?}"),
         }
         let name = CompactString::const_new(CONFIG_WATCH);
@@ -2769,9 +2769,9 @@ actions = [{ exec = ["true"] }]
             match ipc_round_trip(&mut rig, &mut client, &request) {
                 ResponsePayload::Err { code, error } => assert_eq!(
                     (code, error.as_str()),
-                    (WireErrorCode::UnknownSub, "no watch named @config")
+                    (WireErrorCode::UnknownWatch, "no watch named @config")
                 ),
-                other => panic!("expected Err(UnknownSub) for {request:?}, got {other:?}"),
+                other => panic!("expected Err(UnknownWatch) for {request:?}, got {other:?}"),
             }
         }
     }
@@ -2799,7 +2799,7 @@ actions = [{ exec = ["true"] }]
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        let sub = rig.driver.engine.watch("build").expect("attached").id();
+        let build = rig.driver.engine.watch("build").expect("attached").id();
 
         let mut client = ipc_connect(&rig);
         client.set_read_timeout(Some(Duration::from_millis(50))).expect("set read timeout");
@@ -2844,8 +2844,8 @@ actions = [{ exec = ["true"] }]
         // through `forward` — production fan-out path sees role=Sub and pushes the diagnostic bytes
         // into write_queue.
         let mut out = StepOutput::default();
-        out.diagnostics.push(specter_core::Diagnostic::SubAttached {
-            sub: SubRef { id: sub, name: "build".into(), minted_by: None },
+        out.diagnostics.push(specter_core::Diagnostic::WatchAttached {
+            sub: WatchRef { id: build, name: "build".into(), minted_by: None },
             profile: WatchId::default(),
         });
         rig.driver.forward(out, Instant::now());
@@ -2881,7 +2881,7 @@ actions = [{ exec = ["true"] }]
                 .expect("diagnostic line parses as JSON");
         assert_eq!(
             diagnostic.get("diag").and_then(|v| v.as_str()),
-            Some("sub_attached"),
+            Some("watch_attached"),
             "second wire line is the diagnostic; got {diagnostic:?}",
         );
     }

@@ -13,7 +13,7 @@
 //! IPC verb dispatch sits LAST in the engine-input drain order (immediately before the writable
 //! drain). Every read verb projects engine state, so draining IPC after sensor / timers / signals /
 //! effects guarantees each projection observes the freshest engine state for this tick —
-//! `status.profile_active` reflects every in-flight burst, including those that transitioned to/from
+//! `status.watch_active` reflects every in-flight burst, including those that transitioned to/from
 //! Idle in this same tick's drains.
 //!
 //! # Drain order rationale

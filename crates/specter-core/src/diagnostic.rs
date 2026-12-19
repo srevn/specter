@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Which of a watch's claims on a slot's watch a [`Diagnostic::ProfileClaimPurged`] names.
+/// Which of a watch's claims on a slot's watch a [`Diagnostic::WatchClaimPurged`] names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClaimKind {
     /// On its anchor.
@@ -90,14 +90,14 @@ crate::words!(WatchStateDiscriminant {
     ActivePostFire: "active_post_fire"
 });
 
-/// Why a watch was detached from the engine, as [`Diagnostic::SubDetached`] says it, so an operator
+/// Why a watch was detached from the engine, as [`Diagnostic::WatchDetached`] says it, so an operator
 /// tells the lifecycle paths apart without inferring the trigger from the lines around it.
 ///
 /// - [`Self::Removed`]: the watches the operator wants no longer name it.
 /// - [`Self::Replaced`]: the watches the operator wants name it with another path, kind of path,
 ///   scan or events: it is detached, and a watch of another number attached under its name. An edit
-///   of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`] and no
-///   `SubDetached`.
+///   of its parameters alone rebinds it in place, and says [`Diagnostic::WatchRebound`] and no
+///   `WatchDetached`.
 /// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at; one
 ///   that appears again is minted afresh, under a new number. A match replaced under its name is
 ///   still found, so its watch outlives the replace with its run history.
@@ -165,11 +165,12 @@ crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
 /// reader after the step cannot ask the registry, which the same step may have taken the watch out
 /// of.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SubRef {
-    #[serde(rename = "sub")]
-    pub id: WatchId,
-    /// The watch's name: a declared watch's `[[watch]].name`, a match's `<template>@<path>`.
+pub struct WatchRef {
+    /// The watch's name: a declared watch's `[[watch]].name`, a match's `<template>@<path>`. It
+    /// crosses under `watch`, the key `tail` prints it by.
+    #[serde(rename = "watch")]
     pub name: Arc<str>,
+    pub id: WatchId,
     /// The dynamic watch that minted it; `None` for a declared watch.
     pub minted_by: Option<WatchId>,
 }
@@ -263,11 +264,11 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given step.
 ///
-/// A line about a watch the engine holds carries its [`SubRef`]; a line about one it does not hold,
+/// A line about a watch the engine holds carries its [`WatchRef`]; a line about one it does not hold,
 /// its number alone.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
-/// a [`SubRef`]'s and a [`Failures`]' flat beside the line's own.
+/// a [`WatchRef`]'s and a [`Failures`]' flat beside the line's own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
@@ -275,7 +276,7 @@ pub enum Diagnostic {
     /// answer that arrives after its read was cancelled or its watch detached, or out of order.
     StaleProbeResponse { owner: WatchId, correlation: ProbeCorrelation },
     /// A timer's expiry whose `TimerId` no watch's burst references.
-    StaleTimer { id: TimerId },
+    StaleTimer { timer: TimerId },
     /// An `EffectComplete` no run awaits, and how its command ended: the watch awaits no run, or
     /// the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
     /// command ran — its anchor's kernel watch was refused, and the watch parked — perhaps to fire
@@ -283,14 +284,18 @@ pub enum Diagnostic {
     /// `outcome` is said.
     EffectCompleteUnawaited {
         #[serde(flatten)]
-        sub: SubRef,
+        sub: WatchRef,
         profile: WatchId,
         correlation: CorrelationId,
         outcome: EffectOutcome,
     },
     /// An `EffectComplete` no run awaits for a watch the registry no longer holds, and how its
     /// command ended.
-    EffectCompleteForUnknownSub { sub: WatchId, correlation: CorrelationId, outcome: EffectOutcome },
+    EffectCompleteForUnknownWatch {
+        id: WatchId,
+        correlation: CorrelationId,
+        outcome: EffectOutcome,
+    },
     /// A burst's walk found nothing at the watch's anchor, which is lost: the watch looks down its
     /// path for it. A walk rooted below the anchor that finds its root gone narrates nothing: the
     /// burst, or the one a rebase restarts, reads the listing that held it.
@@ -331,13 +336,13 @@ pub enum Diagnostic {
     /// The sensor could not put `resource`'s watch on its name, as `failure` says
     /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a
     /// slot it already rests on the refusal of says nothing.
-    WatchOpRejected { resource: ResourceId, failure: WatchFailure },
+    KernelWatchRefused { resource: ResourceId, failure: WatchFailure },
     /// A watch bound at `resource` found the entry not as `profile`'s view holds it — moved since
     /// its read, another object under its name, or nothing there — and names it for `profile`'s next
     /// read: a bind's finding, not an event.
     BoundNotAsRead { profile: WatchId, resource: ResourceId },
     /// A watch without its anchor could not look at the next name of its path below `prefix`, as
-    /// `failure` says, and rests there: the [`Self::ProfileParked`] after it says what resumes it.
+    /// `failure` says, and rests there: the [`Self::WatchParked`] after it says what resumes it.
     PendingPathLookFailed { profile: WatchId, prefix: ResourceId, failure: ProbeFailure },
     /// A watch without its anchor came to rest at `prefix`: `segment`, the next name of its path,
     /// is not there, or holds what the path cannot run through.
@@ -353,25 +358,25 @@ pub enum Diagnostic {
     },
     /// A watch that waited holds its anchor: `prior` is the word it read while it waited, `pending`
     /// or `parked`, and `witness` what it had seen of its path. A watch that found its anchor before
-    /// it came to rest says nothing: its [`Self::SubAttached`] or its [`Self::SubFired`] is its line.
+    /// it came to rest says nothing: its [`Self::WatchAttached`] or [`Self::WatchFired`] is its line.
     PendingPathMaterialized {
         profile: WatchId,
         anchor: ResourceId,
         prior: StateLabel,
         witness: DescentWitness,
     },
-    /// The commands a removed watch left running, as its [`Self::SubDetached`] said, have ended:
+    /// The commands a removed watch left running, as its [`Self::WatchDetached`] said, have ended:
     /// nothing of it is left.
-    ProfileReaped { profile: WatchId },
+    WatchReaped { profile: WatchId },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the
     /// directory it stands on, where a change resumes it; with none, an overflow, its anchor's watch
     /// placed anew, or a reload that replaces it does.
-    ProfileParked { profile: WatchId, recovery: Option<ResourceId> },
+    WatchParked { profile: WatchId, recovery: Option<ResourceId> },
     /// `profile`'s claim on `resource`, which `claim` names, went because the sensor refused the
     /// slot's watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which
     /// the watch then waits for, and the directory it stood on, which it then stands above.
-    ProfileClaimPurged {
+    WatchClaimPurged {
         profile: WatchId,
         claim: ClaimKind,
         resource: ResourceId,
@@ -410,9 +415,9 @@ pub enum Diagnostic {
     SensorOverflow,
     /// A watch entered the registry under `profile`, a declared watch or a match: the first line
     /// about it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
-    SubAttached {
+    WatchAttached {
         #[serde(flatten)]
-        sub: SubRef,
+        sub: WatchRef,
         profile: WatchId,
     },
     /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
@@ -420,9 +425,9 @@ pub enum Diagnostic {
     /// aggregates the pass so a one-watch-many-files burst is one wire event, not N. `forced` is
     /// what the burst's deadline cut short where it forced the run; a forced conclusion that runs
     /// nothing — a view its baseline holds, a fold — says nothing of its deadline.
-    SubFired {
+    WatchFired {
         #[serde(flatten)]
-        sub: SubRef,
+        sub: WatchRef,
         profile: WatchId,
         count: NonZeroU32,
         forced: Option<ForcedWindow>,
@@ -432,7 +437,7 @@ pub enum Diagnostic {
     /// a run whose commands all exited Ok says nothing.
     RunFailed {
         #[serde(flatten)]
-        sub: SubRef,
+        sub: WatchRef,
         profile: WatchId,
         commands: NonZeroU32,
         #[serde(flatten)]
@@ -440,7 +445,7 @@ pub enum Diagnostic {
     },
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
-    /// its watch's reaction. The fold counterpart of [`Self::SubFired`] — one emission per folded
+    /// its watch's reaction. The fold counterpart of [`Self::WatchFired`] — one emission per folded
     /// episode, where a concluded burst whose view differs from its baseline folds.
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
@@ -454,19 +459,19 @@ pub enum Diagnostic {
     /// the expiry from live watch state instead).
     AbsorbArmed { profile: WatchId, mode: AbsorbMode },
     /// A watch was removed from the engine; `reason` demuxes the origin. Emitted once per removal —
-    /// the operator-facing lifecycle signal that complements [`Self::SubAttached`] /
-    /// [`Self::SubRebound`].
+    /// the operator-facing lifecycle signal that complements [`Self::WatchAttached`] /
+    /// [`Self::WatchRebound`].
     ///
-    /// Distinct from [`Self::SubRebound`], its parameters rebound in place: its history stands, and
-    /// it says no `SubDetached`. A replace is a detach and an attach, its `SubDetached` saying
-    /// [`DetachReason::Replaced`].
-    SubDetached {
+    /// Distinct from [`Self::WatchRebound`], its parameters rebound in place: its history stands,
+    /// and it says no `WatchDetached`. A replace is a detach and an attach, its `WatchDetached`
+    /// saying [`DetachReason::Replaced`].
+    WatchDetached {
         #[serde(flatten)]
-        sub: SubRef,
+        sub: WatchRef,
         profile: WatchId,
         reason: DetachReason,
         /// How many of its commands are still out, where its removal keeps their run:
-        /// [`Self::ProfileReaped`] says their end. `None` where nothing of it is kept.
+        /// [`Self::WatchReaped`] says their end. `None` where nothing of it is kept.
         running: Option<NonZeroU32>,
     },
     /// A watch's [`crate::WatchParameters`] were rebound in place: the watches the operator wants
@@ -475,9 +480,9 @@ pub enum Diagnostic {
     /// A dynamic watch's rebind reaches each of its matches at once and makes one line, naming the
     /// dynamic watch: a count of the matches it reached would repeat its set's size at that instant,
     /// and a line a match would be noise at fan-out.
-    SubRebound {
+    WatchRebound {
         #[serde(flatten)]
-        sub: SubRef,
+        sub: WatchRef,
     },
     /// `template`'s pass matched `path` and minted a watch for it. `kind` is the kind the Tree
     /// stamped on the match's slot; `entry` is how the match entered the template's set — an
@@ -551,35 +556,35 @@ tags!(
         StaleProbeResponse: "stale_probe_response",
         StaleTimer: "stale_timer",
         EffectCompleteUnawaited: "effect_complete_unawaited",
-        EffectCompleteForUnknownSub: "effect_complete_for_unknown_sub",
+        EffectCompleteForUnknownWatch: "effect_complete_for_unknown_watch",
         ProbeVanished: "probe_vanished",
         ProbeFailed: "probe_failed",
         EventClassDropped: "event_class_dropped",
         EventOutsideProofObject: "event_outside_proof_object",
         EventOnUnwatchedResource: "event_on_unwatched_resource",
         EventNoConsumer: "event_no_consumer",
-        WatchOpRejected: "watch_op_rejected",
+        KernelWatchRefused: "kernel_watch_refused",
         BoundNotAsRead: "bound_not_as_read",
         PendingPathLookFailed: "pending_path_look_failed",
         PendingPathAwaitingSegment: "pending_path_awaiting_segment",
         PendingPathUnwatchable: "pending_path_unwatchable",
         PendingPathMaterialized: "pending_path_materialized",
-        ProfileReaped: "profile_reaped",
-        ProfileParked: "profile_parked",
-        ProfileClaimPurged: "profile_claim_purged",
+        WatchReaped: "watch_reaped",
+        WatchParked: "watch_parked",
+        WatchClaimPurged: "watch_claim_purged",
         AnchorKindMismatch: "anchor_kind_mismatch",
         SpliceCrossedUncovered: "splice_crossed_uncovered",
         EventAbsorbedByRun: "event_absorbed_by_run",
         QuiescenceCeilingUnreadable: "quiescence_ceiling_unreadable",
         QuiescenceUnreadable: "quiescence_unreadable",
         SensorOverflow: "sensor_overflow",
-        SubAttached: "sub_attached",
-        SubFired: "sub_fired",
+        WatchAttached: "watch_attached",
+        WatchFired: "watch_fired",
         RunFailed: "run_failed",
         QuiescenceAbsorbed: "quiescence_absorbed",
         AbsorbArmed: "absorb_armed",
-        SubDetached: "sub_detached",
-        SubRebound: "sub_rebound",
+        WatchDetached: "watch_detached",
+        WatchRebound: "watch_rebound",
         DiscoveryMinted: "discovery_minted",
         DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
         DiscoveryFanoutThreshold: "discovery_fanout_threshold",

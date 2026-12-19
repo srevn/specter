@@ -174,7 +174,7 @@ last successful run left.
   from.
 - **`max_settle`.** Changes that never pause long enough run the watch
   anyway, `max_settle` after the first of them: the command is handed
-  `SPECTER_FORCED=1`, and `sub_fired`'s `forced` says what last changed,
+  `SPECTER_FORCED=1`, and `watch_fired`'s `forced` says what last changed,
   and where. Under a writer that never stops, the watch runs every
   `max_settle` while it writes, and once more when it stops. A directory
   the watch has to read and cannot holds its run back: it is read again
@@ -238,14 +238,14 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   cause to read it — an event naming it, its parent listed after its own
   listing moved, or a walk of the whole pattern.
 - **Matches come and go.** A match that vanishes leaves with its watch
-  (`sub_detached`, `reason=match_vanished`); one replaced at its path keeps
+  (`watch_detached`, `reason=match_vanished`); one replaced at its path keeps
   its watch, as a static watch keeps its own across a replace. Commands a
   vanished match was running run to their end, and a match made again at
   its path meanwhile waits for them before its first run. Past 1000
   matches the watch warns, once (`discovery_fanout_threshold`).
 - **The control surface** lists each match as `<name>@<path>`. `disable` and
   `absorb` take the watch's own name and reach every match it holds; a
-  match's own name is refused (`minted_sub_no_op`). `show` takes either:
+  match's own name is refused (`minted_watch_no_op`). `show` takes either:
   the watch's own name, or a match's, which shows the match. See
   [control.md](control.md).
 - **An edit** applies in place or replaces the configured watch as

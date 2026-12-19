@@ -14,10 +14,10 @@
 //!
 //! # Filter semantics
 //!
-//! `--filter` is OR across tags — `--filter sub_fired --filter sub_detached` admits either one. Empty
-//! filter (the default) admits every line. The daemon selects: the subscribe names the tags, and
-//! the stream carries the lines under them alone, its `_missed` marker among them whatever they name,
-//! so the lines a filter leaves out take no room in this reader's queue.
+//! `--filter` is OR across tags — `--filter watch_fired --filter watch_detached` admits either one.
+//! Empty filter (the default) admits every line. The daemon selects: the subscribe names the tags,
+//! and the stream carries the lines under them alone, its `_missed` marker among them whatever they
+//! name, so the lines a filter leaves out take no room in this reader's queue.
 //!
 //! # Output buffering
 //!

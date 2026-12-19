@@ -51,8 +51,8 @@ pub(crate) fn open(verb: Verb<'_>, tags: Vec<DiagnosticTag>) -> Result<Subscript
 
 /// Open the stream of the watch `name` under `tags`, and the number the daemon resolved the name
 /// to. The name is resolved inside the Subscribe handler, so a `disable` either lands before it,
-/// answered `WireErrorCode::UnknownSub`, or after, said as `SubDetached` on the stream. An ack that
-/// names no watch answers no named subscribe: it fails here, where a wait reading it would never
+/// answered `WireErrorCode::UnknownWatch`, or after, said as `WatchDetached` on the stream. An ack
+/// that names no watch answers no named subscribe: it fails here, where a wait reading it would never
 /// see its watch's own detach.
 pub(crate) fn open_watch(
     verb: Verb<'_>, name: CompactString, tags: Vec<DiagnosticTag>,
@@ -93,8 +93,8 @@ fn handshake(
     let payload: ResponsePayload = parse_strict(line.trim_end_matches('\n').as_bytes())
         .map_err(|error| verb.fail(format_args!("parse ack failed: {error}")))?;
     match payload {
-        ResponsePayload::SubscribeAck { sub } => {
-            Ok((Subscription { reader, line_buf: String::new() }, sub))
+        ResponsePayload::SubscribeAck { id } => {
+            Ok((Subscription { reader, line_buf: String::new() }, id))
         }
         other => Err(verb.fail_response(other)),
     }
@@ -166,7 +166,7 @@ mod tests {
                     reader.read_line(&mut request).expect("read the subscribe");
                     reader
                         .get_mut()
-                        .write_all(b"{\"kind\":\"subscribe_ack\",\"sub\":null}\n")
+                        .write_all(b"{\"kind\":\"subscribe_ack\",\"id\":null}\n")
                         .expect("write the ack");
                     serde_json::from_str(&request).expect("a request is JSON")
                 })
@@ -194,14 +194,14 @@ mod tests {
         let socket = dir.path().join("specter.sock");
         let daemon = stand_in(&socket, 2);
         let client = || ClientArgs { socket: Some(socket.clone()), color: ColorWhen::Never };
-        let filter = vec![DiagnosticTag::SubFired, DiagnosticTag::RunFailed];
+        let filter = vec![DiagnosticTag::WatchFired, DiagnosticTag::RunFailed];
         let _ = tail::run(&TailArgs { client: client(), filter, output: OutputFormat::Json });
         let kind = WaitKind::Fire;
         let _ = wait::run(&WaitArgs { name: "logs".into(), client: client(), kind, timeout: None });
         let requests = daemon.join().expect("the stand-in daemon answered");
         assert_eq!(
             requests.iter().map(|request| &request["tags"]).collect::<Vec<_>>(),
-            [&json!(["sub_fired", "run_failed"]), &json!(["sub_fired", "sub_detached"])],
+            [&json!(["watch_fired", "run_failed"]), &json!(["watch_fired", "watch_detached"])],
         );
     }
 }

@@ -156,7 +156,7 @@ fn force_fire_emits_effect_with_forced_true() {
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert!(effect.forced, "a forced run's Effect says so");
     let cut_short = fired.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::SubFired { forced, .. } => Some(forced),
+        Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
     let window =
@@ -192,7 +192,7 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
 
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let cut_short = fired.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::SubFired { forced, .. } => Some(forced),
+        Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
     let window = ForcedWindow {

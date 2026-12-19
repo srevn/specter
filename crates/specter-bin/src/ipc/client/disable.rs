@@ -4,8 +4,8 @@
 //!
 //! Exit-code discipline matches the other unit-ack verbs (`enable` / `reload`): `0` on `Ok`, `1` on
 //! any structured failure (connect / send / receive / daemon-side `Err`). The structured `code:`
-//! prefix on stderr (e.g. `unknown_sub`, `minted_sub_no_op`, `not_disabled`) lets operator scripts
-//! distinguish failure modes without a per-mode exit code — the wire-stable codes carry the
+//! prefix on stderr (e.g. `unknown_watch`, `minted_watch_no_op`, `not_disabled`) lets operator
+//! scripts distinguish failure modes without a per-mode exit code — the wire-stable codes carry the
 //! categorisation.
 
 use compact_str::CompactString;

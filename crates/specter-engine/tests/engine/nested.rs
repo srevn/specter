@@ -344,7 +344,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
     let failed = Diagnostic::RunFailed { sub: child, profile: watch, commands, failures };
-    let reaped = Diagnostic::ProfileReaped { profile: watch };
+    let reaped = Diagnostic::WatchReaped { profile: watch };
     assert_eq!(ended.diagnostics[..], [failed, reaped]);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching, "released at the run's end");
 }
