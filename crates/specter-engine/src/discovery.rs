@@ -28,7 +28,7 @@
 //! own anchor loss drives the recovery fire.
 
 use crate::Engine;
-use crate::model::{MintNarration, Reaction, Tree, Watch};
+use crate::model::{MintNarration, Reaction, Tree};
 use crate::output::StepOutput;
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -180,10 +180,8 @@ impl Engine {
     ///
     /// Matches go in path order. Diagnostics are not resealed, so this is the `StepOutput`'s order,
     /// and identically driven engines mint identical numbers. Every mint precedes every reap, so no
-    /// number a reap frees is reused by a mint of the same pass; the close follows the last mint,
-    /// so each miss of a pass enters by the state its dynamic watch came in with — nothing a mint
-    /// runs closes an enumeration: a match is no dynamic watch, so its appearance closes none
-    /// ([`Watch::note_appeared`]).
+    /// number a reap frees is reused by a mint of the same pass; and each miss of the pass enters
+    /// by the state its dynamic watch came in with, read before the first mint.
     ///
     /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
     /// enumeration, so a dynamic watch's first real walk still enumerates.
@@ -194,7 +192,9 @@ impl Engine {
         let Some(watch) = self.watches.get(discovery) else {
             return;
         };
-        let Some(chain) = watch.scan_config().match_chain() else {
+        let (Some(chain), Reaction::Mint { state, .. }) =
+            (watch.scan_config().match_chain(), watch.reaction())
+        else {
             debug_assert!(
                 false,
                 "reconcile_matches: a dynamic watch walks a chain (watch = {discovery:?})",
@@ -204,6 +204,7 @@ impl Engine {
         let Some(root) = watch.view_dir() else {
             return;
         };
+        let miss = state.miss();
         let matches = MatchSet::resolve(
             &mut self.tree,
             watch.anchor(),
@@ -213,26 +214,25 @@ impl Engine {
             chain.terminus_depth(),
         );
         for &matched in &matches.matched {
-            self.mint_missing(discovery, matched, out);
+            self.mint_missing(discovery, matched, miss, out);
         }
         self.reap_vanished(discovery, &matches, out);
         self.close_pass(discovery, &matches, out);
     }
 
     /// Mint `template`'s match at `matched` unless it holds one there. In a branch that stood the
-    /// miss enters as its miss; in one that opened it is an enumeration, whatever it holds.
-    fn mint_missing(&mut self, template: WatchId, matched: Match, out: &mut StepOutput) {
-        let Some(Reaction::Mint { state, .. }) = self.watches.get(template).map(Watch::reaction)
-        else {
-            return;
-        };
+    /// miss enters as `miss`, its dynamic watch's as the pass began; in one that opened it is an
+    /// enumeration, whatever `miss` says.
+    fn mint_missing(
+        &mut self, template: WatchId, matched: Match, miss: MintEntry, out: &mut StepOutput,
+    ) {
         // What `template` minted here is held at this slot, whatever it holds of it: a match that
         // waits for its anchor, or rests on a refusal, is held there still.
         if self.watches.minted_at(template, matched.resource).is_some() {
             return;
         }
         let entry = match matched.branch {
-            Branch::Standing => state.miss(),
+            Branch::Standing => miss,
             Branch::Opened => MintEntry::Enumerated,
         };
         self.mint(template, matched.resource, matched.kind, entry, out);

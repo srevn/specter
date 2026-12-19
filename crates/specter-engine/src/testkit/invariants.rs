@@ -7,7 +7,7 @@ use specter_core::{ScanPath, listing_at};
 
 /// Panics, naming the breach and its slot, as a step left `engine` with:
 /// - a claim on a slot's watch that is not where its watch says:
-///   - any claim, under a number the map lacks: it outlives its watch;
+///   - any claim, under a number the registry lacks: it outlives its watch;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
 ///   - a descendant's, on an entry its watch's view does not list;
@@ -81,7 +81,7 @@ mod tests {
         (engine, id, d, w)
     }
 
-    /// A watch gone from the map, its claim on the directory it stood on left behind.
+    /// A watch gone from the registry, its claim on the directory it stood on left behind.
     #[test]
     #[should_panic(expected = "a claim outlives its watch: Prefix(")]
     fn a_claim_that_outlives_its_watch() {

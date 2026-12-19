@@ -468,8 +468,8 @@ impl Engine {
 
     /// Dispatch a [`crate::Input::EffectComplete`].
     ///
-    /// The completion names its run's watch: a watch the map holds counts it in the run its burst
-    /// awaits, and a number the map lacks is a run kept past its watch, where one is
+    /// The completion names its run's watch: a watch the registry holds counts it in the run its
+    /// burst awaits, and a number the registry lacks is a run kept past its watch, where one is
     /// ([`crate::model::Watches::note_orphan_completion`]).
     ///
     /// A watch's run is told how the command ended and what it was handed, which joins what the run

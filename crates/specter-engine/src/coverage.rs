@@ -169,15 +169,15 @@ pub(crate) fn covering_watches(
 pub(crate) fn holding_descendants<'a>(
     tree: &'a Tree, watches: &'a Watches, ancestor: &'a Watch,
     mut scratch: impl BorrowMut<ScanPath>,
-) -> impl Iterator<Item = WatchId> {
-    watches.iter().filter_map(move |(descendant, watch)| {
+) -> impl Iterator<Item = (WatchId, &'a Watch)> {
+    watches.iter().filter(move |(_, watch)| {
         // The hold first; then strict descendancy by parent pointers alone — `Tree::ancestors` starts
-        // above `descendant`'s own anchor, so `ancestor` and its co-anchors fail it — which spares
-        // a holder outside `ancestor`'s tree the climb's scans; and only then the climb, the
-        // costliest term. It starts from the anchor as its watch holds it, for no read of a watch
-        // kinds its own anchor's slot: a holder holds its anchor, so it has a kind, and a directory
-        // is the side that holds, a `pattern` passing what it would refuse as a file.
-        (watch.holds_ancestors()
+        // above the watch's own anchor, so `ancestor` and its co-anchors fail it — which spares a
+        // holder outside `ancestor`'s tree the climb's scans; and only then the climb, the costliest
+        // term. It starts from the anchor as its watch holds it, for no read of a watch kinds its
+        // own anchor's slot: a holder holds its anchor, so it has a kind, and a directory is the
+        // side that holds, a `pattern` passing what it would refuse as a file.
+        watch.holds_ancestors()
             && tree.ancestors(watch.anchor()).any(|above| above == ancestor.anchor())
             && chain_reaches(
                 tree,
@@ -186,8 +186,7 @@ pub(crate) fn holding_descendants<'a>(
                 watch.kind().unwrap_or(ResourceKind::Dir),
                 ancestor,
                 scratch.borrow_mut(),
-            ))
-        .then_some(descendant)
+            )
     })
 }
 
@@ -269,33 +268,28 @@ fn chain_reaches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{MAX_SETTLE, anchor_request};
+    use crate::testkit::anchor_request;
     use specter_core::{GlobPattern, SubtreeScan, SubtreeScanBuilder, WatchRequest};
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
-    /// The subtree `Watch` fixture: `scan` under the supplied `max_settle`, the fixtures' mask, at
-    /// rest holding its anchor as `kind`. Coverage reads a watch's anchor, the kind it holds it as
-    /// and its scan; the other axes are held constant so every test reads as a config-shape
-    /// variation. Each is named anew, as the registry holds one watch a name, and coverage reads
-    /// none.
-    fn watch_with(
-        resource: ResourceId, kind: ResourceKind, scan: SubtreeScan, max_settle: Duration,
-    ) -> Watch {
+    /// The subtree `Watch` fixture: `scan` under the fixtures' ceiling and mask, at rest holding
+    /// its anchor as `kind`. These cells read a watch's anchor, the kind it holds it as and its scan,
+    /// so each reads as a variation of its scan. Each watch is named anew: the registry holds one
+    /// watch a name.
+    fn watch_with(resource: ResourceId, kind: ResourceKind, scan: SubtreeScan) -> Watch {
         static NAMED: AtomicU32 = AtomicU32::new(0);
         let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));
-        let request = WatchRequest { scan, max_settle, ..anchor_request(&name, "/w") };
+        let request = WatchRequest { scan, ..anchor_request(&name, "/w") };
         let mut watch = Watch::requested(resource, &request);
         let _ = watch.materialize_anchor(kind);
         watch
     }
 
-    /// [`watch_with`] holding a directory at the canonical `MAX_SETTLE` — the dominant shape. Tests
-    /// that need two co-located watches part their seats through `watch_with`'s explicit `max_settle`
-    /// instead.
+    /// [`watch_with`] holding a directory, the dominant shape.
     fn watch_at(resource: ResourceId, scan: SubtreeScan) -> Watch {
-        watch_with(resource, ResourceKind::Dir, scan, MAX_SETTLE)
+        watch_with(resource, ResourceKind::Dir, scan)
     }
 
     /// The slot `segment` under `parent`, of `kind`, so the scope predicates have a stable answer.
@@ -582,7 +576,7 @@ mod tests {
             builder: SubtreeScanBuilder, opened: Option<WindowOpening>,
         ) -> WatchId {
             let kind = tree.get(resource).and_then(Resource::kind).expect("a slot `child` made");
-            let mut watch = watch_with(resource, kind, builder.build(), MAX_SETTLE);
+            let mut watch = watch_with(resource, kind, builder.build());
             watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
                 PreFireBurst::new(
                     TimerId::from(1),
@@ -693,7 +687,9 @@ mod tests {
                 attach_active(&mut tree, &mut watches, c3, SubtreeScan::builder(), Some(asked()));
             let ancestor = watches.get(root_watch).expect("an attached watch");
             let holders: Vec<WatchId> =
-                holding_descendants(&tree, &watches, ancestor, ScanPath::default()).collect();
+                holding_descendants(&tree, &watches, ancestor, ScanPath::default())
+                    .map(|(holder, _)| holder)
+                    .collect();
             assert_eq!(holders, [watch_c2, watch_c3], "in the map's order");
             assert!(held(&tree, &watches, root_watch));
         }
@@ -739,7 +735,9 @@ mod tests {
             });
             let rust = watches.get(rust).expect("an attached watch");
             let holders: Vec<WatchId> =
-                holding_descendants(&tree, &watches, rust, ScanPath::default()).collect();
+                holding_descendants(&tree, &watches, rust, ScanPath::default())
+                    .map(|(holder, _)| holder)
+                    .collect();
             assert_eq!(holders, [rs, m_txt], "`*.rs` refuses `x.txt`, and passes `m`");
         }
     }

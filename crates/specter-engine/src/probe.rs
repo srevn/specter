@@ -122,7 +122,7 @@ impl DispatchLedger {
     /// a re-attach at the same `SlotMap` slot bumps the generation, so the re-formed generational
     /// id is distinct and starts a fresh high-water regardless of this remove; the engine-wide
     /// monotone mint preserves the strictly-greater invariant either way. For an owner that leaves
-    /// the map, after the cancel that disarms its slot for the last time.
+    /// the registry, after the cancel that disarms its slot for the last time.
     pub(crate) fn forget(&mut self, owner: WatchId) {
         self.high_water.remove(&owner);
     }

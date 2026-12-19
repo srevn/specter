@@ -43,34 +43,9 @@ impl Reaction {
         }
     }
 
-    /// What a watch that runs keeps, for `edge`, which writes it: a dynamic watch keeps none, and
-    /// runs nothing, so an edge that reaches one is a breach of its caller, loud in a debug build.
-    pub(super) fn spawn_state_mut(&mut self, edge: &str) -> Option<&mut SpawnState> {
-        match self {
-            Self::Spawn { state, .. } => Some(state),
-            Self::Mint { .. } => {
-                debug_assert!(false, "{edge} reached a dynamic watch, which runs no command");
-                None
-            }
-        }
-    }
-
-    /// What a dynamic watch keeps, for `edge`, which writes it — [`Self::spawn_state_mut`]'s twin:
-    /// a watch that runs keeps none.
-    pub(super) fn mint_state_mut(&mut self, edge: &str) -> Option<&mut MintState> {
-        match self {
-            Self::Mint { state, .. } => Some(state),
-            Self::Spawn { .. } => {
-                debug_assert!(false, "{edge} reached a watch that runs, which mints nothing");
-                None
-            }
-        }
-    }
-
     /// [`crate::model::Watch::rebind`]'s write: the parameters an edit replaces, a declared watch's
     /// own or those a dynamic watch stamps, take `parameters` where they differ; returns whether
-    /// they moved. A match holds none of its own, so one handed here is a breach, loud in a debug
-    /// build, and moves nothing.
+    /// they moved.
     pub(super) fn rebind(&mut self, parameters: &WatchParameters) -> bool {
         let held = match self {
             Self::Spawn { origin: WatchOrigin::Declared(held), .. } => held,
@@ -290,12 +265,14 @@ pub(crate) struct MintState {
     narrated: u8,
 }
 
-impl MintState {
-    /// A dynamic watch's state at its founding: its enumeration open, no line made.
-    pub(super) const fn new() -> Self {
+/// A dynamic watch's state at its founding: its enumeration open, no line made.
+impl Default for MintState {
+    fn default() -> Self {
         Self { miss: MintEntry::Enumerated, narrated: 0 }
     }
+}
 
+impl MintState {
     /// How a terminus the dynamic watch has not minted enters its set, where the daemon had read
     /// the branch it sits in.
     #[must_use]
@@ -346,7 +323,7 @@ mod tests {
     /// Each line is made once in a dynamic watch's lifetime, and making one leaves the other unmade.
     #[test]
     fn narrate_once_makes_each_line_once() {
-        let mut state = MintState::new();
+        let mut state = MintState::default();
         assert!(state.narrate_once(MintNarration::FanoutThreshold));
         assert!(!state.narrate_once(MintNarration::FanoutThreshold));
         assert!(state.narrate_once(MintNarration::UnsupportedAnchorKind));
@@ -357,7 +334,7 @@ mod tests {
     /// miss an appearance, for good.
     #[test]
     fn close_enumeration_makes_a_miss_an_appearance_for_good() {
-        let mut state = MintState::new();
+        let mut state = MintState::default();
         assert_eq!(state.miss(), MintEntry::Enumerated);
         state.close_enumeration();
         assert_eq!(state.miss(), MintEntry::Appeared);

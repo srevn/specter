@@ -113,7 +113,7 @@ impl Watches {
         id
     }
 
-    /// `id` leaves every index and the map. A run it awaits is kept under its number at its anchor,
+    /// `id` leaves the store and each index. A run it awaits is kept under its number at its anchor,
     /// whose slot goes on listing the number; anything else of it is dropped, and its slot forgets
     /// it and is reaped where nothing else holds it ([`Tree::try_reap`]). Returns whether it went
     /// whole: `false` where a run is kept, and where the registry lacks `id` or keeps it.
@@ -123,7 +123,8 @@ impl Watches {
     /// its one caller's order ([`crate::Engine::detach`]) loud in a debug one.
     ///
     /// The caller cancels its read and lets go of its claims first: a read in flight panics where
-    /// it is dropped, and a claim under a number the map lacks is a kernel watch nothing lets go.
+    /// it is dropped, and a claim under a number the registry lacks is a kernel watch nothing lets
+    /// go.
     #[must_use]
     pub(crate) fn remove(&mut self, tree: &mut Tree, id: WatchId) -> bool {
         if self.minted.contains_key(&id) {
@@ -178,7 +179,7 @@ impl Watches {
     pub(crate) fn requested(&self) -> impl Iterator<Item = (WatchId, &Watch)> {
         self.by_name
             .values()
-            .map(|&id| (id, self.by_number.get(id).expect("by_name and the map move in lockstep")))
+            .map(|&id| (id, self.by_number.get(id).expect("by_name and by_number move in step")))
             .filter(|(_, watch)| watch.minted_by().is_none())
     }
 
@@ -186,7 +187,7 @@ impl Watches {
     #[must_use]
     pub(crate) fn find_requested(&self, name: &str) -> Option<WatchId> {
         let id = self.find_by_name(name)?;
-        let watch = self.by_number.get(id).expect("by_name and the map move in lockstep");
+        let watch = self.by_number.get(id).expect("by_name and by_number move in step");
         watch.minted_by().is_none().then_some(id)
     }
 
@@ -266,8 +267,8 @@ impl Watches {
     }
 
     /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
-    /// exited Ok, toward the run kept under `id`. Its last takes the run out of the map and its
-    /// number off its anchor's slot, which is reaped where nothing else holds it.
+    /// exited Ok, toward the run kept under `id`. Its last takes the run out of the registry and
+    /// its number off its anchor's slot, which is reaped where nothing else holds it.
     #[must_use]
     pub(crate) fn note_orphan_completion(
         &mut self, tree: &mut Tree, id: WatchId, correlation: CorrelationId,

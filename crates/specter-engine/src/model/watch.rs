@@ -419,17 +419,9 @@ enum AnchorClassification {
 /// One watch: what the operator asked of a tree, where it stands, what the daemon knows of that tree,
 /// and what it is doing about it.
 ///
-/// Every field is module-private, behind a typed accessor or edge: the engine writes through
-/// `Watch`'s methods, never a field assignment. What was asked is written at its founding alone,
-/// but for the parameters an edit rebinds ([`Self::rebind`]). The field that owns a cross-field
-/// invariant is `classification` (the kind ⊕ the view). The burst state machine needs no such
-/// wrapper: it is the plain module-private [`WatchState`] field `state`, read via [`Self::state`]
-/// and transitioned via [`Self::transition_state`], [`Self::map_state`] and the typed-move accessors
-/// — its variants and their payloads (`DescentState`, the `ActiveBurst` split) are themselves the
-/// single source of every burst invariant. What releases a `Draining` burst is a *fresh query*
-/// ([`Self::holds_ancestors`] over the live tree), not a cached counter. What it does at a
-/// conclusion, and what that keeps — what its runs left, its `absorb` window, the bursts it decided
-/// with no run — is its reaction's ([`Reaction`]).
+/// What was asked is written at its founding alone, but for the parameters an edit rebinds
+/// ([`Self::rebind`]). What it does at a conclusion, and what that keeps — what its runs left, its
+/// `absorb` window, the bursts it decided with no run — is its reaction's ([`Reaction`]).
 #[derive(Debug)]
 pub(crate) struct Watch {
     /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
@@ -483,11 +475,10 @@ pub(crate) struct Watch {
     /// Written by the installs (a first view pins it), [`Self::note_appeared`] and
     /// [`Self::rebase_baseline`].
     baseline: Baseline,
-    /// Burst state machine. Module-private; the variant payloads carry every burst invariant by
-    /// construction (the [`ActiveBurst`] split type-bans cross-phase field leaks), so no wrapper or
-    /// sidecar counter is needed. Read via [`Self::state`], transitioned via
-    /// [`Self::transition_state`] / the typed-move accessors. What releases a `Draining` burst is a
-    /// fresh query over the live tree ([`Self::holds_ancestors`]), not cached here.
+    /// Its state machine: the variants' payloads carry every burst invariant, the [`ActiveBurst`]
+    /// split keeping each field on the side of the fire that holds it. What holds a `Draining` burst
+    /// back is kept nowhere: it is asked of the live tree and the registry at each consult
+    /// ([`crate::coverage::is_held`]).
     state: WatchState,
 }
 
@@ -522,7 +513,7 @@ impl Watch {
                 DISCOVERY_MAX_SETTLE,
                 Reaction::Mint {
                     spec: MintSpec::new(scan.clone(), *max_settle, *events, parameters.clone()),
-                    state: MintState::new(),
+                    state: MintState::default(),
                 },
                 anchor,
                 DescentWitness::Unobserved,
@@ -613,16 +604,42 @@ impl Watch {
         }
     }
 
-    /// Who a line about this watch is about, under its number `id`.
-    #[must_use]
-    pub(crate) fn reference(&self, id: WatchId) -> SubRef {
-        SubRef { id, name: self.name.clone(), minted_by: self.minted_by() }
-    }
-
     /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
     #[must_use]
     pub(crate) const fn name(&self) -> &CompactString {
         &self.name
+    }
+
+    /// The scan its tree is read under, written at its founding, behind its sharing handle: the probe
+    /// emission ships it cross-thread on `ProbeRequest::Subtree` as a refcount bump, and every other
+    /// reader borrows the scan through it for the named scope predicates (`accepts*` /
+    /// `descends_into` coverage reads, the witness-class requirement), never destructuring the shape.
+    #[must_use]
+    pub(crate) const fn scan_config(&self) -> &Arc<ScanConfig> {
+        &self.scan_config
+    }
+
+    /// The classes of event it hears its tree by, written at its founding.
+    #[must_use]
+    pub(crate) const fn events(&self) -> ClassSet {
+        self.events
+    }
+
+    /// The bound a burst that finds no quiet is concluded at: written at its founding, where the
+    /// settle its parameters hold moves with a rebind.
+    #[must_use]
+    pub(crate) const fn max_settle(&self) -> Duration {
+        self.max_settle
+    }
+
+    /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
+    /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
+    /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
+    /// The composition of its scan and its mask; it holds no shape knowledge itself. Not `const`:
+    /// reads the shape through [`Self::scan_config`]'s `Arc` deref.
+    #[must_use]
+    pub(crate) fn unannounced(&self) -> ClassSet {
+        self.scan_config().proof_classes() - self.events()
     }
 
     /// What it does when its tree settles, and what that keeps.
@@ -637,6 +654,12 @@ impl Watch {
     #[must_use]
     pub(crate) const fn minted_by(&self) -> Option<WatchId> {
         self.reaction.minted_by()
+    }
+
+    /// Who a line about this watch is about, under its number `id`.
+    #[must_use]
+    pub(crate) fn reference(&self, id: WatchId) -> SubRef {
+        SubRef { id, name: self.name.clone(), minted_by: self.minted_by() }
     }
 
     /// Have it run `parameters`: a watch a request declared takes them as its own, and a dynamic
@@ -789,6 +812,13 @@ impl Watch {
         }
     }
 
+    /// The Tree slot this watch anchors at, where it was founded. Write-once; see the field rustdoc
+    /// for the load-bearing invariant.
+    #[must_use]
+    pub(crate) const fn anchor(&self) -> ResourceId {
+        self.anchor
+    }
+
     /// The directory of its path its claim above its anchor stands on.
     #[must_use]
     pub(crate) const fn prefix(&self) -> Option<ResourceId> {
@@ -912,45 +942,6 @@ impl Watch {
             AnchorClassification::File { .. } => Some(ResourceKind::File),
             AnchorClassification::Dir { .. } => Some(ResourceKind::Dir),
         }
-    }
-
-    /// The classes of event it hears its tree by, written at its founding.
-    #[must_use]
-    pub(crate) const fn events(&self) -> ClassSet {
-        self.events
-    }
-
-    /// The scan its tree is read under, written at its founding, behind its sharing handle: the probe
-    /// emission ships it cross-thread on `ProbeRequest::Subtree` as a refcount bump, and every other
-    /// reader borrows the scan through it for the named scope predicates (`accepts*` /
-    /// `descends_into` coverage reads, the witness-class requirement), never destructuring the shape.
-    #[must_use]
-    pub(crate) const fn scan_config(&self) -> &Arc<ScanConfig> {
-        &self.scan_config
-    }
-
-    /// The Tree slot this watch anchors at, where it was founded. Write-once; see the field rustdoc
-    /// for the load-bearing invariant.
-    #[must_use]
-    pub(crate) const fn anchor(&self) -> ResourceId {
-        self.anchor
-    }
-
-    /// The bound a burst that finds no quiet is concluded at: written at its founding, where the
-    /// settle its parameters hold moves with a rebind.
-    #[must_use]
-    pub(crate) const fn max_settle(&self) -> Duration {
-        self.max_settle
-    }
-
-    /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
-    /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
-    /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
-    /// The composition of its scan and its mask; it holds no shape knowledge itself. Not `const`:
-    /// reads the shape through [`Self::scan_config`]'s `Arc` deref.
-    #[must_use]
-    pub(crate) fn unannounced(&self) -> ClassSet {
-        self.scan_config().proof_classes() - self.events()
     }
 
     /// The baseline ([`Baseline`]).
@@ -1113,27 +1104,21 @@ impl Watch {
 
     /// A fire of `count` Effects at `now` ([`SpawnState::record_fired`]): at most once a fire.
     pub(crate) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
-        if let Some(state) = self.reaction.spawn_state_mut("record_fired") {
-            state.record_fired(count, now);
+        match &mut self.reaction {
+            Reaction::Spawn { state, .. } => state.record_fired(count, now),
+            Reaction::Mint { .. } => {
+                debug_assert!(false, "record_fired: a dynamic watch runs no command");
+            }
         }
     }
 
     /// Its run ended as `end` at `now` ([`SpawnState::record_ended`]).
     pub(crate) fn record_ended(&mut self, end: RunEnd, now: Instant) {
-        if let Some(state) = self.reaction.spawn_state_mut("record_ended") {
-            state.record_ended(end, now);
-        }
-    }
-
-    /// Whether the dynamic watch makes `what` now ([`MintState::narrate_once`]).
-    pub(crate) fn narrate_once(&mut self, what: MintNarration) -> bool {
-        self.reaction.mint_state_mut("narrate_once").is_some_and(|state| state.narrate_once(what))
-    }
-
-    /// The dynamic watch's pass leaves a certified set ([`MintState::close_enumeration`]).
-    pub(crate) fn close_enumeration(&mut self) {
-        if let Some(state) = self.reaction.mint_state_mut("close_enumeration") {
-            state.close_enumeration();
+        match &mut self.reaction {
+            Reaction::Spawn { state, .. } => state.record_ended(end, now),
+            Reaction::Mint { .. } => {
+                debug_assert!(false, "record_ended: a dynamic watch runs no command");
+            }
         }
     }
 
@@ -1150,17 +1135,24 @@ impl Watch {
     /// *current* window's mode at fold time ([`Self::note_absorb_fold`] reads the live mode). A
     /// dynamic watch holds no window: one handed here is a breach, loud in a debug build.
     pub(crate) fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
-        let Some(state) = self.reaction.spawn_state_mut("arm_absorb") else {
-            return;
-        };
-        state.arm_absorb(expiry, mode);
-        self.state.latch_fold();
+        match &mut self.reaction {
+            Reaction::Spawn { state, .. } => {
+                state.arm_absorb(expiry, mode);
+                self.state.latch_fold();
+            }
+            Reaction::Mint { .. } => {
+                debug_assert!(false, "arm_absorb: a dynamic watch runs no command");
+            }
+        }
     }
 
     /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
     pub(crate) fn note_absorb_fold(&mut self) {
-        if let Some(state) = self.reaction.spawn_state_mut("note_absorb_fold") {
-            state.note_absorb_fold();
+        match &mut self.reaction {
+            Reaction::Spawn { state, .. } => state.note_absorb_fold(),
+            Reaction::Mint { .. } => {
+                debug_assert!(false, "note_absorb_fold: a dynamic watch runs no command");
+            }
         }
     }
 
@@ -1187,10 +1179,34 @@ impl Watch {
     /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin
     /// and a reseed over an unchanged tree asked nothing, and count nothing.
     pub(crate) fn note_suppressed(&mut self) {
-        if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some())
-            && let Some(state) = self.reaction.spawn_state_mut("note_suppressed")
-        {
-            state.note_suppressed();
+        if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some()) {
+            match &mut self.reaction {
+                Reaction::Spawn { state, .. } => state.note_suppressed(),
+                Reaction::Mint { .. } => {
+                    debug_assert!(false, "note_suppressed: a dynamic watch runs no command");
+                }
+            }
+        }
+    }
+
+    /// Whether the dynamic watch makes `what` now ([`MintState::narrate_once`]).
+    pub(crate) fn narrate_once(&mut self, what: MintNarration) -> bool {
+        match &mut self.reaction {
+            Reaction::Mint { state, .. } => state.narrate_once(what),
+            Reaction::Spawn { .. } => {
+                debug_assert!(false, "narrate_once: a watch that runs mints nothing");
+                false
+            }
+        }
+    }
+
+    /// The dynamic watch's pass leaves a certified set ([`MintState::close_enumeration`]).
+    pub(crate) fn close_enumeration(&mut self) {
+        match &mut self.reaction {
+            Reaction::Mint { state, .. } => state.close_enumeration(),
+            Reaction::Spawn { .. } => {
+                debug_assert!(false, "close_enumeration: a watch that runs mints nothing");
+            }
         }
     }
 
@@ -1238,7 +1254,7 @@ mod tests {
     use crate::model::probe::ProbeSlot;
     use crate::model::snapshot::TreeSnapshot;
     use crate::model::tree::Tree;
-    use crate::testkit::{anchor_request, discovery_request};
+    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
     use compact_str::CompactString;
     use specter_core::{
         ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, FsIdentity,
@@ -1249,23 +1265,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
-    const SETTLE: Duration = Duration::from_millis(100);
-    const MAX_SETTLE: Duration = Duration::from_secs(6);
-    const NO_EVENTS: ClassSet = ClassSet::EMPTY;
-
-    fn scan() -> SubtreeScan {
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()
-    }
-
-    /// The watch at `resource` a request asks for with `scan` under `max_settle` and `events`, as
-    /// it is founded: holding no anchor.
-    fn make_watch(
-        resource: ResourceId, scan: SubtreeScan, max_settle: Duration, events: ClassSet,
-    ) -> Watch {
-        Watch::requested(
-            resource,
-            &WatchRequest { scan, max_settle, events, ..anchor_request("w", "/w") },
-        )
+    /// The fixtures' watch at `resource`, as it is founded: holding no anchor.
+    fn founded(resource: ResourceId) -> Watch {
+        Watch::requested(resource, &anchor_request("w", "/w"))
     }
 
     /// What `watch`, one a request declared, keeps as a watch that runs.
@@ -1278,7 +1280,7 @@ mod tests {
 
     /// The fixtures' watch at `resource`, at rest holding its anchor as `kind`.
     fn at_rest(resource: ResourceId, kind: ResourceKind) -> Watch {
-        let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(resource);
         let _ = watch.materialize_anchor(kind);
         watch
     }
@@ -1287,7 +1289,7 @@ mod tests {
     #[test]
     fn a_new_watch_holds_no_anchor() {
         let resource = ResourceId::default();
-        let watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let watch = founded(resource);
         assert!(!watch.state().holds_anchor());
         assert_eq!(watch.state().finding(), None);
         assert_eq!((watch.kind(), watch.prefix()), (None, None));
@@ -1309,7 +1311,10 @@ mod tests {
     #[test]
     fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
         let resource = ResourceId::default();
-        let unannounced = |events| make_watch(resource, scan(), MAX_SETTLE, events).unannounced();
+        let unannounced = |events| {
+            let request = WatchRequest { events, ..anchor_request("w", "/w") };
+            Watch::requested(resource, &request).unannounced()
+        };
 
         assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "no class announced");
         assert_eq!(
@@ -1721,7 +1726,7 @@ mod tests {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
         let name = tree.ensure_child(root, "a").expect("a live /");
-        let mut watch = make_watch(name, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(name);
 
         assert!(watch.wait_on(DescentFinding::Absent(name)), "a first rest is news");
         assert!(!watch.wait_on(DescentFinding::Absent(name)), "the same rest is none");
@@ -1740,7 +1745,7 @@ mod tests {
     fn a_watch_without_its_anchor_reads_by_what_it_rests_on() {
         let resource = ResourceId::default();
         let denied = ProbeFailure::Denied { errno: 13 };
-        let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(resource);
         assert_eq!(watch.state().label(), StateLabel::Pending, "not come to rest");
         for (finding, label) in [
             (DescentFinding::Absent(resource), StateLabel::Pending),
@@ -1760,7 +1765,7 @@ mod tests {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
         let dir = tree.ensure_child(root, "a").expect("a live /");
-        let mut watch = make_watch(dir, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(dir);
 
         assert_eq!(watch.replace_prefix(root), None, "it stood nowhere");
         assert_eq!(watch.replace_prefix(dir), Some(root), "the directory it leaves");
@@ -1796,7 +1801,7 @@ mod tests {
     fn note_effect_completion_delegates_through_watch() {
         let correlation = CorrelationId::from;
         let resource = ResourceId::default();
-        let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(resource);
 
         assert_eq!(watch.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
         let _ = watch.materialize_anchor(ResourceKind::Dir);
@@ -2065,8 +2070,6 @@ mod tests {
     fn sits_as_discriminates_every_axis() {
         let hidden = || SubtreeScan::builder().hidden(true).build();
         let declared = WatchRequest {
-            scan: scan(),
-            max_settle: MAX_SETTLE,
             events: ClassSet::CONTENT | ClassSet::METADATA,
             ..anchor_request("w", "/w")
         };
@@ -2182,7 +2185,7 @@ mod tests {
     /// A dynamic watch's edge aimed at a watch that runs is a routing error: loud in a debug build,
     /// and in a release build no line is made.
     #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "reached a watch that runs"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "a watch that runs mints nothing"))]
     fn narrate_once_on_a_watch_that_runs_is_loud_in_debug_and_makes_no_line() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
         assert!(!watch.narrate_once(MintNarration::FanoutThreshold));
@@ -2191,7 +2194,7 @@ mod tests {
     #[test]
     fn read_accessors_project_the_sum() {
         let resource = ResourceId::default();
-        let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(resource);
 
         // Founded: Unclassified — every anchor projection empty.
         assert_eq!(watch.kind(), None);
@@ -2272,7 +2275,7 @@ mod tests {
         let resource = ResourceId::default();
         let met = DescentFinding::Absent(resource);
         for kind in [ResourceKind::Dir, ResourceKind::File] {
-            let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+            let mut watch = founded(resource);
             let _ = watch.wait_on(met);
             watch.note_incomplete();
 
@@ -2304,14 +2307,14 @@ mod tests {
     #[should_panic(expected = "a look, a listing and a stat say a kind")]
     fn materialize_anchor_unknown_kind_is_defensively_dead() {
         let resource = ResourceId::default();
-        let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(resource);
         let _ = watch.materialize_anchor(ResourceKind::Unknown);
     }
 
     #[test]
     fn pre_fire_burst_mut_some_only_on_pre_fire_and_mutation_persists() {
         let resource = ResourceId::default();
-        let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut watch = founded(resource);
 
         assert!(watch.pre_fire_burst_mut().is_none(), "Pending has no pre-fire");
         let _ = watch.materialize_anchor(ResourceKind::Dir);
@@ -2384,7 +2387,7 @@ mod tests {
         assert!(classified.take_view().is_none(), "second take is idempotent");
 
         // Unclassified short-circuits to None.
-        let mut unclassified = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let mut unclassified = founded(resource);
         assert!(unclassified.take_view().is_none(), "Unclassified has no view");
     }
 
@@ -2461,7 +2464,7 @@ mod tests {
         let resource = ResourceId::default();
 
         for _ in 0..16 {
-            let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
+            let mut watch = founded(resource);
             let mut generator = XorShift64(master.next_u64() | 1);
             assert_invariants(&watch, "construction");
 

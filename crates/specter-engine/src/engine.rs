@@ -233,8 +233,8 @@ impl Engine {
         self.cancel_owner_probe(id, out);
         #[cfg(debug_assertions)]
         self.dispatch_ledger.forget(id);
-        // While the map holds the watch, whose view names the claims under it. No detach runs inside
-        // a step's round, so the claim above its anchor is on its prefix, or there is none.
+        // While the registry holds the watch, whose view names the claims under it. No detach runs
+        // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
         release_view(id, &mut self.tree, &mut self.watches, out);
         release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
         if let Some(prefix) = prefix {
