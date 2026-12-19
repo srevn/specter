@@ -1,16 +1,14 @@
-//! The watches an operator wants, handed whole: the Subs requests made are brought to them, every
+//! The watches an operator wants, handed whole: the watches requests made are brought to them, every
 //! watch that leaves before any that arrives.
 
 use crate::Engine;
-use crate::model::Sub;
+use crate::model::Watch;
 use crate::output::StepOutput;
 use smallvec::SmallVec;
-use specter_core::{
-    DetachReason, Diagnostic, SubRef, WatchId, WatchRequest, WatchSet, WatchTarget,
-};
+use specter_core::{DetachReason, Diagnostic, WatchId, WatchRequest, WatchSet};
 
 impl Engine {
-    /// Bring the Subs requests made to `wanted`: what is held and is not wanted as it sits leaves,
+    /// Bring the watches requests made to `wanted`: what is held and is not wanted as it sits leaves,
     /// then each request is held as asked or attaches. A match follows its dynamic watch and is no
     /// part of either pass. Once the set stands, what a leaver held back or stood between is rested
     /// ([`Self::sweep_draining`]).
@@ -22,34 +20,30 @@ impl Engine {
         // Every leaver before any arrival, since a replaced watch's successor takes its name.
         // Collected first: a detach writes the registry this reads.
         let leavers: SmallVec<[(WatchId, DetachReason); 4]> = self
-            .subs
+            .watches
             .requested()
-            .filter_map(|(id, sub)| match wanted.get(&sub.name) {
+            .filter_map(|(id, watch)| match wanted.get(watch.name()) {
                 None => Some((id, DetachReason::Removed)),
-                Some(request) if self.sits_as(id, sub, request) => None,
+                Some(request) if self.sits_as(watch, request) => None,
                 Some(_) => Some((id, DetachReason::Replaced)),
             })
             .collect();
         for (id, reason) in leavers {
-            self.detach_sub(id, reason, out);
+            self.detach(id, reason, out);
         }
         for request in wanted.iter() {
-            match self.subs.find_requested(&request.name) {
-                // The first pass took every Sub that sat otherwise, and a detach's cascade takes
-                // only what a template minted: what still holds the name sits as asked, and runs
+            match self.watches.find_requested(&request.name) {
+                // The first pass took every watch that sat otherwise, and a detach's cascade takes
+                // only a dynamic watch's matches: what still holds the name sits as asked, and runs
                 // what the request says.
                 Some(id) => {
-                    if let Some(rebound) = self.subs.rebind(id, &request.parameters) {
-                        out.diagnostics.push(Diagnostic::SubRebound {
-                            sub: SubRef {
-                                id,
-                                name: rebound.name.clone(),
-                                minted_by: rebound.minted_by(),
-                            },
-                        });
+                    if let Some(watch) = self.watches.get_mut(id)
+                        && watch.rebind(&request.parameters)
+                    {
+                        out.diagnostics.push(Diagnostic::SubRebound { sub: watch.reference(id) });
                     }
                 }
-                None => self.attach_sub(request, out),
+                None => self.attach(request, out),
             }
         }
         // After the arrivals, which drop no hold: one standing where a leaver stood keeps what
@@ -57,38 +51,18 @@ impl Engine {
         self.sweep_draining(out);
     }
 
-    /// Whether `sub`, the Sub a request made on the watch `id`, sits where `request` asks: at its
-    /// path, as its kind of watch, on the identity its knobs build. What an attach of `request`
-    /// builds, read back: the kind of watch is its scan's to state, a subtree's where a path founded
-    /// it and a chain's where a pattern did.
-    fn sits_as(&self, id: WatchId, sub: &Sub, request: &WatchRequest) -> bool {
-        // Whole, so a field a request gains is sorted before it compiles: a seat's here, or a
-        // parameter's, which `SubRegistry::rebind` brings about.
-        let WatchRequest { name: _, target, scan, max_settle, events, parameters: _ } = request;
-        // A held Sub's watch and the slot it anchors at are live by the attach and detach edges.
-        // One in breach sits nowhere: loud in a debug build, and replaced in a release one, its
-        // request attaching on a tree of its own.
-        let Some((watch, anchor)) =
-            self.watches.get(id).and_then(|watch| Some((watch, self.tree.get(watch.anchor())?)))
-        else {
-            debug_assert!(false, "a held Sub's watch and anchor are live (sub = {})", sub.name);
+    /// Whether `watch`, one a request made, sits where `request` asks: at its path, and on the seat
+    /// an attach of `request` founds ([`Watch::sits_as`]).
+    fn sits_as(&self, watch: &Watch, request: &WatchRequest) -> bool {
+        // A held watch's anchor is live by the attach and detach edges. One in breach sits nowhere:
+        // loud in a debug build, and replaced in a release one, its request attaching on a tree of
+        // its own.
+        let Some(anchor) = self.tree.get(watch.anchor()) else {
+            debug_assert!(false, "a held watch's anchor is live (watch = {})", watch.name());
             return false;
         };
         // A slot's path is spelled as the request's is, so the bytes compare; a pattern's prefix is
-        // its template's anchor.
-        anchor.path().as_os_str() == target.path().as_str()
-            && match target {
-                // A Sub that runs sits on the identity its knobs build, which no chain's watch holds:
-                // a template under the name sits on none.
-                WatchTarget::Path(_) => watch.identity().seals(scan, *max_settle, *events),
-                // A template sits on its chain, and stamps the identity the knobs build; a Sub that
-                // runs under the name sits on no chain.
-                WatchTarget::Pattern(pattern) => {
-                    watch.scan_config().match_chain() == Some(&pattern.chain)
-                        && sub
-                            .mint_spec()
-                            .is_some_and(|spec| spec.identity().seals(scan, *max_settle, *events))
-                }
-            }
+        // its dynamic watch's anchor.
+        anchor.path().as_os_str() == request.target.path().as_str() && watch.sits_as(request)
     }
 }

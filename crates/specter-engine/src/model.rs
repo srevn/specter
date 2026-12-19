@@ -6,12 +6,12 @@
 //! root exports it.
 
 mod burst;
-mod identity;
 mod probe;
+mod reaction;
 mod snapshot;
-mod sub;
 mod tree;
 mod watch;
+mod watches;
 
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
@@ -19,11 +19,11 @@ pub(crate) use burst::{
     WindowReopening, quiescence_verdict, reopens,
 };
 pub use burst::{RunEnd, TimerKind};
-pub(crate) use identity::ProfileIdentity;
 pub(crate) use probe::ProbeSlot;
+pub use reaction::{AbsorbWindow, FireHistory};
+pub(crate) use reaction::{MintNarration, Reaction};
 pub use snapshot::TreeSnapshot;
-pub use sub::FireHistory;
-pub(crate) use sub::{MintNarration, MintSpec, Reaction, Sub, SubRegistry};
 pub(crate) use tree::{ClaimKey, Resource, Tree};
-pub use watch::{AbsorbWindow, Baseline};
-pub(crate) use watch::{DescentFinding, OrphanRun, OrphanVerdict, Watch, WatchState, Watches};
+pub use watch::Baseline;
+pub(crate) use watch::{DescentFinding, Watch, WatchState};
+pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};

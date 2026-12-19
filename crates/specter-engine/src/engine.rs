@@ -5,18 +5,14 @@ use crate::claim::release_watch;
 use crate::counter::MonotonicCounter;
 use crate::graft::release_view;
 use crate::input::Input;
-use crate::model::{
-    ClaimKey, MintSpec, ProfileIdentity, Sub, SubRegistry, TimerKind, Tree, Watch, Watches,
-};
+use crate::model::{ClaimKey, TimerKind, Tree, Watch, Watches};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
-use compact_str::format_compact;
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ReapTrigger, ResourceId, ResourceKind, ScanPath, SubRef, TimerId, WatchId, WatchRequest,
-    WatchTarget, Watcher,
+    ReapTrigger, ResourceId, ResourceKind, ScanPath, TimerId, WatchId, WatchRequest, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -28,7 +24,6 @@ use std::time::{Duration, Instant};
 pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) watches: Watches,
-    pub(crate) subs: SubRegistry,
     pub(crate) timers: TimerHeap,
     /// The engine-wide [`ProbeCorrelation`] monotone floor — the one engine-resident probe datum:
     /// every other probe-bearing fact homes on its owner's state slot ([`crate::probe`]). A launch
@@ -114,91 +109,57 @@ impl Engine {
         out
     }
 
-    /// Attach a Sub where its [`WatchTarget`] says: at the anchor its path names, or, for a pattern,
-    /// a template at the pattern's prefix. It founds its watch, which holds no anchor and looks down
-    /// its path for it in the step's round ([`Self::descend`]). Nothing but intent stands behind a
-    /// request, so the watch it founds has seen nothing of its path: an anchor its first look finds
-    /// may have been there all along, and its Seed pins cold.
-    ///
-    /// The target decides what the request's knobs are. At an anchor they are the identity of the
-    /// watch the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
-    /// they are sealed into the template's [`MintSpec`], what each Sub it mints is read and run
-    /// under, while its own watch takes the chain's identity ([`ProfileIdentity::discovery`]).
-    ///
-    /// The request is borrowed, a set keeping it: what the Sub keeps is cloned — its name, its
-    /// parameters, and the scan into its watch's identity. A Sub a template mints enters through
-    /// [`Self::mint_sub`] instead.
+    /// File the watch `request` asks for ([`Watch::requested`]) where its target says: at the anchor
+    /// its path names, or, a dynamic watch, at the pattern's prefix. It holds no anchor, and looks
+    /// down its path for it in the step's round ([`Self::descend`]). Nothing but intent stands behind
+    /// a request, so an anchor its first look finds may have been there all along, and its Seed pins
+    /// cold.
     ///
     /// No path is refused: the target's is one the Tree holds, by its type
     /// ([`specter_core::AttachPath`]), and each slot on it is made where the Tree holds none. No
     /// slot's kind starts or shortens the look down it.
-    pub(crate) fn attach_sub(&mut self, request: &WatchRequest, out: &mut StepOutput) {
-        let WatchRequest { name, target, scan, max_settle, events, parameters } = request;
-        let anchor = self.tree.ensure_path(target.path());
-        let watch = match target {
-            WatchTarget::Path(_) => {
-                let identity = ProfileIdentity::new(scan.clone(), *max_settle, *events);
-                let watch = self.watches.attach(
-                    &mut self.tree,
-                    Watch::new(anchor, identity, DescentWitness::Unobserved),
-                );
-                self.register_sub(watch, Sub::declared(name.clone(), parameters.clone()), out);
-                watch
-            }
-            WatchTarget::Pattern(pattern) => {
-                let identity = ProfileIdentity::discovery(Arc::clone(&pattern.chain));
-                let watch = self.watches.attach(
-                    &mut self.tree,
-                    Watch::new(anchor, identity, DescentWitness::Unobserved),
-                );
-                let spec = MintSpec::new(scan.clone(), *max_settle, *events, parameters.clone());
-                self.register_sub(watch, Sub::template(name.clone(), spec), out);
-                watch
-            }
-        };
-        out.descents.insert(watch);
+    pub(crate) fn attach(&mut self, request: &WatchRequest, out: &mut StepOutput) {
+        let anchor = self.tree.ensure_path(request.target.path());
+        let id = self.register(Watch::requested(anchor, request), out);
+        out.descents.insert(id);
     }
 
-    /// Seat the Sub `template` mints at `terminus`, entering its match set as `entry` — the one way
-    /// a minted Sub comes to be. `terminus` is a live slot the pass has resolved, its snapshot lists
-    /// it as `kind`, and it holds no Sub of `template`'s (the pass's dedup); nothing is resolved or
-    /// parsed here.
+    /// File the match `template` mints at `terminus`, entering its set as `entry` — the one way a
+    /// match comes to be ([`Watch::minted`]). `terminus` is a live slot the pass has resolved, its
+    /// snapshot lists it as `kind`, and `template` holds no match there (the pass's dedup); nothing
+    /// is resolved or parsed here.
     ///
-    /// The Sub founds its watch at `terminus` under the spec's minted identity. The watch takes its
-    /// listing's word for its anchor and no look: it claims the terminus ([`Self::claim_anchor`])
-    /// and is held at that claim's answer, having seen of its path what the entry says — an
-    /// enumeration pins cold, an appearance is measured against absence and runs.
+    /// The match takes its listing's word for its anchor and no look: it claims the terminus
+    /// ([`Self::claim_anchor`]) and is held at that claim's answer, having seen of its path what
+    /// the entry says — an enumeration pins cold, an appearance is measured against absence and runs.
     ///
-    /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the Sub's own `SubAttached`.
-    pub(crate) fn mint_sub(
+    /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `SubAttached`.
+    pub(crate) fn mint(
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
         out: &mut StepOutput,
     ) {
         let path = self.anchor_path(terminus);
-        // `<template>@<path>`: config validation reserves `@`, so no operator name collides with a
-        // minted one in `by_name`, and the first `@` splits prefix from path — no two mints
-        // synthesise one name.
-        let Some((name, identity)) = self.subs.get(template).and_then(|template_sub| {
-            let identity = template_sub.mint_spec()?.identity().clone();
-            Some((format_compact!("{}@{}", template_sub.name, path.display()), identity))
-        }) else {
+        let witness = match entry {
+            MintEntry::Enumerated => DescentWitness::Unobserved,
+            MintEntry::Appeared => DescentWitness::Appeared,
+        };
+        let Some(watch) = self
+            .watches
+            .get(template)
+            .and_then(|dynamic| Watch::minted(template, dynamic, terminus, &path, witness))
+        else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
             debug_assert!(
                 false,
-                "mint_sub: the pass hands over a live template (template = {template:?})",
+                "mint: the pass hands over a live dynamic watch (template = {template:?})",
             );
             return;
         };
         // An event at the terminus is routed by its slot's kind, and the pass meets slots no graft
         // kinded: one a reap took and the pass made anew.
         self.tree.set_kind(terminus, kind);
-        let witness = match entry {
-            MintEntry::Enumerated => DescentWitness::Unobserved,
-            MintEntry::Appeared => DescentWitness::Appeared,
-        };
-        let watch = self.watches.attach(&mut self.tree, Watch::new(terminus, identity, witness));
-        self.register_sub(watch, Sub::minted(name, template), out);
-        self.claim_anchor(watch, out);
+        let id = self.register(watch, out);
+        self.claim_anchor(id, out);
         out.diagnostics.push(Diagnostic::DiscoveryMinted {
             template,
             path: path.into(),
@@ -207,19 +168,18 @@ impl Engine {
         });
     }
 
-    /// File `sub` under `id`, the number of the watch its founding just made, and narrate
-    /// [`Diagnostic::SubAttached`] — the one point a Sub enters the registry, for either entry, and
-    /// the line's sole emitter.
-    fn register_sub(&mut self, id: WatchId, sub: Sub, out: &mut StepOutput) {
-        let (name, minted_by) = (sub.name.clone(), sub.minted_by());
-        self.subs.insert(id, sub);
-        out.diagnostics
-            .push(Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile: id });
+    /// File `watch` and narrate [`Diagnostic::SubAttached`] — the one point a watch enters the
+    /// registry, for either entry, and the line's sole emitter.
+    fn register(&mut self, watch: Watch, out: &mut StepOutput) -> WatchId {
+        let id = self.watches.insert(&mut self.tree, watch);
+        let sub = self.watches.get(id).expect("a watch is held from its filing").reference(id);
+        out.diagnostics.push(Diagnostic::SubAttached { sub, profile: id });
+        id
     }
 
     /// The path of an anchor slot — a live watch's, or the terminus a mint is about to anchor: the
-    /// event path an appearance carries into a Seed's trigger, a minted Sub's name, and the line a
-    /// reaped one leaves. The slot is held — by the watch's back-reference, or by the pass that just
+    /// event path an appearance carries into a Seed's trigger, a match's name, and the line a reaped
+    /// one leaves. The slot is held — by the watch's back-reference, or by the pass that just
     /// resolved the terminus — so the path resolves; a miss is a state-machine breach, loud in debug,
     /// and degrades to the empty path in release rather than dropping the appearance (a trigger at
     /// the empty path still opens the window).
@@ -230,77 +190,60 @@ impl Engine {
         })
     }
 
-    /// The settle `id`'s windows open for: its Sub's, a minted one's its template's
-    /// ([`SubRegistry::settle`]). Read where a timer or a window is armed, so a rebind moves the
-    /// next one and leaves an armed one as it is. `None` for a stale id; a live watch without its
-    /// Sub is a breach of the attach and detach edges, loud in debug.
+    /// The settle `id`'s windows open for ([`Watches::settle`]): a match's is its dynamic watch's.
+    /// Read where a timer or a window is armed, so a rebind moves the next one and leaves an armed
+    /// one as it is. `None` for a number the registry lacks.
     #[must_use]
     pub(crate) fn settle(&self, id: WatchId) -> Option<Duration> {
-        self.watches.get(id)?;
-        let settle = self.subs.get(id).map(|sub| self.subs.settle(sub));
-        debug_assert!(settle.is_some(), "a live watch holds its Sub (watch = {id:?})");
-        settle
+        self.watches.get(id).map(|watch| self.watches.settle(watch))
     }
 
-    /// Detach the Sub on `watch`, which the registry holds: it is gone here, whatever its watch is
-    /// doing. The read its watch has in flight is cancelled, each claim it holds is let go by its
-    /// key — its view's, its anchor's, and the one above its anchor, on its prefix — and nothing of
-    /// it is kept but a run it started ([`Watches::detach`]). `reason` rides its
-    /// [`Diagnostic::SubDetached`]; a number the registry does not hold is a breach, loud in a debug
-    /// build, and detaches nothing.
+    /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. The read it
+    /// has in flight is cancelled, each claim it holds is let go by its key — its view's, its
+    /// anchor's, and the one above its anchor, on its prefix — and nothing of it is kept but a run
+    /// it started ([`Watches::remove`]). `reason` rides its [`Diagnostic::SubDetached`]; a number
+    /// the registry does not hold is a breach, loud in a debug build, and detaches nothing.
     ///
     /// Its caller rests what the removal no longer holds once its removals are done
     /// ([`Self::sweep_draining`]): a watch that drained for this one, or through it.
     ///
-    /// **A template's minted set leaves first**, whatever `reason` removed the template: each Sub
-    /// it minted is detached, under [`DetachReason::TemplateDetached`], while the template stands
-    /// ([`SubRegistry::remove`]). No other Sub leaves, so a caller may collect the Subs it detaches
-    /// before the first.
-    pub(crate) fn detach_sub(
-        &mut self, watch: WatchId, reason: DetachReason, out: &mut StepOutput,
-    ) {
-        let Some(held) = self.subs.get(watch) else {
-            debug_assert!(false, "a detach is handed a Sub the registry holds (watch = {watch:?})");
+    /// **A dynamic watch's matches leave first**, whatever `reason` removed it: each is detached,
+    /// under [`DetachReason::TemplateDetached`], while the dynamic watch it reads through stands.
+    /// No other watch leaves, so a caller may collect the watches it detaches before the first.
+    pub(crate) fn detach(&mut self, id: WatchId, reason: DetachReason, out: &mut StepOutput) {
+        let Some(watch) = self.watches.get(id) else {
+            debug_assert!(false, "a detach is handed a watch the registry holds (watch = {id:?})");
             return;
         };
         // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
         // lines and the watch's own `ProfileReaped` read as what its detach caused.
         out.diagnostics.push(Diagnostic::SubDetached {
-            sub: SubRef { id: watch, name: held.name.clone(), minted_by: held.minted_by() },
-            profile: watch,
+            sub: watch.reference(id),
+            profile: id,
             reason,
         });
+        let (anchor, prefix) = (watch.anchor(), watch.prefix());
         // Collected before the first detach, which writes the set it is read from.
-        let matches: SmallVec<[WatchId; 4]> = self.subs.minted(watch).collect();
+        let matches: SmallVec<[WatchId; 4]> = self.watches.minted(id).collect();
         for minted in matches {
-            self.detach_sub(minted, DetachReason::TemplateDetached, out);
+            self.detach(minted, DetachReason::TemplateDetached, out);
         }
-        // Out of its registry before anything of its watch is let go: where the registry refuses
-        // it, a template that still holds a match, the watch stands whole.
-        let Some(removed) = self.subs.remove(watch) else {
-            return;
-        };
-        let detached = SubRef { id: watch, minted_by: removed.minted_by(), name: removed.name };
-
-        let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
-        else {
-            debug_assert!(false, "a held Sub's watch is live (watch = {watch:?})");
-            return;
-        };
         // A read in flight panics where its state is dropped.
-        self.cancel_owner_probe(watch, out);
+        self.cancel_owner_probe(id, out);
         #[cfg(debug_assertions)]
-        self.dispatch_ledger.forget(watch);
+        self.dispatch_ledger.forget(id);
         // While the map holds the watch, whose view names the claims under it. No detach runs inside
         // a step's round, so the claim above its anchor is on its prefix, or there is none.
-        release_view(watch, &mut self.tree, &mut self.watches, out);
-        release_watch(&mut self.tree, anchor, ClaimKey::Anchor(watch), out);
+        release_view(id, &mut self.tree, &mut self.watches, out);
+        release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
         if let Some(prefix) = prefix {
-            release_watch(&mut self.tree, prefix, ClaimKey::Prefix(watch), out);
+            release_watch(&mut self.tree, prefix, ClaimKey::Prefix(id), out);
         }
-        if self.watches.detach(&mut self.tree, watch, detached) {
+        // The registry keeps a dynamic watch that still holds a match, which only a cascade above
+        // that left one hands it: in a release build it then stands with its claims let go, inert.
+        if self.watches.remove(&mut self.tree, id) {
             out.diagnostics
-                .push(Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate });
+                .push(Diagnostic::ProfileReaped { profile: id, via: ReapTrigger::Immediate });
         }
     }
 

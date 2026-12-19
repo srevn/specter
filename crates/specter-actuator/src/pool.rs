@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn per_sub_serializes_two_per_file_effects() {
+    fn per_watch_serializes_two_per_file_effects() {
         let mut harness = Harness::new(non_zero(4));
         // Same Sub, two files: two per-file Effects, one slot.
         harness.submit(per_file_effect(7, 1, 1, true_program(), Path::new("/")));
@@ -461,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn per_sub_does_not_serialize_distinct_subs() {
+    fn per_watch_does_not_serialize_distinct_watches() {
         let mut harness = Harness::new(non_zero(4));
         // Distinct Subs run beside each other.
         harness.submit(per_file_effect(1, 1, 1, true_program(), Path::new("/")));
@@ -475,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn subtree_and_per_file_for_same_sub_serialize() {
+    fn subtree_and_per_file_for_same_watch_serialize() {
         let mut harness = Harness::new(non_zero(4));
         harness.submit(subtree_effect(5, 1, true_program(), Path::new("/")));
         harness.submit(per_file_effect(5, 2, 2, true_program(), Path::new("/")));
@@ -704,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_failure_does_not_block_same_sub_on_another_file() {
+    fn spawn_failure_does_not_block_same_watch_on_another_file() {
         // After a spawn failure on watch 7's file 1, a follow-up Effect of the *same* watch on file
         // 2 must spawn promptly: the failed plan's end frees its slot for the next Effect.
         let mut harness = Harness::new(non_zero(4));
@@ -897,7 +897,7 @@ mod tests {
     /// controller takes between a step's end and its report is `pool/state.rs`'s
     /// `a_plan_keeps_its_permit_between_its_steps`.
     #[test]
-    fn multi_step_plan_runs_to_terminus_before_concurrent_sub_starts() {
+    fn multi_step_plan_runs_to_terminus_before_concurrent_watch_starts() {
         let mut harness = Harness::new(non_zero(1)); // cap=1: one global permit
         // Sub A: 2-step plan. Step 0 spawns, holding the only permit.
         let plan = steps_program([["/bin/true"]; 2]);

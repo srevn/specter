@@ -16,10 +16,9 @@ use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, CorrelationId, Denial, DescentWitness, Diagnostic, EffectCompletion,
-    EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse,
-    ProofAuthority, ReapTrigger, ResourceId, ResourceKind, SubRef, TimerId, WatchId, WindowTrigger,
-    diff_leaf,
+    AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
+    FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
+    ReapTrigger, ResourceId, ResourceKind, TimerId, WatchId, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -102,7 +101,7 @@ impl Engine {
         }
 
         // Class-aware routing: per-watch dispatch reads `classes` against the watch's `events`, its
-        // Sub's mask.
+        // mask.
         for (watch, class) in covering {
             let Some((is_anchor, watch_events)) =
                 self.watches.get(watch).map(|w| (w.anchor() == id, w.events()))
@@ -485,11 +484,14 @@ impl Engine {
     ///   where the run left nothing to read, the burst ends at `now` ([`Engine::restart_or_finish`]),
     ///   restarting on what its residual names.
     /// - `Decremented` ⇒ stay Awaiting.
-    /// - `Unawaited` ⇒ a completion no run awaits ([`Engine::narrate_unawaited`]).
+    /// - `Unawaited` ⇒ a completion no run awaits, said by the watch
+    ///   ([`Diagnostic::EffectCompleteUnawaited`]).
     ///
     /// A run kept past its watch has no baseline, and is told how the command ended alone. Its last
     /// completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and the watch
-    /// gone ([`Diagnostic::ProfileReaped`]), and rests what it held ([`Engine::sweep_draining`]).
+    /// gone ([`Diagnostic::ProfileReaped`]), and rests what it held ([`Engine::sweep_draining`]). A
+    /// completion neither a watch nor a kept run awaits is said by its number alone
+    /// ([`Diagnostic::EffectCompleteForUnknownSub`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
@@ -528,7 +530,12 @@ impl Engine {
                     // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor
                     // ended mid-run, the watch perhaps having fired again since.
                     AwaitVerdict::Unawaited => {
-                        self.narrate_unawaited(id, correlation, outcome, out);
+                        out.diagnostics.push(Diagnostic::EffectCompleteUnawaited {
+                            sub: watch.reference(id),
+                            profile: id,
+                            correlation,
+                            outcome,
+                        });
                     }
                 }
             }
@@ -556,30 +563,15 @@ impl Engine {
                         self.sweep_draining(out);
                     }
                     OrphanVerdict::Unawaited => {
-                        self.narrate_unawaited(id, correlation, outcome, out);
+                        out.diagnostics.push(Diagnostic::EffectCompleteForUnknownSub {
+                            sub: id,
+                            correlation,
+                            outcome,
+                        });
                     }
                 }
             }
         }
-    }
-
-    /// A completion no run awaits, of `id`'s Effect minted `correlation`, whose command ended as
-    /// `outcome`: a line says all three, which nothing else says, by the Sub the registry holds
-    /// ([`Diagnostic::EffectCompleteUnawaited`]), or by its number where the registry no longer holds
-    /// it ([`Diagnostic::EffectCompleteForUnknownSub`]).
-    fn narrate_unawaited(
-        &self, id: WatchId, correlation: CorrelationId, outcome: EffectOutcome,
-        out: &mut StepOutput,
-    ) {
-        out.diagnostics.push(match self.subs.get(id) {
-            None => Diagnostic::EffectCompleteForUnknownSub { sub: id, correlation, outcome },
-            Some(held) => Diagnostic::EffectCompleteUnawaited {
-                sub: SubRef { id, name: held.name.clone(), minted_by: held.minted_by() },
-                profile: id,
-                correlation,
-                outcome,
-            },
-        });
     }
 
     /// The sensor dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
@@ -665,9 +657,9 @@ impl Engine {
         }
     }
 
-    /// Arm (or re-arm) the operator `absorb` window on each watch the Sub on `watch` fires on
-    /// ([`crate::model::SubRegistry::firing`]) — the [`crate::Input::ArmAbsorb`] handler. Deriving
-    /// a window's `(expiry, mode)` from the operator's `duration` is the one place this policy lives:
+    /// Arm (or re-arm) the operator `absorb` window on each watch `watch` runs on
+    /// ([`crate::model::Watches::firing`]) — the [`crate::Input::ArmAbsorb`] handler. Deriving a
+    /// window's `(expiry, mode)` from the operator's `duration` is the one place this policy lives:
     /// `None` ⇒ a one-shot window one `settle` interval of that watch wide
     /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
     /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them). A `--for 0s` yields
@@ -678,13 +670,15 @@ impl Engine {
     /// one operation (the reverse race — the replication's events opened a burst before the signal
     /// arrived — so a burst already batching folds too). A burst it latches holds nothing back
     /// ([`Watch::holds_ancestors`]): the draining watches are swept once the arms are done
-    /// ([`Self::sweep_draining`]). A stale `watch`, or a template that holds no match, arms nothing.
-    /// Each window narrates [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail` sees every
-    /// arm, not only the eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
+    /// ([`Self::sweep_draining`]). A stale `watch`, or a dynamic watch that holds no match, arms
+    /// nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail`
+    /// sees every arm, not only the eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
     pub(crate) fn on_arm_absorb(
         &mut self, watch: WatchId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
-        for id in self.subs.firing(watch) {
+        // Collected before the first arm, which takes a watch of the registry `firing` reads.
+        let firing: SmallVec<[WatchId; 4]> = self.watches.firing(watch).collect();
+        for id in firing {
             let Some(settle) = self.settle(id) else {
                 continue;
             };
@@ -1154,7 +1148,7 @@ mod tests {
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-        EntryKind, FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
+        FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
         ResourceKind, StateLabel, WatchRequest,
     };
     use std::time::{Duration, Instant};
@@ -1163,7 +1157,7 @@ mod tests {
     /// engine handed over for the pure step, the watch's number, its anchor's slot, and the instant
     /// it attached at. The pure step takes no look, so a loss of `/` leaves the watch without its
     /// anchor for the rest of the test.
-    fn engine_with_root_sub() -> (Engine, specter_core::WatchId, ResourceId, Instant) {
+    fn engine_with_root_watch() -> (Engine, specter_core::WatchId, ResourceId, Instant) {
         let mut harness = Harness::new([]);
         let request = anchor_request("test-sub", "/");
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request });
@@ -1241,7 +1235,7 @@ mod tests {
     /// is sent down its path.
     #[test]
     fn a_seeds_walk_that_finds_nothing_at_the_anchor_is_its_loss() {
-        let (mut engine, watch, _resource, now) = engine_with_root_sub();
+        let (mut engine, watch, _resource, now) = engine_with_root_watch();
         let out = answer_probe(&mut engine, watch, ProbeOutcome::Vanished, now + SETTLE);
         let live = engine.watches.get(watch).unwrap();
         assert!(!live.state().holds_anchor());
@@ -1255,7 +1249,7 @@ mod tests {
 
     #[test]
     fn fs_event_removed_at_anchor_active_ends_its_burst() {
-        let (mut engine, watch, root, now) = engine_with_root_sub();
+        let (mut engine, watch, root, now) = engine_with_root_watch();
         let now = seed_to_idle(&mut engine, watch, &dir_snapshot(&[]), now);
         // Drive a Standard burst: a listing's change, all a directory raises.
         let _ = engine.dispatch(
@@ -1287,7 +1281,7 @@ mod tests {
     /// measured against.
     #[test]
     fn fs_event_removed_at_anchor_idle_releases_watch_and_keeps_baseline() {
-        let (mut engine, watch, root, now) = engine_with_root_sub();
+        let (mut engine, watch, root, now) = engine_with_root_watch();
         let now = seed_to_idle(&mut engine, watch, &dir_snapshot(&[]), now);
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
         assert!(engine.watches.get(watch).unwrap().view().is_some());
@@ -1453,49 +1447,6 @@ mod tests {
         assert!(again.descents.is_empty() && again.asks.is_empty(), "nothing sent or asked");
     }
 
-    // ---- a chain watch's window ----
-
-    /// A chain verdict reconciles whatever its watch holds: the shape pre-check runs ahead of the
-    /// fold override, so a burst born fold-latched on a chain watch folds nothing and the pass mints.
-    /// No input arms a chain watch — an absorb addressed to a template arms its matches' watches —
-    /// so the window is armed here through the watch's own edge.
-    #[test]
-    fn absorb_window_is_inert_for_discovery() {
-        let mut harness = Harness::new(["/data/"]);
-        harness.attach(crate::testkit::discovery_request("disc", "/data/*"));
-        harness.read("disc");
-        let (watch, t1) = (harness.watch("disc").id(), harness.now());
-        let mut engine = harness.into_engine();
-        let template = engine.watches.get_mut(watch).expect("at rest");
-        let data = template.anchor();
-        template.arm_absorb(t1 + Duration::from_mins(1), specter_core::AbsorbMode::PersistUntil);
-
-        let _ = engine.dispatch(
-            Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            t1,
-        );
-        assert!(
-            engine.watches.get(watch).unwrap().state().is_fold_latched(),
-            "premise: the burst is born fold-latched under the window",
-        );
-        // `x`, seen for the first time, reopens the pass; the read a `DISCOVERY_SETTLE` on mints it.
-        let verified = crate::testkit::conclude_with(
-            &mut engine,
-            watch,
-            || proven(specter_core::testkit::dir_snapshot(&[("x", EntryKind::Dir, 1)])),
-            t1,
-        );
-        assert_eq!(engine.subs.minted(watch).len(), 1, "the pass mints under the window");
-        assert!(
-            !verified
-                .diagnostics
-                .iter()
-                .any(|d| matches!(d, Diagnostic::QuiescenceAbsorbed { .. })),
-            "a chain verdict folds nothing",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
     // ---------- Property tests ----------
 
     mod props {
@@ -1630,10 +1581,10 @@ mod tests {
             outs
         }
 
-        /// [`engine_with_root_sub`], and what its attach left to answer: its Seed's read. Every read
+        /// [`engine_with_root_watch`], and what its attach left to answer: its Seed's read. Every read
         /// the actions answer is a walk of the subtree, which a listing answers as a walker does.
-        fn fresh_engine_with_sub() -> (Engine, specter_core::WatchId, ResourceId, Instant, Last) {
-            let (engine, watch, resource, now) = engine_with_root_sub();
+        fn fresh_engine_with_watch() -> (Engine, specter_core::WatchId, ResourceId, Instant, Last) {
+            let (engine, watch, resource, now) = engine_with_root_watch();
             let probe = engine.probe_correlation(watch);
             (engine, watch, resource, now, Last { probe, effect: None })
         }
@@ -1651,7 +1602,7 @@ mod tests {
                 actions in prop::collection::vec(arb_action(), 0..16),
             ) {
                 let (mut engine, watch, resource, mut t, mut last) =
-                    fresh_engine_with_sub();
+                    fresh_engine_with_watch();
 
                 // attach_sub's Seed reads at its birth: its probe is outstanding before any action.
                 let mut outstanding = u32::from(last.probe.is_some());
@@ -1704,7 +1655,7 @@ mod tests {
                 actions in prop::collection::vec(arb_action(), 0..32),
             ) {
                 let (mut engine, watch, resource, mut t, mut last) =
-                    fresh_engine_with_sub();
+                    fresh_engine_with_watch();
                 for action in actions {
                     let _ = run_action(&mut engine, watch, resource, action, &mut t, &mut last);
                 }

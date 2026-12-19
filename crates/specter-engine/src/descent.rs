@@ -183,12 +183,10 @@ impl Engine {
     /// on its anchor's directory, where it has one ([`Self::stand`]); and its Seed starts, reading
     /// the anchor whole at its birth ([`Self::start_seed_burst`]).
     ///
-    /// Where its path was seen incomplete the anchor appeared, and the Seed is told so by its two
-    /// readers: a template on the watch closes its enumeration ([`Self::close_enumeration`]), a
-    /// baseline never set is absence ([`Watch::note_appeared`]), and the appearance is the Seed's
-    /// trigger, noted as what it is at the anchor — a directory's listing moved, a file changed —
-    /// so its window opens. A path never seen incomplete tells the Seed nothing: what a watch
-    /// attached over is never run on.
+    /// Where its path was seen incomplete the anchor appeared: the watch is told so
+    /// ([`Watch::note_appeared`]), and the appearance is the Seed's trigger, noted as what it is at
+    /// the anchor — a directory's listing moved, a file changed — so its window opens. A path never
+    /// seen incomplete tells the Seed nothing: what a watch attached over is never run on.
     pub(crate) fn hold_anchor(
         &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
@@ -213,7 +211,6 @@ impl Engine {
         let trigger = match descent.witness() {
             DescentWitness::Unobserved => None,
             DescentWitness::Appeared => {
-                self.close_enumeration(id);
                 if let Some(watch) = self.watches.get_mut(id) {
                     watch.note_appeared();
                 }

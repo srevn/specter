@@ -3,7 +3,7 @@
 //! looks down its path, and its watches and slots are named by their numbers.
 
 use super::SETTLE;
-use crate::model::{ActiveBurst, Deadline, PreFirePhase, Resource, Tree, WatchState};
+use crate::model::{Deadline, PreFirePhase, Resource, Tree, WatchState};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
@@ -137,37 +137,4 @@ pub(crate) fn seed_to_idle(
     engine: &mut Engine, watch: WatchId, snapshot: &Arc<DirSnapshot>, start: Instant,
 ) -> Instant {
     seed_to_idle_with(engine, watch, proven(Arc::clone(snapshot)), start)
-}
-
-/// Answer `watch`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
-/// parks — and return the concluding read's step.
-///
-/// Each read — a look a listing's event or a departure owes, or the window's close — is drained
-/// `SETTLE * 2` after the last where no read is in flight and answered where it is sent; a look,
-/// and a read that shows what the window reopens for (an entry for the first time, a read over no
-/// view), is followed by another, as the burst takes it.
-///
-/// Panics where a few reads do not conclude it: the test chose the answers, so a burst that keeps
-/// reopening is a setup bug.
-#[must_use]
-pub(crate) fn conclude_with(
-    engine: &mut Engine, watch: WatchId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
-) -> StepOutput {
-    let mut at = start;
-    for _ in 0..4 {
-        if engine.probe_correlation(watch).is_none() {
-            at += SETTLE * 2;
-            drain_due(engine, at);
-        }
-        let out = answer_probe(engine, watch, make_outcome(), at);
-        let rested = matches!(
-            engine.watches.get(watch).map(crate::model::Watch::state),
-            Some(WatchState::Active(ActiveBurst::PreFire(burst)))
-                if matches!(burst.phase, PreFirePhase::Batching { .. })
-        );
-        if !rested {
-            return out;
-        }
-    }
-    panic!("conclude_with: {watch:?}'s burst kept reopening");
 }

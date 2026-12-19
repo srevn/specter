@@ -1338,7 +1338,7 @@ enabled   = false
 /// A watch `disable` holds off stays detached across a reload that edits its block: the watches the
 /// reload steps leave it out.
 #[test]
-fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
+fn reload_filter_blocks_reattach_for_runtime_disabled_watch() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
     fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");

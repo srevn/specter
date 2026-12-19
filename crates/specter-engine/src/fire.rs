@@ -9,7 +9,7 @@ use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
-    ResourceId, ResourceKind, ScanConfig, SubRef, WatchId,
+    ResourceId, ResourceKind, WatchId,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -19,8 +19,8 @@ use std::time::Instant;
 
 impl Engine {
     /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to. Its
-    /// scan's shape decides what it does. A chain watch reconciles its match set
-    /// ([`Self::reconcile_matches`]), and pins. Over a subtree, its baseline decides:
+    /// reaction decides what it does. A dynamic watch reconciles its matches
+    /// ([`Self::reconcile_matches`]), and pins. A watch that runs, its baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
     ///   ([`crate::model::Watch::note_suppressed`]);
@@ -28,11 +28,10 @@ impl Engine {
     ///   [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst that
     ///   would have run;
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
-    ///   one or past a watch of its Sub's name, holds it in `Draining`
-    ///   ([`crate::coverage::is_held`]), whose end rests it for the closing read that concludes it
-    ///   again;
-    /// - otherwise its Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
-    ///   pins where none started.
+    ///   one or past a watch of its name, holds it in `Draining` ([`crate::coverage::is_held`]),
+    ///   whose end rests it for the closing read that concludes it again;
+    /// - otherwise it is handed the difference ([`Self::emit`]): the burst awaits its run, or pins
+    ///   where none started.
     ///
     /// Held in `Draining`, the burst still owes all it read. Otherwise it ends here, and first
     /// discharges what its conclusion proved ([`Self::discharge`]): what is left crosses the fire,
@@ -44,13 +43,13 @@ impl Engine {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let run = match &**watch.scan_config() {
+        let run = match watch.reaction() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
-            ScanConfig::MatchChain(_) => {
+            Reaction::Mint { .. } => {
                 self.reconcile_matches(id, out);
                 None
             }
-            ScanConfig::Subtree(_) => {
+            Reaction::Spawn { .. } => {
                 if !watch.differs() {
                     watch.note_suppressed();
                     None
@@ -60,12 +59,10 @@ impl Engine {
                     None
                 } else if !self.is_deadline_reached(id)
                     && let Some(ancestor) = self.watches.get(id)
-                    && let Some(sub) = self.subs.get(id)
                     && crate::coverage::is_held(
                         &self.tree,
                         &self.watches,
                         ancestor,
-                        &sub.name,
                         &mut self.coverage_scratch,
                     )
                 {
@@ -86,31 +83,29 @@ impl Engine {
         }
     }
 
-    /// Hand `id`'s Sub the view's difference from its baseline ([`crate::model::Watch::net_diff`]),
-    /// by its scope: a subtree Sub one Effect at the anchor, carrying the diff where its program
-    /// reads one; a per-file Sub one Effect for each file [`stable_file_targets`] yields. The diff
-    /// is built where an Effect first reads it and shared through one `Arc`. Where the deadline
-    /// forced the conclusion (`reason`), every Effect is told so, and the Sub's line says what the
-    /// deadline cut short ([`ForcedWindow`]).
+    /// Hand `id`, a watch that runs, the view's difference from its baseline
+    /// ([`crate::model::Watch::net_diff`]), by the scope of what it runs: a subtree's one Effect at
+    /// the anchor, carrying the diff where its program reads one; a per-file run's one Effect for
+    /// each file [`stable_file_targets`] yields. The diff is built where an Effect first reads it
+    /// and shared through one `Arc`. Where the deadline forced the conclusion (`reason`), every
+    /// Effect is told so, and its line says what the deadline cut short ([`ForcedWindow`]).
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none. A
-    /// Sub that ran is counted ([`crate::model::SubRegistry::record_fired`]) and narrated once
-    /// ([`Diagnostic::SubFired`], counting a per-file Sub's files); its run ends at
+    /// watch that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
+    /// ([`Diagnostic::SubFired`], counting a per-file run's files); its run ends at
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
         &mut self, id: WatchId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
         let watch = self.watches.get(id)?;
-        // A conclusion hands over a subtree's watch that holds its Sub, which runs a program: a
-        // breach runs nothing, loud in dev, never daemon-fatal in release.
-        let Some((sub, Reaction::Spawn { origin, .. })) =
-            self.subs.get(id).map(|sub| (sub, sub.reaction()))
-        else {
-            debug_assert!(false, "emit reached no firing Sub (watch = {id:?})");
+        // A conclusion hands over a watch that runs: a breach runs nothing, loud in dev, never
+        // daemon-fatal in release.
+        let Reaction::Spawn { origin, .. } = watch.reaction() else {
+            debug_assert!(false, "emit reached a dynamic watch (watch = {id:?})");
             return None;
         };
-        let spec = &self.subs.parameters(origin).spawn;
+        let spec = &self.watches.parameters(origin).spawn;
         // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
         // fire transition drops only after this: its entry is read off the same window.
         let forced = match reason {
@@ -136,7 +131,7 @@ impl Engine {
             watch: id,
             correlation,
             forced: forced.is_some(),
-            watch_name: sub.name.clone(),
+            watch_name: watch.name().clone(),
             program: Arc::clone(spec.program()),
             anchor_path: Arc::clone(&anchor_path),
             anchor_kind,
@@ -174,33 +169,33 @@ impl Engine {
         );
         let len = NonZeroU32::new(pushed)?;
         out.diagnostics.push(Diagnostic::SubFired {
-            sub: SubRef { id, name: sub.name.clone(), minted_by: sub.minted_by() },
+            sub: watch.reference(id),
             profile: id,
             count: len,
             forced,
         });
-        self.subs.record_fired(id, len, now);
+        if let Some(watch) = self.watches.get_mut(id) {
+            watch.record_fired(len, now);
+        }
         Some(Run::new(first, len))
     }
 
-    /// `id`'s run ended as `end`, at `now`: its Sub keeps it
-    /// ([`crate::model::SubRegistry::record_ended`]), and a run in which a command failed is a line,
-    /// [`Diagnostic::RunFailed`]. A watch holds its Sub while it awaits a run: a breach keeps nothing
-    /// and says nothing, loud in a debug build.
+    /// `id`'s run ended as `end`, at `now`: the watch keeps it
+    /// ([`crate::model::Watch::record_ended`]), and a run in which a command failed is a line,
+    /// [`Diagnostic::RunFailed`]. Its caller counted the run's last completion on the watch.
     pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, now: Instant, out: &mut StepOutput) {
-        let Some(held) = self.subs.get(id) else {
-            debug_assert!(false, "a watch that awaits a run holds its Sub (watch = {id:?})");
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
         if let Some(failures) = end.failures {
             out.diagnostics.push(Diagnostic::RunFailed {
-                sub: SubRef { id, name: held.name.clone(), minted_by: held.minted_by() },
+                sub: watch.reference(id),
                 profile: id,
                 commands: end.commands,
                 failures,
             });
         }
-        self.subs.record_ended(id, end, now);
+        watch.record_ended(end, now);
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps

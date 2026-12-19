@@ -1,33 +1,34 @@
-//! Discovery — what a stable verdict on a `MatchChain` watch does: the Subs its template minted are
-//! made to match what the certified snapshot lists.
+//! Discovery — what a stable verdict on a dynamic watch does: the matches it holds are made to match
+//! what the certified snapshot lists.
 //!
-//! A discovery watch's Sub is a template, carrying a [`crate::model::MintSpec`]. It fires attachments
-//! and detachments, never Effects, so nothing here writes burst state or meets the Draining gate:
-//! the burst leaves through the ordinary silent seal. A template's lifecycle is here: what it mints
-//! comes and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is
-//! closed where its prefix was seen absent ([`Engine::close_enumeration`]); what it minted leaves
-//! before it does ([`Engine::detach_sub`]).
+//! A dynamic watch walks its chain and stamps a watch on each match ([`crate::model::Reaction`]'s
+//! `Mint`). It fires attachments and detachments, never Effects, so nothing here writes burst state
+//! or meets the Draining gate: the burst leaves through the ordinary silent seal. What it mints comes
+//! and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed
+//! where its anchor appeared ([`crate::model::Watch::note_appeared`]); its matches leave before it
+//! does ([`Engine::detach`]).
 //!
 //! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
-//! the matches `T`, each at its slot — and holds it against the template's minted set `M`
-//! ([`crate::model::SubRegistry::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
+//! the matches `T`, each at its slot — and holds it against the matches the dynamic watch holds,
+//! `M` ([`crate::model::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
 //! for it, and closes. It reads the whole set, not the graft's diff, which names only what the tree
 //! did, so a cold Seed's first enumeration, a Standard burst, a recovery and a forced ceiling are
 //! one idempotent reconciliation.
 //!
-//! A miss enters as its template's miss (`MintState::miss`) in a [`Branch`] that stood, and as an
-//! enumeration in one that opened. The rule reads the template and the baseline, never how the burst
-//! was born, so a reseed after an overflow or a recovery still fires for a match that appeared in
-//! the blind window: `M` outlives anchor loss, overflow and baseline clears. The baseline outlives
-//! an anchor loss, and is the pass's prior where the anchor returns as the same directory: a branch
-//! that opened across a loss enters by the template's miss where the anchor was made again.
+//! A miss enters as its dynamic watch's miss (`MintState::miss`) in a [`Branch`] that stood, and as
+//! an enumeration in one that opened. The rule reads the dynamic watch and the baseline, never how
+//! the burst was born, so a reseed after an overflow or a recovery still fires for a match that
+//! appeared in the blind window: `M` outlives anchor loss, overflow and baseline clears. The baseline
+//! outlives an anchor loss, and is the pass's prior where the anchor returns as the same directory:
+//! a branch that opened across a loss enters by the dynamic watch's miss where the anchor was made
+//! again.
 //!
 //! Membership is slot identity: `(parent, segment)` survives delete-and-recreate, so a match replaced
-//! in place stays in `M ∩ T` and keeps its Sub — id, fire history, dedup identity — while its own
-//! anchor loss drives the recovery fire.
+//! in place stays in `M ∩ T` and keeps its watch — number, fire history, dedup identity — while its
+//! own anchor loss drives the recovery fire.
 
 use crate::Engine;
-use crate::model::{MintNarration, Reaction, Sub, Tree};
+use crate::model::{MintNarration, Reaction, Tree, Watch};
 use crate::output::StepOutput;
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -39,9 +40,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-/// A template whose minted set holds more Subs than this makes
-/// [`Diagnostic::DiscoveryFanoutThreshold`], once in its lifetime: the pattern is matching more
-/// targets than typical — likely a too-broad pattern.
+/// A dynamic watch that holds more matches than this makes [`Diagnostic::DiscoveryFanoutThreshold`],
+/// once in its lifetime: the pattern is matching more targets than typical — likely a too-broad
+/// pattern.
 const FANOUT_WARNING_THRESHOLD: usize = 1000;
 
 /// How the branch a match sits in stood in the baseline the pass reconciles against.
@@ -64,7 +65,7 @@ struct Match {
 
 /// A match no watch can anchor ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept as its
 /// directory's path and its name: it may have no slot, and the two are joined only for the line a
-/// template makes once.
+/// dynamic watch makes once.
 struct UnsupportedMatch {
     dir: Arc<Path>,
     name: CompactString,
@@ -76,7 +77,7 @@ struct UnsupportedMatch {
 struct MatchSet {
     /// The matches a watch can anchor, in path order: the order a pass mints in.
     matched: Vec<Match>,
-    /// Their slots: the set a minted Sub is held against.
+    /// Their slots: the set a match is held against.
     resources: BTreeSet<ResourceId>,
     /// The slots of the chain directories the snapshot holds denied, where the Tree holds one.
     denied: SmallVec<[ResourceId; 2]>,
@@ -150,7 +151,7 @@ impl MatchSet {
     /// name, or one no watch can anchor, or a directory above it is itself absent. Beneath a
     /// directory the snapshot holds denied nothing is certified, present or absent; a slot there
     /// has that directory's slot for an ancestor, since identity is `(parent, segment)`, and where
-    /// the Tree holds none for it, no minted Sub lies beneath it.
+    /// the Tree holds none for it, no match lies beneath it.
     fn certifies_absent(&self, tree: &Tree, resource: ResourceId) -> bool {
         !self.resources.contains(&resource)
             && !tree.ancestors(resource).any(|above| self.denied.contains(&above))
@@ -173,20 +174,19 @@ pub(crate) fn narrate_denied(discovery: WatchId, denied: &NonEmptyPathSet, out: 
 }
 
 impl Engine {
-    /// Reconcile the match set of the discovery watch `discovery` against its post-graft view — what
-    /// a chain watch's conclusion does ([`Engine::conclude`]): one read of the snapshot
-    /// ([`MatchSet::resolve`]), then its template's [`Self::mint_missing`] at each match,
-    /// [`Self::reap_vanished`] and [`Self::close_pass`].
+    /// Reconcile the matches the dynamic watch `discovery` holds against its post-graft view — what
+    /// its conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
+    /// then [`Self::mint_missing`] at each match, [`Self::reap_vanished`] and [`Self::close_pass`].
     ///
     /// Matches go in path order. Diagnostics are not resealed, so this is the `StepOutput`'s order,
-    /// and identically driven engines mint identical ids. Every mint precedes every reap, so no id
-    /// a reap frees is reused by a mint of the same pass; the close follows the last mint, so each
-    /// miss of a pass enters by the state its template came in with — nothing a mint runs closes an
-    /// enumeration: the watch a mint seeds holds no template for [`Self::close_enumeration`] to
-    /// close.
+    /// and identically driven engines mint identical numbers. Every mint precedes every reap, so no
+    /// number a reap frees is reused by a mint of the same pass; the close follows the last mint,
+    /// so each miss of a pass enters by the state its dynamic watch came in with — nothing a mint
+    /// runs closes an enumeration: a match is no dynamic watch, so its appearance closes none
+    /// ([`Watch::note_appeared`]).
     ///
     /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
-    /// enumeration, so a template's first real walk still enumerates.
+    /// enumeration, so a dynamic watch's first real walk still enumerates.
     ///
     /// No unchanged hash skips a pass: a first walk's view is its baseline, and owes every mint;
     /// and a matched file's size and mtime move the hash where a pass reads names and kinds alone.
@@ -194,12 +194,10 @@ impl Engine {
         let Some(watch) = self.watches.get(discovery) else {
             return;
         };
-        let (Some(chain), Some(_)) = (watch.scan_config().match_chain(), self.subs.get(discovery))
-        else {
+        let Some(chain) = watch.scan_config().match_chain() else {
             debug_assert!(
                 false,
-                "reconcile_matches: a conclusion hands over a chain watch that holds its \
-                 template (watch = {discovery:?})",
+                "reconcile_matches: a dynamic watch walks a chain (watch = {discovery:?})",
             );
             return;
         };
@@ -221,35 +219,37 @@ impl Engine {
         self.close_pass(discovery, &matches, out);
     }
 
-    /// Seat `template`'s Sub at `matched` unless it holds one there. In a branch that stood the miss
-    /// enters as the template's miss; in one that opened it is an enumeration, whatever the template
-    /// holds.
+    /// Mint `template`'s match at `matched` unless it holds one there. In a branch that stood the
+    /// miss enters as its miss; in one that opened it is an enumeration, whatever it holds.
     fn mint_missing(&mut self, template: WatchId, matched: Match, out: &mut StepOutput) {
-        let Some(Reaction::Mint { state, .. }) = self.subs.get(template).map(Sub::reaction) else {
+        let Some(Reaction::Mint { state, .. }) = self.watches.get(template).map(Watch::reaction)
+        else {
             return;
         };
-        // What `template` minted here is anchored at this slot, whatever it holds of it: a match's
-        // watch that waits for its anchor, or rests on a refusal, is anchored there still.
-        if self.watches.anchored_at(&self.tree, matched.resource).any(|(watch, _)| {
-            self.subs.get(watch).is_some_and(|sub| sub.minted_by() == Some(template))
-        }) {
+        // What `template` minted here is anchored at this slot, whatever it holds of it: a match
+        // that waits for its anchor, or rests on a refusal, is anchored there still.
+        if self
+            .watches
+            .anchored_at(&self.tree, matched.resource)
+            .any(|(_, watch)| watch.minted_by() == Some(template))
+        {
             return;
         }
         let entry = match matched.branch {
             Branch::Standing => state.miss(),
             Branch::Opened => MintEntry::Enumerated,
         };
-        self.mint_sub(template, matched.resource, matched.kind, entry, out);
+        self.mint(template, matched.resource, matched.kind, entry, out);
     }
 
-    /// Detach each Sub `template` minted that `matches` certifies absent, in slot order, each after
+    /// Detach each match `template` holds that `matches` certifies absent, in slot order, each after
     /// its line: diagnostics keep their order, so the reap reads before the detach it causes. A hold
     /// a detach here drops is swept once the pass is done, where the conclusion that runs it ends
     /// its burst or restarts it ([`Engine::restart_or_finish`]).
     fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
         // Collected before the first detach, which writes the set it is read from.
         let mut vanished: SmallVec<[(ResourceId, WatchId); 4]> = self
-            .subs
+            .watches
             .minted(template)
             .filter_map(|watch| {
                 let anchor = self.watches.get(watch)?.anchor();
@@ -263,15 +263,21 @@ impl Engine {
                 sub: watch,
                 path: self.anchor_path(anchor).into(),
             });
-            self.detach_sub(watch, DetachReason::MatchVanished, out);
+            self.detach(watch, DetachReason::MatchVanished, out);
         }
     }
 
     /// Name the match the pass went on without, hold the fan-out to its threshold, and close the
-    /// template's enumeration: the set the pass leaves is certified.
+    /// dynamic watch's enumeration: the set the pass leaves is certified.
     fn close_pass(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
+        // The live total, a match kept beneath a denied directory included, compared before the line
+        // is spent: a pass below the threshold leaves it unmade.
+        let count = self.watches.minted(template).len();
+        let Some(watch) = self.watches.get_mut(template) else {
+            return;
+        };
         if let Some(skipped) = &matches.unsupported
-            && self.subs.narrate_once(template, MintNarration::UnsupportedAnchorKind)
+            && watch.narrate_once(MintNarration::UnsupportedAnchorKind)
         {
             out.diagnostics.push(Diagnostic::DiscoveryUnsupportedAnchorKind {
                 template,
@@ -279,25 +285,10 @@ impl Engine {
                 kind: skipped.kind,
             });
         }
-        // The live total, a Sub kept beneath a denied directory included, compared before the line
-        // is spent: a pass below the threshold leaves it unmade.
-        let count = self.subs.minted(template).len();
-        if count > FANOUT_WARNING_THRESHOLD
-            && self.subs.narrate_once(template, MintNarration::FanoutThreshold)
-        {
+        if count > FANOUT_WARNING_THRESHOLD && watch.narrate_once(MintNarration::FanoutThreshold) {
             out.diagnostics.push(Diagnostic::DiscoveryFanoutThreshold { template, count });
         }
-        self.subs.close_enumeration(template);
-    }
-
-    /// `watch`'s anchor was seen absent before it went live: where its Sub is a template, it holds
-    /// a certified set — the empty one — so a miss in a branch that stood is an appearance, and what
-    /// was delivered with the prefix runs. The pass could not read this off the Seed: a cold Seed
-    /// an event interrupts has its window opened too. A Sub that runs a command closes nothing.
-    pub(crate) fn close_enumeration(&mut self, watch: WatchId) {
-        if self.subs.get(watch).is_some_and(|sub| sub.mint_spec().is_some()) {
-            self.subs.close_enumeration(watch);
-        }
+        watch.close_enumeration();
     }
 }
 
@@ -307,7 +298,7 @@ mod tests {
     //! view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
-    use crate::model::{Reaction, Sub, Tree};
+    use crate::model::{Reaction, Tree, Watch};
     use crate::output::StepOutput;
     use crate::testkit::{Harness, discovery_request};
     use specter_core::testkit::{
@@ -367,7 +358,7 @@ mod tests {
     #[test]
     fn depth_three_walks_the_chain_beside_the_tree_and_the_baseline() {
         let (mut tree, srv) = anchored();
-        // A Sub minted beneath `locked` before it was denied holds that slot chain.
+        // A match minted beneath `locked` before it was denied holds that slot chain.
         let kept = ["locked", "q", "m"]
             .iter()
             .fold(srv, |dir, name| tree.ensure_child(dir, name).expect("live parent"));
@@ -451,9 +442,10 @@ mod tests {
             "no termini ⇒ no mints, no narration; got {:?}",
             out.diagnostics,
         );
-        assert_eq!(engine.subs.minted(watch).len(), 0, "nothing minted");
-        let Some(Reaction::Mint { state, .. }) = engine.subs.get(watch).map(Sub::reaction) else {
-            panic!("the template is live");
+        assert_eq!(engine.watches.minted(watch).len(), 0, "nothing minted");
+        let Some(Reaction::Mint { state, .. }) = engine.watches.get(watch).map(Watch::reaction)
+        else {
+            panic!("the dynamic watch is live");
         };
         assert_eq!(
             state.miss(),

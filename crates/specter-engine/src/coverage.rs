@@ -191,17 +191,17 @@ pub(crate) fn holding_descendants<'a>(
     })
 }
 
-/// Each run kept past its watch that holds `ancestor`'s fire back: one of `name`, the name of
-/// `ancestor`'s watch, wherever it stands, for one watch's commands never run two at once; or one
-/// that holds it as its watch's burst did, standing strictly below `ancestor`, as the kind its watch
-/// held of its anchor, with `ancestor` on its chain ([`chain_reaches`]). A run that is both is one
-/// holder. `scratch` is as [`holding_descendants`]' is.
+/// Each run kept past its watch that holds `ancestor`'s fire back: one of `ancestor`'s name, wherever
+/// it stands, for one watch's commands never run two at once; or one that holds it as its watch's
+/// burst did, standing strictly below `ancestor`, as the kind its watch held of its anchor, with
+/// `ancestor` on its chain ([`chain_reaches`]). A run that is both is one holder. `scratch` is as
+/// [`holding_descendants`]' is.
 pub(crate) fn holding_runs<'a>(
-    tree: &'a Tree, watches: &'a Watches, ancestor: &'a Watch, name: &'a str,
+    tree: &'a Tree, watches: &'a Watches, ancestor: &'a Watch,
     mut scratch: impl BorrowMut<ScanPath>,
 ) -> impl Iterator<Item = &'a OrphanRun> {
     watches.orphan_runs().filter(move |run| {
-        if run.sub.name == name {
+        if run.sub.name == ancestor.name() {
             return true;
         }
         tree.ancestors(run.anchor).any(|above| above == ancestor.anchor())
@@ -209,14 +209,14 @@ pub(crate) fn holding_runs<'a>(
     })
 }
 
-/// Whether anything holds `ancestor`'s fire back, its watch named `name`: a watch below it
-/// ([`holding_descendants`]), or a run kept past one or past a watch of its name ([`holding_runs`]).
-/// A `Draining` burst is released once it goes false.
+/// Whether anything holds `ancestor`'s fire back: a watch below it ([`holding_descendants`]), or a
+/// run kept past one or past a watch of its name ([`holding_runs`]). A `Draining` burst is released
+/// once it goes false.
 pub(crate) fn is_held(
-    tree: &Tree, watches: &Watches, ancestor: &Watch, name: &str, scratch: &mut ScanPath,
+    tree: &Tree, watches: &Watches, ancestor: &Watch, scratch: &mut ScanPath,
 ) -> bool {
     holding_descendants(tree, watches, ancestor, &mut *scratch).next().is_some()
-        || holding_runs(tree, watches, ancestor, name, scratch).next().is_some()
+        || holding_runs(tree, watches, ancestor, scratch).next().is_some()
 }
 
 /// Whether `ancestor` is on the chain of a holder that stands at `anchor`, which it holds as `kind`:
@@ -269,27 +269,30 @@ fn chain_reaches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ProfileIdentity;
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS};
-    use specter_core::{DescentWitness, GlobPattern, SubtreeScan, SubtreeScanBuilder};
+    use crate::testkit::{MAX_SETTLE, anchor_request};
+    use specter_core::{GlobPattern, SubtreeScan, SubtreeScanBuilder, WatchRequest};
     use std::num::NonZeroU32;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
-    /// The subtree `Watch` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`, at rest
-    /// holding its anchor as `kind`. Coverage reads a watch's anchor, the kind it holds it as and
-    /// its scan; the other identity axes are held constant so every test reads as a config-shape
-    /// variation.
+    /// The subtree `Watch` fixture: `scan` under the supplied `max_settle`, the fixtures' mask, at
+    /// rest holding its anchor as `kind`. Coverage reads a watch's anchor, the kind it holds it as
+    /// and its scan; the other axes are held constant so every test reads as a config-shape
+    /// variation. Each is named anew, as the registry holds one watch a name, and coverage reads
+    /// none.
     fn watch_with(
         resource: ResourceId, kind: ResourceKind, scan: SubtreeScan, max_settle: Duration,
     ) -> Watch {
-        let identity = ProfileIdentity::new(scan, max_settle, NO_EVENTS);
-        let mut watch = Watch::new(resource, identity, DescentWitness::Unobserved);
+        static NAMED: AtomicU32 = AtomicU32::new(0);
+        let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));
+        let request = WatchRequest { scan, max_settle, ..anchor_request(&name, "/w") };
+        let mut watch = Watch::requested(resource, &request);
         let _ = watch.materialize_anchor(kind);
         watch
     }
 
     /// [`watch_with`] holding a directory at the canonical `MAX_SETTLE` — the dominant shape. Tests
-    /// that need two co-located watches fork identity through `watch_with`'s explicit `max_settle`
+    /// that need two co-located watches part their seats through `watch_with`'s explicit `max_settle`
     /// instead.
     fn watch_at(resource: ResourceId, scan: SubtreeScan) -> Watch {
         watch_with(resource, ResourceKind::Dir, scan, MAX_SETTLE)
@@ -453,7 +456,7 @@ mod tests {
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let watch = watches.attach(
+            let watch = watches.insert(
                 &mut tree,
                 watch_at(root, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()),
             );
@@ -486,7 +489,7 @@ mod tests {
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
             let b = child(&mut tree, root, "b", ResourceKind::Dir);
             let [at_root, at_a, at_b] = [root, a, b].map(|resource| {
-                watches.attach(&mut tree, watch_at(resource, SubtreeScan::builder().build()))
+                watches.insert(&mut tree, watch_at(resource, SubtreeScan::builder().build()))
             });
             assert!(reaches(&tree, &watches, a, at_root));
             assert!(!reaches(&tree, &watches, a, at_a), "the holder's own slot");
@@ -506,7 +509,7 @@ mod tests {
             let b = child(&mut tree, a, "b", ResourceKind::Dir);
             let [unbounded, one_level] = [None, NonZeroU32::new(1)].map(|max_depth| {
                 let scan = SubtreeScan::builder().max_depth(max_depth).build();
-                watches.attach(&mut tree, watch_at(root, scan))
+                watches.insert(&mut tree, watch_at(root, scan))
             });
             assert!(reaches(&tree, &watches, b, unbounded));
             assert!(!reaches(&tree, &watches, b, one_level));
@@ -524,7 +527,7 @@ mod tests {
             let a_b = child(&mut tree, a, "b", ResourceKind::Dir);
             let b = child(&mut tree, root, "b", ResourceKind::Dir);
             let b_a = child(&mut tree, b, "a", ResourceKind::Dir);
-            let without_b = watches.attach(
+            let without_b = watches.insert(
                 &mut tree,
                 watch_at(root, SubtreeScan::builder().exclude(glob("b")).build()),
             );
@@ -540,8 +543,8 @@ mod tests {
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
-            let first = watches.attach(&mut tree, watch_at(root, SubtreeScan::builder().build()));
-            let second = watches.attach(&mut tree, watch_at(root, SubtreeScan::builder().build()));
+            let first = watches.insert(&mut tree, watch_at(root, SubtreeScan::builder().build()));
+            let second = watches.insert(&mut tree, watch_at(root, SubtreeScan::builder().build()));
             for watch in [first, second] {
                 assert!(reaches(&tree, &watches, leaf, watch), "{watch:?}");
             }
@@ -561,7 +564,7 @@ mod tests {
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId,
             builder: SubtreeScanBuilder,
         ) -> WatchId {
-            watches.attach(tree, watch_at(resource, builder.build()))
+            watches.insert(tree, watch_at(resource, builder.build()))
         }
 
         /// What an event asks of a burst: quiet, from now.
@@ -592,7 +595,7 @@ mod tests {
                     |_| TimerId::from(2),
                 ),
             ))));
-            watches.attach(tree, watch)
+            watches.insert(tree, watch)
         }
 
         /// Whether a watch below the watch `ancestor` holds its run back.

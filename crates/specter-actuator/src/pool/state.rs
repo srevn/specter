@@ -782,7 +782,7 @@ mod tests {
 
     /// A Sub's Effects start in the order they were submitted, whatever their files' order.
     #[test]
-    fn a_subs_effects_start_in_the_order_they_were_submitted() {
+    fn a_watchs_effects_start_in_the_order_they_were_submitted() {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
         for (resource, correlation) in [(3, 1), (1, 2), (2, 3)] {
@@ -799,7 +799,7 @@ mod tests {
     /// Subs take turns where permits are short: a plan's end sends its Sub to the queue's back,
     /// behind a Sub that waited, so with one permit A's three Effects and B's one start A, B, A, A.
     #[test]
-    fn subs_take_turns_where_permits_are_short() {
+    fn watches_take_turns_where_permits_are_short() {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
         for correlation in 1..=3 {
@@ -821,7 +821,7 @@ mod tests {
 
     /// Thirty thousand Effects of one Sub whose turn has not come leave one slot, queued once.
     #[test]
-    fn thirty_thousand_effects_of_one_sub_leave_one_slot_queued_once() {
+    fn thirty_thousand_effects_of_one_watch_leave_one_slot_queued_once() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
         // Its plan holds the one permit.

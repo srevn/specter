@@ -2348,7 +2348,7 @@ actions = [{ exec = ["true"] }]
 
     /// Disable happy path over IPC: removes the Sub from the engine and records the runtime override.
     #[test]
-    fn ipc_disable_static_sub_detaches_and_records_override() {
+    fn ipc_disable_static_watch_detaches_and_records_override() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
@@ -2602,7 +2602,7 @@ actions = [{ exec = ["true"] }]
     /// `absorb` against a live static Sub acks `Ok` and arms a window on the Sub's watch — the engine
     /// step lands an `AbsorbWindow` the `show` projection can later surface.
     #[test]
-    fn ipc_absorb_static_sub_acks_ok_and_arms_window() {
+    fn ipc_absorb_static_watch_acks_ok_and_arms_window() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());

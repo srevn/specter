@@ -17,11 +17,11 @@ pub mod harness;
 pub mod invariants;
 
 #[cfg(test)]
-pub(crate) use burst::{batching_burst, held, path_set, rebasing, removed, run, timer, unit_pre};
+pub(crate) use burst::{awaiting, batching_burst, held, path_set, rebasing, run, timer, unit_pre};
 #[cfg(test)]
 pub(crate) use dispatch::{
-    answer_probe, asks, conclude_with, deadline_timer, drain_due, first_probe_correlation,
-    probe_requests, probes, seed_to_idle, seed_to_idle_with, settle_timer,
+    answer_probe, asks, deadline_timer, drain_due, first_probe_correlation, probe_requests, probes,
+    seed_to_idle, seed_to_idle_with, settle_timer,
 };
 pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 pub use invariants::assert_invariants;
@@ -70,10 +70,10 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
 
 /// The fixtures' dynamic watch over `pattern`.
 ///
-/// Each Sub it mints fires on the default (unbounded) subtree scan under [`NO_EVENTS`] and
-/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true`; the template's own watch takes
-/// the pattern's identity. A request is plain fields: a pin that needs another scope, mask, scan or
-/// program writes it over this one.
+/// Each match it mints reads the default (unbounded) subtree scan under [`NO_EVENTS`] and
+/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true`; its own walk reads the pattern's
+/// chain alone. A request is plain fields: a pin that needs another scope, mask, scan or program
+/// writes it over this one.
 #[must_use]
 pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
     WatchRequest {

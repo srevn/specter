@@ -164,7 +164,7 @@ fn hidden_temporary(scenario: Scenario, from: impl Fn(u64) -> At) -> Scenario {
 
 /// A Sub that never fired.
 #[test]
-fn an_entry_outside_the_scope_a_sub_never_fired() {
+fn an_entry_outside_the_scope_a_watch_never_fired() {
     hidden_temporary(watch(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
         "
         2 idle
@@ -178,7 +178,7 @@ fn an_entry_outside_the_scope_a_sub_never_fired() {
 
 /// A Sub that never fired; the entry is excluded by name.
 #[test]
-fn an_excluded_entry_a_sub_never_fired() {
+fn an_excluded_entry_a_watch_never_fired() {
     let scan =
         SubtreeScan::builder().exclude(GlobPattern::compile("*.part").expect("a glob")).build();
     on(Watch::at("w").scan(scan))

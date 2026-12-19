@@ -5,7 +5,7 @@ use crate::coverage::{holding_descendants, holding_runs};
 use crate::engine::Engine;
 use crate::model::{
     AbsorbWindow, ActiveBurst, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
-    PostFirePhase, PreFireBurst, PreFirePhase, Reaction, Sub, TreeSnapshot, Watch, WatchState,
+    PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, Watch, WatchState,
 };
 use crate::path::empty_path;
 use specter_core::{
@@ -21,12 +21,12 @@ impl Engine {
     /// The watch `name` names, a match of a dynamic watch among them; `None` where no watch does.
     #[must_use]
     pub fn watch(&self, name: &str) -> Option<WatchAccount<'_>> {
-        WatchAccount::new(self, self.subs.find_by_name(name)?)
+        WatchAccount::new(self, self.watches.find_by_name(name)?)
     }
 
     /// Every watch the engine holds, in the registry's order.
     pub fn watches(&self) -> impl Iterator<Item = WatchAccount<'_>> {
-        self.subs.iter().filter_map(|(id, _)| WatchAccount::new(self, id))
+        self.watches.iter().map(|(id, watch)| WatchAccount { engine: self, id, watch })
     }
 
     /// How many watches are at work — in a burst, or waiting for a name of their path — and how many
@@ -39,32 +39,24 @@ impl Engine {
 
 /// A watch the engine holds, read off the engine as it stands, for the life of one answer.
 ///
-/// Its state, its view and its counts are its watch's; its name and its runs are its Sub's.
-///
 /// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
 /// [`Self::is_probing`] — is what an instrument reads to set against the disk.
 #[derive(Clone, Copy)]
 pub struct WatchAccount<'e> {
     engine: &'e Engine,
     id: WatchId,
-    sub: &'e Sub,
     watch: &'e Watch,
 }
 
 impl<'e> WatchAccount<'e> {
-    /// The watch numbered `id`, joined to its Sub. `None` where the registry holds no Sub under the
-    /// number, or where its watch is gone, which the attach and detach edges forbid: a Sub in that
-    /// breach is none to every reader, and a match whose dynamic watch is in it has no
-    /// [`Self::template`].
+    /// The watch numbered `id`; `None` where the registry holds none under the number.
     fn new(engine: &'e Engine, id: WatchId) -> Option<Self> {
-        let sub = engine.subs.get(id)?;
-        let watch = engine.watches.get(id)?;
-        Some(Self { engine, id, sub, watch })
+        Some(Self { engine, id, watch: engine.watches.get(id)? })
     }
 
     #[must_use]
     pub fn name(self) -> &'e str {
-        &self.sub.name
+        self.watch.name()
     }
 
     /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
@@ -78,7 +70,7 @@ impl<'e> WatchAccount<'e> {
     /// walk's.
     #[must_use]
     pub fn settle(self) -> Duration {
-        self.engine.subs.settle(self.sub)
+        self.engine.watches.settle(self.watch)
     }
 
     /// Its state by its word alone: [`Self::state`] without what it waits for.
@@ -165,20 +157,20 @@ impl<'e> WatchAccount<'e> {
     /// What it does when its tree settles, and what that has left.
     #[must_use]
     pub fn reaction(self) -> ReactionAccount<'e> {
-        match self.sub.reaction() {
-            Reaction::Spawn { origin, history } => ReactionAccount::Spawn {
-                parameters: self.engine.subs.parameters(origin),
+        match self.watch.reaction() {
+            Reaction::Spawn { origin, state } => ReactionAccount::Spawn {
+                parameters: self.engine.watches.parameters(origin),
                 max_settle: self.watch.max_settle(),
                 events: self.watch.events(),
-                history,
-                suppressed_count: self.watch.suppressed_count(),
-                absorb_count: self.watch.absorb_count(),
+                history: state.history(),
+                suppressed_count: state.suppressed_count(),
+                absorb_count: state.absorb_count(),
             },
             Reaction::Mint { spec, .. } => ReactionAccount::Mint {
                 parameters: spec.parameters(),
-                max_settle: spec.identity().max_settle(),
-                events: spec.identity().events(),
-                minted_count: self.engine.subs.minted(self.id).len(),
+                max_settle: spec.max_settle(),
+                events: spec.events(),
+                minted_count: self.engine.watches.minted(self.id).len(),
             },
         }
     }
@@ -187,8 +179,7 @@ impl<'e> WatchAccount<'e> {
     /// each of its matches', in their ids' order.
     pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
         let watches = &self.engine.watches;
-        self.engine
-            .subs
+        watches
             .firing(self.id)
             .filter_map(move |watch| watches.get(watch)?.absorb_window_if_live(now))
     }
@@ -196,7 +187,7 @@ impl<'e> WatchAccount<'e> {
     /// The dynamic watch it is a match of; `None` for a watch a request declared.
     #[must_use]
     pub fn template(self) -> Option<Self> {
-        Self::new(self.engine, self.sub.minted_by()?)
+        Self::new(self.engine, self.watch.minted_by()?)
     }
 
     /// Its number, which a verb's input, an answer and a line carry.
@@ -254,10 +245,10 @@ impl<'e> WatchAccount<'e> {
     /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a
     /// watch left while its commands still run, the run's, said removed ([`holding_runs`]).
     fn held_by(self) -> Sample<Holder> {
-        let Engine { tree, watches, subs, .. } = self.engine;
+        let Engine { tree, watches, .. } = self.engine;
         let descendants = holding_descendants(tree, watches, self.watch, ScanPath::default())
-            .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, &subs.get(holder)?.name)));
-        let runs = holding_runs(tree, watches, self.watch, &self.sub.name, ScanPath::default())
+            .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, watches.get(holder)?.name())));
+        let runs = holding_runs(tree, watches, self.watch, ScanPath::default())
             .map(|run| (Holder::Removed as fn(_) -> _, &run.sub.name));
         // Each holder borrowed beside its kind: a name is cloned where the sample names it.
         Sample::new(descendants.chain(runs), |(holder, name)| holder(name.clone()))
@@ -268,7 +259,7 @@ impl<'e> WatchAccount<'e> {
 impl std::fmt::Debug for WatchAccount<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WatchAccount")
-            .field("name", &self.sub.name)
+            .field("name", &self.watch.name())
             .field("id", &self.id)
             .finish_non_exhaustive()
     }

@@ -299,15 +299,15 @@ pub(crate) fn graft(
 #[cfg(test)]
 mod tests {
     use super::{PriorView, claim_created, find_descendant, graft, release_deleted};
-    use crate::model::{ClaimKey, ProfileIdentity, Tree, TreeSnapshot, Watch, Watches};
+    use crate::model::{ClaimKey, Tree, TreeSnapshot, Watch, Watches};
     use crate::output::StepOutput;
-    use crate::testkit::{MAX_SETTLE, asks};
+    use crate::testkit::{anchor_request, asks};
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
-        ChildEntry, ClassSet, DescentWitness, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
-        EntryKind, EntryRef, FsIdentity, ResourceId, ResourceKind, SubtreeScan, WatchId,
+        ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind,
+        EntryRef, FsIdentity, ResourceId, ResourceKind, SubtreeScan, WatchId, WatchRequest,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
@@ -327,10 +327,10 @@ mod tests {
         let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
-        let identity = ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, events);
-        let mut watch = Watch::new(resource, identity, DescentWitness::Unobserved);
+        let mut watch =
+            Watch::requested(resource, &WatchRequest { events, ..anchor_request("root", "/root") });
         let _ = watch.materialize_anchor(ResourceKind::Dir);
-        let watch = watches.attach(&mut tree, watch);
+        let watch = watches.insert(&mut tree, watch);
         (tree, watches, resource, watch)
     }
 
@@ -521,10 +521,14 @@ mod tests {
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
         let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-        let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::CONTENT);
-        let mut watch = Watch::new(resource, identity, DescentWitness::Unobserved);
+        let request = WatchRequest {
+            scan: one_level,
+            events: ClassSet::CONTENT,
+            ..anchor_request("root", "/root")
+        };
+        let mut watch = Watch::requested(resource, &request);
         let _ = watch.materialize_anchor(ResourceKind::Dir);
-        let watch = watches.attach(&mut tree, watch);
+        let watch = watches.insert(&mut tree, watch);
         let leaf = tree.ensure_child(resource, "current").expect("test live parent");
         tree.set_kind(leaf, ResourceKind::File);
         crate::claim::claim_watch(
@@ -750,11 +754,11 @@ mod tests {
         let fs_root = tree.ensure_root();
         let other = tree.ensure_child(fs_root, "other").expect("a live /");
         tree.set_kind(other, ResourceKind::Dir);
-        let identity =
-            ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, ClassSet::CONTENT);
-        let mut content = Watch::new(other, identity, DescentWitness::Unobserved);
+        let request =
+            WatchRequest { events: ClassSet::CONTENT, ..anchor_request("other", "/other") };
+        let mut content = Watch::requested(other, &request);
         let _ = content.materialize_anchor(ResourceKind::Dir);
-        let content = watches.attach(&mut tree, content);
+        let content = watches.insert(&mut tree, content);
         let answer = || {
             dir_snapshot_nested_at(
                 100,

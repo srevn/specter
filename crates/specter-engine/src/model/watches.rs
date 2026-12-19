@@ -1,0 +1,638 @@
+//! The registry: every watch under its number, found by its name and, a match, under its dynamic
+//! watch; and the runs kept past their watches.
+//!
+//! A watch's slot records it ([`Tree::anchored`]) from its filing, and goes on recording its number
+//! for a run kept past it until that run ends ([`OrphanRun`]). The registry alone writes the record
+//! — [`Watches::insert`], [`Watches::remove`] and [`Watches::note_orphan_completion`] — and
+//! [`Watches::anchored_at`] is its one reader.
+
+use crate::model::burst::{AwaitVerdict, Run, RunEnd};
+use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
+use crate::model::tree::Tree;
+use crate::model::watch::Watch;
+use compact_str::CompactString;
+use slotmap::SlotMap;
+use specter_core::{
+    CorrelationId, ResourceId, ResourceKind, StateLabel, SubRef, Termination, WatchId,
+    WatchParameters,
+};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+/// A run whose watch left while its commands ran: what the engine still answers for. It holds no
+/// claim and no view, so nothing said of its tree reaches it. Its completions count it down
+/// ([`Watches::note_orphan_completion`]), and it holds back what its watch's run held, and a watch
+/// of its name ([`crate::coverage::holding_runs`]).
+#[derive(Debug)]
+pub(crate) struct OrphanRun {
+    /// The watch as a line says it: `run_failed`, and `held by … (removed; its commands still run)`.
+    pub(crate) sub: SubRef,
+    /// Where the watch stood: the slot that lists the run's number until it ends, and the place the
+    /// hold climbs from.
+    pub(crate) anchor: ResourceId,
+    /// The kind the watch held of its anchor, the holder's place read as it.
+    pub(crate) kind: ResourceKind,
+    pub(super) run: Run,
+}
+
+/// Verdict of one `EffectComplete` against a run kept past its watch.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum OrphanVerdict {
+    /// Counted; the run has more in flight.
+    Decremented,
+    /// Its last completion: the watch it was, and how its commands ended. The run is gone.
+    Ended(SubRef, RunEnd),
+    /// No run is kept under the number, or the one kept did not mint the Effect.
+    Unawaited,
+}
+
+/// Every watch, under the number its filing mints, and two indices, each keyed on a field no edge
+/// writes after [`Self::insert`]: a watch's name, and a match's dynamic watch ([`Watch::minted_by`]).
+/// So `insert` and [`Self::remove`] are the only writers of each.
+///
+/// - `by_name` resolves a name to its number, a match's among them: the config validator reserves
+///   the `@` byte, so a `[[watch]].name` never carries one and a match's `<template_name>@<path>`
+///   always does — the two populations are disjoint by construction, and their union is unique.
+///   Readers that tell them apart read [`Watch::minted_by`], as [`Self::requested`] and
+///   [`Self::find_requested`] do.
+/// - `minted` holds each dynamic watch's matches ([`Self::minted`]). An entry leaves with its last
+///   member, and a dynamic watch after its matches, so a match's dynamic watch is one the registry
+///   holds.
+///
+/// A second watch under one name is loud in a debug build — `insert`'s assert — and unreachable in
+/// correct operation: a set of watches holds one request a name, attached only where no watch a
+/// request made holds it, a pass's dedup does the same for a dynamic watch's matches, and the `@`
+/// keeps the two apart. A release build's breach is contained by `remove`'s number-checked clear:
+/// the index is last-writer-wins, so the name resolves to the later number, and the check refuses
+/// to clear that mapping when the earlier is removed. The shadowed watch is not inert: filed under
+/// its number, it runs on its verdicts until it is removed.
+#[derive(Debug, Default)]
+pub(crate) struct Watches {
+    /// Every watch, under its number: the store the two indices find a watch in.
+    by_number: SlotMap<WatchId, Watch>,
+    by_name: BTreeMap<CompactString, WatchId>,
+    minted: BTreeMap<WatchId, BTreeSet<WatchId>>,
+    /// The runs kept past their watches, each under its watch's number, which its anchor's slot lists
+    /// until the run ends: the slot stands for the hold to climb from.
+    orphan_runs: BTreeMap<WatchId, OrphanRun>,
+}
+
+impl Watches {
+    /// File `watch` under the number it mints, in each index and on its anchor's slot
+    /// ([`Tree::attach_watch`]), beside every watch already anchored there: a match under its dynamic
+    /// watch, which the registry holds.
+    ///
+    /// Panics if its anchor is stale (no live Tree slot): the engine makes the slot first.
+    pub(crate) fn insert(&mut self, tree: &mut Tree, watch: Watch) -> WatchId {
+        let id = self.by_number.insert(watch);
+        let watch = &self.by_number[id];
+        debug_assert!(
+            !self.by_name.contains_key(watch.name()),
+            "a duplicate name escaped its filing: {:?}",
+            watch.name(),
+        );
+        self.by_name.insert(watch.name().clone(), id);
+        if let Some(template) = watch.minted_by() {
+            // Both facts a match's read stands on ([`Self::parameters`]).
+            debug_assert!(
+                self.by_number
+                    .get(template)
+                    .is_some_and(|dynamic| matches!(dynamic.reaction(), Reaction::Mint { .. })),
+                "a match of no dynamic watch the registry holds (template = {template:?})",
+            );
+            self.minted.entry(template).or_default().insert(id);
+        }
+        tree.attach_watch(watch.anchor(), id);
+        id
+    }
+
+    /// `id` leaves every index and the map. A run it awaits is kept under its number at its anchor,
+    /// whose slot goes on listing the number; anything else of it is dropped, and its slot forgets
+    /// it and is reaped where nothing else holds it ([`Tree::try_reap`]). Returns whether it went
+    /// whole: `false` where a run is kept, and where the registry lacks `id` or keeps it.
+    ///
+    /// A dynamic watch leaves after its matches, which read their parameters through it
+    /// ([`Self::parameters`]): one that still holds a match is kept, in every build, a breach of
+    /// its one caller's order ([`crate::Engine::detach`]) loud in a debug one.
+    ///
+    /// The caller cancels its read and lets go of its claims first: a read in flight panics where
+    /// it is dropped, and a claim under a number the map lacks is a kernel watch nothing lets go.
+    #[must_use]
+    pub(crate) fn remove(&mut self, tree: &mut Tree, id: WatchId) -> bool {
+        if self.minted.contains_key(&id) {
+            debug_assert!(false, "a dynamic watch leaves after its matches (watch = {id:?})");
+            return false;
+        }
+        let Some(watch) = self.by_number.remove(id) else {
+            return false;
+        };
+        if self.by_name.get(watch.name()) == Some(&id) {
+            self.by_name.remove(watch.name());
+        }
+        if let Some(template) = watch.minted_by()
+            && let Entry::Occupied(mut minted) = self.minted.entry(template)
+        {
+            minted.get_mut().remove(&id);
+            if minted.get().is_empty() {
+                minted.remove();
+            }
+        }
+        let anchor = watch.anchor();
+        match watch.into_orphan_run(id) {
+            Some(run) => {
+                self.orphan_runs.insert(id, run);
+                false
+            }
+            None => {
+                tree.detach_watch(anchor, id);
+                tree.try_reap(anchor);
+                true
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self, id: WatchId) -> Option<&Watch> {
+        self.by_number.get(id)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: WatchId) -> Option<&mut Watch> {
+        self.by_number.get_mut(id)
+    }
+
+    /// Every watch, in its number's order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (WatchId, &Watch)> {
+        self.by_number.iter()
+    }
+
+    /// Each watch a request made, by name: a dynamic watch among them, and no match.
+    pub(crate) fn requested(&self) -> impl Iterator<Item = (WatchId, &Watch)> {
+        self.by_name
+            .values()
+            .map(|&id| (id, self.by_number.get(id).expect("by_name and the map move in lockstep")))
+            .filter(|(_, watch)| watch.minted_by().is_none())
+    }
+
+    /// The watch a request made under `name`; `None` where none holds it, or a match does.
+    #[must_use]
+    pub(crate) fn find_requested(&self, name: &str) -> Option<WatchId> {
+        let id = self.find_by_name(name)?;
+        let watch = self.by_number.get(id).expect("by_name and the map move in lockstep");
+        watch.minted_by().is_none().then_some(id)
+    }
+
+    /// The number of the watch named `name`, a match among them; `None` where no watch holds it.
+    #[must_use]
+    pub(crate) fn find_by_name(&self, name: &str) -> Option<WatchId> {
+        self.by_name.get(name).copied()
+    }
+
+    /// The matches `template` holds, in their numbers' order; none for any other watch.
+    pub(crate) fn minted(&self, template: WatchId) -> impl ExactSizeIterator<Item = WatchId> {
+        self.minted.get(&template).map_or_default(BTreeSet::iter).copied()
+    }
+
+    /// The watches `id` runs on, in its matches' order: its own, or, a dynamic watch's, which runs
+    /// nothing, each of its matches. None for a number the registry lacks.
+    pub(crate) fn firing(&self, id: WatchId) -> impl Iterator<Item = WatchId> {
+        let own = self
+            .by_number
+            .get(id)
+            .is_some_and(|watch| matches!(watch.reaction(), Reaction::Spawn { .. }))
+            .then_some(id);
+        own.into_iter().chain(self.minted(id))
+    }
+
+    /// What a watch of `origin` runs: its own parameters, or, a match's, those its dynamic watch
+    /// stamps. A match's dynamic watch is one the registry holds, and a dynamic watch, from its
+    /// filing to its removal ([`Self::insert`], [`Self::remove`]), so the read through it cannot
+    /// miss.
+    #[must_use]
+    pub(crate) fn parameters<'a>(&'a self, origin: &'a WatchOrigin) -> &'a WatchParameters {
+        match origin {
+            WatchOrigin::Declared(parameters) => parameters,
+            WatchOrigin::Minted { template } => {
+                let Some(Reaction::Mint { spec, .. }) =
+                    self.by_number.get(*template).map(Watch::reaction)
+                else {
+                    unreachable!(
+                        "a match's dynamic watch is held, and mints (template = {template:?})"
+                    );
+                };
+                spec.parameters()
+            }
+        }
+    }
+
+    /// The settle `watch`'s windows open for: that of the parameters it runs ([`Self::parameters`]),
+    /// or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]).
+    #[must_use]
+    pub(crate) fn settle(&self, watch: &Watch) -> Duration {
+        match watch.reaction() {
+            Reaction::Spawn { origin, .. } => self.parameters(origin).settle,
+            Reaction::Mint { .. } => DISCOVERY_SETTLE,
+        }
+    }
+
+    /// The watches anchored at `resource`, in their filing's order: no run kept past its watch among
+    /// them.
+    pub(crate) fn anchored_at(
+        &self, tree: &Tree, resource: ResourceId,
+    ) -> impl Iterator<Item = (WatchId, &Watch)> {
+        tree.anchored(resource).filter_map(|id| Some((id, self.by_number.get(id)?)))
+    }
+
+    /// The runs kept past their watches, in their numbers' order.
+    pub(crate) fn orphan_runs(&self) -> impl Iterator<Item = &OrphanRun> {
+        self.orphan_runs.values()
+    }
+
+    /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
+    /// exited Ok, toward the run kept under `id`. Its last takes the run out of the map and its
+    /// number off its anchor's slot, which is reaped where nothing else holds it.
+    #[must_use]
+    pub(crate) fn note_orphan_completion(
+        &mut self, tree: &mut Tree, id: WatchId, correlation: CorrelationId,
+        failure: Option<Termination>,
+    ) -> OrphanVerdict {
+        let Entry::Occupied(mut orphan) = self.orphan_runs.entry(id) else {
+            return OrphanVerdict::Unawaited;
+        };
+        match orphan.get_mut().run.note(correlation, failure) {
+            AwaitVerdict::Decremented => OrphanVerdict::Decremented,
+            AwaitVerdict::Ended(end) => {
+                let OrphanRun { sub, anchor, .. } = orphan.remove();
+                tree.detach_watch(anchor, id);
+                tree.try_reap(anchor);
+                OrphanVerdict::Ended(sub, end)
+            }
+            AwaitVerdict::Unawaited => OrphanVerdict::Unawaited,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.by_number.len()
+    }
+
+    /// Count of what is at work, as `status` says it: each watch but those that read `idle` or
+    /// `parked`, and each run kept past its watch, whose commands are still out — distinct from
+    /// [`Self::len`], the watches' total. A watch that waits for a name of its path is counted,
+    /// though nothing of it is in flight.
+    ///
+    /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
+    /// request, human latency tolerance).
+    #[must_use]
+    pub(crate) fn active_count(&self) -> usize {
+        self.iter()
+            .filter(|(_, watch)| {
+                !matches!(watch.state().label(), StateLabel::Idle | StateLabel::Parked)
+            })
+            .count()
+            + self.orphan_runs.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OrphanVerdict, Watches};
+    use crate::model::burst::RunEnd;
+    use crate::model::reaction::{Reaction, WatchOrigin};
+    use crate::model::tree::Tree;
+    use crate::model::watch::DescentFinding;
+    use crate::model::watch::Watch;
+    use crate::testkit::{anchor_request, awaiting, discovery_request, run};
+    use specter_core::{
+        CorrelationId, DescentWitness, EffectScope, Failures, MintEntry, ResourceId, ResourceKind,
+        SpawnSpec, Termination, WatchId, WatchParameters,
+    };
+    use std::num::NonZeroU32;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// A Tree holding `/` and the slot `name` beneath it.
+    fn tree_with(name: &str) -> (Tree, ResourceId) {
+        let mut tree = Tree::default();
+        let root = tree.ensure_root();
+        let resource = tree.ensure_child(root, name).expect("a live /");
+        (tree, resource)
+    }
+
+    /// The watch `name` a request declared at `resource`, as it is founded.
+    fn declared(name: &str, resource: ResourceId) -> Watch {
+        Watch::requested(resource, &anchor_request(name, "/w"))
+    }
+
+    /// The dynamic watch `name` at `resource`, as it is founded.
+    fn dynamic(name: &str, resource: ResourceId) -> Watch {
+        Watch::requested(resource, &discovery_request(name, "/srv/*"))
+    }
+
+    /// The match the dynamic watch `template`, which `watches` holds, mints at `resource`, the slot
+    /// of `path`.
+    fn minted(watches: &Watches, template: WatchId, resource: ResourceId, path: &str) -> Watch {
+        let dynamic = watches.get(template).expect("a filed dynamic watch");
+        Watch::minted(template, dynamic, resource, Path::new(path), DescentWitness::Unobserved)
+            .expect("a dynamic watch mints")
+    }
+
+    #[test]
+    fn insert_records_the_watch_on_its_slot() {
+        let mut tree = Tree::default();
+        let mut watches = Watches::default();
+        let resource = tree.ensure_root();
+        let watch = watches.insert(&mut tree, declared("w", resource));
+
+        assert!(tree.anchored(resource).eq([watch]));
+    }
+
+    #[test]
+    fn insert_anchors_resource_against_reap() {
+        let (mut tree, resource) = tree_with("a");
+        let mut watches = Watches::default();
+        let _watch = watches.insert(&mut tree, declared("w", resource));
+
+        assert!(!tree.try_reap(resource), "Watch-anchored resource must not reap");
+    }
+
+    /// A removal that keeps no run takes its number off its slot, and reaps the slot once nothing
+    /// else holds it: not while another watch is anchored there.
+    #[test]
+    fn a_removal_that_keeps_no_run_unlists_it_and_reaps_its_slot() {
+        let (mut tree, resource) = tree_with("a");
+        let mut watches = Watches::default();
+        let [first, second] =
+            ["first", "second"].map(|name| watches.insert(&mut tree, declared(name, resource)));
+
+        assert!(watches.remove(&mut tree, first), "nothing of it is kept");
+        assert!(tree.anchored(resource).eq([second]), "the other stays listed");
+        assert!(watches.remove(&mut tree, second));
+        assert!(tree.get(resource).is_none(), "the slot nothing holds is reaped");
+    }
+
+    /// A removal that keeps the run its watch awaits leaves the run's number listed at the anchor
+    /// and the slot standing, though no watch is anchored there, and keeps the kind the watch held
+    /// — a file's, where a directory would pass what a `pattern` refuses — said as the watch was.
+    #[test]
+    fn a_removal_that_keeps_a_run_leaves_its_number_listed_and_keeps_its_kind() {
+        let (mut tree, resource) = tree_with("a.rs");
+        let mut watches = Watches::default();
+        let mut running = declared("w", resource);
+        let _ = running.materialize_anchor(ResourceKind::File);
+        running.transition_state(awaiting(run(1, 1)));
+        let watch = watches.insert(&mut tree, running);
+        let reference = watches.get(watch).expect("filed").reference(watch);
+
+        assert!(!watches.remove(&mut tree, watch), "its run is kept");
+        assert!(tree.anchored(resource).eq([watch]), "its number stays listed");
+        assert_eq!(watches.anchored_at(&tree, resource).count(), 0, "no watch is anchored there");
+        assert!(!tree.try_reap(resource), "the slot stands");
+        let [orphan] = watches.orphan_runs().collect::<Vec<_>>()[..] else {
+            panic!("one run kept")
+        };
+        assert_eq!(
+            (&orphan.sub, orphan.anchor, orphan.kind),
+            (&reference, resource, ResourceKind::File)
+        );
+    }
+
+    /// A run kept past its watch counts the completions it minted and none another run minted; its
+    /// last hands back the watch it was and how its commands ended, takes its number off its slot,
+    /// and lets the slot be reaped.
+    #[test]
+    fn an_orphan_run_counts_its_own_completions_and_its_last_lets_its_slot_go() {
+        let (mut tree, resource) = tree_with("a");
+        let mut watches = Watches::default();
+        let mut running = declared("w", resource);
+        let _ = running.materialize_anchor(ResourceKind::Dir);
+        running.transition_state(awaiting(run(5, 2)));
+        let watch = watches.insert(&mut tree, running);
+        let reference = watches.get(watch).expect("filed").reference(watch);
+        assert!(!watches.remove(&mut tree, watch), "fixture: its run is kept");
+        let mut complete = |correlation, failure| {
+            let correlation = CorrelationId::from(correlation);
+            watches.note_orphan_completion(&mut tree, watch, correlation, failure)
+        };
+
+        assert_eq!(complete(4, None), OrphanVerdict::Unawaited, "another run's");
+        assert_eq!(complete(5, Some(Termination::Stopped)), OrphanVerdict::Decremented);
+        let failures = Some(Failures { count: NonZeroU32::MIN, last: Termination::Stopped });
+        let end = RunEnd { commands: NonZeroU32::new(2).expect("two"), failures };
+        assert_eq!(complete(6, None), OrphanVerdict::Ended(reference, end));
+        assert_eq!(watches.orphan_runs().count(), 0, "the run is gone");
+        assert!(tree.get(resource).is_none(), "and its slot with it");
+    }
+
+    #[test]
+    fn a_slot_lists_every_watch_filed_at_it() {
+        let mut tree = Tree::default();
+        let mut watches = Watches::default();
+        let resource = tree.ensure_root();
+
+        let watch_a = watches.insert(&mut tree, declared("a", resource));
+        let watch_b = watches.insert(&mut tree, declared("b", resource));
+
+        assert_eq!(tree.anchored(resource).collect::<Vec<_>>(), [watch_a, watch_b]);
+    }
+
+    #[test]
+    fn distinct_resources_get_distinct_watches() {
+        let mut tree = Tree::default();
+        let mut watches = Watches::default();
+        let root = tree.ensure_root();
+        let resource1 = tree.ensure_child(root, "a").expect("a live /");
+        let resource2 = tree.ensure_child(root, "b").expect("a live /");
+
+        let watch_a = watches.insert(&mut tree, declared("a", resource1));
+        let watch_b = watches.insert(&mut tree, declared("b", resource2));
+        assert_ne!(watch_a, watch_b);
+        assert_eq!(watches.len(), 2);
+    }
+
+    /// [`Watches::active_count`] counts a watch by the word it reads: one that waits for a name of
+    /// its path, and one in a burst; not one at rest, nor one that rests on a refusal.
+    #[test]
+    fn active_count_counts_a_watch_by_the_word_it_reads() {
+        let mut tree = Tree::default();
+        let mut watches = Watches::default();
+        assert_eq!(watches.active_count(), 0, "empty ⇒ 0");
+
+        let resource = tree.ensure_root();
+        let watch = watches.insert(&mut tree, declared("w", resource));
+        assert_eq!(watches.active_count(), 1, "one that has not come to rest reads pending");
+        assert_eq!(watches.len(), 1, "len() counts every watch");
+
+        let live = watches.get_mut(watch).expect("filed");
+        let _ = live.wait_on(DescentFinding::Absent(resource));
+        assert_eq!(watches.active_count(), 1, "one waiting for a name reads pending");
+
+        let live = watches.get_mut(watch).expect("filed");
+        let _ = live.wait_on(DescentFinding::Refused(resource));
+        assert_eq!(watches.active_count(), 0, "one resting on a refusal reads parked");
+
+        let live = watches.get_mut(watch).expect("filed");
+        let _ = live.materialize_anchor(ResourceKind::Dir);
+        assert_eq!(watches.active_count(), 0, "one at rest is excluded");
+
+        watches.get_mut(watch).expect("filed").transition_state(awaiting(run(1, 1)));
+        assert_eq!(watches.active_count(), 1, "one in a burst is counted");
+    }
+
+    #[test]
+    fn find_by_name_returns_some_for_match() {
+        let (mut tree, resource) = tree_with("a");
+        let mut watches = Watches::default();
+        let watch = watches.insert(&mut tree, declared("build", resource));
+        assert_eq!(watches.find_by_name("build"), Some(watch));
+    }
+
+    #[test]
+    fn find_by_name_returns_none_for_absent() {
+        let watches = Watches::default();
+        assert!(watches.find_by_name("missing").is_none());
+    }
+
+    #[test]
+    fn find_by_name_returns_none_after_remove() {
+        let (mut tree, resource) = tree_with("a");
+        let mut watches = Watches::default();
+        let watch = watches.insert(&mut tree, declared("build", resource));
+        assert!(watches.remove(&mut tree, watch));
+        assert!(watches.find_by_name("build").is_none());
+    }
+
+    /// `by_name` indexes every watch whatever its origin — both an operator's name and a match's
+    /// `<template_name>@<path>` resolve through `find_by_name`. The two populations are disjoint by
+    /// the config validator's `@`-byte reservation, so their indexed union is unique.
+    #[test]
+    fn by_name_indexes_declared_watches_and_matches() {
+        let (mut tree, resource) = tree_with("srv");
+        let x = tree.ensure_child(resource, "x").expect("a live /srv");
+        let mut watches = Watches::default();
+        let foo = watches.insert(&mut tree, declared("foo", resource));
+        let p = watches.insert(&mut tree, dynamic("p", resource));
+        let x = watches.insert(&mut tree, minted(&watches, p, x, "/srv/x"));
+
+        assert_eq!(watches.find_by_name("foo"), Some(foo), "a declared name resolves");
+        assert_eq!(watches.find_by_name("p@/srv/x"), Some(x), "a match's name resolves");
+        assert!(watches.find_by_name("nope").is_none(), "absent name yields None");
+    }
+
+    /// The watches a request made are each declared watch and each dynamic watch, by name, and no
+    /// match, whichever way it is looked for.
+    #[test]
+    fn requested_leaves_out_a_dynamic_watchs_matches() {
+        let (mut tree, resource) = tree_with("srv");
+        let x = tree.ensure_child(resource, "x").expect("a live /srv");
+        let mut watches = Watches::default();
+        let disc = watches.insert(&mut tree, dynamic("disc", resource));
+        let x = watches.insert(&mut tree, minted(&watches, disc, x, "/srv/x"));
+        let build = watches.insert(&mut tree, declared("build", resource));
+
+        let requested: Vec<WatchId> = watches.requested().map(|(id, _)| id).collect();
+        assert_eq!(requested, [build, disc], "by name");
+        assert_eq!(watches.find_requested("disc"), Some(disc));
+        assert_eq!(
+            watches.find_by_name("disc@/srv/x"),
+            Some(x),
+            "premise: the match holds its name"
+        );
+        assert_eq!(watches.find_requested("disc@/srv/x"), None, "a match");
+    }
+
+    /// `remove` drops a match's `by_name` entry just as a declared watch's.
+    #[test]
+    fn remove_clears_by_name_for_a_match() {
+        let (mut tree, resource) = tree_with("srv");
+        let x = tree.ensure_child(resource, "x").expect("a live /srv");
+        let mut watches = Watches::default();
+        let p = watches.insert(&mut tree, dynamic("p", resource));
+        let x = watches.insert(&mut tree, minted(&watches, p, x, "/srv/x"));
+        assert_eq!(watches.find_by_name("p@/srv/x"), Some(x));
+
+        assert!(watches.remove(&mut tree, x), "the match is removed whole");
+        assert!(watches.find_by_name("p@/srv/x").is_none(), "its by_name entry dropped on remove");
+    }
+
+    /// A dynamic watch's matches follow the two edges: `insert` files a match among them and `remove`
+    /// takes it out, the set leaving with its last member; and the dynamic watch leaves after them,
+    /// kept while it holds one.
+    #[test]
+    fn a_dynamic_watchs_matches_follow_insert_and_remove_and_it_leaves_after_them() {
+        let (mut tree, resource) = tree_with("srv");
+        let [a, b] = ["a", "b"].map(|name| tree.ensure_child(resource, name).expect("a live /srv"));
+        let mut watches = Watches::default();
+        let disc = watches.insert(&mut tree, dynamic("disc", resource));
+        let a = watches.insert(&mut tree, minted(&watches, disc, a, "/srv/a"));
+        let b = watches.insert(&mut tree, minted(&watches, disc, b, "/srv/b"));
+        let _ = watches.insert(&mut tree, declared("build", resource));
+        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [a, b]);
+
+        assert!(watches.remove(&mut tree, a));
+        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [b]);
+        assert!(watches.remove(&mut tree, b));
+        assert!(watches.minted.is_empty(), "no entry outlives the matches it holds");
+
+        assert!(watches.remove(&mut tree, disc), "the dynamic watch leaves after its matches");
+    }
+
+    /// A dynamic watch's rebind writes what it stamps, which each of its matches runs through it,
+    /// and moves no other watch — an operator's, or another dynamic watch's match at one of its
+    /// paths; what the dynamic watch reads its tree under and its enumeration stand, as does each
+    /// match's history.
+    #[test]
+    fn a_dynamic_watchs_rebind_reaches_its_matches_and_nothing_beside() {
+        let (mut tree, resource) = tree_with("srv");
+        let [at_a, at_b] =
+            ["a", "b"].map(|name| tree.ensure_child(resource, name).expect("a live /srv"));
+        let mut watches = Watches::default();
+        let disc = watches.insert(&mut tree, dynamic("disc", resource));
+        let other = watches.insert(&mut tree, dynamic("other", resource));
+        let a = watches.insert(&mut tree, minted(&watches, disc, at_a, "/srv/a"));
+        let b = watches.insert(&mut tree, minted(&watches, disc, at_b, "/srv/b"));
+        let other_a = watches.insert(&mut tree, minted(&watches, other, at_a, "/srv/a"));
+        let op = watches.insert(&mut tree, declared("op", resource));
+        let beside = [other_a, op];
+        watches.get_mut(a).expect("filed").record_fired(NonZeroU32::MIN, Instant::now());
+        watches.get_mut(disc).expect("filed").close_enumeration();
+
+        let program = anchor_request("w", "/w").parameters.spawn.program().clone();
+        let settle = Duration::from_millis(200);
+        let rebound = watches.get_mut(disc).expect("filed").rebind(&WatchParameters {
+            settle,
+            spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot),
+        });
+
+        assert!(rebound, "the dynamic watch is rebound");
+        // Read as the engine reads it: a match's, through its dynamic watch.
+        let runs = |watch| {
+            let Some(Reaction::Spawn { origin, .. }) = watches.get(watch).map(Watch::reaction)
+            else {
+                panic!("{watch:?} is filed and runs a program");
+            };
+            Arc::ptr_eq(watches.parameters(origin).spawn.program(), &program)
+        };
+        assert!(runs(a) && runs(b), "each match runs the new program");
+        assert_eq!(
+            [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle(filed))),
+            [Some(settle); 2],
+            "and the new settle",
+        );
+        assert!(!beside.into_iter().any(runs), "no other watch moves");
+        let dynamic = watches.get(disc).expect("filed");
+        let request = discovery_request("disc", "/srv/*");
+        assert!(dynamic.sits_as(&request), "what it reads its tree under and stamps stands");
+        let Reaction::Mint { state, .. } = dynamic.reaction() else {
+            panic!("a dynamic watch mints");
+        };
+        assert_eq!(state.miss(), MintEntry::Appeared, "its enumeration stands");
+        let Some(Reaction::Spawn { origin: WatchOrigin::Minted { .. }, state }) =
+            watches.get(a).map(Watch::reaction)
+        else {
+            panic!("a match runs through its dynamic watch");
+        };
+        assert_eq!(state.history().fire_count, 1, "a match's history stands");
+    }
+}

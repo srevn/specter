@@ -1,11 +1,11 @@
-//! Bursts built by hand in a chosen phase, with the runs and paths they carry and the reference a
-//! run kept past its watch holds, for tests of the carriers themselves.
+//! Bursts built by hand in a chosen phase, with the runs and paths they carry, for tests of the
+//! carriers themselves and of what holds them.
 
 use crate::model::{
-    EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Run,
+    ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeSlot, Run, WatchState,
 };
-use specter_core::testkit::key;
-use specter_core::{CorrelationId, ProofObligation, ResourceId, SubRef, TimerId};
+use specter_core::{CorrelationId, ProofObligation, ResourceId, TimerId};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -24,10 +24,12 @@ pub(crate) fn run(first: u64, len: u32) -> Run {
     Run::new(CorrelationId::from(first), len)
 }
 
-/// The declared watch `w`, as its removal says it.
+/// A watch's state past its fire, awaiting `run`.
 #[must_use]
-pub(crate) fn removed() -> SubRef {
-    SubRef { id: key(1), name: "w".into(), minted_by: None }
+pub(crate) fn awaiting(run: Run) -> WatchState {
+    WatchState::Active(ActiveBurst::PostFire(Box::new(
+        batching_burst(timer(1), timer(1)).into_post_fire(run),
+    )))
 }
 
 /// What `set` holds, in its order.

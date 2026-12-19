@@ -17,7 +17,7 @@ use specter_core::{ScanPath, listing_at};
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
 pub fn assert_invariants(engine: &Engine) {
-    let Engine { tree, watches, subs, .. } = engine;
+    let Engine { tree, watches, .. } = engine;
     for id in tree.bound().chain(tree.unbound()) {
         let resource = tree.get(id).expect("a claimed slot is live");
         for &key in resource.claims().keys() {
@@ -49,9 +49,8 @@ pub fn assert_invariants(engine: &Engine) {
     let mut scratch = ScanPath::default();
     for (id, watch) in watches.iter().filter(|(_, watch)| watch.state().is_draining()) {
         let anchor = tree.get(watch.anchor()).expect("a draining watch's anchor is live");
-        let sub = subs.get(id).expect("a draining watch holds its Sub");
         assert!(
-            is_held(tree, watches, watch, &sub.name, &mut scratch),
+            is_held(tree, watches, watch, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
             anchor.path().display()
         );
@@ -64,14 +63,10 @@ mod tests {
 
     use super::assert_invariants;
     use crate::Engine;
-    use crate::model::{
-        ActiveBurst, ClaimKey, PreFirePhase, ProfileIdentity, Sub, Watch, WatchState,
-    };
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS, anchor_request, removed, timer, unit_pre};
+    use crate::model::{ActiveBurst, ClaimKey, PreFirePhase, Watch, WatchState};
+    use crate::testkit::{NO_EVENTS, anchor_request, timer, unit_pre};
     use specter_core::testkit::dir_snapshot;
-    use specter_core::{
-        ClassSet, DescentWitness, EntryKind, ResourceId, ResourceKind, SubtreeScan, WatchId,
-    };
+    use specter_core::{ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
 
     /// An engine whose one watch, `w`, anchored at `/d/w`, holds no anchor and no claim: the engine,
     /// the watch, and the slots of `/d` and `/d/w`.
@@ -80,11 +75,9 @@ mod tests {
         let root = engine.tree.ensure_root();
         let d = engine.tree.ensure_child(root, "d").expect("a live /");
         let w = engine.tree.ensure_child(d, "w").expect("a live /d");
-        let identity = ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, NO_EVENTS);
-        let watch = Watch::new(w, identity, DescentWitness::Unobserved);
-        let id = engine.watches.attach(&mut engine.tree, watch);
-        let parameters = anchor_request("w", "/d/w").parameters;
-        engine.subs.insert(id, Sub::declared("w".into(), parameters));
+        let id = engine
+            .watches
+            .insert(&mut engine.tree, Watch::requested(w, &anchor_request("w", "/d/w")));
         (engine, id, d, w)
     }
 
@@ -94,7 +87,7 @@ mod tests {
     fn a_claim_that_outlives_its_watch() {
         let (mut engine, watch, d, _) = watch_at_d_w();
         let _ = engine.tree.claim(d, ClaimKey::Prefix(watch), ClassSet::STRUCTURE);
-        let _ = engine.watches.detach(&mut engine.tree, watch, removed());
+        let _ = engine.watches.remove(&mut engine.tree, watch);
         assert_invariants(&engine);
     }
 

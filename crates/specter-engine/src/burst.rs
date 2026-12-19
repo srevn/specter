@@ -113,7 +113,7 @@ impl Engine {
         if !self.require(id, BurstHelper::StartSeedBurst, out) {
             return;
         }
-        // `require` proved the watch live and Idle, so its Sub is on it: a settle to rest on.
+        // `require` proved the watch live and Idle: a settle to rest on.
         let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             return;
         };
@@ -178,7 +178,7 @@ impl Engine {
         if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
-        // `require` proved the watch live and Idle, so its Sub is on it: a settle to rest on.
+        // `require` proved the watch live and Idle: a settle to rest on.
         let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             return;
         };
@@ -707,15 +707,12 @@ impl Engine {
             .iter()
             .filter_map(|(id, watch)| {
                 (watch.state().is_draining()
-                    && !self.subs.get(id).is_some_and(|sub| {
-                        crate::coverage::is_held(
-                            &self.tree,
-                            &self.watches,
-                            watch,
-                            &sub.name,
-                            &mut self.coverage_scratch,
-                        )
-                    }))
+                    && !crate::coverage::is_held(
+                        &self.tree,
+                        &self.watches,
+                        watch,
+                        &mut self.coverage_scratch,
+                    ))
                 .then_some(id)
             })
             .collect();
@@ -753,8 +750,6 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         }
-        // A burst's watch holds its Sub, which `settle` asserts: a breach has no settle to rest a
-        // restart on, and the burst finishes.
         let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             self.finish_burst_to_idle(id, out);
             return;
@@ -910,8 +905,8 @@ mod tests {
     const EVENTS_COMPLETE: ClassSet = ClassSet::SUBTREE_CHANGES;
 
     /// `w` on `anchor`, attached through a harness over a disk that holds it, the engine handed over
-    /// and its Seed's read answered `seed`: at rest, its claims and its Sub held, over the view the
-    /// answers a cell builds by hand agree with.
+    /// and its Seed's read answered `seed`: at rest, its claims held, over the view the answers a
+    /// cell builds by hand agree with.
     fn seeded(
         anchor: &str, scan: SubtreeScan, events: ClassSet, seed: ProbeOutcome,
     ) -> (Engine, WatchId) {
@@ -1910,12 +1905,12 @@ mod tests {
     /// is no walk.
     mod walk {
         use crate::burst::walk;
-        use crate::model::{PathScope, PathSet, ProfileIdentity, Tree, Watch};
-        use crate::testkit::{MAX_SETTLE, path_set};
+        use crate::model::{PathScope, PathSet, Tree, Watch};
+        use crate::testkit::{anchor_request, path_set};
         use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested};
         use specter_core::{
-            ClassSet, DescentWitness, DirSnapshot, EntryKind, ProofObligation, ResourceId,
-            ResourceKind, SubtreeScan,
+            ClassSet, DirSnapshot, EntryKind, ProofObligation, ResourceId, ResourceKind,
+            SubtreeScan, WatchRequest,
         };
         use std::num::NonZeroU32;
         use std::sync::Arc;
@@ -1938,8 +1933,12 @@ mod tests {
                     })
                 })
                 .collect();
-            let identity = ProfileIdentity::new(scan, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
-            let mut watch = Watch::new(root, identity, DescentWitness::Unobserved);
+            let request = WatchRequest {
+                scan,
+                events: ClassSet::SUBTREE_CHANGES,
+                ..anchor_request("w", "/root")
+            };
+            let mut watch = Watch::requested(root, &request);
             let _ = watch.materialize_anchor(ResourceKind::Dir);
             watch.install_view_dir(snapshot);
             (tree, watch, root, slots)
@@ -1966,8 +1965,12 @@ mod tests {
             let file = tree.ensure_child(parent, "main.rs").expect("test live parent");
             tree.set_kind(file, ResourceKind::File);
             let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-            let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
-            let mut watch = Watch::new(file, identity, DescentWitness::Unobserved);
+            let request = WatchRequest {
+                scan: one_level,
+                events: ClassSet::SUBTREE_CHANGES,
+                ..anchor_request("w", "/parentdir/main.rs")
+            };
+            let mut watch = Watch::requested(file, &request);
             let _ = watch.materialize_anchor(ResourceKind::File);
             (tree, watch, file)
         }
