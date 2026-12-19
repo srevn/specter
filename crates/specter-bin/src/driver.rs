@@ -2967,8 +2967,8 @@ actions = [{ exec = ["true"] }]
     /// Sensor inputs drain BEFORE effect completions: pre-arm the fs-event queue + the
     /// effect-complete channel, drive one tick, and observe that the `FsEvent` reached engine.step
     /// first (via the `MockProber` recording — an unknown `FsEvent` produces no probe; an
-    /// `EffectComplete` for an unknown sub emits no probe either; the drain order itself is what we
-    /// pin via the routing pattern).
+    /// `EffectComplete` for an unknown watch emits no probe either; the drain order itself is what
+    /// we pin via the routing pattern).
     ///
     /// We can't directly observe step ordering from the engine surface (no per-tick `last_input`
     /// accessor), but we CAN observe that neither input crashes the engine and the tick returns

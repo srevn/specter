@@ -99,7 +99,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         //    observes the same engine state this tick's projections will return. The dispatch loop
         //    in `poll_and_drain` only sets `drained.listener_ready`; the actual `accept(2)` loop
         //    lives on [`super::Hub`], and is read again once a pause it took has passed.
-        //    Operator-perception of "ack happens before any sub diagnostic" is preserved by the
+        //    Operator-perception of "ack happens before any streamed line" is preserved by the
         //    per-conn role-gate, independent of accept ordering.
         if drained.listener_ready || self.ipc.paused_until().is_some_and(|until| until <= now) {
             self.ipc.drain_accept(now);

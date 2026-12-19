@@ -178,12 +178,11 @@ impl Engine {
         id
     }
 
-    /// The path of an anchor slot — a live watch's, or the terminus a mint is about to anchor: the
-    /// event path an appearance carries into a Seed's trigger, a match's name, and the line a reaped
-    /// one leaves. The slot is held — by the watch's back-reference, or by the pass that just
-    /// resolved the terminus — so the path resolves; a miss is a state-machine breach, loud in debug,
-    /// and degrades to the empty path in release rather than dropping the appearance (a trigger at
-    /// the empty path still opens the window).
+    /// The path of an anchor slot — a live watch's, or the terminus a mint is about to anchor. The
+    /// slot is held — by the watch's back-reference, or by the pass that just resolved the terminus
+    /// — so the path resolves; a miss is a state-machine breach, loud in debug, and degrades to the
+    /// empty path in release rather than dropping an appearance: a Seed's trigger at the empty path
+    /// still opens its window.
     pub(crate) fn anchor_path(&self, anchor: ResourceId) -> Arc<Path> {
         self.tree.path_of(anchor).unwrap_or_else(|| {
             debug_assert!(false, "a held anchor slot resolves a path (resource = {anchor:?})");
