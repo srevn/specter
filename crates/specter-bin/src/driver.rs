@@ -2599,8 +2599,8 @@ actions = [{ exec = ["true"] }]
         }
     }
 
-    /// `absorb` against a live static Sub acks `Ok` and arms a window on the Sub's Profile — the
-    /// engine step lands an `AbsorbWindow` the `show` projection can later surface.
+    /// `absorb` against a live static Sub acks `Ok` and arms a window on the Sub's watch — the engine
+    /// step lands an `AbsorbWindow` the `show` projection can later surface.
     #[test]
     fn ipc_absorb_static_sub_acks_ok_and_arms_window() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2623,7 +2623,7 @@ actions = [{ exec = ["true"] }]
             },
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(absorbing(&rig), "absorb verb armed a window on the Sub's Profile");
+        assert!(absorbing(&rig), "absorb verb armed a window on the Sub's watch");
     }
 
     /// `absorb` is shutdown-gated: after a SIGINT arms `first_termination`, the verb refuses with

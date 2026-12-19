@@ -8,9 +8,9 @@ use specter_core::{ScanPath, listing_at};
 /// Panics, naming the breach and its slot, as a step left `engine` with:
 /// - a claim on a slot's watch that is not where its watch says:
 ///   - any claim, under a number the map lacks: it outlives its watch;
-///   - an anchor's, on a slot other than its Profile's anchor, or on one its Profile does not hold;
-///   - the one above an anchor, on a directory other than its Profile's prefix;
-///   - a descendant's, on an entry its Profile's view does not list;
+///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
+///   - the one above an anchor, on a directory other than its watch's prefix;
+///   - a descendant's, on an entry its watch's view does not list;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
 ///   drained for it.
 ///

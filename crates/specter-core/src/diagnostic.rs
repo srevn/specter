@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Which of a Profile's claims on a slot's watch a [`Diagnostic::ProfileClaimPurged`] names.
+/// Which of a watch's claims on a slot's watch a [`Diagnostic::ProfileClaimPurged`] names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClaimKind {
     /// On its anchor.
@@ -70,7 +70,7 @@ crate::words!(BurstHelper {
     TransitionToRebasing: "transition_to_rebasing"
 });
 
-/// A Profile's state as [`Diagnostic::InvalidBurstTransition`] names it, coarser than
+/// A watch's state as [`Diagnostic::InvalidBurstTransition`] names it, coarser than
 /// [`crate::StateLabel`].
 ///
 /// A burst is told apart only by whether it has fired, so a phase a burst gains moves no word, and
@@ -282,15 +282,15 @@ impl<'de> Deserialize<'de> for LossyPath {
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
     /// A `ProbeResponse` whose `(owner, correlation)` is not the read `owner` has in flight: an
-    /// answer that arrives after its read was cancelled or its Profile detached, or out of order.
+    /// answer that arrives after its read was cancelled or its watch detached, or out of order.
     StaleProbeResponse { owner: WatchId, correlation: ProbeCorrelation },
-    /// A timer's expiry whose `TimerId` no Profile's burst references.
+    /// A timer's expiry whose `TimerId` no watch's burst references.
     StaleTimer { id: TimerId },
-    /// An `EffectComplete` no run awaits, and how its command ended: the Profile awaits no run, or
+    /// An `EffectComplete` no run awaits, and how its command ended: the watch awaits no run, or
     /// the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
-    /// command ran — the anchor's watch was refused, and the Profile parked — perhaps to fire again
-    /// since. The engine counts it for nothing, so this line is the one place its command's `outcome`
-    /// is said.
+    /// command ran — its anchor's kernel watch was refused, and the watch parked — perhaps to fire
+    /// again since. The engine counts it for nothing, so this line is the one place its command's
+    /// `outcome` is said.
     EffectCompleteUnawaited {
         #[serde(flatten)]
         sub: SubRef,
@@ -301,50 +301,50 @@ pub enum Diagnostic {
     /// An `EffectComplete` no run awaits for a Sub the registry no longer holds, and how its command
     /// ended.
     EffectCompleteForUnknownSub { sub: SubId, correlation: CorrelationId, outcome: EffectOutcome },
-    /// A burst's walk found nothing at the Profile's anchor, which is lost: the watch looks down
-    /// its path for it. A walk rooted below the anchor that finds its root gone narrates nothing:
-    /// the burst, or the one a rebase restarts, reads the listing that held it.
+    /// A burst's walk found nothing at the watch's anchor, which is lost: the watch looks down its
+    /// path for it. A walk rooted below the anchor that finds its root gone narrates nothing: the
+    /// burst, or the one a rebase restarts, reads the listing that held it.
     ProbeVanished { profile: WatchId },
-    /// A read failed at the Profile's anchor, or for want of a resource; `failure` says which. A
-    /// walk denied its root below the anchor is an unread directory instead
+    /// A read failed at the watch's anchor, or for want of a resource; `failure` says which. A walk
+    /// denied its root below the anchor is an unread directory instead
     /// ([`Self::QuiescenceUnreadable`]).
     ProbeFailed { profile: WatchId, failure: ProbeFailure },
-    /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in none of the
-    /// classes its watches' `events` hold (a departure's class by the slot's kind): the engine drops
+    /// `FsEvent` arrived at a slot a watch covers — its anchor or a descendant — in none of the
+    /// classes that watch's `events` hold (a departure's class by the slot's kind): the engine drops
     /// it before it can drive a burst. The anchor's own departure is never dropped: it is the
     /// anchor's loss, whatever the mask.
     ///
-    /// Distinct from [`Self::EventNoConsumer`] (no covering Profile at all): there *is* a covering
-    /// Profile, but the class filter rejects.
+    /// Distinct from [`Self::EventNoConsumer`] (no covering watch at all): there *is* a covering
+    /// watch, but the class filter rejects.
     EventClassDropped { resource: ResourceId, event: FsEvent, profile: WatchId },
     /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory that `profile`
     /// holds as a **boundary** — one its scan shape lists but does not descend into (a directory at
     /// the `max_depth` rim, a `MatchChain` terminus). The snapshot folds only the directory's
-    /// identity, where its parent lists it, so no change inside it can move the Profile's **proof
+    /// identity, where its parent lists it, so no change inside it can move the watch's **proof
     /// object**: the engine drops it before any burst is driven or extended. A departure there moves
     /// that identity and is not dropped: a deleted `MatchChain` terminus must drive the discovery
     /// reconcile's reap.
     ///
     /// Distinct from [`Self::EventClassDropped`]: there the *user's mask* opted out of the class;
-    /// here the mask admits it but the proof object cannot see it. The Profile's own watches never
+    /// here the mask admits it but the proof object cannot see it. The watch's own watches never
     /// stand on a boundary (watch installation is interior-gated), so the event arrives only through
-    /// another claim on the slot — e.g. a minted Profile's anchor on the discovery terminus.
+    /// another claim on the slot — e.g. a minted watch's anchor on the discovery terminus.
     EventOutsideProofObject { resource: ResourceId, event: FsEvent, profile: WatchId },
     /// `FsEvent` arrived for a Resource whose `watch_demand == 0` — race between `Unwatch` op and
     /// the Sensor's kqueue drain. True "stale FD" race; the engine cannot route this event anywhere.
     EventOnUnwatchedResource { resource: ResourceId },
     /// `FsEvent` arrived for a Resource that is genuinely Watched (`watch_demand > 0`), which no
-    /// Profile covers and where it sent no waiting watch down its path — typically an entry made
-    /// beside a held anchor, heard by the watch's claim on its directory: normal operation, not a
-    /// race or a bug.
+    /// watch covers and where it sent no waiting watch down its path — typically an entry made beside
+    /// a held anchor, heard by the watch's claim on its directory: normal operation, not a race or
+    /// a bug.
     EventNoConsumer { resource: ResourceId },
     /// The sensor could not put `resource`'s watch on its name, as `failure` says
     /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a
     /// slot it already rests on the refusal of says nothing.
     WatchOpRejected { resource: ResourceId, failure: WatchFailure },
     /// A watch bound at `resource` found the entry not as `profile`'s view holds it — moved since
-    /// its read, another object under its name, or nothing there — and names it for the Profile's
-    /// next read: a bind's finding, not an event.
+    /// its read, another object under its name, or nothing there — and names it for `profile`'s next
+    /// read: a bind's finding, not an event.
     BoundNotAsRead { profile: WatchId, resource: ResourceId },
     /// A watch without its anchor could not look at the next name of its path below `prefix`, as
     /// `failure` says, and rests there: the [`Self::ProfileParked`] after it says what resumes it.
@@ -389,9 +389,9 @@ pub enum Diagnostic {
         failure: WatchFailure,
     },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
-    /// { .. }`) disagrees with the kind the Profile holds of its anchor. Structurally unreachable
-    /// (the engine types each probe request to the Profile's kind and the walker's outcome matches
-    /// by construction), so an emission signals a walker regression. The engine recovers by treating
+    /// { .. }`) disagrees with the kind the watch holds of its anchor. Structurally unreachable (the
+    /// engine types each probe request to the watch's kind and the walker's outcome matches by
+    /// construction), so an emission signals a walker regression. The engine recovers by treating
     /// the anchor as lost and re-deriving from disk.
     AnchorKindMismatch { profile: WatchId, prior_kind: ResourceKind, response_kind: ResourceKind },
     /// A walk's answer at `target` that `profile`'s view holds no place for: `target` lies outside
@@ -399,8 +399,8 @@ pub enum Diagnostic {
     /// walk roots at its anchor or at a directory its view lists: the view stays, and the next walk
     /// converges.
     SpliceCrossedUncovered { profile: WatchId, target: ResourceId },
-    /// `FsEvent` arrived while the Profile's command runs: it may be the command's own write, so
-    /// the run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
+    /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
+    /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
     EventAbsorbedByRun { profile: WatchId, resource: ResourceId, event: FsEvent },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
@@ -414,7 +414,7 @@ pub enum Diagnostic {
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
     /// read.
     QuiescenceUnreadable { profile: WatchId, unread: LossyPath },
-    /// The kernel's event queue dropped records, so the engine reads again what each Profile stands
+    /// The kernel's event queue dropped records, so the engine reads again what each watch stands
     /// on. Said once an overflow, it is the engine's only "we missed events" signal, so an operator
     /// seeing it should tune the load condition (`max_queued_events` saturation, a slow actuator
     /// blocking the watcher's drain).
@@ -456,13 +456,13 @@ pub enum Diagnostic {
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
     /// replication is the whole point. `profile`-scoped, as the window and the burst it folds are
-    /// the Profile's. Bumps the per-Profile `absorb_count`.
+    /// the watch's. Bumps the per-watch `absorb_count`.
     QuiescenceAbsorbed { profile: WatchId },
-    /// An operator `absorb` armed a window on a Profile: one line per Profile it reached, so a `tail`
+    /// An operator `absorb` armed a window on a watch: one line per watch it reached, so a `tail`
     /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes
     /// a one-shot consume-on-first window from a time-boxed persist window; the expiry instant is
     /// **not** carried (an `Instant` has no clean wire wall-clock at this layer — `show` renders
-    /// the expiry from live Profile state instead).
+    /// the expiry from live watch state instead).
     AbsorbArmed { profile: WatchId, mode: AbsorbMode },
     /// A Sub was removed from the engine; `reason` demuxes the origin. Emitted once per Sub removal
     /// — the operator-facing lifecycle signal that complements [`Self::SubAttached`] /
@@ -515,13 +515,13 @@ pub enum Diagnostic {
     /// the Subs it minted beneath it stand as they are. One per template and directory, at the
     /// discovery burst's ceiling.
     DiscoveryDenied { template: SubId, path: LossyPath },
-    /// A burst-lifecycle helper was invoked on a Profile whose state did not match the helper's typed
-    /// precondition (e.g., [`BurstHelper::TransitionToVerifying`] on a Profile in
+    /// A burst-lifecycle helper was invoked on a watch whose state did not match the helper's typed
+    /// precondition (e.g., [`BurstHelper::TransitionToVerifying`] on a watch in
     /// [`WatchStateDiscriminant::ActivePostFire`]). The helper bails before mutating any state; this
     /// variant surfaces the routing breach so the originating dispatcher can be fixed.
     ///
-    /// `helper` names which entry point bailed; `observed` reports the Profile's state at the call.
-    /// A Profile the engine no longer holds does NOT emit this variant — that is a benign post-detach
+    /// `helper` names which entry point bailed; `observed` reports the watch's state at the call. A
+    /// watch the engine no longer holds does NOT emit this variant — that is a benign post-detach
     /// race, surfaced only when an op targeting it rises through the usual handlers.
     ///
     /// Structurally unreachable — every dispatcher gates on the state variant before reaching a

@@ -638,7 +638,7 @@ fn tail_json_output_round_trips_via_serde() {
 /// the role flip, or that lets the fan-out path observe a partially-transitioned conn.
 ///
 /// Per-Sub Subscribe (`name = "orderwatch"`) so the post-ack wire carries only events naming that
-/// Sub: ambient Profile-keyed diagnostics (e.g. teardown `ProfileReaped`) cannot pollute the
+/// Sub: ambient `profile`-keyed diagnostics (e.g. teardown `ProfileReaped`) cannot pollute the
 /// assertion.
 ///
 /// **Settle sized for parallel-test load.** The settle window (300ms) is comfortably larger than
@@ -678,7 +678,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     );
 
     // Next line MUST be SubFired. The per-Sub name filter on the broker drops every other variant
-    // (Profile-keyed diagnostics never match a name filter), and our setup emits no other per-Sub
+    // (`profile`-keyed diagnostics never match a name filter), and our setup emits no other per-Sub
     // event in the post-ack window (SubAttached fired pre-connect; no detach/rebind/effect-complete
     // races are in play). A back-pressure `_missed` cannot appear either: the channel is drained
     // synchronously line-by-line.
@@ -1006,7 +1006,7 @@ fn disable_suppresses_fires_enable_restores_them() {
         ResponseSnapshot::Ok,
     ));
 
-    // Touch while disabled. The Sub is gone from the engine; the Profile is reaped; the kqueue /
+    // Touch while disabled. The Sub is gone from the engine; the watch is reaped; the kqueue /
     // inotify watch FD is closed by the dispatched `Unwatch` op. No fire path can reach the broker.
     touch_unique(&anchor, "while-disabled");
     // Settle window is 50ms; a fire — were one to occur — would surface well inside one second. The
@@ -1025,7 +1025,7 @@ fn disable_suppresses_fires_enable_restores_them() {
     }
 
     // Enable. The watches wanted hold the name again, and it attaches anew: the new Sub starts with
-    // no runs, over a Profile whose first read is its baseline.
+    // no runs, over a watch whose first read is its baseline.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"cycler"}"#).expect("enable");
     assert!(matches!(
         serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
@@ -1048,10 +1048,10 @@ fn disable_suppresses_fires_enable_restores_them() {
 
 // ---------- IPC disable emission order: SubDetached then ProfileReaped ----------
 
-/// IPC `disable` of a single-Sub Profile drives two diagnostics in causal order:
-/// `SubDetached(Removed)` first, then `ProfileReaped`. The engine emits them in that order, in one
-/// edge (`detach_sub`), and the broker's dispatch loop preserves insertion order; the contract holds
-/// end-to-end at the streamed subscriber.
+/// IPC `disable` of a single-Sub watch drives two diagnostics in causal order: `SubDetached(Removed)`
+/// first, then `ProfileReaped`. The engine emits them in that order, in one edge (`detach_sub`),
+/// and the broker's dispatch loop preserves insertion order; the contract holds end-to-end at the
+/// streamed subscriber.
 ///
 /// Distinct from the unit-level emission-order assertions in `engine`: this pin closes the wire
 /// boundary, so a future refactor that reordered the engine emissions, or one that re-sorted

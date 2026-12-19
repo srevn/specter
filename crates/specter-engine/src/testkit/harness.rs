@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub struct Harness {
     engine: Engine,
     watcher: DiskWatcher,
-    /// The read each Profile has in flight, keyed as the prober keys it.
+    /// The read each watch has in flight, keyed as the prober keys it.
     reads: BTreeMap<WatchId, ProbeRequest>,
     /// The watches last stepped as wanted: what [`Self::attach`] and [`Self::detach`] each step one
     /// request off.

@@ -1971,7 +1971,7 @@ mod tests {
 
     /// Dynamic watches accept `pattern` (per-Sub include filter) and `exclude` (per-Sub exclude list)
     /// the same way static watches do — they're orthogonal to the path-pattern dispatch and scope
-    /// the *minted* Profiles.
+    /// the *minted* watches.
     #[test]
     fn dynamic_watch_carries_scan_pattern_and_excludes() {
         let toml = "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\n\

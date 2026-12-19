@@ -115,18 +115,18 @@ impl Engine {
     }
 
     /// Attach a Sub where its [`WatchTarget`] says: at the anchor its path names, or, for a pattern,
-    /// a template at the pattern's prefix. It founds its Profile, which holds no anchor and looks
-    /// down its path for it in the step's round ([`Self::descend`]). Nothing but intent stands behind
-    /// a request, so the Profile it founds has seen nothing of its path: an anchor its first look
-    /// finds may have been there all along, and its Seed pins cold.
+    /// a template at the pattern's prefix. It founds its watch, which holds no anchor and looks down
+    /// its path for it in the step's round ([`Self::descend`]). Nothing but intent stands behind a
+    /// request, so the watch it founds has seen nothing of its path: an anchor its first look finds
+    /// may have been there all along, and its Seed pins cold.
     ///
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
-    /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
+    /// watch the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
     /// they are sealed into the template's [`MintSpec`], what it stamps onto each Sub it mints, while
-    /// its own Profile takes the chain's identity ([`ProfileIdentity::discovery`]).
+    /// its own watch takes the chain's identity ([`ProfileIdentity::discovery`]).
     ///
     /// The request is borrowed, a set keeping it: what the Sub keeps is cloned — its name, its
-    /// parameters, and the scan into its Profile's identity. A Sub a template mints enters through
+    /// parameters, and the scan into its watch's identity. A Sub a template mints enters through
     /// [`Self::mint_sub`] instead.
     ///
     /// No path is refused: the target's is one the Tree holds, by its type
@@ -164,8 +164,8 @@ impl Engine {
     /// it as `kind`, and it holds no Sub of `template`'s (the pass's dedup); nothing is resolved or
     /// parsed here.
     ///
-    /// The Sub founds its Profile at `terminus` under the spec's minted identity. The Profile takes
-    /// its listing's word for its anchor and no look: it claims the terminus ([`Self::claim_anchor`])
+    /// The Sub founds its watch at `terminus` under the spec's minted identity. The watch takes its
+    /// listing's word for its anchor and no look: it claims the terminus ([`Self::claim_anchor`])
     /// and is held at that claim's answer, having seen of its path what the entry says — an
     /// enumeration pins cold, an appearance is measured against absence and runs.
     ///
@@ -218,12 +218,12 @@ impl Engine {
             .push(Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile: watch });
     }
 
-    /// The path of an anchor slot — a live Profile's, or the terminus a mint is about to anchor:
-    /// the event path an appearance carries into a Seed's trigger, a minted Sub's name, and the line
-    /// a reaped one leaves. The slot is held — by the Profile's back-reference, or by the pass that
-    /// just resolved the terminus — so the path resolves; a miss is a state-machine breach, loud in
-    /// debug, and degrades to the empty path in release rather than dropping the appearance (a
-    /// trigger at the empty path still opens the window).
+    /// The path of an anchor slot — a live watch's, or the terminus a mint is about to anchor: the
+    /// event path an appearance carries into a Seed's trigger, a minted Sub's name, and the line a
+    /// reaped one leaves. The slot is held — by the watch's back-reference, or by the pass that just
+    /// resolved the terminus — so the path resolves; a miss is a state-machine breach, loud in debug,
+    /// and degrades to the empty path in release rather than dropping the appearance (a trigger at
+    /// the empty path still opens the window).
     pub(crate) fn anchor_path(&self, anchor: ResourceId) -> Arc<Path> {
         self.tree.path_of(anchor).unwrap_or_else(|| {
             debug_assert!(false, "a held anchor slot resolves a path (resource = {anchor:?})");
@@ -233,17 +233,17 @@ impl Engine {
 
     /// The settle `id`'s windows open for: its Sub's. Read where a timer or a window is armed, so a
     /// rebind moves the next one and leaves an armed one as it is. `None` for a stale id; a live
-    /// Profile without its Sub is a breach of the attach and detach edges, loud in debug.
+    /// watch without its Sub is a breach of the attach and detach edges, loud in debug.
     #[must_use]
     pub(crate) fn settle(&self, id: WatchId) -> Option<Duration> {
         self.watches.get(id)?;
         let settle = self.subs.at(id).map(|(_, sub)| sub.settle());
-        debug_assert!(settle.is_some(), "a live Profile holds its Sub (profile = {id:?})");
+        debug_assert!(settle.is_some(), "a live watch holds its Sub (watch = {id:?})");
         settle
     }
 
-    /// Detach `sub`, a Sub the registry holds: it is gone here, whatever its Profile is doing. The
-    /// read its Profile has in flight is cancelled, each claim it holds is let go by its key — its
+    /// Detach `sub`, a Sub the registry holds: it is gone here, whatever its watch is doing. The
+    /// read its watch has in flight is cancelled, each claim it holds is let go by its key — its
     /// view's, its anchor's, and the one above its anchor, on its prefix — and nothing of it is kept
     /// but a run it started ([`Watches::detach`]). `reason` rides its [`Diagnostic::SubDetached`];
     /// a number the registry does not hold is a breach, loud in a debug build, and detaches nothing.
@@ -273,7 +273,7 @@ impl Engine {
         for minted in matches {
             self.detach_sub(minted, DetachReason::TemplateDetached, out);
         }
-        // Out of its registry before anything of its Profile is let go: where the registry refuses
+        // Out of its registry before anything of its watch is let go: where the registry refuses
         // it, a template that still holds a match, the watch stands whole.
         let Some(removed) = self.subs.remove(sub) else {
             return;
@@ -282,15 +282,15 @@ impl Engine {
 
         let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
         else {
-            debug_assert!(false, "a held Sub's Profile is live (profile = {watch:?})");
+            debug_assert!(false, "a held Sub's watch is live (watch = {watch:?})");
             return;
         };
         // A read in flight panics where its state is dropped.
         self.cancel_owner_probe(watch, out);
         #[cfg(debug_assertions)]
         self.dispatch_ledger.forget(watch);
-        // While the map holds the Profile, whose view names the claims under it. No detach runs
-        // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
+        // While the map holds the watch, whose view names the claims under it. No detach runs inside
+        // a step's round, so the claim above its anchor is on its prefix, or there is none.
         release_view(watch, &mut self.tree, &mut self.watches, out);
         release_watch(&mut self.tree, anchor, ClaimKey::Anchor(watch), out);
         if let Some(prefix) = prefix {
@@ -310,7 +310,7 @@ impl Engine {
     }
 
     /// Pop the earliest timer a burst holds, where it is due at `now`, the timers no burst holds
-    /// dropped on the way. The returned [`TimerEntry`] carries the owning profile, kind, and id
+    /// dropped on the way. The returned [`TimerEntry`] carries the owning watch, kind, and id
     /// together — the bin forwards it to [`Input::TimerExpired`] without any rediscovery.
     pub fn pop_expired(&mut self, now: Instant) -> Option<TimerEntry> {
         self.live_top().filter(|top| top.deadline <= now)?;

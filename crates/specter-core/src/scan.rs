@@ -90,7 +90,7 @@ impl fmt::Debug for GlobPattern {
 
 /// A `[[watch]]`'s scan knobs: the cumulative predicate one walk of a subtree admits.
 ///
-/// Every filter narrows what the walk lists. A firing Profile's identity is built from one; a walk
+/// Every filter narrows what the walk lists. A firing watch's identity is built from one; a walk
 /// reads it as [`ScanConfig::Subtree`]. [`SubtreeScanBuilder`] is its one constructor, so `exclude`
 /// is in its canonical order.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -202,8 +202,8 @@ pub enum ScanConfig {
     /// (`DirChild::Uncovered`) and matched files are ordinary leaves — the pruned walk observes chain
     /// membership, not subtree content.
     ///
-    /// `Arc`: one parsed chain travels from a dynamic watch's target into its Profile's identity,
-    /// each hop a refcount bump instead of a copy of the components and their matchers.
+    /// `Arc`: one parsed chain travels from a dynamic watch's target into its identity, each hop a
+    /// refcount bump instead of a copy of the components and their matchers.
     MatchChain(Arc<MatchChain>),
 }
 
@@ -314,7 +314,7 @@ impl ScanConfig {
         }
     }
 
-    /// The scan iff this is the `Subtree` shape: what a firing Profile's identity was built from.
+    /// The scan iff this is the `Subtree` shape: what a firing watch's identity was built from.
     #[must_use]
     pub const fn subtree(&self) -> Option<&SubtreeScan> {
         match self {
@@ -357,7 +357,7 @@ impl ScanConfig {
     }
 }
 
-/// Where an entry lies under a Profile's anchor, as the scope predicates read it
+/// Where an entry lies under a watch's anchor, as the scope predicates read it
 /// ([`ScanConfig::accepts`]): its path there, the name it ends in and its depth.
 ///
 /// The anchor itself is the empty path at depth 0. One is built a name at a time, down from the

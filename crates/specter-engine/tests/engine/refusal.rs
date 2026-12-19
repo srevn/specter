@@ -12,7 +12,7 @@ use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request,
 use specter_engine::{Input, StepOutput};
 use std::path::Path;
 
-/// The Profiles whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
+/// The watches whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
 fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<WatchId> {
     let refused = out.diagnostics.iter().find_map(|line| match line {
         Diagnostic::WatchOpRejected { resource, .. } => Some(*resource),

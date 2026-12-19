@@ -1,10 +1,10 @@
-//! `Watch`, `Watches`, and the state machine a Profile runs.
+//! `Watch`, `Watches`, and the state machine a watch runs.
 //!
-//! A Profile is founded at its anchor's slot, by one attach or one mint, under the
-//! [`ProfileIdentity`] it holds for its lifetime; the slot records it ([`Tree::anchored`]), and goes
-//! on recording its number for a run kept past its watch until that run ends ([`OrphanRun`]). The
-//! registry alone writes the record — [`Watches::attach`], [`Watches::detach`] and
-//! [`Watches::note_orphan_completion`] — and [`Watches::anchored_at`] is its one reader.
+//! A watch is founded at its anchor's slot, by one attach or one mint, under the [`ProfileIdentity`]
+//! it holds for its lifetime; the slot records it ([`Tree::anchored`]), and goes on recording its
+//! number for a run kept past it until that run ends ([`OrphanRun`]). The registry alone writes the
+//! record — [`Watches::attach`], [`Watches::detach`] and [`Watches::note_orphan_completion`] — and
+//! [`Watches::anchored_at`] is its one reader.
 
 use crate::model::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
@@ -26,11 +26,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Profile state machine.
+/// Watch state machine.
 ///
-/// At most one read is in flight a Profile, by representation: its correlation lives in the one
+/// At most one read is in flight a watch, by representation: its correlation lives in the one
 /// [`ProbeSlot`] of the phase that sent it, `Active(PreFire(Verifying))` or
-/// `Active(PostFire(Rebasing))`, and a Profile is in one phase. The response handler routes by state,
+/// `Active(PostFire(Rebasing))`, and a watch is in one phase. The response handler routes by state,
 /// gates on [`Self::probe_correlation`], and consumes by disarming that slot once
 /// ([`Self::take_probe`]).
 ///
@@ -47,7 +47,7 @@ pub(crate) enum WatchState {
 }
 
 impl WatchState {
-    /// Variant-tag projection used by diagnostics that need to name "what state was the Profile
+    /// Variant-tag projection used by diagnostics that need to name "what state was the watch
     /// actually in" without copying the payload. The four discriminants line up with the routing
     /// classes burst helpers care about: `Idle` (pre-burst), `Pending` (no anchor), `ActivePreFire`
     /// (batching / verifying / draining), `ActivePostFire` (awaiting / rebasing). Readers that need
@@ -88,15 +88,14 @@ impl WatchState {
     /// The live `TimerId` for the requested `kind` slot, or `None` if the state owns no timer of
     /// that kind right now.
     ///
-    /// Only [`Self::Active`] Profiles schedule timers — [`Self::Idle`] and [`Self::Pending`] own
-    /// none and return `None` for every kind. The `Active` arm delegates to
-    /// [`ActiveBurst::timer_token`], which in turn routes to whichever burst-side type
-    /// ([`PreFireBurst`] or [`PostFireBurst`]) actually carries the field. Each layer only enumerates
-    /// the kinds its data shape can carry, so type-impossible pairs fold to `None` at the leaf
-    /// without an explicit wildcard arm.
+    /// Only [`Self::Active`] watches schedule timers — [`Self::Idle`] and [`Self::Pending`] own none
+    /// and return `None` for every kind. The `Active` arm delegates to [`ActiveBurst::timer_token`],
+    /// which in turn routes to whichever burst-side type ([`PreFireBurst`] or [`PostFireBurst`])
+    /// actually carries the field. Each layer only enumerates the kinds its data shape can carry,
+    /// so type-impossible pairs fold to `None` at the leaf without an explicit wildcard arm.
     ///
     /// Consumed by the engine's `pop_expired` and `on_timer_expired` gates to distinguish a live
-    /// timer from a stale heap orphan (cancelled because the Profile's burst was reset between
+    /// timer from a stale heap orphan (cancelled because the watch's burst was reset between
     /// `schedule` and pop).
     #[must_use]
     pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
@@ -205,7 +204,7 @@ impl WatchState {
     }
 
     /// What the watch last came to rest on and has seen of its path, while it holds no anchor: for
-    /// the Profile's edges that write it.
+    /// the watch's edges that write it.
     const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         match self {
             Self::Pending(descent) => Some(descent),
@@ -343,7 +342,7 @@ impl DescentFinding {
 
 /// What a burst's view is measured against.
 ///
-/// The tree the last Ok run finished on, its own writes in, or the tree a pin found. The Profile's,
+/// The tree the last Ok run finished on, its own writes in, or the tree a pin found. The watch's,
 /// not the anchor's: an anchor's loss takes the view and leaves it, so the anchor's return is
 /// measured against what it left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,10 +401,9 @@ impl Baseline {
 ///
 /// **`Dir.view` is dual-purpose.** Besides the drift-comparison snapshot, its entries *are* the
 /// covered-descendant watch-claim membership set: [`Watch::take_view`] hands the live `Dir` snapshot
-/// to the wholesale-deletion walk that releases every per-descendant contribution. A parallel
-/// descendant-id collection would duplicate exactly what the snapshot already encodes (and
-/// re-introduce the drift surface this sum removes); the live `Dir` snapshot is the single source
-/// of that membership.
+/// to the wholesale-deletion walk that releases every per-descendant claim. A parallel descendant-id
+/// collection would duplicate exactly what the snapshot already encodes (and re-introduce the drift
+/// surface this sum removes); the live `Dir` snapshot is the single source of that membership.
 #[derive(Debug)]
 enum AnchorClassification {
     /// The watch holds no anchor: none found yet, or the one it held lost.
@@ -418,7 +416,7 @@ enum AnchorClassification {
     },
 }
 
-/// Operator `absorb` window — the per-Profile record of intent that *outlives* individual bursts (a
+/// Operator `absorb` window — the per-watch record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
 /// Plain data: a window past its `expiry` is inert, and lent only while live. No timer backs it —
@@ -446,10 +444,10 @@ pub struct AbsorbWindow {
 /// conclusion that owed none — is counted here.
 #[derive(Debug)]
 pub(crate) struct Watch {
-    /// The Tree slot this Profile's stability machine anchors at, where it was founded.
+    /// The Tree slot this watch's stability machine anchors at, where it was founded.
     ///
     /// **Write-once** at [`Watch::new`]: re-assigning this would desynchronise the anchor slot's
-    /// record of the Profile ([`Tree::anchored`]) and every reader of [`Self::anchor`]. The invariant
+    /// record of the watch ([`Tree::anchored`]) and every reader of [`Self::anchor`]. The invariant
     /// is held by encapsulation — module-private with no setter — matching the discipline on
     /// [`Self::scan_config`], frozen the same way.
     anchor: ResourceId,
@@ -477,21 +475,21 @@ pub(crate) struct Watch {
     /// claim's edge on the Tree, by [`Self::replace_prefix`] and [`Self::leave_prefix`]; a claim
     /// under its key on any other slot awaits an answer, inside a step's round alone.
     prefix: Option<ResourceId>,
-    /// Operator `absorb` window, or `None` when no fold is armed. The per-Profile *intent* that
-    /// drives each burst's per-burst fold latch: a burst consults it once at birth
+    /// Operator `absorb` window, or `None` when no fold is armed. The per-watch *intent* that drives
+    /// each burst's per-burst fold latch: a burst consults it once at birth
     /// ([`Self::is_absorb_window_live`]) to freeze [`PreFireBurst::fold_latched`]. Private — the
     /// lazy-expiry invariant lives here, not on the plain-data [`AbsorbWindow`]. Written only by
     /// [`Self::arm_absorb`] (set + retro-latch the in-flight burst) and [`Self::note_absorb_fold`]
     /// (consume-on-first); read live-gated via [`Self::absorb_window_if_live`] (and its boolean
     /// [`Self::is_absorb_window_live`]).
     absorb: Option<AbsorbWindow>,
-    /// Count of folds this Profile has absorbed — the mirror of its Sub's fire history
+    /// Count of folds this watch has absorbed — the mirror of its Sub's fire history
     /// ([`crate::model::FireHistory::fire_count`]). A fold is its burst's, so the count lives beside
     /// the window and shares its lifetime (both reset when an edit of its seat replaces the watch).
     /// Bumped by [`Self::note_absorb_fold`]; read via [`Self::absorb_count`].
     absorb_count: u64,
     /// Count of bursts something asked for quiet that concluded on the baseline, owing no run —
-    /// `absorb_count`'s twin, the decision being the Profile's as a fold is. Bumped by
+    /// `absorb_count`'s twin, the decision being the watch's as a fold is. Bumped by
     /// [`Self::note_suppressed`]; read via [`Self::suppressed_count`].
     suppressed_count: u64,
     /// What owes a fresh read before the next fire — what a verdict terminal that read nothing
@@ -515,7 +513,7 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// Found a Profile at `resource`: it holds no anchor and has not looked for it, having seen
+    /// Found a watch at `resource`: it holds no anchor and has not looked for it, having seen
     /// `witness` of its path — nothing, for a watch a request asks, and its listing's word for a
     /// match. No view, a baseline never set, no prefix.
     #[must_use]
@@ -540,14 +538,14 @@ impl Watch {
     /// baseline never set ([`Baseline::Unset`]), is the baseline too: what the watch attached over
     /// is never run on.
     ///
-    /// A Profile that holds no directory anchor receiving a Dir view is a dispatcher routing breach:
-    /// a walk answers the Profile that holds its anchor, and the certifier's kind guard routes
-    /// another kind through the anchor's loss before any commit. `debug_assert!` flags a future
-    /// bypass, and release builds re-classify rather than construct an illegal pair.
+    /// A watch that holds no directory anchor receiving a Dir view is a dispatcher routing breach:
+    /// a walk answers the watch that holds its anchor, and the certifier's kind guard routes another
+    /// kind through the anchor's loss before any commit. `debug_assert!` flags a future bypass, and
+    /// release builds re-classify rather than construct an illegal pair.
     pub(crate) fn install_view_dir(&mut self, snapshot: Arc<specter_core::DirSnapshot>) {
         debug_assert!(
             matches!(self.classification, AnchorClassification::Dir { .. }),
-            "install_view_dir: a Dir view on a Profile that holds no directory anchor — \
+            "install_view_dir: a Dir view on a watch that holds no directory anchor — \
              dispatcher boundary bypassed",
         );
         if matches!(self.baseline, Baseline::Unset) {
@@ -557,11 +555,11 @@ impl Watch {
     }
 
     /// Install `leaf` as the File view — the file twin of [`Self::install_view_dir`], a first view
-    /// pinning as the baseline, a Profile that holds no file anchor the dead dispatcher breach.
+    /// pinning as the baseline, a watch that holds no file anchor the dead dispatcher breach.
     pub(crate) fn install_view_file(&mut self, leaf: specter_core::LeafEntry) {
         debug_assert!(
             matches!(self.classification, AnchorClassification::File { .. }),
-            "install_view_file: a File view on a Profile that holds no file anchor — \
+            "install_view_file: a File view on a watch that holds no file anchor — \
              dispatcher boundary bypassed",
         );
         if matches!(self.baseline, Baseline::Unset) {
@@ -603,9 +601,9 @@ impl Watch {
 
     /// Hold the anchor its watch's answer found as `kind`: `Pending → Idle`, classified, with no
     /// view yet; the baseline stands. Hands back the state it ends, what the watch had come to rest
-    /// on and seen of its path, or `None` where the Profile holds its anchor already, which it leaves
-    /// as it is: every caller reaches a `Pending` Profile, so that is a breach, loud in a debug
-    /// build. Inverse of [`Self::discard_anchor`].
+    /// on and seen of its path, or `None` where the watch holds its anchor already, which it leaves
+    /// as it is: every caller reaches a `Pending` watch, so that is a breach, loud in a debug build.
+    /// Inverse of [`Self::discard_anchor`].
     pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) -> Option<DescentState> {
         let Some(descent) = self.map_state(|prior| match prior {
             WatchState::Pending(descent) => (WatchState::Idle, Some(descent)),
@@ -613,7 +611,7 @@ impl Watch {
         }) else {
             debug_assert!(
                 false,
-                "materialize_anchor: the Profile holds its anchor already ({:?})",
+                "materialize_anchor: the watch holds its anchor already ({:?})",
                 self.state.discriminant(),
             );
             return None;
@@ -679,7 +677,7 @@ impl Watch {
 
     /// The **push** `state` writer: installs `new` and returns the prior. Its **transform** dual,
     /// which computes the new state from the consumed prior, is [`Self::map_state`]. The engine moves
-    /// a Profile that holds its anchor between rest and its burst through both:
+    /// a watch that holds its anchor between rest and its burst through both:
     /// [`Self::materialize_anchor`] and [`Self::discard_anchor`] are the two writes that leave and
     /// enter `Pending`, each with the classification that goes with it. Preconditions live at the
     /// engine boundary (its `require` gate), not here.
@@ -756,11 +754,11 @@ impl Watch {
         &self.state
     }
 
-    /// Whether this Profile holds its covering ancestors' fire back: its burst runs a command, or
-    /// may. Past its fire it does, whatever fired it, until the burst ends. Before its fire it does
-    /// where something asked it for quiet ([`PreFireBurst::opened`]) and what it concludes can run
-    /// one: its scan is a subtree's ([`ScanConfig::subtree`]), and it is not latched to fold, born
-    /// under `absorb` or met by one while it settles ([`WatchState::is_fold_latched`]).
+    /// Whether this watch holds its covering ancestors' fire back: its burst runs a command, or may.
+    /// Past its fire it does, whatever fired it, until the burst ends. Before its fire it does where
+    /// something asked it for quiet ([`PreFireBurst::opened`]) and what it concludes can run one:
+    /// its scan is a subtree's ([`ScanConfig::subtree`]), and it is not latched to fold, born under
+    /// `absorb` or met by one while it settles ([`WatchState::is_fold_latched`]).
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
@@ -785,14 +783,14 @@ impl Watch {
         }
     }
 
-    /// The Profile's user-declared event-class mask. Invariant for the Profile's lifetime. Stable
-    /// read seam over the frozen identity.
+    /// The watch's user-declared event-class mask. Invariant for the watch's lifetime. Stable read
+    /// seam over the frozen identity.
     #[must_use]
     pub(crate) const fn events(&self) -> ClassSet {
         self.identity.events()
     }
 
-    /// The frozen identity, whole: the scan, the ceiling and the mask the Profile is founded under.
+    /// The frozen identity, whole: the scan, the ceiling and the mask the watch is founded under.
     #[must_use]
     pub(crate) const fn identity(&self) -> &ProfileIdentity {
         &self.identity
@@ -807,15 +805,15 @@ impl Watch {
         self.identity.scan_config()
     }
 
-    /// The Tree slot this Profile anchors at, where it was founded. Write-once at [`Self::new`];
-    /// see the field rustdoc for the load-bearing invariant.
+    /// The Tree slot this watch anchors at, where it was founded. Write-once at [`Self::new`]; see
+    /// the field rustdoc for the load-bearing invariant.
     #[must_use]
     pub(crate) const fn anchor(&self) -> ResourceId {
         self.anchor
     }
 
     /// The settle-deadline ceiling — the identity half of the burst timings (invariant for the
-    /// Profile's lifetime, in deliberate contrast to the mutable `settle`).
+    /// watch's lifetime, in deliberate contrast to the mutable `settle`).
     #[must_use]
     pub(crate) const fn max_settle(&self) -> Duration {
         self.identity.max_settle()
@@ -861,7 +859,7 @@ impl Watch {
     }
 
     /// The view's diff against the baseline: against a tree, [`crate::model::snapshot::diff_tree`]'s;
-    /// against absence, every entry the view holds, created. A Profile with no view has nothing to
+    /// against absence, every entry the view holds, created. A watch with no view has nothing to
     /// diff.
     #[must_use]
     pub(crate) fn net_diff(&self) -> Diff {
@@ -938,7 +936,7 @@ impl Watch {
         )
     }
 
-    /// Disarm this Profile's in-flight probe and return its prior correlation — thin delegator to
+    /// Disarm this watch's in-flight probe and return its prior correlation — thin delegator to
     /// [`WatchState::take_probe`].
     #[must_use]
     pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
@@ -946,7 +944,7 @@ impl Watch {
     }
 
     /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
-    /// exited Ok, toward the run the Profile awaits — pure delegation through the state machine to
+    /// exited Ok, toward the run the watch awaits — pure delegation through the state machine to
     /// the [`PostFireBurst`] whose [`crate::model::Run`] is the count's one writer.
     #[must_use]
     pub(crate) fn note_effect_completion(
@@ -983,7 +981,7 @@ impl Watch {
     /// a Seed is a semantic feature, not defensive padding: what was parked is the witnessed-activity
     /// testimony that opens a post-loss recovery Seed's window at its birth, so it proves quiet
     /// before it concludes — a genuinely cold attach has nothing parked by construction (fresh
-    /// Profile).
+    /// watch).
     #[must_use]
     pub(crate) fn take_standing_obligation(&mut self) -> PathScope {
         std::mem::take(&mut self.standing_obligation)
@@ -1005,7 +1003,7 @@ impl Watch {
         self.state.latch_fold();
     }
 
-    /// Record one absorbed fold: bump the per-Profile count and, for a live
+    /// Record one absorbed fold: bump the per-watch count and, for a live
     /// [`AbsorbMode::ConsumeOnFirst`] window, retire it. One operation for one fold event — the
     /// consolidation mirroring `SubRegistry::record_fired`'s bump-and-stamp.
     ///
@@ -1039,7 +1037,7 @@ impl Watch {
         self.absorb_window_if_live(now).is_some()
     }
 
-    /// Count of folds this Profile has absorbed — projected per-Sub at the `show` boundary alongside
+    /// Count of folds this watch has absorbed — projected per-Sub at the `show` boundary alongside
     /// the per-Sub fire counters.
     #[must_use]
     pub(crate) const fn absorb_count(&self) -> u64 {
@@ -1132,10 +1130,10 @@ pub(crate) struct Watches {
 
 impl Watches {
     /// Found `watch`: insert it and record it on its anchor's slot ([`Tree::attach_watch`]), beside
-    /// every Profile already anchored there.
+    /// every watch already anchored there.
     ///
     /// Panics if `watch.anchor` is stale (no live Tree slot). The Engine must construct the Resource
-    /// before attaching a Profile to it.
+    /// before attaching a watch to it.
     pub(crate) fn attach(&mut self, tree: &mut Tree, watch: Watch) -> WatchId {
         let anchor = watch.anchor;
         let id = self.watches.insert(watch);
@@ -1182,7 +1180,7 @@ impl Watches {
         self.watches.iter()
     }
 
-    /// The Profiles anchored at `resource`, in attach order: no run kept past its watch among them.
+    /// The watches anchored at `resource`, in attach order: no run kept past its watch among them.
     pub(crate) fn anchored_at(
         &self, tree: &Tree, resource: ResourceId,
     ) -> impl Iterator<Item = (WatchId, &Watch)> {
@@ -1222,9 +1220,9 @@ impl Watches {
         self.watches.len()
     }
 
-    /// Count of what is at work, as `status` says it: each Profile but those that read `idle` or
+    /// Count of what is at work, as `status` says it: each watch but those that read `idle` or
     /// `parked`, and each run kept past its watch, whose commands are still out — distinct from
-    /// [`Self::len`], the Profiles' total. A watch that waits for a name of its path is counted,
+    /// [`Self::len`], the watches' total. A watch that waits for a name of its path is counted,
     /// though nothing of it is in flight.
     ///
     /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
@@ -1267,7 +1265,7 @@ mod tests {
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()
     }
 
-    /// A Profile at `resource` as it is founded, holding no anchor, its identity folded from `(scan,
+    /// A watch at `resource` as it is founded, holding no anchor, its identity folded from `(scan,
     /// max_settle, events)`.
     fn make_watch(
         resource: ResourceId, scan: SubtreeScan, max_settle: Duration, events: ClassSet,
@@ -1276,14 +1274,14 @@ mod tests {
         Watch::new(resource, identity, DescentWitness::Unobserved)
     }
 
-    /// The fixtures' Profile at `resource`, at rest holding its anchor as `kind`.
+    /// The fixtures' watch at `resource`, at rest holding its anchor as `kind`.
     fn at_rest(resource: ResourceId, kind: ResourceKind) -> Watch {
         let mut watch = make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS);
         let _ = watch.materialize_anchor(kind);
         watch
     }
 
-    /// A Profile is founded holding no anchor, having come to rest on nothing and standing nowhere.
+    /// A watch is founded holding no anchor, having come to rest on nothing and standing nowhere.
     #[test]
     fn a_new_watch_holds_no_anchor() {
         let resource = ResourceId::default();
@@ -1295,13 +1293,13 @@ mod tests {
         assert!(!watch.has_view());
         assert_eq!(watch.max_settle(), MAX_SETTLE);
         // Absorb state initialises empty: no window armed, zero folds.
-        assert!(watch.absorb.is_none(), "fresh Profile has no absorb window");
-        assert_eq!(watch.absorb_count(), 0, "fresh Profile has folded nothing");
+        assert!(watch.absorb.is_none(), "fresh watch has no absorb window");
+        assert_eq!(watch.absorb_count(), 0, "fresh watch has folded nothing");
     }
 
     /// For the `Subtree` shape, [`Watch::unannounced`] is what [`ClassSet::SUBTREE_CHANGES`] holds
     /// beyond the mask: `metadata` is no class of the proof. (The shape dispatch — a `MatchChain`
-    /// Profile under the identical masks — is pinned by [`unannounced_dispatches_on_scan_shape`].)
+    /// watch under the identical masks — is pinned by [`unannounced_dispatches_on_scan_shape`].)
     #[test]
     fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
         let resource = ResourceId::default();
@@ -1324,10 +1322,10 @@ mod tests {
         assert_eq!(unannounced(ClassSet::SUBTREE_CHANGES | ClassSet::METADATA), ClassSet::EMPTY);
     }
 
-    /// The classes are shape-owned: a `MatchChain` Profile's proof object is the match set, whose
+    /// The classes are shape-owned: a `MatchChain` watch's proof object is the match set, whose
     /// changes are all `structure` — so the STRUCTURE-only mask that leaves `content` unannounced
-    /// on a `Subtree` (the sibling test above) is a chain's whole mask, and every watch on it speaks
-    /// for the set.
+    /// on a `Subtree` (the sibling test above) is a chain's whole mask, and every kernel watch on
+    /// it speaks for the set.
     #[test]
     fn unannounced_dispatches_on_scan_shape() {
         let resource = ResourceId::default();
@@ -1359,7 +1357,7 @@ mod tests {
         let resource = tree.ensure_child(root, "a").expect("a live /");
         let _watch = watches.attach(&mut tree, make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS));
 
-        assert!(!tree.try_reap(resource), "Profile-anchored resource must not reap");
+        assert!(!tree.try_reap(resource), "Watch-anchored resource must not reap");
     }
 
     /// A detach that keeps no run takes its number off its slot, and reaps the slot once nothing
@@ -1463,8 +1461,8 @@ mod tests {
         assert_eq!(watches.len(), 2);
     }
 
-    /// [`Watches::active_count`] counts a Profile by the word it reads: one that waits for a name
-    /// of its path, and one in a burst; not one at rest, nor one that rests on a refusal.
+    /// [`Watches::active_count`] counts a watch by the word it reads: one that waits for a name of
+    /// its path, and one in a burst; not one at rest, nor one that rests on a refusal.
     #[test]
     fn active_count_counts_a_watch_by_the_word_it_reads() {
         let mut tree = Tree::default();
@@ -1474,7 +1472,7 @@ mod tests {
         let resource = tree.ensure_root();
         let watch = watches.attach(&mut tree, make_watch(resource, scan(), MAX_SETTLE, NO_EVENTS));
         assert_eq!(watches.active_count(), 1, "one that has not come to rest reads pending");
-        assert_eq!(watches.len(), 1, "len() counts every Profile");
+        assert_eq!(watches.len(), 1, "len() counts every watch");
 
         let live = watches.get_mut(watch).expect("attached");
         let _ = live.wait_on(DescentFinding::Absent(resource));
@@ -1678,12 +1676,12 @@ mod tests {
         assert!(watch.view_dir().is_none(), "File has no Dir borrow");
     }
 
-    /// Cross-arm misuse: a `Dir` view on a Profile that holds a file anchor panics in debug builds.
+    /// Cross-arm misuse: a `Dir` view on a watch that holds a file anchor panics in debug builds.
     /// Production paths never reach this branch — the certifier's inline kind guard catches the
     /// routing breach at the verdict floor first.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "install_view_dir: a Dir view on a Profile that holds no directory")]
+    #[should_panic(expected = "install_view_dir: a Dir view on a watch that holds no directory")]
     fn install_view_dir_panics_on_a_file_anchor_in_debug() {
         let resource = ResourceId::default();
         let mut watch = at_rest(resource, ResourceKind::File);
@@ -1692,7 +1690,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "install_view_file: a File view on a Profile that holds no file")]
+    #[should_panic(expected = "install_view_file: a File view on a watch that holds no file")]
     fn install_view_file_panics_on_a_directory_anchor_in_debug() {
         let resource = ResourceId::default();
         let mut watch = at_rest(resource, ResourceKind::Dir);
@@ -1786,7 +1784,7 @@ mod tests {
 
     /// [`Watch::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
     /// before its fire holds where something asked it for quiet, but for one born to fold and a
-    /// pattern's; a Profile at rest holds no one.
+    /// pattern's; a watch at rest holds no one.
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
@@ -1826,12 +1824,12 @@ mod tests {
         );
         assert!(!holds(subtree(), pre_fire(folding())), "a burst born to fold runs nothing");
         assert!(!holds(chain(), pre_fire(asked())), "a pattern's burst runs no command");
-        assert!(!subtree().holds_ancestors(), "a Profile at rest holds no one");
+        assert!(!subtree().holds_ancestors(), "a watch at rest holds no one");
     }
 
     /// `probe_correlation` projects the slot of the phase that sent a read; `take_probe` consumes
-    /// it once and idles it. Both are total over the state space: a Profile at rest, one without
-    /// its anchor and a resting burst hold no slot.
+    /// it once and idles it. Both are total over the state space: a watch at rest, one without its
+    /// anchor and a resting burst hold no slot.
     #[test]
     fn probe_correlation_and_take_probe_track_the_slot_of_the_phase_that_reads() {
         let resource = ResourceId::default();
@@ -2284,7 +2282,7 @@ mod tests {
         );
     }
 
-    /// Holding the anchor ends the wait: the Profile rests classified by the kind it is handed, a
+    /// Holding the anchor ends the wait: the watch rests classified by the kind it is handed, a
     /// file's or a directory's, with no view yet, and what the watch had come to rest on and seen
     /// of its path is handed back.
     #[test]
@@ -2310,7 +2308,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "the Profile holds its anchor already")]
+    #[should_panic(expected = "the watch holds its anchor already")]
     fn materialize_anchor_panics_where_the_anchor_is_held() {
         let resource = ResourceId::default();
         let mut watch = at_rest(resource, ResourceKind::Dir);
@@ -2410,12 +2408,12 @@ mod tests {
 
     /// Guarded random walk over the public anchor mutators, asserting after every op that the
     /// projection surface stays consistent with the underlying sum, that a view implies a baseline,
-    /// and that a Profile is classified exactly while it holds its anchor. The snapshot-shape
-    /// invariant is *structural* (no representable `AnchorClassification` violates it) — these
-    /// assertions are the defense-in-depth tripwire that would catch a future flat-field regression
-    /// or a projection bug. Guards respect each mutator's documented precondition so a step trips
-    /// the consistency check, never a precondition `debug_assert!`. Deterministic xorshift64 PRNG,
-    /// seed pinned in the fn name; 16 fresh Profiles.
+    /// and that a watch is classified exactly while it holds its anchor. The snapshot-shape invariant
+    /// is *structural* (no representable `AnchorClassification` violates it) — these assertions are
+    /// the defense-in-depth tripwire that would catch a future flat-field regression or a projection
+    /// bug. Guards respect each mutator's documented precondition so a step trips the consistency
+    /// check, never a precondition `debug_assert!`. Deterministic xorshift64 PRNG, seed pinned in
+    /// the fn name; 16 fresh watches.
     #[test]
     fn anchor_projection_consistent_under_random_api_walk_seed_0x5eed_f00d() {
         struct XorShift64(u64);
@@ -2487,7 +2485,7 @@ mod tests {
 
             for _ in 0..512 {
                 // Ops 0..=5 are the six anchor mutators (install_dir / install_file / discard /
-                // materialize / rebase / take_view); ops 6..=8 move a Profile that holds its anchor
+                // materialize / rebase / take_view); ops 6..=8 move a watch that holds its anchor
                 // between rest and its burst.
                 let holds = watch.state().holds_anchor();
                 match generator.below(9) {

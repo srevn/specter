@@ -37,7 +37,7 @@ crate::words!(StateLabel {
 ///
 /// It is told under its label's word ([`Self::label`]), which serde takes from the variant's name:
 /// the binary's `the_pinned_blocks_say_every_state_and_reaction_in_its_word` holds the two together.
-/// A duration counts from the instant the answer was made; a burst and its run are its Profile's.
+/// A duration counts from the instant the answer was made; a burst and its run are the watch's.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum StateAccount {

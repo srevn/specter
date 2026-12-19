@@ -1,5 +1,5 @@
-//! One fire cycle of a Profile: its two sides across the fire, their phases and timers, and the
-//! verdict a walk's answer folds to.
+//! One fire cycle of a watch: its two sides across the fire, their phases and timers, and the verdict
+//! a walk's answer folds to.
 
 use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 /// said past the fire that the command cannot have written, and the burst it restarts is born from
 /// it.
 ///
-/// Each side is boxed: a burst is the one large state a Profile holds, and holds only while it runs,
-/// so an idle Profile is the size of its other states.
+/// Each side is boxed: a burst is the one large state a watch holds, and holds only while it runs,
+/// so an idle watch is the size of its other states.
 #[derive(Debug)]
 pub(crate) enum ActiveBurst {
     PreFire(Box<PreFireBurst>),
@@ -549,7 +549,7 @@ impl Run {
     }
 }
 
-/// Verdict of one `EffectComplete` against the run a Profile awaits, its route resolved by the call
+/// Verdict of one `EffectComplete` against the run a watch awaits, its route resolved by the call
 /// that counts it.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum AwaitVerdict {
@@ -557,7 +557,7 @@ pub(crate) enum AwaitVerdict {
     Decremented,
     /// The run's last completion, and how its commands ended.
     Ended(RunEnd),
-    /// No run awaits it: the Profile is not `Active(PostFire(Awaiting))`, or the run it awaits did
+    /// No run awaits it: the watch is not `Active(PostFire(Awaiting))`, or the run it awaits did
     /// not mint this Effect — another run's — or has ended.
     Unawaited,
 }

@@ -267,8 +267,8 @@ fn a_dynamic_watch_says_which_directories_of_its_walk_hold_no_kernel_watch() {
     );
 }
 
-/// A burst a change woke that settled on the baseline is counted suppressed, from its Profile's
-/// count, and runs nothing.
+/// A burst a change woke that settled on the baseline is counted suppressed, from its watch's count,
+/// and runs nothing.
 #[test]
 fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
     let mut harness = Harness::new(["/w/a"]);

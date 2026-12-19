@@ -255,7 +255,7 @@ where
     )
 }
 
-/// The per-file Effect of Sub `sub` on Profile `profile`, for the file at slot `resource`, correlated
+/// The per-file Effect of Sub `sub` on watch `profile`, for the file at slot `resource`, correlated
 /// `correlation`: `program` run in `cwd`.
 ///
 /// Each id is the [`key`] of the slot its argument names, and the file's segment and diff are empty.
@@ -305,8 +305,8 @@ pub fn file_effect(
     }
 }
 
-/// The subtree Effect of Sub `sub` on Profile `profile`, correlated `correlation` and carrying no
-/// diff: `program` run in `cwd`.
+/// The subtree Effect of Sub `sub` on watch `profile`, correlated `correlation` and carrying no diff:
+/// `program` run in `cwd`.
 ///
 /// Each id is the [`key`] of the slot its argument names.
 #[must_use]

@@ -248,7 +248,7 @@ pub enum At {
     /// `after` ms past the instant that run's last completion was stepped.
     Exit { name: Option<CompactString>, nth: u32, after: u64 },
     /// `after` ms past the instant the first walk to list `path` read it: of any watch where `name`
-    /// is `None`, else of the Profile the Sub named `name` stands on.
+    /// is `None`, else of the watch the Sub named `name` stands on.
     Read { name: Option<CompactString>, path: CompactString, after: u64 },
 }
 

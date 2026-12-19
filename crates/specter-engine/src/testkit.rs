@@ -36,7 +36,7 @@ use std::time::Duration;
 pub const SETTLE: Duration = Duration::from_millis(100);
 /// Force-fire ceiling every fixture uses.
 pub const MAX_SETTLE: Duration = Duration::from_secs(6);
-/// The empty event mask (a Profile that bursts only from its own anchor).
+/// The empty event mask (a watch that bursts only from its own anchor).
 ///
 /// No watch speaks for the subtree, so every closing read reads it whole, and a change no event
 /// announced is a surprise its window reopens for.
@@ -50,9 +50,9 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 
 /// The fixtures' watch at `anchor`.
 ///
-/// Its Profile scans the default (unbounded) subtree under [`NO_EVENTS`] and [`MAX_SETTLE`],
-/// debounced at [`SETTLE`], and launches `/bin/true` for the subtree. A request is plain fields: a
-/// pin that needs another value writes it over this one.
+/// Its watch scans the default (unbounded) subtree under [`NO_EVENTS`] and [`MAX_SETTLE`], debounced
+/// at [`SETTLE`], and launches `/bin/true` for the subtree. A request is plain fields: a pin that
+/// needs another value writes it over this one.
 #[must_use]
 pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest {
@@ -71,7 +71,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
 /// The fixtures' dynamic watch over `pattern`.
 ///
 /// Each Sub it mints fires on the default (unbounded) subtree scan under [`NO_EVENTS`] and
-/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true`; the template's own Profile takes
+/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true`; the template's own watch takes
 /// the pattern's identity. A request is plain fields: a pin that needs another scope, mask, scan or
 /// program writes it over this one.
 #[must_use]

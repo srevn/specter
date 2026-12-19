@@ -206,7 +206,7 @@ pub struct NameTargetArgs {
 }
 
 /// `specter absorb <name> [--for <dur>]` arguments — arm a fold-without-fire window on the named
-/// watch's Profile.
+/// watch.
 #[derive(Debug, Args)]
 #[must_use]
 pub struct AbsorbArgs {

@@ -415,7 +415,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 
     /// Operator-requested `absorb` — the runtime fold-without-fire signal. Arms a window on each
-    /// Profile the watch fires on, its own or each one its template minted onto, so the next fireable
+    /// tree the watch fires on, its own or each one its template minted onto, so the next fireable
     /// burst there (or one in flight, retro-latched) advances the baseline silently instead of
     /// firing, folding an expected replication into the settled reference rather than echoing it.
     ///

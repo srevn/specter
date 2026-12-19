@@ -1,12 +1,12 @@
-//! Discovery — what a stable verdict on a `MatchChain` Profile does: the Subs its template minted
-//! are made to match what the certified snapshot lists.
+//! Discovery — what a stable verdict on a `MatchChain` watch does: the Subs its template minted are
+//! made to match what the certified snapshot lists.
 //!
-//! A discovery Profile's Sub is a template, carrying a [`crate::model::MintSpec`]. It fires
-//! attachments and detachments, never Effects, so nothing here writes burst state or meets the
-//! Draining gate: the burst leaves through the ordinary silent seal. A template's lifecycle is here:
-//! what it mints comes and goes through [`Engine::reconcile_matches`] as the tree moves, and its
-//! enumeration is closed where its prefix was seen absent ([`Engine::close_enumeration`]); what it
-//! minted leaves before it does ([`Engine::detach_sub`]).
+//! A discovery watch's Sub is a template, carrying a [`crate::model::MintSpec`]. It fires attachments
+//! and detachments, never Effects, so nothing here writes burst state or meets the Draining gate:
+//! the burst leaves through the ordinary silent seal. A template's lifecycle is here: what it mints
+//! comes and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is
+//! closed where its prefix was seen absent ([`Engine::close_enumeration`]); what it minted leaves
+//! before it does ([`Engine::detach_sub`]).
 //!
 //! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
 //! the matches `T`, each at its slot — and holds it against the template's minted set `M`
@@ -160,7 +160,7 @@ impl MatchSet {
 /// The slot of the listed entry `name` in the directory at `dir`.
 fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
     tree.ensure_child(dir, name)
-        .expect("the walk descends from a live Profile's anchor, through slots it resolved")
+        .expect("the walk descends from a live watch's anchor, through slots it resolved")
 }
 
 impl Engine {
@@ -180,8 +180,8 @@ impl Engine {
         );
     }
 
-    /// Reconcile the match set of the discovery Profile `discovery` against its post-graft view —
-    /// what a chain Profile's conclusion does ([`Engine::conclude`]): one read of the snapshot
+    /// Reconcile the match set of the discovery watch `discovery` against its post-graft view — what
+    /// a chain watch's conclusion does ([`Engine::conclude`]): one read of the snapshot
     /// ([`MatchSet::resolve`]), then its template's [`Self::mint_missing`] at each match,
     /// [`Self::reap_vanished`] and [`Self::close_pass`].
     ///
@@ -189,7 +189,7 @@ impl Engine {
     /// and identically driven engines mint identical ids. Every mint precedes every reap, so no id
     /// a reap frees is reused by a mint of the same pass; the close follows the last mint, so each
     /// miss of a pass enters by the state its template came in with — nothing a mint runs closes an
-    /// enumeration: the Profile a mint seeds holds no template for [`Self::close_enumeration`] to
+    /// enumeration: the watch a mint seeds holds no template for [`Self::close_enumeration`] to
     /// close.
     ///
     /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
@@ -206,8 +206,8 @@ impl Engine {
         else {
             debug_assert!(
                 false,
-                "reconcile_matches: a conclusion hands over a chain Profile that holds its \
-                 template (profile = {discovery:?})",
+                "reconcile_matches: a conclusion hands over a chain watch that holds its \
+                 template (watch = {discovery:?})",
             );
             return;
         };
@@ -313,8 +313,8 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    //! Unit pins for the pass's walk ([`MatchSet::resolve`]) and the pass over a Profile with no
-    //! Dir view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
+    //! Unit pins for the pass's walk ([`MatchSet::resolve`]) and the pass over a watch with no Dir
+    //! view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
     use crate::model::{Reaction, Sub, Tree};

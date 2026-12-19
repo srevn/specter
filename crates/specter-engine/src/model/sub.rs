@@ -1,5 +1,5 @@
 //! The registry of live Subs: each Sub's reaction and the state it keeps at rest, and the indices
-//! that find a Sub by its Profile, its name and its template.
+//! that find a Sub by its watch, its name and its template.
 //!
 //! A `Sub` is a *reaction declaration*: it names what to watch and what should happen when the
 //! watched tree settles. At rest the reaction is a two-variant sum ([`Reaction`]): `Spawn` runs the
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-/// What a template stamps onto each Sub it mints: the identity of the Profile the Sub fires on, and
+/// What a template stamps onto each Sub it mints: the identity of the watch the Sub fires on, and
 /// its parameters there.
 ///
 /// Sealed by the engine, once per template attach, from the request's knobs ([`Self::new`]): the
@@ -28,8 +28,8 @@ pub(crate) struct MintSpec {
 }
 
 impl MintSpec {
-    /// The spec a template stamps: its minted Profiles' identity, from `scan` under `max_settle`
-    /// and `events`, and the parameters each Sub it mints runs.
+    /// The spec a template stamps: its minted watches' identity, from `scan` under `max_settle` and
+    /// `events`, and the parameters each Sub it mints runs.
     #[must_use]
     pub(crate) fn new(
         scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: WatchParameters,
@@ -37,7 +37,7 @@ impl MintSpec {
         Self { identity: ProfileIdentity::new(scan, max_settle, events), parameters }
     }
 
-    /// The identity of the Profile each minted Sub fires on.
+    /// The identity of the watch each minted Sub fires on.
     #[must_use]
     pub(crate) const fn identity(&self) -> &ProfileIdentity {
         &self.identity
@@ -51,7 +51,7 @@ impl MintSpec {
 }
 
 /// Per-Sub run history — what a Sub's own runs leave for the operator to read; `Default` is "never
-/// run". Whether a burst runs is its Profile's to decide, by the baseline: nothing here decides.
+/// run". Whether a burst runs is its watch's to decide, by the baseline: nothing here decides.
 ///
 /// Kept apart from [`WatchParameters`]: parameters are what an edit replaces and a template stamps
 /// onto each Sub it mints, while each Sub keeps its own history through both — state and spec must
@@ -64,7 +64,7 @@ pub struct FireHistory {
     /// fire, `PerStableFile` by the per-file count of the emission pass. Saturating.
     pub fire_count: u64,
     /// How this Sub's last run ended, at the engine instant its last command completed; `None` until
-    /// a first run has ended. A run dropped mid-way, its Profile's anchor refused, ends nowhere, so
+    /// a first run has ended. A run dropped mid-way, its watch's anchor refused, ends nowhere, so
     /// it can be older than [`Self::last_fired_at`] with no run in flight.
     pub last_run: Option<(Instant, RunEnd)>,
 }
@@ -160,16 +160,16 @@ impl Reaction {
 #[derive(Debug)]
 pub(crate) struct Sub {
     pub(crate) name: CompactString,
-    /// The Profile this Sub founded where it attached, under the scan, the ceiling and the mask it
-    /// is read under ([`crate::model::ProfileIdentity`]).
+    /// The watch this Sub founded where it attached, under the scan, the ceiling and the mask it is
+    /// read under ([`crate::model::ProfileIdentity`]).
     ///
     /// **Write-once** at construction: re-assigning this would orphan [`SubRegistry::by_profile`]
     /// (the secondary index by `WatchId`), break the `Sub`-to-`Watch` lifetime presupposition every
     /// dispatcher reads, and silently re-target fire history. The invariant is held by encapsulation
     /// — module-private with no setter — matching the discipline on [`crate::model::Watch::anchor`]
-    /// (the same write-once join axis on the Profile side).
+    /// (the same write-once join axis on the watch side).
     profile: WatchId,
-    /// What this Sub does when its Profile settles. Module-private: external consumers read through
+    /// What this Sub does when its watch settles. Module-private: external consumers read through
     /// [`Self::reaction`] and the typed projections, and every mutation flows through its registry
     /// edge (fire history, the template's state, rebind — the registry holds the sole `&mut Sub`).
     reaction: Reaction,
@@ -217,7 +217,7 @@ impl Sub {
         }
     }
 
-    /// The Profile this Sub attaches to. Write-once at construction; see the field rustdoc for the
+    /// The watch this Sub attaches to. Write-once at construction; see the field rustdoc for the
     /// load-bearing invariant.
     #[must_use]
     pub(crate) const fn profile(&self) -> WatchId {
@@ -231,7 +231,7 @@ impl Sub {
         &self.reaction
     }
 
-    /// This Sub's debounce: its parameters', or — a template's reaction being its Profile's walk —
+    /// This Sub's debounce: its parameters', or — a template's reaction being its watch's walk —
     /// the discovery debounce ([`DISCOVERY_SETTLE`]).
     #[must_use]
     pub(crate) const fn settle(&self) -> Duration {
@@ -277,7 +277,7 @@ impl Sub {
 /// Each index keys on a field no edge writes after [`Self::insert`] — a Sub's `profile`, `name` and
 /// `minted_by` — so `insert` and [`Self::remove`] are the only writers of every index.
 ///
-/// - `by_profile` files each Profile's Sub ([`Self::at`]).
+/// - `by_profile` files each watch's Sub ([`Self::at`]).
 /// - `by_name` resolves an operator-facing or synthesised name to its `SubId`. Indexes **every**
 ///   Sub regardless of provenance: the config validator reserves the `@` byte, so a `[[watch]].name`
 ///   never carries one and a minted `<template_name>@<matched_path>` always does — the two
@@ -288,8 +288,8 @@ impl Sub {
 ///   every minted Sub carries. An entry leaves with its last member, and a template after what it
 ///   minted ([`Self::remove`]), so a minted Sub's template is one the registry holds.
 ///
-/// A second Sub under one Profile or one name is loud in dev — `insert`'s `debug_assert!`s — and
-/// unreachable in correct operation: a founding makes one Sub for the Profile it makes; a set of
+/// A second Sub under one watch or one name is loud in dev — `insert`'s `debug_assert!`s — and
+/// unreachable in correct operation: a founding makes one Sub for the watch it makes; a set of
 /// watches holds one request a name, attached only where no Sub a request made holds it (static
 /// side), the discovery reconcile's dedup does the same for a template's matches (dynamic side),
 /// and the `@`-disjointness keeps the two construction sites from racing each other. A release-mode
@@ -297,7 +297,7 @@ impl Sub {
 /// resolves to the later id, and the id-check refuses to clear that mapping when the earlier
 /// (shadowed) id is removed — the *mapping* stays 1:1, the wrong key→id edge never forms. The
 /// shadowed Sub is **not** inert, though: it is still reached by the key it was not shadowed under,
-/// and one shadowed by name fires on its Profile's verdicts until that Profile is reaped. Containment
+/// and one shadowed by name fires on its watch's verdicts until that watch is reaped. Containment
 /// bounds the damage; it does not erase the duplicate.
 #[derive(Debug, Default)]
 pub(crate) struct SubRegistry {
@@ -317,7 +317,7 @@ impl SubRegistry {
         let id = self.subs.insert(sub);
         debug_assert!(
             !self.by_profile.contains_key(&watch),
-            "a second Sub on one Profile escaped its founding: {watch:?}",
+            "a second Sub on one watch escaped its founding: {watch:?}",
         );
         self.by_profile.insert(watch, id);
         debug_assert!(
@@ -367,7 +367,7 @@ impl SubRegistry {
         self.subs.get(id)
     }
 
-    /// The Sub on `watch`, under its number; `None` for a number no Sub names, the Profile gone with
+    /// The Sub on `watch`, under its number; `None` for a number no Sub names, the watch gone with
     /// its Sub.
     #[must_use]
     pub(crate) fn at(&self, watch: WatchId) -> Option<(SubId, &Sub)> {
@@ -381,9 +381,9 @@ impl SubRegistry {
         self.by_template.get(&template).map_or_default(BTreeSet::iter).copied()
     }
 
-    /// The Profiles `id`'s watch fires on, in the minted Subs' id order: a firing Sub's own; for a
-    /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted
-    /// founded. Empty for a stale id.
+    /// The watches the Sub `id` fires on, in the minted Subs' id order: a firing Sub's own; for a
+    /// template, whose own watch reconciles and never fires, the watch each Sub it minted founded.
+    /// Empty for a stale id.
     pub(crate) fn firing(&self, id: SubId) -> impl Iterator<Item = WatchId> {
         let own = self.subs.get(id).filter(|s| s.spawn_spec().is_some());
         let minted = self
@@ -487,11 +487,11 @@ impl SubRegistry {
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so each Sub it
-    /// minted reads its tree under the identity it stamps. Ids and Profile joins are invariants of
-    /// a Sub's lifetime, and parameters carry no provenance to change `minted_by` with; `name` is
-    /// the key the caller found `id` by. A Sub's run history records its runs under its
-    /// operator-facing name, which a program swap leaves. A template's enumeration stands as it was,
-    /// so a match that appears after the edit is still an appearance.
+    /// minted reads its tree under the identity it stamps. Ids and watch joins are invariants of a
+    /// Sub's lifetime, and parameters carry no provenance to change `minted_by` with; `name` is the
+    /// key the caller found `id` by. A Sub's run history records its runs under its operator-facing
+    /// name, which a program swap leaves. A template's enumeration stands as it was, so a match that
+    /// appears after the edit is still an appearance.
     ///
     /// **Replaces**: the [`WatchParameters`] wholesale — a firing Sub's own, or a template's spec's
     /// and each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived
@@ -630,7 +630,7 @@ mod tests {
     }
 
     /// After a multi-insert/remove sequence, every key `iter()` yields re-looks-up via `get` to the
-    /// same Sub, and `at` answers each live Sub at its Profile and none at the removed one's. The
+    /// same Sub, and `at` answers each live Sub at its watch and none at the removed one's. The
     /// slotmap key is the sole identity authority (a `Sub` carries no `id`).
     #[test]
     fn registry_iter_keys_round_trip_through_get() {
@@ -756,10 +756,10 @@ mod tests {
         assert!(reg.at(watch).is_none());
     }
 
-    /// A second Sub on one Profile, which no founding makes, is loud in a debug build; in a release
+    /// A second Sub on one watch, which no founding makes, is loud in a debug build; in a release
     /// build it is filed over the first, and the first's removal leaves it filed.
     #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "a second Sub on one Profile"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "a second Sub on one watch"))]
     fn a_second_sub_on_one_profile_is_loud_in_debug_and_filed_over_the_first() {
         let mut reg = SubRegistry::default();
         let watch = WatchId::default();

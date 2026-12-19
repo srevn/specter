@@ -4,9 +4,9 @@
 //! [`specter_core::ScanConfig::accepts`] at each, the single source of the predicate, shared with
 //! the walker — then refines an admitted directory by the shape's recursion edge
 //! ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`]. The class per-event routing
-//! reads ([`covering_watches`]) decides whether an `FsEvent` at a slot drives a Profile's burst.
+//! reads ([`covering_watches`]) decides whether an `FsEvent` at a slot drives a watch's burst.
 //!
-//! [`holding_descendants`] is the pure query answering, fresh at each consult point, "which Profiles
+//! [`holding_descendants`] is the pure query answering, fresh at each consult point, "which watches
 //! below this one, holding their covering ancestors, have it on their chain?" ([`chain_reaches`],
 //! where any class but `Outside` is a cover), and [`holding_runs`] its sibling over the runs kept
 //! past their watches — whether either has a first ([`is_held`]) is the condition a `Draining` burst
@@ -19,19 +19,19 @@
 //! `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and is not hot,
 //! a fresh one ([`crate::WatchAccount::state`]); tests hold a local. The same economy drives the
 //! walk shape: the upward-walking queries collect the target's names once and classify every
-//! candidate Profile against the names below its anchor ([`classify`]), rather than walking from
-//! the target to each candidate's anchor again.
+//! candidate watch against the names below its anchor ([`classify`]), rather than walking from the
+//! target to each candidate's anchor again.
 
 use crate::model::{OrphanRun, Resource, Tree, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{ResourceId, ResourceKind, ScanConfig, ScanPath, WatchId};
 use std::borrow::BorrowMut;
 
-/// Where a target sits relative to a Profile's **proof object** — the `(path, attribute)` cells that
+/// Where a target sits relative to a watch's **proof object** — the `(path, attribute)` cells that
 /// actually fold into `dir_hash` / `leaf_hash` — not merely whether the scope predicate admits it.
 ///
 /// - [`Self::Outside`] — a name from the anchor down to the target is refused by
-///   [`specter_core::ScanConfig::accepts`]. The target contributes nothing to this Profile.
+///   [`specter_core::ScanConfig::accepts`]. The target contributes nothing to this watch.
 /// - [`Self::Boundary`] — every name admitted, but the scan shape does not descend below the target.
 ///   **Dir-only by construction**: a covered Dir at depth `d` with `descends_into(d)` false. The
 ///   walker records such a Dir as `DirChild::Uncovered(fs_id)`, so the proof object folds only its
@@ -85,8 +85,8 @@ fn classify(
     //
     // The edge is read with `same_device` pinned true: the engine's `Tree` slots carry no device,
     // so a mount root inside a subtree watch classifies `Interior` here while the walker lists it
-    // `Uncovered`. Its own watch registers no class for this Profile, but where another claim on
-    // the slot registers some, a change at the mount's root wakes this Profile too, and its walk —
+    // `Uncovered`. Its own kernel watch registers no class for this watch, but where another claim
+    // on the slot registers some, a change at the mount's root wakes this watch too, and its walk —
     // rooted at the directory listing the mount — finds nothing that changed.
     if !matches!(target_kind, ResourceKind::Dir) || scan_config.descends_into(scratch.depth(), true)
     {
@@ -96,23 +96,23 @@ fn classify(
     }
 }
 
-/// Walk `target` and its strict ancestors looking for Profiles whose class of `target` is not
-/// `Outside`, pairing each with its [`CoverageClass`] — the per-Profile class feeds the routing
-/// guard's proof-relevance fork (the same slot can be `Interior` for one Profile and `Boundary` for
-/// a co-located other). Returns matches in encounter order.
+/// Walk `target` and its strict ancestors looking for watches whose class of `target` is not
+/// `Outside`, pairing each with its [`CoverageClass`] — the per-watch class feeds the routing guard's
+/// proof-relevance fork (the same slot can be `Interior` for one watch and `Boundary` for a
+/// co-located other). Returns matches in encounter order.
 ///
 /// `target` is classified as it is now: its kind, an unprobed slot collapsed to File-shape
 /// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
 /// driving (the probe and the target clamp sort out what the slot really is).
 ///
-/// **A Profile that holds no anchor is filtered at the source — load-bearing routing policy, not
-/// belt-and-braces.** It holds no watch on its anchor of its own, but the anchor *slot* can stay
-/// kernel-watched through another claim — a co-anchored Profile's, a view's, the one another watch
+/// **A watch that holds no anchor is filtered at the source — load-bearing routing policy, not
+/// belt-and-braces.** It holds no kernel watch on its anchor of its own, but the anchor *slot* can
+/// stay kernel-watched through another claim — a co-anchored watch's, a view's, the one another watch
 /// stands on — so events at it do pass the head guard and would otherwise dispatch here. An event
 /// at a slot such a watch stands on, or is anchored at, sends it down its path instead
 /// ([`crate::Engine::reobserve`], [`crate::Engine::depart`]). Filtering here makes the routing
-/// contract explicit: covering-Profile dispatch (Standard burst, anchor terminal event) only sees
-/// Profiles that hold their anchor.
+/// contract explicit: covering-watch dispatch (Standard burst, anchor terminal event) only sees
+/// watches that hold their anchor.
 #[must_use]
 pub(crate) fn covering_watches(
     tree: &Tree, watches: &Watches, target: ResourceId, scratch: &mut ScanPath,
@@ -122,9 +122,9 @@ pub(crate) fn covering_watches(
 
     // One upward pass: the ascent collects the names once (target first, the order [`classify`]
     // reads), so the candidates at a height-`h` ancestor classify against `&names[..h]` — the names
-    // below their own anchor — instead of re-walking resource → anchor per Profile. This is the
+    // below their own anchor — instead of re-walking resource → anchor per watch. This is the
     // per-event routing entry, where the per-candidate re-walk would be quadratic in depth on
-    // co-covered trees. No dedup pass is needed: a Profile is anchored at exactly one Resource and
+    // co-covered trees. No dedup pass is needed: a watch is anchored at exactly one Resource and
     // the strict ascent visits each Resource once, so a WatchId cannot repeat across the walk. Inline
     // for 8 names: the ascent pushes one at every slot up to `/`, whatever anchors it passes, so an
     // event more than eight names below `/` spills them to the heap.
@@ -151,21 +151,21 @@ pub(crate) fn covering_watches(
     covering
 }
 
-/// Each Profile anchored strictly below `ancestor` that holds its covering ancestors
+/// Each watch anchored strictly below `ancestor` that holds its covering ancestors
 /// ([`Watch::holds_ancestors`]) **and** has `ancestor` on its chain ([`chain_reaches`]): what holds
 /// `ancestor`'s fire back. `scratch` is the caller's, borrowed where it keeps one, or owned by the
 /// iterator.
 ///
 /// A derived, never-cached query over the chain — **not** the raw Tree subtree and **not** whether
-/// `ancestor` covers a holder directly (a cover is not transitive: an intermediate broader Profile
+/// `ancestor` covers a holder directly (a cover is not transitive: an intermediate broader watch
 /// keeps a deeper one on `ancestor`'s chain even where `ancestor`'s own `max_depth`/`pattern` would
 /// exclude it). Evaluated fresh at each consult point, never accumulated, so no mid-burst topology
 /// move can desynchronise it.
 ///
-/// **Profile-major scan, never subtree-major** (`O(profiles × depth)`, not `O(covered slots)`): this
+/// **Watch-major scan, never subtree-major** (`O(watches × depth)`, not `O(covered slots)`): this
 /// consult is hot — `Engine::conclude` runs it on **every** natural fire — and a walk of the Tree's
 /// subtree would visit every covered Resource slot beneath the anchor (under a mask that hears files,
-/// every covered *file* slot) even where no Profile sits below.
+/// every covered *file* slot) even where no watch sits below.
 pub(crate) fn holding_descendants<'a>(
     tree: &'a Tree, watches: &'a Watches, ancestor: &'a Watch,
     mut scratch: impl BorrowMut<ScanPath>,
@@ -174,7 +174,7 @@ pub(crate) fn holding_descendants<'a>(
         // The hold first; then strict descendancy by parent pointers alone — `Tree::ancestors` starts
         // above `descendant`'s own anchor, so `ancestor` and its co-anchors fail it — which spares
         // a holder outside `ancestor`'s tree the climb's scans; and only then the climb, the
-        // costliest term. It starts from the anchor as its Profile holds it, for no read of a Profile
+        // costliest term. It starts from the anchor as its watch holds it, for no read of a watch
         // kinds its own anchor's slot: a holder holds its anchor, so it has a kind, and a directory
         // is the side that holds, a `pattern` passing what it would refuse as a file.
         (watch.holds_ancestors()
@@ -276,7 +276,7 @@ mod tests {
     use std::time::Duration;
 
     /// The subtree `Watch` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`, at rest
-    /// holding its anchor as `kind`. Coverage reads a Profile's anchor, the kind it holds it as and
+    /// holding its anchor as `kind`. Coverage reads a watch's anchor, the kind it holds it as and
     /// its scan; the other identity axes are held constant so every test reads as a config-shape
     /// variation.
     fn watch_with(
@@ -289,7 +289,7 @@ mod tests {
     }
 
     /// [`watch_with`] holding a directory at the canonical `MAX_SETTLE` — the dominant shape. Tests
-    /// that need two co-located Profiles fork identity through `watch_with`'s explicit `max_settle`
+    /// that need two co-located watches fork identity through `watch_with`'s explicit `max_settle`
     /// instead.
     fn watch_at(resource: ResourceId, scan: SubtreeScan) -> Watch {
         watch_with(resource, ResourceKind::Dir, scan, MAX_SETTLE)
@@ -556,7 +556,7 @@ mod tests {
         use specter_core::{TimerId, WindowTrigger};
         use std::time::Instant;
 
-        /// A Profile at `resource` with `builder`'s config, left `Idle`.
+        /// A watch at `resource` with `builder`'s config, left `Idle`.
         fn attach_idle(
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId,
             builder: SubtreeScanBuilder,
@@ -569,10 +569,10 @@ mod tests {
             WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None }
         }
 
-        /// A Profile at `resource`, holding it as its slot is kinded, driven into a pre-fire burst
+        /// A watch at `resource`, holding it as its slot is kinded, driven into a pre-fire burst
         /// `opened` by what asked it for quiet, if anything did. Phase is `Batching` — the lightest
         /// `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot Drop tripwire
-        /// at test teardown); the synthetic timer ids are never inspected (these Profiles are never
+        /// at test teardown); the synthetic timer ids are never inspected (these watches are never
         /// stepped).
         fn attach_active(
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId,
@@ -606,8 +606,8 @@ mod tests {
             // a(recursive, max_depth=1) → mid(recursive, unbounded) → deep(holding). `a` does NOT
             // directly cover `deep` (depth 2 > max_depth 1), but `deep`'s chain climbs to `mid`,
             // whose watch covers it, and on from `mid`, which `a` covers as a boundary, so the
-            // predicate is true *via the intermediate broader Profile*. Pins: the query is the
-            // transitive chain, not the raw subtree filtered by whether `a` covers each Profile
+            // predicate is true *via the intermediate broader watch*. Pins: the query is the
+            // transitive chain, not the raw subtree filtered by whether `a` covers each watch
             // directly.
             let mut tree = Tree::default();
             let mut watches = Watches::default();
@@ -635,7 +635,7 @@ mod tests {
                 held(&tree, &watches, watch_a),
                 "true via the transitive chain deep → p_mid → p_a",
             );
-            // Sanity: with the deep Profile Idle the predicate is false.
+            // Sanity: with the deep watch Idle the predicate is false.
             let mut watches_idle = Watches::default();
             let mut tree2 = Tree::default();
             let fs_root2 = tree2.ensure_root();
@@ -655,8 +655,8 @@ mod tests {
 
         #[test]
         fn excludes_co_anchor_watch() {
-            // Two Profiles co-located at the ancestor's own Resource. The strict-descendancy ascent
-            // starts above a candidate's own anchor, so a co-anchor Profile whose burst holds does
+            // Two watches co-located at the ancestor's own Resource. The strict-descendancy ascent
+            // starts above a candidate's own anchor, so a co-anchor watch whose burst holds does
             // NOT make the predicate true for its sibling.
             let mut tree = Tree::default();
             let mut watches = Watches::default();
@@ -667,7 +667,7 @@ mod tests {
                 attach_active(&mut tree, &mut watches, root, SubtreeScan::builder(), Some(asked()));
             assert!(
                 !held(&tree, &watches, watch_a),
-                "a co-anchor Profile is not a strict descendant",
+                "a co-anchor watch is not a strict descendant",
             );
         }
 

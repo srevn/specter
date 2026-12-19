@@ -19,7 +19,7 @@ use std::time::Instant;
 
 impl Engine {
     /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to. Its
-    /// scan's shape decides what it does. A chain Profile reconciles its match set
+    /// scan's shape decides what it does. A chain watch reconciles its match set
     /// ([`Self::reconcile_matches`]), and pins. Over a subtree, its baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
@@ -102,14 +102,14 @@ impl Engine {
         &mut self, id: WatchId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
         let watch = self.watches.get(id)?;
-        // A conclusion hands over a subtree's Profile that holds its Sub, which runs a program: a
+        // A conclusion hands over a subtree's watch that holds its Sub, which runs a program: a
         // breach runs nothing, loud in dev, never daemon-fatal in release.
         let Some((sub, name, spec, minted_by)) = self
             .subs
             .at(id)
             .and_then(|(sub, s)| Some((sub, &s.name, s.spawn_spec()?, s.minted_by())))
         else {
-            debug_assert!(false, "emit reached no firing Sub (profile = {id:?})");
+            debug_assert!(false, "emit reached no firing Sub (watch = {id:?})");
             return None;
         };
         // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
@@ -187,11 +187,11 @@ impl Engine {
 
     /// `id`'s run ended as `end`, at `now`: its Sub keeps it
     /// ([`crate::model::SubRegistry::record_ended`]), and a run in which a command failed is a line,
-    /// [`Diagnostic::RunFailed`]. A Profile holds its Sub while it awaits a run: a breach keeps
-    /// nothing and says nothing, loud in a debug build.
+    /// [`Diagnostic::RunFailed`]. A watch holds its Sub while it awaits a run: a breach keeps nothing
+    /// and says nothing, loud in a debug build.
     pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, now: Instant, out: &mut StepOutput) {
         let Some((sub, held)) = self.subs.at(id) else {
-            debug_assert!(false, "a Profile that awaits a run holds its Sub (profile = {id:?})");
+            debug_assert!(false, "a watch that awaits a run holds its Sub (watch = {id:?})");
             return;
         };
         if let Some(failures) = end.failures {
@@ -206,7 +206,7 @@ impl Engine {
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps
-    /// ([`crate::model::Watch::rebase_baseline`]), read under the anchor's path. A live Profile's
+    /// ([`crate::model::Watch::rebase_baseline`]), read under the anchor's path. A live watch's
     /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
     /// left as it is rather than moved over it.
     pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
@@ -214,7 +214,7 @@ impl Engine {
             return;
         };
         let Some(base) = self.tree.path_of(watch.anchor()) else {
-            debug_assert!(false, "a live Profile's anchor resolves a path (profile = {id:?})");
+            debug_assert!(false, "a live watch's anchor resolves a path (watch = {id:?})");
             return;
         };
         watch.rebase_baseline(&base);

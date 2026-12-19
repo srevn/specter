@@ -284,7 +284,7 @@ impl FsWatcher for InotifyWatcher {
     /// record read since the last drain, inside a call too. A slot whose watch another took is told
     /// its departure first (`Watches::place`). An `IN_Q_OVERFLOW` — the per-instance event queue
     /// overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other events: the
-    /// engine reseeds every Profile, and a reseed's whole read covers what they said.
+    /// engine reseeds every watch, and a reseed's whole read covers what they said.
     ///
     /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error terminates
     /// the drain before it judges a record. The caller treats any `Err` as terminal for the watcher.

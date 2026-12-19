@@ -81,10 +81,10 @@ pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, out: &mut StepO
 /// A claim on a slot that holds a view of its entry — what a walk read of it.
 #[derive(Copy, Clone)]
 enum Viewer {
-    /// The Profile's anchor, which it holds: the root of its view, or of the read its Seed has in
+    /// The watch's anchor, which it holds: the root of its view, or of the read its Seed has in
     /// flight.
     Anchor(WatchId),
-    /// An entry the Profile's listing holds below its anchor.
+    /// An entry the watch's listing holds below its anchor.
     Entry(WatchId),
 }
 
@@ -163,7 +163,7 @@ impl Engine {
         self.tree.get(resource).map_or_default(|r| r.claims().keys().copied().collect())
     }
 
-    /// The Profiles anchored at `resource` that hold no anchor and no claim there: each waits
+    /// The watches anchored at `resource` that hold no anchor and no claim there: each waits
     /// elsewhere, or nowhere. Read before any claim on the slot goes: an anchor's that goes leaves
     /// its holder among them.
     fn anchored_without_claim(&self, resource: ResourceId) -> impl Iterator<Item = WatchId> + '_ {
@@ -197,7 +197,7 @@ impl Engine {
                         out.doubts.insert(id);
                     }
                 }
-                // The note's dispatch tells them, to the Profiles that cover the slot.
+                // The note's dispatch tells them, to the watches that cover the slot.
                 ClaimKey::Anchor(_) | ClaimKey::Descendant(_) => {}
             }
         }
@@ -235,7 +235,7 @@ impl Engine {
                         out.descents.insert(id);
                     }
                 }
-                // The sayer tells them: a note's dispatch, to the Profiles that cover the slot; a
+                // The sayer tells them: a note's dispatch, to the watches that cover the slot; a
                 // look, its own watch's anchor.
                 ClaimKey::Anchor(_) | ClaimKey::Descendant(_) => {}
             }
@@ -262,9 +262,9 @@ impl Engine {
     /// it stands on, once a slot on a disk that stands still, and its look then owes two asks at
     /// most, its anchor's and its stand's. No answer commits a view or fires. The loop asserts, in
     /// debug builds, a bound a spin reaches: the slots owed as the round starts, whatever the step
-    /// reaped, and two asks of every slot for every Profile, between two batches; and as many
-    /// batches. A writer that moves a watched path under its looks that many times inside one step
-    /// reaches it too.
+    /// reaped, and two asks of every slot for every watch, between two batches; and as many batches.
+    /// A writer that moves a watched path under its looks that many times inside one step reaches
+    /// it too.
     pub(crate) fn answer_watches(
         &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
     ) {
@@ -516,7 +516,7 @@ impl Engine {
     }
 
     /// Compare what was bound at `resource` with `viewer`'s read of it, taken before the registration
-    /// that bound it, and tell the Profile where it is not as read, from whichever of `askers` asked
+    /// that bound it, and tell the watch where it is not as read, from whichever of `askers` asked
     /// ([`Viewer::origin`]): an entry moved since is noted as what was compared, a directory's
     /// listing or a file; another object under its name is the read object's departure.
     fn check_view(
@@ -571,8 +571,8 @@ impl Engine {
     /// The entry at `resource`, which `watch`'s view does not hold as a bind found it, is noted for
     /// its next read as `note` says it of the entry's path, `origin` saying whose bind it was. A
     /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
-    /// the Profile's mask: the Profile asked for this watch, and a view that is not the disk with
-    /// nothing stepped for it is the claim's own falsifier.
+    /// the watch's mask: it asked for the slot's watch, and a view that is not the disk with nothing
+    /// stepped for it is the claim's own falsifier.
     fn note_finding(
         &mut self, watch: WatchId, resource: ResourceId, note: fn(Arc<Path>) -> EntryNote,
         origin: NoteOrigin, now: Instant, out: &mut StepOutput,
@@ -637,7 +637,7 @@ mod tests {
     }
 
     fn label(engine: &Engine, watch: WatchId) -> StateLabel {
-        engine.watches.get(watch).expect("the watch's Profile").state().label()
+        engine.watches.get(watch).expect("an attached watch").state().label()
     }
 
     fn not_as_read(out: &StepOutput) -> Vec<(WatchId, ResourceId)> {

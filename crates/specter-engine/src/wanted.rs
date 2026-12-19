@@ -57,13 +57,13 @@ impl Engine {
 
     /// Whether `sub`, a Sub a request made, sits where `request` asks: at its path, as its kind of
     /// watch, on the identity its knobs build. What an attach of `request` builds, read back: the
-    /// kind of watch is its Profile's scan to state, a subtree's where a path founded it and a
-    /// chain's where a pattern did.
+    /// kind of watch is its scan's to state, a subtree's where a path founded it and a chain's where
+    /// a pattern did.
     fn sits_as(&self, sub: &Sub, request: &WatchRequest) -> bool {
         // Whole, so a field a request gains is sorted before it compiles: a seat's here, or a
         // parameter's, which `SubRegistry::rebind` brings about.
         let WatchRequest { name: _, target, scan, max_settle, events, parameters: _ } = request;
-        // A held Sub's Profile and the slot it anchors at are live by the attach and detach edges.
+        // A held Sub's watch and the slot it anchors at are live by the attach and detach edges.
         // One in breach sits nowhere: loud in a debug build, and replaced in a release one, its
         // request attaching on a tree of its own.
         let Some((watch, anchor)) = self
@@ -71,15 +71,15 @@ impl Engine {
             .get(sub.profile())
             .and_then(|watch| Some((watch, self.tree.get(watch.anchor())?)))
         else {
-            debug_assert!(false, "a held Sub's Profile and anchor are live (sub = {})", sub.name);
+            debug_assert!(false, "a held Sub's watch and anchor are live (sub = {})", sub.name);
             return false;
         };
         // A slot's path is spelled as the request's is, so the bytes compare; a pattern's prefix is
         // its template's anchor.
         anchor.path().as_os_str() == target.path().as_str()
             && match target {
-                // A Sub that runs sits on the identity its knobs build, which no chain's Profile
-                // holds: a template under the name sits on none.
+                // A Sub that runs sits on the identity its knobs build, which no chain's watch holds:
+                // a template under the name sits on none.
                 WatchTarget::Path(_) => watch.identity().seals(scan, *max_settle, *events),
                 // A template sits on its chain, and stamps the identity the knobs build; a Sub that
                 // runs under the name sits on no chain.

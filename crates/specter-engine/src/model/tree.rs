@@ -258,7 +258,7 @@ impl Tree {
     /// Record `watch`, founded at `id`, after every number listed there. Panics where `id` is no
     /// live slot.
     pub(super) fn attach_watch(&mut self, id: ResourceId, watch: WatchId) {
-        self.resources.get_mut(id).expect("a Profile attaches at a live slot").anchored.push(watch);
+        self.resources.get_mut(id).expect("a watch attaches at a live slot").anchored.push(watch);
     }
 
     /// Forget `watch` at `id`; nothing where the slot is gone.
@@ -268,7 +268,7 @@ impl Tree {
         }
     }
 
-    /// The numbers listed at `id`, in attach order: each Profile anchored there, and each run kept
+    /// The numbers listed at `id`, in attach order: each watch anchored there, and each run kept
     /// past its watch there until it ends.
     pub(super) fn anchored(&self, id: ResourceId) -> impl Iterator<Item = WatchId> + '_ {
         self.resources.get(id).into_iter().flat_map(|resource| resource.anchored.iter().copied())
@@ -601,8 +601,8 @@ mod tests {
         }
 
         /// Forward regression guard for the segment-store growth class. Populate N distinct-segment
-        /// children under a parent kept alive by a contribution (so the reap cascade cannot take
-        /// the parent out from under the assertion), then reap each child. Every child slot and every
+        /// children under a parent kept alive by a claim (so the reap cascade cannot take the parent
+        /// out from under the assertion), then reap each child. Every child slot and every
         /// children-map entry must return to the pre-population baseline. Together with the
         /// structural guarantee — the Tree holds no second segment store, a compile-time fact — this
         /// pins the unbounded-growth class shut: segment strings die with their slots by
@@ -638,8 +638,8 @@ mod tests {
                 prop_assert!(tree.try_reap(id));
             }
 
-            // Every child slot released; the parent retained only by its contribution; the children
-            // map fully drained.
+            // Every child slot released; the parent retained only by its claim; the children map
+            // fully drained.
             prop_assert_eq!(tree.len(), base_len);
             prop_assert!(tree.get(parent).unwrap().children.is_empty());
         }
@@ -655,10 +655,10 @@ mod tests {
     }
 
     /// Reaping a leaf unlinks it from its parent's `children`, which may orphan the parent. The
-    /// cascade walks up and reaps each ancestor that no longer has any anchors, stopping at the first
-    /// ancestor that still does. With the slots `ensure_path` made above the leaf held only by the
-    /// chain to it, the cascade frees every slot of the chain on a single `try_reap` of the leaf,
-    /// and `/` stands.
+    /// cascade walks up and reaps each ancestor nothing holds any longer, stopping at the first one
+    /// something still holds. With the slots `ensure_path` made above the leaf held only by the chain
+    /// to it, the cascade frees every slot of the chain on a single `try_reap` of the leaf, and `/`
+    /// stands.
     #[test]
     fn try_reap_cascades_through_ancestors_held_by_nothing() {
         let mut tree = Tree::default();
@@ -683,21 +683,21 @@ mod tests {
         let a = tree.ensure_child(mid, "a").expect("test live parent");
         let _b = tree.ensure_child(mid, "b").expect("test live parent");
 
-        assert!(tree.try_reap(a), "a reaps — no anchors of its own");
+        assert!(tree.try_reap(a), "a reaps — nothing of its own holds it");
 
         assert!(tree.get(a).is_none());
         assert!(tree.get(mid).is_some(), "mid still has sibling `b` as a child — cascade halts");
         assert!(tree.get(root).is_some());
     }
 
-    /// Multi-claimant retention: a slot anchored only by a co-resident contribution survives the
-    /// reap of one claim. The cascade does not fire because the slot itself never becomes empty.
+    /// Multi-claimant retention: a slot held only by a co-resident claim survives the reap of one
+    /// claim. The cascade does not fire because the slot itself never becomes empty.
     #[test]
     fn try_reap_refused_with_live_claim() {
         let mut tree = Tree::default();
         let id = tree.ensure_path(&tree_path("/a"));
         let _ = tree.claim(id, ClaimKey::Anchor(WatchId::default()), ClassSet::STRUCTURE);
-        assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
+        assert!(!tree.try_reap(id), "a live claim holds the slot");
         assert!(tree.get(id).is_some());
     }
 

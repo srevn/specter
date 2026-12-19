@@ -29,8 +29,8 @@ impl Engine {
         self.subs.iter().filter_map(|(id, _)| WatchAccount::new(self, id))
     }
 
-    /// How many Profiles are at work — in a burst, or waiting for a name of their path — and how
-    /// many runs are kept past their watches, whose commands are still out.
+    /// How many watches are at work — in a burst, or waiting for a name of their path — and how many
+    /// runs are kept past their watches, whose commands are still out.
     #[must_use]
     pub fn active_count(&self) -> usize {
         self.watches.active_count()
@@ -39,8 +39,8 @@ impl Engine {
 
 /// A watch the engine holds, read off the engine as it stands, for the life of one answer.
 ///
-/// Its state, its view and its counts are its Profile's; its name, its settle and its runs are its
-/// own.
+/// Its state, its view and its counts are its watch's; its name, its settle and its runs are its
+/// Sub's.
 ///
 /// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
 /// [`Self::is_probing`] — is what an instrument reads to set against the disk.
@@ -53,9 +53,10 @@ pub struct WatchAccount<'e> {
 }
 
 impl<'e> WatchAccount<'e> {
-    /// The watch `id` is, joined to its Profile. `None` where the registry holds no such id, or where
-    /// the watch's Profile is gone, which the attach and detach edges forbid: a watch in that breach
-    /// is none to every reader, and a match whose dynamic watch is in it has no [`Self::template`].
+    /// The watch the Sub `id` is, joined to its watch. `None` where the registry holds no such id,
+    /// or where the Sub's watch is gone, which the attach and detach edges forbid: a Sub in that
+    /// breach is none to every reader, and a match whose dynamic watch is in it has no
+    /// [`Self::template`].
     fn new(engine: &'e Engine, id: SubId) -> Option<Self> {
         let sub = engine.subs.get(id)?;
         let watch = engine.watches.get(sub.profile())?;
@@ -205,7 +206,7 @@ impl<'e> WatchAccount<'e> {
         self.id
     }
 
-    /// Its Profile's number, which an answer carries beside its own.
+    /// Its watch's number, which an answer carries beside its own.
     #[must_use]
     pub const fn profile(self) -> WatchId {
         self.sub.profile()
@@ -285,7 +286,7 @@ impl std::fmt::Debug for WatchAccount<'_> {
 pub enum ReactionAccount<'e> {
     /// It runs its program (`parameters`) over a tree read under `max_settle` and `events`. `history`
     /// is what its own runs left; `suppressed_count` counts the bursts that woke and owed no run,
-    /// and `absorb_count` those an `absorb` folded, both its Profile's.
+    /// and `absorb_count` those an `absorb` folded, both its watch's.
     Spawn {
         parameters: &'e WatchParameters,
         max_settle: Duration,

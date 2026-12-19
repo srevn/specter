@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 impl Engine {
-    /// One batch: each Profile of `doubts` that still lives and holds its anchor looks down its path
+    /// One batch: each watch of `doubts` that still lives and holds its anchor looks down its path
     /// to say whether it still does, then each of `descents` that still lives and holds none looks
     /// down its path for it ([`Self::look_down`]). A name is looked at once a batch, whichever
     /// watches' paths run through it: a batch's looks are microseconds apart, so the one answer is
@@ -184,7 +184,7 @@ impl Engine {
     /// the anchor whole at its birth ([`Self::start_seed_burst`]).
     ///
     /// Where its path was seen incomplete the anchor appeared, and the Seed is told so by its two
-    /// readers: a template on the Profile closes its enumeration ([`Self::close_enumeration`]), a
+    /// readers: a template on the watch closes its enumeration ([`Self::close_enumeration`]), a
     /// baseline never set is absence ([`Watch::note_appeared`]), and the appearance is the Seed's
     /// trigger, noted as what it is at the anchor — a directory's listing moved, a file changed —
     /// so its window opens. A path never seen incomplete tells the Seed nothing: what a watch

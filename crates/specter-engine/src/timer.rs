@@ -12,7 +12,7 @@ use std::time::Instant;
 ///
 /// Ordering is `(deadline, watch, id)` — the documented tie-break. `id` is unique within the heap's
 /// lifetime, so the third tier guarantees a total order. `kind` rides on the entry as a dispatch
-/// hint (pop validates it against the owning Profile's burst slot; the engine routes Settle vs
+/// hint (pop validates it against the owning watch's burst slot; the engine routes Settle vs
 /// `BurstDeadline` directly without re-deriving from state) but is **not** part of the ordering
 /// identity — a manual `Ord` impl makes that explicit and prevents a future field reorder from
 /// silently changing tie-break semantics.
@@ -43,17 +43,16 @@ impl PartialOrd for TimerEntry {
 ///
 /// Lazy invalidation: a cancelled timer stays in the heap until [`pop_top`](Self::pop_top) returns
 /// it; the engine drops it once it is the heap's earliest, due or not, checked against the owning
-/// Profile's burst. `O(log n)` removal would force a slot map alongside the heap; the lazy form is
+/// watch's burst. `O(log n)` removal would force a slot map alongside the heap; the lazy form is
 /// cheaper for the typical "schedule, fire, occasionally cancel" workload.
 ///
-/// Sizing: live count is at most two per Active Profile — `Batching` holds `Settle` +
-/// `BurstDeadline`; `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` and `Rebasing`
-/// hold none. Stale entries are bounded by reads, not events: a note in `Batching` moves the burst's
-/// window and inserts nothing, but for the one that makes a look due before the close, which re-arms
-/// the rest once a read, and a popped `Settle` re-arms only where the window's close moved later.
-/// What goes stale is a timer a phase change overtakes: that re-armed rest, the resting `Settle` a
-/// closing read sent at once leaves (the deadline's, a cold Seed's), and `BurstDeadline` at
-/// `Awaiting` entry.
+/// Sizing: live count is at most two per Active watch — `Batching` holds `Settle` + `BurstDeadline`;
+/// `Verifying` / `Draining` hold `BurstDeadline` alone; `Awaiting` and `Rebasing` hold none. Stale
+/// entries are bounded by reads, not events: a note in `Batching` moves the burst's window and
+/// inserts nothing, but for the one that makes a look due before the close, which re-arms the rest
+/// once a read, and a popped `Settle` re-arms only where the window's close moved later. What goes
+/// stale is a timer a phase change overtakes: that re-armed rest, the resting `Settle` a closing
+/// read sent at once leaves (the deadline's, a cold Seed's), and `BurstDeadline` at `Awaiting` entry.
 ///
 /// **Visibility.** `pub(crate)` — the heap itself is engine-internal; the bin layer only ever holds
 /// the [`TimerEntry`] returned by [`crate::Engine::pop_expired`]. Demoting the type keeps the engine
@@ -68,7 +67,7 @@ pub(crate) struct TimerHeap {
 
 impl TimerHeap {
     /// Schedule a fresh timer. Returns the minted [`TimerId`]; the engine stores this on the owning
-    /// Profile's burst so `pop_expired` can recognize live timers from cancelled ones.
+    /// watch's burst so `pop_expired` can recognize live timers from cancelled ones.
     ///
     /// `kind` rides along on the entry; on pop it tells the engine which burst slot to validate
     /// against and which transition to dispatch — without it, the engine would re-derive from state
@@ -158,8 +157,8 @@ mod tests {
 
     #[test]
     fn pop_breaks_ties_by_watch_then_id() {
-        // Same deadline, different profile: the smaller profile pops first even when scheduled later
-        // — confirms profile-tier tie-break.
+        // Same deadline, different watch: the smaller watch pops first even when scheduled later —
+        // confirms watch-tier tie-break.
         let mut heap = TimerHeap::default();
         let when = Instant::now();
         let high_watch = key(0xdead_beef);
@@ -176,7 +175,7 @@ mod tests {
 
     #[test]
     fn pop_breaks_ties_by_id_within_same_watch() {
-        // Same deadline, same profile, two timers: the smaller-Ord TimerId pops first. TimerId is a
+        // Same deadline, same watch, two timers: the smaller-Ord TimerId pops first. TimerId is a
         // plain u64 wrapper so Ord is u64::cmp, but the test compares the actual minted ids rather
         // than assuming a mint order — keeps the assertion robust if MonotonicCounter's semantics
         // ever change.

@@ -132,8 +132,8 @@ fn log(diagnostic: &Diagnostic) {
 
 /// What a [`Diagnostic`] is about, as a filtered stream reads it ([`DiagnosticSub`]): the `about`
 /// [`super::Hub::dispatch_to_subscribers`] takes, projected here so the hub never names
-/// [`Diagnostic`] internals. A Profile-keyed line (`ProfileReaped`, `ProfileParked`, …) is about no
-/// Sub and reaches unfiltered subscribers only.
+/// [`Diagnostic`] internals. A `profile`-keyed line (`ProfileReaped`, `ProfileParked`, …) is about
+/// no Sub and reaches unfiltered subscribers only.
 ///
 /// Total over the [`Diagnostic`] enum — a new core variant is a compile error here. The verbose
 /// `None`-arm enumeration is deliberate: a future variant carrying a Sub that this function silently
@@ -297,7 +297,7 @@ mod tests {
         );
     }
 
-    /// Profile-keyed and metadata-only variants project to `None` — they reach unfiltered
+    /// `profile`-keyed and metadata-only variants project to `None` — they reach unfiltered
     /// subscribers, never filtered ones. Catches a future variant that carries a [`SubId`] but lands
     /// in the wrong arm.
     #[test]

@@ -38,7 +38,7 @@
 //!   into a function-of-data invariant: `leaf_hash(l) == hash_leaf(l.fields)` and `dir_hash(d) ==
 //!   hash_dir(d.fields)` hold by construction, not by convention.
 //! - 128-bit width (`siphasher::sip128`): pair-comparison space at scale (`O(levels × bursts ×
-//!   profiles)`) makes 64-bit collision probability uncomfortable; 128 bits is astronomically safe.
+//!   watches)`) makes 64-bit collision probability uncomfortable; 128 bits is astronomically safe.
 //! - `FsIdentity` folds into a digest only via [`crate::inode::encode_into`] (`inode` then `device`,
 //!   each a little-endian `u64`); nested digests (`leaf_hash`, `dir_hash`) fold through
 //!   `StableHasher::put_u128`, an endian-explicit width. Pinned by
@@ -474,10 +474,10 @@ impl ResourceKind {
 ///   content). A boundary: its identity is all the proof folds.
 /// - `Denied` — the shape lists it, and the walk could not read it and holds no earlier listing of
 ///   it: its identity is all that is known. It never stages into a diff ([`diff_dir_pair`],
-///   [`Diff::all_created`], [`Diff::all_deleted`]), so its Profile gives it no Tree slot and never
+///   [`Diff::all_created`], [`Diff::all_deleted`]), so its watch gives it no Tree slot and never
 ///   asks for a watch the kernel would refuse on a directory the process may not read.
 ///
-/// Within a Profile — whose scan shape and depth bounds are fixed for its life, and whose cross-fs
+/// Within a watch — whose scan shape and depth bounds are fixed for its life, and whose cross-fs
 /// identity bifurcates through `fs_id` rather than this variant — one identity changes variant one
 /// way only: `Denied` → `Covered`, a branch that opened. Between a listed variant and `Uncovered` a
 /// change would need a gate the config froze, and `Covered` → `Denied` would be a walk denied a
@@ -1065,9 +1065,8 @@ pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
                 out.modified.push(EntryRef::at_anchor(new));
             }
         }
-        // Kernel-identity change at the file Profile's anchor: same-segment kind/identity flip. Emit
-        // Deleted + Created (no Rename: a file Profile sees its anchor as one fact, not a moved
-        // name).
+        // Kernel-identity change at the file watch's anchor: same-segment kind/identity flip. Emit
+        // Deleted + Created (no Rename: a file watch sees its anchor as one fact, not a moved name).
         Some(old) => {
             out.deleted.push(EntryRef::at_anchor(old));
             out.created.push(EntryRef::at_anchor(new));
@@ -1209,7 +1208,7 @@ fn diff_same_name(
                 }
                 _ => {
                     // Every other same-fs_id flip is unreachable. Between a listed variant and
-                    // `Uncovered` it would need a gate the config froze (a Profile's `max_depth` is
+                    // `Uncovered` it would need a gate the config froze (a watch's `max_depth` is
                     // fixed for its life, and a crossing of devices changes `fs_id`); `Covered` →
                     // `Denied` would be a walk denied a directory it held a listing of, where that
                     // listing stands in.

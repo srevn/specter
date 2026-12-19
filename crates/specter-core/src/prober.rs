@@ -90,7 +90,7 @@ pub enum ProbeRequest {
     /// I/O). No baseline (a leaf has no descendants to skip), no `obligation` (a single `lstat` is
     /// definitionally authoritative — no subtree to discharge a proof over).
     AnchorFile {
-        /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
+        /// Watch the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
         /// by the Sensor's expectation-map insertion.
         owner: WatchId,
         /// Engine-monotonic correlation token — pairs request with response.
@@ -103,33 +103,33 @@ pub enum ProbeRequest {
     /// returns `ProbeOutcome::SubtreeProven { snapshot, authority }` rooted at `target_path` (or
     /// `Vanished` / `Failed`); the `authority` names what the walk had cause to read and could not.
     Subtree {
-        /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
+        /// Watch the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
         /// by the Sensor's expectation-map insertion.
         owner: WatchId,
         /// Engine-monotonic correlation token — pairs request with response.
         correlation: ProbeCorrelation,
         /// Filesystem path of the directory to walk — the **recursion root** and graft point. The
         /// deepest start that still covers every chain the walk reads (the deepest directory the
-        /// Profile's snapshot lists on the way to their common ancestor; for a read of the whole
+        /// watch's snapshot lists on the way to their common ancestor; for a read of the whole
         /// subtree, the anchor), at-or-under `anchor_path`. `Arc::clone` of the slot's materialised
         /// path, shipped on the wire — the walker holds no slot and never needs the engine's
         /// `ResourceId`. An empty path is the lone failure mode (the engine's stale-id sentinel);
         /// the walker treats empty as `Vanished`.
         target_path: Arc<Path>,
-        /// The Profile anchor: the basis every dirent's scope is measured from, as the engine's
+        /// The watch anchor: the basis every dirent's scope is measured from, as the engine's
         /// coverage measures it. Measured from `target_path` instead, an anchor-relative glob would
         /// drop an in-scope leaf whenever the walk roots below the anchor. `target_path` is
         /// at-or-under it; a walk rooted outside it is a walker fault.
         anchor_path: Arc<Path>,
-        /// The scan the walk honours: the Profile's frozen config behind its sharing handle — a
+        /// The scan the walk honours: the watch's frozen config behind its sharing handle — a
         /// refcount bump at emit time; workers read the same allocation concurrently across probes.
         scan_config: Arc<ScanConfig>,
-        /// The Profile's listing of `target_path`, matched to each directory's earlier self by name
+        /// The watch's listing of `target_path`, matched to each directory's earlier self by name
         /// and identity ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh
         /// read and for one it could not read, and is itself the answer for one the walk reads and
-        /// finds as it holds it. `None` only for a Profile that holds no listing yet, whose walk
-        /// roots at the anchor: the engine roots a walk below the anchor only at a directory its
-        /// snapshot lists.
+        /// finds as it holds it. `None` only for a watch that holds no listing yet, whose walk roots
+        /// at the anchor: the engine roots a walk below the anchor only at a directory its snapshot
+        /// lists.
         prior: Option<Arc<DirSnapshot>>,
         /// What the walk must read afresh.
         obligation: ProofObligation,
@@ -137,7 +137,7 @@ pub enum ProbeRequest {
 }
 
 impl ProbeRequest {
-    /// Profile the engine demuxes the response back to.
+    /// Watch the engine demuxes the response back to.
     #[must_use]
     pub const fn owner(&self) -> WatchId {
         match self {
@@ -209,8 +209,8 @@ pub enum ProbeFailure {
 
 /// Walker outcome.
 ///
-/// `Vanished` / `Failed` are intent-agnostic (the engine routes those by the Profile's state, not
-/// by request shape — a vanished anchor is a vanished anchor regardless of whether the walker was
+/// `Vanished` / `Failed` are intent-agnostic (the engine routes those by the watch's state, not by
+/// request shape — a vanished anchor is a vanished anchor regardless of whether the walker was
 /// looking at a file or a directory). The success outcomes are distinct by the request's kind: a
 /// file's `AnchorOk`, and a directory's `SubtreeProven` with its [`ProofAuthority`] certificate.
 #[derive(Debug, Clone)]

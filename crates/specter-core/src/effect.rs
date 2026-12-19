@@ -126,7 +126,7 @@ impl Effect {
     }
 }
 
-/// The key a completion is routed by: the Sub, its Profile, and a per-file Effect's file.
+/// The key a completion is routed by: the Sub, its watch, and a per-file Effect's file.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EffectKey {
     PerFile { sub: SubId, profile: WatchId, resource: ResourceId },
@@ -134,7 +134,7 @@ pub enum EffectKey {
 }
 
 impl EffectKey {
-    /// The Profile the completion is routed to.
+    /// The watch the completion is routed to.
     #[must_use]
     pub const fn profile(&self) -> WatchId {
         match *self {
@@ -192,7 +192,7 @@ pub struct Failures {
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
 /// Effect's plan ends ([`Self::new`]).
 ///
-/// `key` routes it to its Profile, and `correlation` tells which Effect it completes.
+/// `key` routes it to its watch, and `correlation` tells which Effect it completes.
 #[derive(Debug, Clone, Copy)]
 pub struct EffectCompletion {
     pub key: EffectKey,
@@ -218,7 +218,7 @@ mod tests {
         let (watch, sub, resource) = (key(7), key(11), key(13));
         let per_file = EffectKey::PerFile { sub, profile: watch, resource };
         let subtree = EffectKey::Subtree { sub, profile: watch };
-        assert_eq!(per_file.profile(), watch, "PerFile.profile() returns the owning Profile");
-        assert_eq!(subtree.profile(), watch, "Subtree.profile() returns the owning Profile");
+        assert_eq!(per_file.profile(), watch, "PerFile.profile() returns the owning watch");
+        assert_eq!(subtree.profile(), watch, "Subtree.profile() returns the owning watch");
     }
 }

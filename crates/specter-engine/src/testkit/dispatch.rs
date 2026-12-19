@@ -1,6 +1,6 @@
 //! The drivers of the pure step and the readers of what it hands back, for the crate's unit tests
 //! alone: an [`Engine`] is stepped with no round, so a step's watch asks go unanswered and no watch
-//! looks down its path, and its Profiles and slots are named by their numbers.
+//! looks down its path, and its watches and slots are named by their numbers.
 
 use super::SETTLE;
 use crate::model::{ActiveBurst, Deadline, PreFirePhase, Resource, Tree, WatchState};
@@ -21,8 +21,8 @@ use std::time::Instant;
 /// assert its absence too). Not `#[must_use]`: the drain is the point, the diagnostics are a
 /// byproduct.
 ///
-/// This is the *parked-siblings* drain discipline: correct when any co-Profile in flight holds no
-/// timer expirable at `at` (a Verifying Profile has no settle timer; a Draining one holds only its
+/// This is the *parked-siblings* drain discipline: correct when any co-watch in flight holds no timer
+/// expirable at `at` (a Verifying watch has no settle timer; a Draining one holds only its
 /// `MAX_SETTLE` deadline, far past a `start + SETTLE*2` confirm window). A Seed is driven by its
 /// own id ([`seed_to_idle`]) instead, precisely so a blanket drain here cannot disturb it.
 pub(crate) fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
@@ -78,8 +78,8 @@ pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelati
 
 /// Read `id`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
 ///
-/// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-Profile
-/// setup's sibling Profiles untouched.
+/// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-watch
+/// setup's sibling watches untouched.
 #[must_use]
 pub(crate) fn settle_timer(engine: &Engine, id: WatchId) -> TimerId {
     let watch = engine.watches.get(id).unwrap();

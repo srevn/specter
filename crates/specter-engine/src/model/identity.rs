@@ -1,7 +1,7 @@
-//! A Profile's identity: the scan, the ceiling and the mask it is founded under.
+//! A watch's identity: the scan, the ceiling and the mask it is founded under.
 //!
 //! An identity is built from either shape of scan: [`ProfileIdentity::new`] from a subtree scan,
-//! the identity of a Profile that fires, and [`ProfileIdentity::discovery`] from a pattern's chain
+//! the identity of a watch that fires, and [`ProfileIdentity::discovery`] from a pattern's chain
 //! alone, whose mask and ceiling it fixes.
 
 use specter_core::{ClassSet, MatchChain, ScanConfig, SubtreeScan};
@@ -13,12 +13,12 @@ use std::time::Duration;
 /// Never a watch's own `settle`, which debounces its reaction: a `settle = "30s"` must not become
 /// thirty seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass.
 pub(super) const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
-/// A discovery Profile's ceiling: it bounds mint latency under sustained chain churn.
+/// A discovery watch's ceiling: it bounds mint latency under sustained chain churn.
 const DISCOVERY_MAX_SETTLE: Duration = Duration::from_secs(2);
 // A walk whose settle passed its ceiling would meet its deadline before its window closed.
 const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nanos());
 
-/// The scan, the ceiling and the mask a Profile is founded under, frozen for its lifetime.
+/// The scan, the ceiling and the mask a watch is founded under, frozen for its lifetime.
 ///
 /// Its fields are private: each of its two constructors pairs a shape of scan with the mask and the
 /// ceiling it is read under, a subtree's the request's and a chain's its own.
@@ -34,13 +34,13 @@ pub(crate) struct ProfileIdentity {
 }
 
 impl ProfileIdentity {
-    /// A firing Profile's identity: a subtree scan under a ceiling and a mask.
+    /// A firing watch's identity: a subtree scan under a ceiling and a mask.
     #[must_use]
     pub(crate) fn new(scan: SubtreeScan, max_settle: Duration, events: ClassSet) -> Self {
         Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), max_settle, events }
     }
 
-    /// The identity of the Profile that walks `chain`: its mask is the chain's witness classes and
+    /// The identity of the watch that walks `chain`: its mask is the chain's witness classes and
     /// its ceiling the discovery pair's, whatever the watch over it says, so settle-window silence
     /// witnesses its match set.
     #[must_use]

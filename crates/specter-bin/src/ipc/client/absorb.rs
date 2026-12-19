@@ -1,6 +1,6 @@
 //! `specter absorb <name> [--for <dur>]` client handler — arm a fold-without-fire window on the named
-//! watch's Profile. The next fireable burst (or an in-flight one) advances the baseline silently
-//! instead of firing, folding an expected replication rather than echoing it.
+//! watch. The next fireable burst (or an in-flight one) advances the baseline silently instead of
+//! firing, folding an expected replication rather than echoing it.
 //!
 //! Exit-code discipline matches the other unit-ack verbs (`disable` / `enable` / `reload`): `0` on
 //! `Ok`, `1` on any structured failure (connect / send / receive / daemon-side `Err`). The structured

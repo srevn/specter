@@ -1,4 +1,4 @@
-//! A walk's answer committed to its Profile's view, the claims of the entries under the walk's target
+//! A walk's answer committed to its watch's view, the claims of the entries under the walk's target
 //! brought to that view, and a view let go whole with the claims under it.
 
 use crate::claim::{claim_watch, release_watch};
@@ -23,7 +23,7 @@ pub(crate) struct Commit {
 /// What a commit was made over, at its walk's root.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PriorView {
-    /// No view and no baseline: the Profile's first read, which its install takes as the baseline.
+    /// No view and no baseline: the watch's first read, which its install takes as the baseline.
     /// Everything it shows is what the watch attached over.
     Nothing,
     /// No view, over a baseline: the anchor appeared, or returned. Every entry is seen for the first
@@ -35,7 +35,7 @@ pub(crate) enum PriorView {
 
 impl PriorView {
     /// What a commit made over `prior`, the view at its walk's root, finds: the view, or, where there
-    /// is none, the Profile's first read or a return to its baseline.
+    /// is none, the watch's first read or a return to its baseline.
     pub(crate) fn new(prior: Option<TreeSnapshot>, baseline: &Baseline) -> Self {
         match (prior, baseline) {
             (Some(prior), _) => Self::View(prior),
@@ -51,7 +51,7 @@ impl PriorView {
 /// `None` if `relative` is empty (a degenerate case reachable only via spec-violating inputs).
 ///
 /// **Multi-component segments.** `Diff` entries may carry multi-segment relative paths like
-/// `subdir/file.txt` for recursive Profiles. `ensure_child` is single-component by design (`(parent,
+/// `subdir/file.txt` for recursive watches. `ensure_child` is single-component by design (`(parent,
 /// segment)` is the slot identity); this helper ensures each component on the way, so an entry that
 /// comes before its parent's makes its parents' slots first.
 ///
@@ -114,9 +114,9 @@ pub(crate) fn find_descendant(tree: &Tree, base: ResourceId, relative: &str) -> 
 // the releases, the claims, and graft
 // ---------------------------------------------------------------------------
 
-/// The classes `watch`'s watch on `entry`, which `listing` holds, is asked with, where the entry
-/// holds one: the Profile's mask for a directory the walk listed, and for a regular file where the
-/// mask hears files. A mount point — a directory the walk did not list, on another device than
+/// The classes the kernel watch on `entry`, which `listing` holds, is asked with for `watch`, where
+/// the entry holds one: `watch`'s mask for a directory the walk listed, and for a regular file where
+/// the mask hears files. A mount point — a directory the walk did not list, on another device than
 /// `listing` — is watched for its departure alone, under a mask that hears one (`structure`): on
 /// Linux its own watch is the one an unmount raises a note on. Nothing else holds a watch: a symlink
 /// or a special file ([`ResourceKind::try_from`]), a directory the walk could not read, or a boundary
@@ -139,13 +139,13 @@ fn watched_as(watch: &Watch, listing: &DirSnapshot, entry: &ChildEntry) -> Optio
     }
 }
 
-/// Give back the [`ClaimKey::Descendant`] contribution `watch` holds at each entry `diff` deleted
-/// or renamed away, relative paths under `base`, and reap each slot nothing holds any more.
+/// Give back the [`ClaimKey::Descendant`] claim `watch` holds at each entry `diff` deleted or renamed
+/// away, relative paths under `base`, and reap each slot nothing holds any more.
 ///
-/// A release reads the slot's contributions, never [`watched_as`]: what the Profile holds there is
-/// given back, so no change in what an install would decide — a kind re-stamped by a co-covering
-/// Profile's graft, or a rule that moved — can strand a watch. A slot the Profile made with no watch
-/// has nothing to give back, and is reaped all the same.
+/// A release reads the slot's claims, never [`watched_as`]: what the watch holds there is given back,
+/// so no change in what an install would decide — a kind re-stamped by a co-covering watch's graft,
+/// or a rule that moved — can strand a kernel watch. A slot the watch made with no kernel watch has
+/// nothing to give back, and is reaped all the same.
 pub(crate) fn release_deleted(
     diff: &Diff, watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
@@ -164,7 +164,7 @@ pub(crate) fn release_deleted(
 
 /// Take `id`'s view and give back every claim under it ([`release_deleted`], over all the view
 /// lists): the view's entries are those claims' membership, so the two go together, at the anchor's
-/// loss and at the Profile's reap. Nothing where the Profile holds no view, or a file's, which lists
+/// loss and at the watch's reap. Nothing where the watch holds no view, or a file's, which lists
 /// nothing below its anchor: a second call finds none.
 pub(crate) fn release_view(
     id: WatchId, tree: &mut Tree, watches: &mut Watches, out: &mut StepOutput,
@@ -180,9 +180,9 @@ pub(crate) fn release_view(
 }
 
 /// Ensure a slot under `base` for each entry `diff` created or renamed to, set its kind, and claim
-/// its watch for `watch` where the entry, as `answer` lists it, holds one ([`watched_as`]). `answer`
-/// is the walk's answer at `base`, which is live (graft's target): [`ensure_descendant`]'s walk rests
-/// on it.
+/// its kernel watch for `watch` where the entry, as `answer` lists it, holds one ([`watched_as`]).
+/// `answer` is the walk's answer at `base`, which is live (graft's target): [`ensure_descendant`]'s
+/// walk rests on it.
 ///
 /// The slots are made in the diff's order, the created entries before those renamed to. No order is
 /// promised by it: a slot's number is its place in the Tree's allocation history, a reaped number
@@ -318,9 +318,9 @@ mod tests {
     // Fixtures
     // ---------------------------------------------------------------------------
 
-    /// A Profile on the directory `/root` under the default scan, attached, its mask `events`: a
-    /// mask that hears files (`content`, `metadata`) watches each regular file a read lists, one
-    /// that hears listings alone (`structure`) the directories alone.
+    /// A watch on the directory `/root` under the default scan, attached, its mask `events`: a mask
+    /// that hears files (`content`, `metadata`) watches each regular file a read lists, one that
+    /// hears listings alone (`structure`) the directories alone.
     fn anchor(events: ClassSet) -> (Tree, Watches, ResourceId, WatchId) {
         let mut tree = Tree::default();
         let mut watches = Watches::default();
@@ -451,11 +451,11 @@ mod tests {
     #[test]
     fn a_dir_deletion_releases_its_watch() {
         // Diff carries a single `deleted` entry for a covered Dir; the helper must release the
-        // Profile's contribution, and its watch is let go.
+        // watch's claim, and the slot's watch is let go.
         let (mut tree, _, root, watch) = anchor(ClassSet::STRUCTURE);
         // Materialise the Dir slot first so the delete path has something to `release_watch` against.
-        // Pre-populate with the same contribution release_deleted will drop on delete (the Profile's
-        // events, here STRUCTURE).
+        // Pre-populate with the same claim release_deleted will drop on delete (the watch's events,
+        // here STRUCTURE).
         let sub_dir = tree.ensure_child(root, "sub").expect("test live parent");
         tree.set_kind(sub_dir, ResourceKind::Dir);
         crate::claim::claim_watch(
@@ -511,11 +511,10 @@ mod tests {
 
     #[test]
     fn a_release_gives_back_the_held_watch_whatever_the_slot_became() {
-        // A co-covering Profile's graft can re-stamp a shared slot's kind between this Profile's
-        // install and its release: at the rim of a one-level bound a File→Dir re-stamp classifies
-        // the slot Boundary, where no install puts a watch. The release gives the per-file
-        // contribution back all the same, or it, the slot and its kernel FD would stay for the
-        // daemon's lifetime.
+        // A co-covering watch's graft can re-stamp a shared slot's kind between this watch's install
+        // and its release: at the rim of a one-level bound a File→Dir re-stamp classifies the slot
+        // Boundary, where no install puts a kernel watch. The release gives the per-file claim back
+        // all the same, or it, the slot and its kernel FD would stay for the daemon's lifetime.
         let mut tree = Tree::default();
         let mut watches = Watches::default();
         let fs_root = tree.ensure_root();
@@ -536,7 +535,7 @@ mod tests {
             &mut StepOutput::default(),
         );
 
-        // The re-stamp: another Profile observed an atomic File→Dir replace at the same path and
+        // The re-stamp: another watch observed an atomic File→Dir replace at the same path and
         // grafted first.
         tree.set_kind(leaf, ResourceKind::Dir);
 
@@ -553,7 +552,7 @@ mod tests {
         assert_eq!(
             asks(&tree, &out),
             [(leaf, None)],
-            "a release gives back the watch the Profile holds, whatever the slot's kind became",
+            "a release gives back the watch the watch holds, whatever the slot's kind became",
         );
     }
 
@@ -701,9 +700,9 @@ mod tests {
 
     #[test]
     fn graft_watches_no_symlink_or_special_leaf() {
-        // A per-file Profile watches its regular file; then the file is replaced by a FIFO, beside
-        // a symlink and a new regular file. The replaced file gives its watch back, the new file
-        // takes one, and the FIFO and the symlink take none.
+        // A per-file watch watches its regular file; then the file is replaced by a FIFO, beside a
+        // symlink and a new regular file. The replaced file gives its watch back, the new file takes
+        // one, and the FIFO and the symlink take none.
         let (mut tree, mut watches, root, watch) = anchor(ClassSet::CONTENT);
         let mut graft_response = |tree: &mut Tree, response| {
             let mut out = StepOutput::default();
@@ -741,7 +740,7 @@ mod tests {
     // graft — what holds a watch
     // ---------------------------------------------------------------------------
 
-    /// A commit asks for the watch of what its answer lists: a listed directory at the Profile's
+    /// A commit asks for the kernel watch of what its answer lists: a listed directory at the watch's
     /// mask; a mount point — a directory its answer does not list, on another device than the listing
     /// that holds it — at no class, and only under a mask that hears its departure; a boundary on
     /// its listing's device at none.
@@ -822,7 +821,7 @@ mod tests {
     /// A commit asks again for each slot at or under its target — the target's own included — whose
     /// object departed while its view kept the entry, at an equal hash too, by its claim and at the
     /// mask that claim holds; not for one under another target, one refused, or one only another
-    /// Profile's view claims.
+    /// watch's view claims.
     #[test]
     fn graft_asks_again_for_the_departed_slots_its_view_still_shows() {
         let (mut tree, mut watches, root, watch) = anchor(ClassSet::STRUCTURE);
@@ -876,7 +875,7 @@ mod tests {
 
     #[test]
     fn graft_emits_diagnostic_when_path_crosses_uncovered_intermediate() {
-        // Setup: Tree has root → a → b (all live slots). The Profile's view is anchored at root with
+        // Setup: Tree has root → a → b (all live slots). The watch's view is anchored at root with
         // entry "a" stored as `DirChild::Uncovered(_)` (engine never observed below "a"). A probe
         // response arrives for target `b`. The Tree gives the names a and b, but the splice cannot
         // navigate the *snapshot*'s coverage path — `prior.find_covered_dir("a")` returns `None`
@@ -920,15 +919,15 @@ mod tests {
     #[test]
     fn graft_kind_flip_inode_reuse_retypes_slot_and_installs_watch() {
         // Kind-flip + inode-reuse regression. Failing lifecycle:
-        // 1. Prior: `/root/foo` is a covered Leaf (File, inode=42, has per-file watch contribution
-        //    under a per-file Profile).
+        // 1. Prior: `/root/foo` is a covered Leaf (File, inode=42, its kernel watch claimed under a
+        //    per-file watch).
         // 2. Probe response: `/root/foo` is now a covered Dir at the SAME inode (kernel inode reuse
         //    across the kind flip). The response's dir entry carries an observed subtree.
         // 3. Expected post-graft state:
         //    - The old File slot is reaped (generation incremented).
         //    - A fresh-generation Tree slot at `(root, "foo")` exists with kind = Dir.
-        //    - The new slot's contributions include `ClaimKey::Descendant(watch)` for the per-file
-        //      Profile's events.
+        //    - The new slot's claims include `ClaimKey::Descendant(watch)` for the per-file watch's
+        //      events.
         //    - The new slot's watch is asked for.
         //
         // Keying entity identity on `(inode, device)` alone would, under inode reuse across a kind
@@ -938,8 +937,8 @@ mod tests {
         // and claim then apply symmetrically.
         let (mut tree, mut watches, root, watch) = anchor(ClassSet::CONTENT);
 
-        // Pre-materialise the prior File slot at `(root, "foo")` with a watch contribution matching
-        // the per-file Profile's mask.
+        // Pre-materialise the prior File slot at `(root, "foo")` with a claim matching the per-file
+        // watch's mask.
         let prior_foo = tree.ensure_child(root, "foo").expect("test live parent");
         tree.set_kind(prior_foo, ResourceKind::File);
         crate::claim::claim_watch(
@@ -997,11 +996,11 @@ mod tests {
             .expect("post-graft slot must have a recorded kind");
         assert_eq!(kind, ResourceKind::Dir, "new slot must be re-typed to Dir");
 
-        // 3. New slot carries the Profile's descendant contribution.
+        // 3. New slot carries the watch's descendant claim.
         let has_claim = tree.get(new_foo).is_some_and(crate::model::Resource::is_claimed);
         assert!(
             has_claim,
-            "new Dir slot must carry the Profile's descendant contribution \
+            "new Dir slot must carry the watch's descendant claim \
              (kind-flip didn't install Watch — regression)",
         );
 
@@ -1011,15 +1010,15 @@ mod tests {
             "the new Dir slot's watch must be asked for"
         );
 
-        // 5. The descendant `nested.rs` was materialised under the new Dir slot. Per-file Profile ⇒
-        //    covered Leaf carries a watch contribution too.
+        // 5. The descendant `nested.rs` was materialised under the new Dir slot. Per-file watch ⇒
+        //    covered Leaf carries a claim too.
         let nested =
             tree.find(new_foo, "nested.rs").expect("descendant `nested.rs` must be materialised");
         let nested_watched = tree.get(nested).is_some_and(crate::model::Resource::is_claimed);
         assert!(
             nested_watched,
             "covered descendant of the new Dir must carry its own watch \
-             contribution under a per-file Profile",
+             claim under a per-file watch",
         );
     }
 }

@@ -20,7 +20,7 @@ pub struct PatternSpec {
     /// Where a template of this pattern attaches: the segments before the first glob, read as a
     /// static path is.
     pub prefix: AttachPath,
-    /// Shared with the scan of the Profile that walks it.
+    /// Shared with the scan of the watch that walks it.
     pub chain: Arc<MatchChain>,
 }
 

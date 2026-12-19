@@ -63,8 +63,8 @@ impl SpawnSpec {
 /// What a watch runs: its debounce and what it launches — the unit an edit of its parameters
 /// replaces.
 ///
-/// Carries no Profile-identity field, so a Sub cannot express (or leak) a sibling Profile's
-/// config/mask — demonstrated unrepresentable:
+/// Carries no watch-identity field, so a Sub cannot express (or leak) a sibling watch's config/mask
+/// — demonstrated unrepresentable:
 ///
 /// ```compile_fail
 /// use specter_core::WatchParameters;
@@ -77,8 +77,8 @@ impl SpawnSpec {
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchParameters {
-    /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its Profile's
-    /// identity: an edit of it rebinds the Sub in place.
+    /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its watch's identity:
+    /// an edit of it rebinds the Sub in place.
     pub settle: Duration,
     pub spawn: SpawnSpec,
 }
@@ -107,8 +107,8 @@ impl WatchTarget {
 /// One watch an operator wants, by its name: its target, and its knobs said once.
 ///
 /// At an anchor the knobs describe the one Sub the request attaches; for a pattern, each Sub its
-/// template mints, while the template's own Profile takes its identity from the pattern alone. The
-/// identity of the Profile a Sub fires on travels as its preimage — a subtree scan, a ceiling and a
+/// template mints, while the template's own watch takes its identity from the pattern alone. The
+/// identity of the watch a Sub fires on travels as its preimage — a subtree scan, a ceiling and a
 /// mask — so no request seats a firing Sub on a chain. A request cannot say "minted": it names no
 /// template.
 #[derive(Clone, Debug, Eq, PartialEq)]

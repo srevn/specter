@@ -17,15 +17,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// What a Profile's view holds that no kernel watch speaks for ([`Engine::unwatched_entries`]): the
-/// classes no watch speaks for at any entry, and the entries whose own watch the Tree holds unbound.
+/// What a watch's view holds that no kernel watch speaks for ([`Engine::unwatched_entries`]): the
+/// classes no kernel watch speaks for at any entry, and the entries whose own watch the Tree holds
+/// unbound.
 #[derive(Debug)]
 pub(crate) struct UnwatchedEntries<I> {
     /// The classes of the shape's proof the mask leaves unannounced ([`Watch::unannounced`]).
     pub(crate) unannounced: ClassSet,
     /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
     /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
-    /// another Profile's among them, is tested for this Profile's claim.
+    /// another watch's among them, is tested for this watch's claim.
     pub(crate) entries: I,
 }
 
@@ -64,8 +65,8 @@ impl Engine {
     ///
     /// A gate stops at the burst's side of the fire: a phase-level mismatch within it is caught by
     /// the helper's inner phase match. `finish_burst_to_idle` and [`Self::restart_or_finish`] are
-    /// intentionally idempotent (a Profile with no burst finishes nothing) and bypass the gate, as
-    /// do the single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
+    /// intentionally idempotent (a watch with no burst finishes nothing) and bypass the gate, as do
+    /// the single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
     /// [`Self::discharge`], [`Self::note_walk_read`] and [`Self::note_walk_unread`]: their callers
     /// — a referenced timer's expiry, an overflow's snapshot, a probe response the gate routed, a
     /// conclusion — already proved the state, so a routing diagnostic there would be spurious; they
@@ -94,10 +95,10 @@ impl Engine {
     /// - **`None`** — the engine decided the Seed, with no kernel signal behind it. Nothing asks it
     ///   for quiet unless an earlier burst parked evidence, so its first fully read answer meets
     ///   the window closed, and the burst concludes on it.
-    /// - **`Some(noted)`** — kernel activity stands behind it: an event reached a Profile at rest
-    ///   with no view, or its anchor was seen appearing ([`Self::hold_anchor`]). The first read
-    ///   covers the trigger, so what it shows under it is announced; the window, open from the birth,
-    ///   holds the conclusion for a closing read a `settle` on.
+    /// - **`Some(noted)`** — kernel activity stands behind it: an event reached a watch at rest with
+    ///   no view, or its anchor was seen appearing ([`Self::hold_anchor`]). The first read covers
+    ///   the trigger, so what it shows under it is announced; the window, open from the birth, holds
+    ///   the conclusion for a closing read a `settle` on.
     ///
     /// Its deadline bounds that window and a first read that runs past `max_settle` (slow disk, NFS)
     /// alike: reached while the first read is in flight, its answer is the burst's last, and a run
@@ -112,19 +113,19 @@ impl Engine {
         if !self.require(id, BurstHelper::StartSeedBurst, out) {
             return;
         }
-        // `require` proved the Profile live and Idle, so its Sub is on it: a settle to rest on.
+        // `require` proved the watch live and Idle, so its Sub is on it: a settle to rest on.
         let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             return;
         };
-        // A Profile at rest holds its anchor, and its claim on it with it: the claim is made before
-        // the anchor is held, and every loss lets it go on the way to `Pending`. A Profile here with
+        // A watch at rest holds its anchor, and its claim on it with it: the claim is made before
+        // the anchor is held, and every loss lets it go on the way to `Pending`. A watch here with
         // none was held by a consumer that claimed nothing — tripped in CI instead of fabricating a
-        // baseline over a tree no watch speaks for.
+        // baseline over a tree no kernel watch speaks for.
         debug_assert!(
             self.tree.get(watch.anchor()).is_some_and(|anchor| {
                 anchor.claims().contains_key(&crate::model::ClaimKey::Anchor(id))
             }),
-            "start_seed_burst: a Profile at rest with no claim on its anchor (profile = {id:?})",
+            "start_seed_burst: a watch at rest with no claim on its anchor (watch = {id:?})",
         );
         // Birth consult: a Seed burst born under a live `absorb` window freezes the fold latch, so
         // a conclusion that would have run folds instead.
@@ -133,7 +134,7 @@ impl Engine {
         // on the Seed path, not defensive padding: what was parked testifies to activity no run
         // answered, so it asks this Seed for quiet — preserving the testimony across an Abandon →
         // anchor-loss → recovery chain. The whole subtree it owes holds whatever was parked. A
-        // genuinely cold attach has nothing parked (fresh Profile).
+        // genuinely cold attach has nothing parked (fresh watch).
         let parked = watch.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let path = trigger.as_ref().map(|trigger| Arc::clone(trigger.path()));
@@ -177,7 +178,7 @@ impl Engine {
         if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
-        // `require` proved the Profile live and Idle, so its Sub is on it: a settle to rest on.
+        // `require` proved the watch live and Idle, so its Sub is on it: a settle to rest on.
         let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             return;
         };
@@ -257,7 +258,7 @@ impl Engine {
             return DriveOutcome::Dropped;
         };
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
-            unreachable!("note: Profile {watch:?} not Active after require proved it");
+            unreachable!("note: watch {watch:?} not Active after require proved it");
         };
         burst.named.note(note.clone());
         burst.opened = Some(WindowOpening {
@@ -295,7 +296,7 @@ impl Engine {
         }
         debug_assert!(
             self.probe_correlation(watch).is_none(),
-            "transition_to_batching with a probe in flight (profile = {watch:?})",
+            "transition_to_batching with a probe in flight (watch = {watch:?})",
         );
         let Some(settle) = self.settle(watch) else {
             return;
@@ -451,10 +452,10 @@ impl Engine {
             self.probe_correlation(id).is_none(),
             "transition_to_verifying with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
-             profile = {id:?})",
+             watch = {id:?})",
         );
 
-        // The read is *loud*: `require` proved `Active(PreFire)` and nothing mutates profile state
+        // The read is *loud*: `require` proved `Active(PreFire)` and nothing mutates watch state
         // between the gate and here, so a `None` is a broken state machine, not a silent no-probe
         // wedge.
         let tree = &self.tree;
@@ -469,14 +470,14 @@ impl Engine {
             Some(walk(watch, read, tree).unwrap_or_else(|| {
                 debug_assert!(
                     false,
-                    "transition_to_verifying: nothing to read for Profile {id:?}; \
+                    "transition_to_verifying: nothing to read for watch {id:?}; \
                      degrading to the whole subtree",
                 );
                 (watch.anchor(), ProofObligation::WholeSubtree)
             }))
         }) else {
             unreachable!(
-                "transition_to_verifying: Profile {id:?} not \
+                "transition_to_verifying: watch {id:?} not \
                  Active(PreFire) after require proved it"
             );
         };
@@ -487,7 +488,7 @@ impl Engine {
         // silent no-probe wedge — neither subsumes the others.
         let Some(burst) = self.watches.get_mut(id).and_then(Watch::pre_fire_burst_mut) else {
             unreachable!(
-                "transition_to_verifying: Profile {id:?} not \
+                "transition_to_verifying: watch {id:?} not \
                  Active(PreFire) after require proved it"
             );
         };
@@ -523,10 +524,10 @@ impl Engine {
         }
     }
 
-    /// The walk Profile `id`'s rebase, sent now, takes: what the run left to read
+    /// The walk watch `id`'s rebase, sent now, takes: what the run left to read
     /// (`PostFireBurst::rebase`), rooted as a closing read is ([`walk`]) — at the anchor, a run that
     /// wrote one file at depth would list every level above it at each exit; `None` where it left
-    /// nothing. Asked at the run's last completion, where the Profile is past its fire: a miss there
+    /// nothing. Asked at the run's last completion, where the watch is past its fire: a miss there
     /// is a broken state machine, never a run that left nothing to read.
     #[must_use]
     pub(crate) fn rebase_walk(&self, id: WatchId) -> Option<(ResourceId, ProofObligation)> {
@@ -534,7 +535,7 @@ impl Engine {
             self.watches.get(id).and_then(|w| Some((w, w.post_fire_burst()?)))
         else {
             unreachable!(
-                "rebase_walk: Profile {id:?} not Active(PostFire) at its run's last completion"
+                "rebase_walk: watch {id:?} not Active(PostFire) at its run's last completion"
             );
         };
         walk(watch, burst.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
@@ -558,7 +559,7 @@ impl Engine {
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
             debug_assert!(
                 matches!(burst.phase, PreFirePhase::Verifying { .. }),
-                "transition_to_draining off a non-Verifying phase (profile = {watch:?})",
+                "transition_to_draining off a non-Verifying phase (watch = {watch:?})",
             );
             burst.phase = PreFirePhase::Draining;
         }
@@ -605,7 +606,7 @@ impl Engine {
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
     /// sent at `now`: the walk rooted at `target`, to read `obligation` ([`Self::rebase_walk`]). A
     /// fresh correlation is minted and the `Rebasing` phase is written armed with it, in one move:
-    /// the slot *is* the phase, so one probe per Profile holds by representability (`Awaiting` holds
+    /// the slot *is* the phase, so one probe per watch holds by representability (`Awaiting` holds
     /// no slot). [`Self::emit_owner_probe`] reads the walk back off the phase.
     ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
@@ -624,7 +625,7 @@ impl Engine {
             self.probe_correlation(watch).is_none(),
             "transition_to_rebasing with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
-             profile = {watch:?})",
+             watch = {watch:?})",
         );
 
         // Loud arm. `require` proved `Active(PostFire)`, so `post_fire_burst_mut` resolving `None`
@@ -632,7 +633,7 @@ impl Engine {
         // no-probe wedge (co-required with the choke's read-back).
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) else {
             unreachable!(
-                "transition_to_rebasing: Profile {watch:?} not \
+                "transition_to_rebasing: watch {watch:?} not \
                  Active(PostFire) after require proved it"
             );
         };
@@ -651,8 +652,8 @@ impl Engine {
 
     /// Active → Idle: the burst ends, and the draining watches are swept, a hold dropping where its
     /// burst finishes ([`Self::sweep_draining`]). The active burst's timers are not explicitly
-    /// cancelled — lazy invalidation in `pop_expired` drops them when they fire. Idempotent: a
-    /// Profile at rest or without its anchor finishes nothing and sweeps nothing.
+    /// cancelled — lazy invalidation in `pop_expired` drops them when they fire. Idempotent: a watch
+    /// at rest or without its anchor finishes nothing and sweeps nothing.
     ///
     /// **Cancel-first entry precondition.** No caller may reach here with `watch`'s `ProbeSlot` still
     /// armed — the burst it ends is dropped, and an armed Verifying/Rebasing slot reaching that drop
@@ -680,14 +681,14 @@ impl Engine {
             self.probe_correlation(id).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
              must consume it first (cancel_owner_probe on an anchor's loss; \
-             take_owner_probe on a response path); profile = {id:?}",
+             take_owner_probe on a response path); watch = {id:?}",
         );
         let Some(watch) =
             self.watches.get_mut(id).filter(|watch| matches!(watch.state(), WatchState::Active(_)))
         else {
             return;
         };
-        // At rest before the sweep, whose query it leaves: a Profile at rest holds no one. Its burst
+        // At rest before the sweep, whose query it leaves: a watch at rest holds no one. Its burst
         // drops here, the slot disarmed.
         watch.transition_state(WatchState::Idle);
         self.sweep_draining(out);
@@ -736,13 +737,13 @@ impl Engine {
     /// ([`Self::sweep_draining`]). The restart rests for its first read, settle-debounced and
     /// deadline-bounded as any burst, so it cannot livelock.
     ///
-    /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
+    /// Idempotent as [`Self::finish_burst_to_idle`] is: a watch with no burst leaves nothing and
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
     pub(crate) fn restart_or_finish(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
             self.probe_correlation(id).is_none(),
             "restart_or_finish: probe slot still armed — the caller must consume it first \
-             (take_owner_probe on a response path); profile = {id:?}",
+             (take_owner_probe on a response path); watch = {id:?}",
         );
         let Some(watch) = self.watches.get_mut(id) else {
             return;
@@ -752,7 +753,7 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         }
-        // A burst's Profile holds its Sub, which `settle` asserts: a breach has no settle to rest a
+        // A burst's watch holds its Sub, which `settle` asserts: a breach has no settle to rest a
         // restart on, and the burst finishes.
         let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             self.finish_burst_to_idle(id, out);
@@ -783,10 +784,10 @@ impl Engine {
     }
 }
 
-/// Whether `helper` may be called on a Profile whose state is `observed`: a burst is born of a
-/// Profile at rest, noted on either side of its fire, written before it by every pre-fire writer,
-/// and rebased past it. Total over [`BurstHelper`], so a writer has its precondition from the commit
-/// that adds it.
+/// Whether `helper` may be called on a watch whose state is `observed`: a burst is born of a watch
+/// at rest, noted on either side of its fire, written before it by every pre-fire writer, and rebased
+/// past it. Total over [`BurstHelper`], so a writer has its precondition from the commit that adds
+/// it.
 const fn admits(helper: BurstHelper, observed: WatchStateDiscriminant) -> bool {
     match helper {
         BurstHelper::StartSeedBurst | BurstHelper::StartStandardBurst => {
@@ -852,11 +853,11 @@ fn listed_ancestor(
 ///   walk sent over no view — a Seed's, before its first fully read answer — has nothing to root at
 ///   or to skip against, so it reads the whole subtree, and says so.
 /// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
-///   the Profile's view lists as read ([`listed_ancestor`]). Graftability is read where it is
-///   defined: the response splices into the view at the root, which takes a read listing at every
-///   hop, and the emission ships the root's own listing as the walk's prior. The LCA is of *paths*,
-///   so a slot reaped mid-burst cannot collapse the scope below where something was named; the
-///   descent moves the root only up from it, so no chain is clipped.
+///   the watch's view lists as read ([`listed_ancestor`]). Graftability is read where it is defined:
+///   the response splices into the view at the root, which takes a read listing at every hop, and
+///   the emission ships the root's own listing as the walk's prior. The LCA is of *paths*, so a slot
+///   reaped mid-burst cannot collapse the scope below where something was named; the descent moves
+///   the root only up from it, so no chain is clipped.
 pub(crate) fn walk(
     watch: &Watch, read: PathScope, tree: &Tree,
 ) -> Option<(ResourceId, ProofObligation)> {
@@ -1319,7 +1320,7 @@ mod tests {
 
     /// The legitimate caller path — a probe response that already disarmed the slot via
     /// `take_owner_probe` — does NOT trip the assert. `finish_burst_to_idle` returns normally and
-    /// the Profile lands in `Idle`. Pins the assert as a precondition witness, not a blanket ban on
+    /// the watch lands in `Idle`. Pins the assert as a precondition witness, not a blanket ban on
     /// the function.
     #[test]
     fn finish_burst_to_idle_after_disarm_returns_to_idle() {
@@ -1346,7 +1347,7 @@ mod tests {
 
         assert!(
             matches!(engine.watches.get(watch).unwrap().state(), WatchState::Idle),
-            "legitimate disarmed caller path returns the Profile to Idle",
+            "legitimate disarmed caller path returns the watch to Idle",
         );
     }
 
@@ -1496,7 +1497,7 @@ mod tests {
 
     #[test]
     fn precondition_diagnoses_active_helper_called_on_idle() {
-        // `transition_to_verifying` requires `Active(PreFire(_))`. Calling it on a fresh Idle Profile
+        // `transition_to_verifying` requires `Active(PreFire(_))`. Calling it on a fresh Idle watch
         // triggers the precondition: the helper bails without minting a correlation, without emitting
         // a Probe, and surfaces `InvalidBurstTransition` tagged with `observed: Idle`.
         let (mut engine, watch) = engine_with_watch();
@@ -1524,7 +1525,7 @@ mod tests {
 
     #[test]
     fn precondition_diagnoses_idle_helper_called_on_active() {
-        // `start_seed_burst` requires `Idle`. Calling it on an already-Active Profile triggers the
+        // `start_seed_burst` requires `Idle`. Calling it on an already-Active watch triggers the
         // precondition: the helper bails before re-scheduling timers or re-minting a probe, and
         // surfaces `InvalidBurstTransition` with `observed: ActivePreFire` in both dev/CI and release
         // builds.
@@ -1583,11 +1584,11 @@ mod tests {
 
     #[test]
     fn transition_to_verifying_on_file_anchor_targets_anchor() {
-        // File-anchored Profile: a Standard burst's walk roots at the anchor itself, not the parent
+        // File-anchored watch: a Standard burst's walk roots at the anchor itself, not the parent
         // dir. The walk rule reads a File-kind anchor whole before any path-LCA resolution. This
         // test pins that through the emission path — rooting past the anchor would route the probe
-        // outside the Profile's coverage and (downstream) wholesale-replace `Watch::view` with a
-        // Dir snapshot at the parent.
+        // outside the watch's coverage and (downstream) wholesale-replace `Watch::view` with a Dir
+        // snapshot at the parent.
         let (mut engine, watch, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let (file_anchor_path, now) = (rpath(&engine, file_anchor), Instant::now());
@@ -1603,7 +1604,7 @@ mod tests {
                 request,
                 ProbeRequest::AnchorFile { target_path, .. } if *target_path == anchor_path,
             ),
-            "Standard burst on a File-anchored Profile must emit ProbeRequest::AnchorFile \
+            "Standard burst on a File-anchored watch must emit ProbeRequest::AnchorFile \
              at the anchor's path",
         );
         let _ = engine.cancel_all_probes();
@@ -1770,11 +1771,11 @@ mod tests {
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         // Subtree variant carries `target_path` and the proof `obligation`; a Standard burst on a
-        // Dir-anchored Profile produces `Chains`.
+        // Dir-anchored watch produces `Chains`.
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
         let ProbeRequest::Subtree { target_path, obligation, .. } = request else {
             panic!(
-                "Standard burst on Dir-anchored Profile must emit ProbeRequest::Subtree; \
+                "Standard burst on Dir-anchored watch must emit ProbeRequest::Subtree; \
                  got {request:?}",
             );
         };
@@ -1858,7 +1859,7 @@ mod tests {
             panic!("Standard burst must emit ProbeRequest::Subtree; got {request:?}");
         };
         assert_eq!(*target_path, sub_path, "recursion root is the grandchildren's LCA");
-        assert_eq!(*anchor_path, root_path, "scope basis is the Profile anchor, not the LCA");
+        assert_eq!(*anchor_path, root_path, "scope basis is the watch anchor, not the LCA");
         assert_ne!(
             target_path, anchor_path,
             "the split is real: the LCA is strictly below the anchor",
@@ -1902,8 +1903,8 @@ mod tests {
     }
 
     /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a Tree
-    /// and a Profile each test builds: paths root at the deepest directory on the way to their
-    /// component-LCA — of the paths, not of surviving slot ids — that the Profile's view lists,
+    /// and a watch each test builds: paths root at the deepest directory on the way to their
+    /// component-LCA — of the paths, not of surviving slot ids — that the watch's view lists,
     /// descended from the always-live anchor together with the Tree, and are read as chains; a file
     /// anchor, or the whole subtree owed, roots at the anchor and reads it whole; nothing to read
     /// is no walk.
@@ -1920,9 +1921,8 @@ mod tests {
         use std::sync::Arc;
 
         /// A Tree under `/` holding the anchor `/root` and a slot at each anchor-relative path of
-        /// `slots` (returned in order), and a Profile on `/root` under `scan` whose view is
-        /// `snapshot`. The slots only name what an event can land on: the root is read off the view
-        /// alone.
+        /// `slots` (returned in order), and a watch on `/root` under `scan` whose view is `snapshot`.
+        /// The slots only name what an event can land on: the root is read off the view alone.
         fn watch_listing(
             scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
         ) -> (Tree, Watch, ResourceId, Vec<ResourceId>) {
@@ -1956,7 +1956,7 @@ mod tests {
             (tree, watch, root, slots[0], slots[1])
         }
 
-        /// A Tree under `/` holding `/parentdir/main.rs`, and a Profile that holds the file as its
+        /// A Tree under `/` holding `/parentdir/main.rs`, and a watch that holds the file as its
         /// anchor: hands back the file's slot.
         fn watch_with_file_anchor() -> (Tree, Watch, ResourceId) {
             let mut tree = Tree::default();
@@ -2106,11 +2106,11 @@ mod tests {
 
         #[test]
         fn an_unlisted_slot_roots_at_the_nearest_listed_dir() {
-            // The Tree holds `a/c`, a slot this Profile's listing does not hold — another Profile
-            // anchored inside the subtree keeps it alive, and an event there reaches this Profile
-            // by scope. The descent stops at `a`, the deepest directory the listing holds on the
-            // way: rooted at `c` the walk would carry no prior, and the splice could not find `c`
-            // in the listing it splices into.
+            // The Tree holds `a/c`, a slot this watch's listing does not hold — another watch
+            // anchored inside the subtree keeps it alive, and an event there reaches this watch by
+            // scope. The descent stops at `a`, the deepest directory the listing holds on the way:
+            // rooted at `c` the walk would carry no prior, and the splice could not find `c` in the
+            // listing it splices into.
             let (tree, watch, _root, slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]),
@@ -2125,8 +2125,8 @@ mod tests {
 
         #[test]
         fn a_denied_dir_roots_at_its_parent_dir() {
-            // The listing holds `a` denied — the walk could not read it — while another Profile
-            // anchored beneath it keeps the slots alive and an event there reaches this Profile by
+            // The listing holds `a` denied — the walk could not read it — while another watch
+            // anchored beneath it keeps the slots alive and an event there reaches this watch by
             // scope. The descent stops at the anchor, which lists `a`: a walk rooted at `a` would
             // have no prior to stand on.
             let (tree, watch, root, _slots) = watch_listing(
@@ -2174,7 +2174,7 @@ mod tests {
         #[test]
         fn the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
             // A file anchor is the whole of what it reads: kqueue per-file FDs surface events at
-            // the file directly, and rooting past it would route the probe outside the Profile's
+            // the file directly, and rooting past it would route the probe outside the watch's
             // coverage. The whole subtree owed reads the anchor whole, whatever paths a directory
             // anchor names, and so does a walk over no view, which has nothing to root at or skip
             // against.

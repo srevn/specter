@@ -1,6 +1,6 @@
 //! Engine-side probe wiring.
 //!
-//! Every probe-bearing fact homes on the owning Profile's own state: the verify / rebase slots. What
+//! Every probe-bearing fact homes on the owning watch's own state: the verify / rebase slots. What
 //! remains engine-resident is the *irreducible floor* — the global monotone [`ProbeCorrelation`]
 //! counter — plus the thin state-derived surface the response path reads through:
 //!
@@ -51,7 +51,7 @@ pub enum ProbeOp {
 }
 
 impl ProbeOp {
-    /// The Profile this op addresses. Both variants carry one (the `Probe` variant via its nested
+    /// The watch this op addresses. Both variants carry one (the `Probe` variant via its nested
     /// [`ProbeRequest`]). This is the determinism-sort key for [`crate::StepOutput::probe_ops`].
     #[must_use]
     pub const fn owner(&self) -> WatchId {
@@ -68,7 +68,7 @@ impl ProbeOp {
 /// A read is a burst's, before its fire or after it, so the route is total over exactly those two
 /// shapes. The response handler matches this directly.
 ///
-/// Computed by [`Engine::probe_gate`] from the Profile's *current* state alongside the gated
+/// Computed by [`Engine::probe_gate`] from the watch's *current* state alongside the gated
 /// correlation, in the one resolution the response makes of it. It is [`Copy`] and is captured
 /// *before* the slot is disarmed: disarm empties the slot but leaves the carrier's variant intact,
 /// so a route captured first stays valid through dispatch.
@@ -78,9 +78,9 @@ impl ProbeOp {
 /// `sent`, the window a closing read's answer is judged against.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProbeRoute {
-    /// Profile pre-fire stability probe.
+    /// Watch pre-fire stability probe.
     Verifying { reach: Reach, target: ResourceId, sent: Instant },
-    /// Profile post-fire rebase probe.
+    /// Watch post-fire rebase probe.
     Rebasing { target: ResourceId },
 }
 
@@ -138,18 +138,18 @@ impl Engine {
         self.watches.get(owner).and_then(|w| w.state().probe_correlation())
     }
 
-    /// The response-path gate: a Profile's in-flight probe correlation **and** routing class, from
+    /// The response-path gate: a watch's in-flight probe correlation **and** routing class, from
     /// one `watches` resolution.
     ///
     /// Folds the staleness identity and the routing class into a single lookup. The correlation is
     /// read through the public state surface ([`crate::model::WatchState::probe_correlation`] — the
     /// same projection [`Self::probe_correlation`] reads, so the engine never reaches past that
-    /// surface into a carrier's slot), so a `ProbeResponse` resolves the Profile's state twice (here,
+    /// surface into a carrier's slot), so a `ProbeResponse` resolves the watch's state twice (here,
     /// then the [`Self::take_owner_probe`] disarm) rather than three times. The route is [`Copy`];
     /// the caller gates on the correlation, disarms once, then dispatches on the route — the disarm
     /// leaves the carrier variant intact, so the route stays valid through dispatch.
     ///
-    /// `Some((correlation, route))` iff the Profile is in a probe-bearing carrier with an armed slot;
+    /// `Some((correlation, route))` iff the watch is in a probe-bearing carrier with an armed slot;
     /// `None` otherwise — an absent `WatchId`, a non-probe-bearing phase (`Idle` / `Batching` /
     /// `Draining` / `Awaiting`), or no probe in flight — ⇒ the caller emits `StaleProbeResponse`.
     /// "Armed slot but no route" is unrepresentable: every state whose `probe_correlation` is `Some`
@@ -225,7 +225,7 @@ impl Engine {
         }
     }
 
-    /// Abandon **every** in-flight probe across all Profiles, emitting one [`ProbeOp::Cancel`] per
+    /// Abandon **every** in-flight probe across all watches, emitting one [`ProbeOp::Cancel`] per
     /// owner that had one outstanding. Returns the sealed [`StepOutput`] the caller forwards to the
     /// prober.
     ///
@@ -293,7 +293,7 @@ impl Engine {
     ///    an idle slot returns `None` and nothing is emitted — the structural armed-iff-emitted
     ///    property), and the walk's root and the proof obligation off the phase that holds them.
     /// 2. **Render the wire** via `&self.tree`, by the anchor's kind: a file's ⇒ `AnchorFile`, a
-    ///    directory's ⇒ `Subtree` with the Profile's `scan_config`, `prior`, and that obligation,
+    ///    directory's ⇒ `Subtree` with the watch's `scan_config`, `prior`, and that obligation,
     ///    written with its root when the walk was sent.
     fn probe_emission_request(&self, owner: WatchId) -> Option<ProbeRequest> {
         let watch = self.watches.get(owner)?;
@@ -303,7 +303,7 @@ impl Engine {
         // `Self::probe_correlation` reads. `?` on an idle slot ⇒ `None` ⇒ no probe:
         // armed-iff-emitted, structurally. Then the walk's root and what it must read afresh, which
         // its phase holds, independently of the correlation just read. A `Some` correlation *implies*
-        // a phase that sends a read (Batching / Draining / Awaiting, a Profile at rest and one with
+        // a phase that sends a read (Batching / Draining / Awaiting, a watch at rest and one with
         // no anchor hold no slot), so those arms are structurally dead when the read-back succeeded;
         // they fold to `None` exactly as the response gate's twin arms do.
         let correlation = watch.state().probe_correlation()?;

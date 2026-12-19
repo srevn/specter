@@ -16,9 +16,9 @@
 //! as the actuator runs a Sub's plans. Permits are not modelled: Subs run beside each other, as the
 //! actuator's do while it has a permit free. A command's completion is stepped when the scenario
 //! says it ends, or, where it would run past the deadline its watch's program sets, as it dies of
-//! its stop there ([`Command`]). A Sub fires only once its last command has ended: a refused anchor
-//! watch, parking its Profile mid-run, is the one way past that, and no scenario makes one, so a
-//! fire that meets its Sub's command still running panics. An overflow is the scenario's
+//! its stop there ([`Command`]). A Sub fires only once its last command has ended: a refusal at its
+//! anchor, parking its watch mid-run, is the one way past that, and no scenario makes one, so a fire
+//! that meets its Sub's command still running panics. An overflow is the scenario's
 //! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
 //! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
 //! The reactor's wake is not modelled: a note is stepped in the instant it was raised. A walk emitted
@@ -246,7 +246,7 @@ impl Tracked {
 #[derive(PartialEq, Eq)]
 enum Hold {
     Held,
-    /// Detached, its Profile not reaped yet: a run it started is still out.
+    /// Detached, not reaped yet: a run it started is still out.
     Leaving(WatchId),
     Gone,
 }
@@ -710,8 +710,8 @@ impl World {
         }
     }
 
-    /// Each tracked watch's move since the world last saw it, and each arrival at rest; a watch
-    /// leaving its Profile is gone once the step's `lines` reap that Profile.
+    /// Each tracked watch's move since the world last saw it, and each arrival at rest; a leaving
+    /// watch is gone once the step's `lines` reap it.
     fn observe(&mut self, lines: &[Diagnostic]) -> Vec<String> {
         let now = self.clock.now;
         let mut moves = Vec::new();
@@ -747,7 +747,7 @@ impl World {
             .filter_map(|tracked| match tracked.hold {
                 Hold::Held => Some(self.end(tracked)),
                 Hold::Leaving(_) => panic!(
-                    "{} ends leaving its Profile: a run it started is still out, which the answer \
+                    "{} ends leaving: a run it started is still out, which the answer \
                      has no word for",
                     tracked.name,
                 ),
@@ -843,7 +843,7 @@ impl World {
         }
     }
 
-    /// The Profile the watch shown as `name` stands on, while the daemon holds it.
+    /// The number of the watch shown as `name`, while the daemon holds it.
     fn watch_of(&self, name: &str) -> Option<WatchId> {
         let tracked = self
             .tracked

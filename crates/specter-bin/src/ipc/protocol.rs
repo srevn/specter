@@ -68,10 +68,10 @@ pub(crate) enum WireRequest {
     Enable {
         name: CompactString,
     },
-    /// Arm an `absorb` window on each Profile the named watch fires on — its own, or each one a
-    /// dynamic watch's template minted onto — folding the next fireable burst there into the baseline
-    /// instead of firing (the signal that an expected replication is absorbed). `name` resolves to
-    /// the watch's Sub driver-side; the wire carries no id, same name-only addressing as every other
+    /// Arm an `absorb` window on each tree the named watch fires on — its own, or each one a dynamic
+    /// watch's template minted onto — folding the next fireable burst there into the baseline instead
+    /// of firing (the signal that an expected replication is absorbed). `name` resolves to the
+    /// watch's Sub driver-side; the wire carries no id, same name-only addressing as every other
     /// verb. `duration_ms` is the window length: `None` ⇒ the engine's default (one `settle`
     /// interval, consume-on-first); `Some(ms)` ⇒ a time-boxed window. The wire has no `Duration`
     /// type, so the duration rides as a scalar millisecond count (matching [`WireTime`]'s
@@ -241,8 +241,8 @@ pub(crate) struct StatusResponse {
     pub(crate) sub_disabled_toml: usize,
     /// Operator-runtime-disabled Subs (`disabled_runtime.len()`).
     pub(crate) sub_disabled_runtime: usize,
-    /// Profiles at work — a burst in flight, or a watch waiting for a name of its path — and the
-    /// runs kept past their watches, whose commands are still out.
+    /// Watches at work — a burst in flight, or a watch waiting for a name of its path — and the runs
+    /// kept past their watches, whose commands are still out.
     pub(crate) profile_active: usize,
     /// The dynamic watches the engine holds.
     pub(crate) discovery_active: usize,
@@ -338,7 +338,7 @@ pub(crate) struct ListRow {
     pub(crate) name: String,
     /// Eight-phase operator-display state. `None` for non-attached rows.
     pub(crate) state: Option<StateLabel>,
-    /// Anchor path. `None` for non-attached rows (no Profile, no resource).
+    /// Anchor path. `None` for non-attached rows (no watch, no resource).
     pub(crate) anchor: Option<LossyPath>,
     /// Wall-clock projection of the Sub's last Effect emission. `None` for never-fired Subs, `mint`
     /// rows, and non-attached rows.
@@ -362,7 +362,7 @@ pub(crate) struct ListRow {
     pub(crate) disabled: Option<DisabledSource>,
     /// The Sub, by its number. `None` for non-attached rows.
     pub(crate) sub: Option<SubId>,
-    /// The Sub's hosting Profile. `None` for non-attached rows.
+    /// The Sub's hosting watch. `None` for non-attached rows.
     pub(crate) profile: Option<WatchId>,
     /// The dynamic watch a match was minted by, by its number
     /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch and for non-attached
@@ -415,7 +415,7 @@ pub(crate) struct SubDetails {
     pub(crate) name: String,
     /// The Sub, by its number.
     pub(crate) sub: SubId,
-    /// The Sub's hosting Profile.
+    /// The Sub's hosting watch.
     pub(crate) profile: WatchId,
     /// The state and what it waits for, flattened — see [`StateAccount`].
     #[serde(flatten)]
@@ -423,8 +423,8 @@ pub(crate) struct SubDetails {
     /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
     /// one's.
     pub(crate) anchor: LossyPath,
-    /// What no kernel watch speaks for on the Profile's tree. On a `mint` row the tree is the
-    /// discovery walk's; each match says its own.
+    /// What no kernel watch speaks for on the watch's tree. On a `mint` row the tree is the discovery
+    /// walk's; each match says its own.
     pub(crate) unwatched: UnwatchedAccount,
     /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle`]); on a `mint` row,
     /// distinct from `minted_settle_ms`, which its matches take.
@@ -442,7 +442,7 @@ pub(crate) struct SubDetails {
 /// ([`specter_engine::ReactionAccount`]), honest per variant: a `spawn` row reports its own program,
 /// fire history and absorb window; a `mint` row (a template) reports the knobs its minted Subs
 /// inherit, how many it holds and the absorb windows across them, and carries no fire or fold stats
-/// of its own — a template fires attachments, never Effects, and its own Profile, which reconciles,
+/// of its own — a template fires attachments, never Effects, and its own watch, which reconciles,
 /// is never armed.
 ///
 /// Internally tagged `reaction` and flattened into [`SubDetails`], so every payload key lands in
@@ -456,9 +456,9 @@ pub(crate) enum WireReaction {
     Spawn {
         /// `SpawnSpec.scope`.
         scope: EffectScope,
-        /// The Profile's `max_settle`.
+        /// The watch's `max_settle`.
         max_settle_ms: u64,
-        /// The Profile's mask: the classes of change that wake the watch.
+        /// The watch's mask: the classes of change that wake the watch.
         events: ClassSet,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
         /// (`crate::driver::ipc::project::program`); this field pins only the shape.
@@ -471,17 +471,17 @@ pub(crate) enum WireReaction {
         fire_count: u64,
         /// Cumulative bursts that woke and owed no run, the view equal to the baseline.
         dedup_suppressed_count: u64,
-        /// The Profile's armed `absorb` window, live-gated: `None` once its expiry has passed, though
+        /// The watch's armed `absorb` window, live-gated: `None` once its expiry has passed, though
         /// the engine's lazy expiry leaves it resident.
         absorb: Option<WireAbsorbWindow>,
-        /// Folds the Profile has absorbed — the fold counterpart of `fire_count`.
+        /// Folds the watch has absorbed — the fold counterpart of `fire_count`.
         absorb_count: u64,
     },
     Mint {
         /// Minted Subs' debounce — the template's `settle` knob (the `[[watch]].settle` the operator
         /// declared; the template's own debounce is the top-level `settle_ms`).
         minted_settle_ms: u64,
-        /// Minted Subs' `max_settle`, from the identity each minted Profile is built from.
+        /// Minted Subs' `max_settle`, from the identity each minted watch is built from.
         minted_max_settle_ms: u64,
         /// Minted Subs' effect scope.
         minted_scope: EffectScope,
@@ -550,7 +550,7 @@ pub(crate) struct WireAbsorbWindow {
 /// `minted_absorbing` ([`WireReaction::Mint`]), beside the `minted_live` that bounds `armed`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireMintedAbsorbing {
-    /// Matches whose Profile holds a live window.
+    /// Matches whose watch holds a live window.
     pub(crate) armed: usize,
     /// The window that lapses last, its keys inline beside `armed`.
     #[serde(flatten)]

@@ -13,15 +13,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Identity of a single contributor to a Resource's contributions map.
+/// The key of one claim in a Resource's claims map.
 ///
-/// Each `(Resource, ClaimKey)` pair holds at most one entry — the value is the contributor's
-/// `ClassSet` mask, which the per-Resource union OR-folds for the kqueue / inotify fflags. The
-/// variants partition the cross-layer "who claims me" graph by claim role: a Profile holds at most
-/// one claim of each kind per Resource (anchor / prefix / descendant).
+/// Each `(Resource, ClaimKey)` pair holds at most one entry — the value is the claim's `ClassSet`
+/// mask, which the per-Resource union OR-folds for the kqueue / inotify fflags. The variants
+/// partition the cross-layer "who claims me" graph by claim role: a watch holds at most one claim
+/// of each kind per Resource (anchor / prefix / descendant).
 ///
-/// Each variant carries the owner id so the contribution can be removed by key without re-deriving
-/// from owner state — contribution attribution is **data**, not a derivation. The Tree's edges
+/// Each variant carries the owner id so the claim can be removed by key without re-deriving from
+/// owner state — claim attribution is **data**, not a derivation. The Tree's edges
 /// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]) write the map by key; there is
 /// no walk-the-registry recompute.
 ///
@@ -30,24 +30,24 @@ use std::sync::Arc;
 /// ask for a directory again.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum ClaimKey {
-    /// The Profile's own anchor, `Watch.anchor`: held, or, on a Profile that holds no anchor,
-    /// awaiting the answer that holds it — inside a step's round alone. Mask is `Watch.events`.
+    /// The watch's own anchor, `Watch.anchor`: held, or, on a watch that holds no anchor, awaiting
+    /// the answer that holds it — inside a step's round alone. Mask is `Watch.events`.
     Anchor(WatchId),
-    /// A directory of the Profile's path above its anchor: the one it stands on
+    /// A directory of the watch's path above its anchor: the one it stands on
     /// ([`crate::model::Watch::prefix`]), where it waits for the path below or hears its anchor's
     /// name come and go; or one it would stand on, awaiting the answer that says so — inside a step's
     /// round alone. Mask is `STRUCTURE`.
     Prefix(WatchId),
-    /// Profile's view lists the entry at this Resource, below its anchor, and the commit that showed
-    /// it asked for its watch. Mask is `Watch.events`, or no class for a mount point, which is
-    /// watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot but each
-    /// (Resource, Profile) pair contributes at most one entry.
+    /// The watch's view lists the entry at this Resource, below its anchor, and the commit that
+    /// showed it asked for this slot's watch. Mask is `Watch.events`, or no class for a mount point,
+    /// which is watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot
+    /// but each (Resource, watch) pair holds at most one entry.
     Descendant(WatchId),
 }
 
 impl ClaimKey {
-    /// Whether its holder reads the slot's own entry: an anchor's does, by its Profile's reads, and
-    /// a descendant's, by the walk that lists it. A prefix's holder looks at the names below it.
+    /// Whether its holder reads the slot's own entry: an anchor's does, by its watch's reads, and a
+    /// descendant's, by the walk that lists it. A prefix's holder looks at the names below it.
     pub(super) const fn reads(self) -> bool {
         matches!(self, Self::Anchor(_) | Self::Descendant(_))
     }
@@ -84,8 +84,8 @@ pub(crate) struct Resource {
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
     /// dependency on global Tree attach history.
     pub(super) children: BTreeMap<CompactString, ResourceId>,
-    /// The Profiles anchored at this slot, in attach order, each watch founding its own, and the
-    /// number of each run kept past its watch here until it ends. Written by the Tree's edges alone
+    /// The watches anchored at this slot, in attach order, and the number of each run kept past its
+    /// watch here until it ends. Written by the Tree's edges alone
     /// ([`crate::model::Tree::attach_watch`], [`crate::model::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
@@ -97,13 +97,13 @@ pub(crate) struct Resource {
     /// `Option<ResourceKind>`, with `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown →
     /// File).
     pub(super) kind: ResourceKind,
-    /// Per-Resource map of contributors to the kernel-watch demand. `claims.len()` is the refcount;
-    /// `OR` over the values is the per-Resource events mask the sensor is asked to watch the slot
-    /// for. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
+    /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
+    /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
+    /// the slot for. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
     /// [`crate::model::Tree::release`]).
     ///
-    /// **Source of truth.** Coverage and Profile state are never walked to recompute the union; the
-    /// map is directly read. Each call site that bumps or releases a contribution passes the explicit
+    /// **Source of truth.** Coverage and watch state are never walked to recompute the union; the
+    /// map is directly read. Each call site that bumps or releases a claim passes the explicit
     /// [`ClaimKey`], so removal is O(log k) by key, not O(registry).
     pub(super) claims: BTreeMap<ClaimKey, ClassSet>,
 }
@@ -121,20 +121,19 @@ impl Resource {
         }
     }
 
-    /// Whether anything holds this slot: a child, a Profile anchored at it or a run kept past its
-    /// watch there, or a claim on its watch. [`crate::model::Tree::try_reap`] removes a slot below
+    /// Whether anything holds this slot: a child, a watch anchored at it or a run kept past its watch
+    /// there, or a claim on the slot's watch. [`crate::model::Tree::try_reap`] removes a slot below
     /// `/` iff this is `false`, and nothing else removes one: a slot nothing holds stands until a
     /// reap reaches it.
     ///
-    /// No one of the three stands for the others: a Pending Profile's anchor is held by the Profile
-    /// alone until its path is on disk, and a slot between that anchor and its prefix by its child
-    /// alone.
+    /// No one of the three stands for the others: a Pending watch's anchor is held by the watch alone
+    /// until its path is on disk, and a slot between that anchor and its prefix by its child alone.
     #[must_use]
     pub(crate) fn is_held(&self) -> bool {
         !self.children.is_empty() || !self.anchored.is_empty() || !self.claims.is_empty()
     }
 
-    /// Number of distinct contributors holding watch-demand at this Resource. Derived from
+    /// Number of distinct claims holding watch-demand at this Resource. Derived from
     /// [`Self::claims`]; `0` ⇔ no claim leans on the slot.
     ///
     /// Callers comparing `> 0` should prefer [`Self::is_claimed`] for clarity; the numeric accessor
@@ -153,10 +152,10 @@ impl Resource {
         !self.claims.is_empty()
     }
 
-    /// OR-fold of every contributor's `ClassSet` mask — the per-Resource events mask the sensor is
-    /// asked to watch the slot for. `ClassSet::EMPTY` when the Resource has no contributors.
+    /// OR-fold of every claim's `ClassSet` mask — the per-Resource events mask the sensor is asked
+    /// to watch the slot for. `ClassSet::EMPTY` when the Resource has no claims.
     ///
-    /// The fold is O(k) over the contributions map; k is bounded by typical multi-Profile fan-out
+    /// The fold is O(k) over the claims map; k is bounded by typical multi-watch fan-out
     /// (single-digit).
     #[must_use]
     pub(crate) fn events_union(&self) -> ClassSet {
@@ -192,7 +191,7 @@ impl Resource {
         self.kind.effective()
     }
 
-    /// Read-only view of the per-Resource contributions map, which the Tree's edges write
+    /// Read-only view of the per-Resource claims map, which the Tree's edges write
     /// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]).
     #[must_use]
     pub(crate) const fn claims(&self) -> &BTreeMap<ClaimKey, ClassSet> {
@@ -235,7 +234,7 @@ mod tests {
         assert!(resource.is_held());
     }
 
-    /// Fresh `Resource` carries an empty contributions map ⇒ `events_union()` returns `EMPTY` and
+    /// Fresh `Resource` carries an empty claims map ⇒ `events_union()` returns `EMPTY` and
     /// `watch_demand()` returns `0`.
     #[test]
     fn fresh_resource_events_union_is_empty() {
@@ -245,14 +244,14 @@ mod tests {
         assert!(!resource.is_claimed());
     }
 
-    /// `watch_demand()` counts distinct contributors; `events_union()` OR-folds their masks. Two
-    /// contributors with disjoint masks produce a union containing both.
+    /// `watch_demand()` counts distinct claims; `events_union()` OR-folds their masks. Two claims
+    /// with disjoint masks produce a union containing both.
     #[test]
     fn claims_map_yields_count_and_union() {
         let mut resource = Resource::new(None, dummy_segment(), dummy_path());
         resource.claims.insert(ClaimKey::Anchor(WatchId::default()), ClassSet::CONTENT);
-        // A second `Anchor` from a different Profile would normally collide on the slotmap key; use
-        // a distinct [`ClaimKey`] variant to keep the test free of slotmap setup boilerplate.
+        // A second `Anchor` from a different watch would normally collide on the slotmap key; use a
+        // distinct [`ClaimKey`] variant to keep the test free of slotmap setup boilerplate.
         resource.claims.insert(ClaimKey::Prefix(WatchId::default()), ClassSet::STRUCTURE);
         assert_eq!(resource.watch_demand(), 2);
         assert_eq!(resource.events_union(), ClassSet::CONTENT | ClassSet::STRUCTURE);

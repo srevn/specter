@@ -40,7 +40,7 @@
 //! # Cancellation discipline
 //!
 //! The `expected: Arc<Mutex<BTreeMap<WatchId, ProbeCorrelation>>>` map records the *latest* expected
-//! correlation per probe-owning Profile.
+//! correlation per probe-owning watch.
 //!
 //! - `submit(request)`: insert `(request.owner(), request.correlation())`, then channel-send. The
 //!   lock-then-send order guarantees the worker that races to `recv()` already sees the expectation.
@@ -728,7 +728,7 @@ mod tests {
         let path = temp_dir.path().join("f.c");
         std::fs::write(&path, b"x").unwrap();
 
-        // Three sender threads × 5 submits each = 15 total, each for a Profile of its own, so each
+        // Three sender threads × 5 submits each = 15 total, each for a watch of its own, so each
         // request takes an expectation slot of its own.
         let watches: Vec<WatchId> = (1..=15).map(key).collect();
         let watch_chunks: Vec<Vec<WatchId>> = watches.chunks(5).map(<[WatchId]>::to_vec).collect();

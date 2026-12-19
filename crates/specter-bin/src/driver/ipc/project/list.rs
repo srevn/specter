@@ -187,7 +187,7 @@ mod tests {
     }
 
     /// A burst a change woke that settled on the baseline is counted suppressed on the Sub's row,
-    /// from its Profile's count.
+    /// from its watch's count.
     #[test]
     fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
         let (harness, config) = woken_over_its_baseline();

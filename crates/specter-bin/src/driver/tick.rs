@@ -109,8 +109,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.drain_sensor_inputs(&mut drained, now);
 
         // 2. Expired timers — the engine hands back a `TimerEntry` pre-validated against the owning
-        //    Profile's burst slot; forward (profile, kind, id) verbatim so the engine's dispatch
-        //    routes directly without re-deriving owner/role.
+        //    watch's burst slot; forward (watch, kind, id) verbatim so the engine's dispatch routes
+        //    directly without re-deriving owner/role.
         while let Some(TimerEntry { watch, kind, id, .. }) = self.engine.pop_expired(now) {
             self.step(Input::TimerExpired { watch, kind, id }, now);
         }

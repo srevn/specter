@@ -705,8 +705,8 @@ mod tests {
 
     #[test]
     fn spawn_failure_does_not_block_same_sub_on_different_key() {
-        // After a spawn failure on (Sub=7, Profile=1, Resource=1), a follow-up Effect for the *same*
-        // Sub on (Profile=2, Resource=2) must spawn promptly: the failed plan's end frees its Sub's
+        // After a spawn failure on (Sub=7, watch=1, Resource=1), a follow-up Effect for the *same*
+        // Sub on (watch=2, Resource=2) must spawn promptly: the failed plan's end frees its Sub's
         // slot for the next Effect.
         let mut harness = Harness::new(non_zero(4));
         harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);

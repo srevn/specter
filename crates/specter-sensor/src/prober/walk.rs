@@ -150,7 +150,7 @@ impl WalkContext<'_> {
     }
 }
 
-/// Where a walk stands: a path on its way and that path's place under the Profile anchor — the
+/// Where a walk stands: a path on its way and that path's place under the watch anchor — the
 /// directory it reads, or, at a child's name, one entry of that directory's level. The kernel is
 /// asked by the path; the shape's gates and its edge by the place, measured from the anchor as the
 /// engine's coverage measures it, even where the walk roots below it.
@@ -231,7 +231,7 @@ pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
 }
 
 /// The walk of the directory at `target_path` under `scan_config`, measured from `anchor_path`, over
-/// `prior`, the Profile's earlier listing of it.
+/// `prior`, the watch's earlier listing of it.
 pub(super) fn probe_subtree(
     target_path: &Path, anchor_path: &Path, scan_config: &ScanConfig,
     prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
@@ -294,7 +294,7 @@ fn read_dir(
                 }
             }
             ReachedDir::Listed(match prior.listing() {
-                // The earlier listing is the Profile's own, taken under this walk's scan: one that
+                // The earlier listing is the watch's own, taken under this walk's scan: one that
                 // holds what the read took and found is the listing the read would build.
                 Some(listing) if listing.holds(stamp, &entries) => Arc::clone(listing),
                 _ => Arc::new(DirSnapshot::new(stamp, entries.into_iter().collect())),
@@ -1613,7 +1613,7 @@ mod tests {
 
     // ---------------------------------------------------------------- anchor scope basis
     //
-    // `ProbeRequest::Subtree` carries the Profile anchor distinct from the recursion-root
+    // `ProbeRequest::Subtree` carries the watch anchor distinct from the recursion-root
     // `target_path`. The walk's frame starts at its root's place under the anchor, so every dirent's
     // `relative` (hence its depth) is measured from the anchor, and `exclude` / `pattern` /
     // `max_depth` / `recursive` resolve against the same origin the engine's coverage uses even when
@@ -1815,7 +1815,7 @@ mod tests {
     #[test]
     fn non_utf8_filename_omitted_under_whole_subtree_stays_authoritative() {
         // A whole-subtree walk reads every level, so one unaddressable name denying its level would
-        // keep the Profile from ever pinning; the level stays whole and its addressable sibling is
+        // keep the watch from ever pinning; the level stays whole and its addressable sibling is
         // listed.
         let temp_dir = TempDir::new().unwrap();
         std::fs::write(temp_dir.path().join("normal.log"), b"x").unwrap();

@@ -1,6 +1,6 @@
-//! `specter status` projection — the daemon's uptime and reloads, how many watches, Profiles and
-//! kernel watches it holds, and the config file and socket it runs on, with whether a change of the
-//! file reloads it.
+//! `specter status` projection — the daemon's uptime and reloads, how many watches it holds and how
+//! many are at work, its kernel watches, and the config file and socket it runs on, with whether a
+//! change of the file reloads it.
 
 use super::watches;
 use crate::driver::DriverState;

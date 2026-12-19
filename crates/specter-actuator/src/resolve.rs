@@ -242,8 +242,8 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// Choose the spawn cwd for `effect`.
 ///
 /// `Command::current_dir` requires a directory; spawn fails with `ENOTDIR` otherwise. For
-/// File-anchored Profiles the parent directory is the natural cwd (user scripts use `$SPECTER_PATH`
-/// to locate the file). `Dir`-anchored Profiles anchor at the path itself.
+/// File-anchored watches the parent directory is the natural cwd (user scripts use `$SPECTER_PATH`
+/// to locate the file). `Dir`-anchored watches anchor at the path itself.
 ///
 /// Every branch is structurally a borrow of `effect.anchor_path` (the path itself, or its parent),
 /// so the function returns `&Path` and the caller passes it straight to `Spawner::spawn` without an
@@ -255,7 +255,7 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// a signature churn.
 ///
 /// **`ResourceKind::Unknown` is unreachable.** The engine's emission reads `Watch.kind` via
-/// `unwrap_or(ResourceKind::Dir)` (see `fire.rs::Engine::emit`); Pending Profiles whose anchor has
+/// `unwrap_or(ResourceKind::Dir)` (see `fire.rs::Engine::emit`); Pending watches whose anchor has
 /// not classified are additionally filtered at `covering_watches` before any Effect is constructed.
 /// Together these guarantee that every Effect reaching the actuator carries `anchor_kind ∈ { File,
 /// Dir }`. The `Unknown` arm of this match exists as a typed tripwire — a future emit path that
@@ -271,8 +271,8 @@ pub(crate) fn resolve_cwd(effect: &Effect) -> &Path {
         ResourceKind::Dir => anchor_path,
         ResourceKind::Unknown => unreachable!(
             "Effect.anchor_kind is structurally constrained to File or Dir: \
-             the engine's emission defaults the Profile's kind via unwrap_or(Dir), and \
-             Pending Profiles are filtered at covering_watches before any \
+             the engine's emission defaults the watch's kind via unwrap_or(Dir), and \
+             Pending watches are filtered at covering_watches before any \
              Effect is constructed",
         ),
     }
