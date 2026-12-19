@@ -400,14 +400,13 @@ impl Hub {
     /// allocation per line, no tail copy). Each line carries its trailing `\n` — the dispatcher trims
     /// it once before serde sees the bytes (mirroring `BufRead::read_line`'s convention).
     ///
-    /// **Oversize line guard.** A line exceeding [`MAX_LINE_BYTES`] is structurally hostile (operator
-    /// IPC verbs are small JSON objects; the largest verb is `Subscribe { name: <CompactString> }`
-    /// at ~60 bytes). The guard arms `close_after_flush` via
-    /// [`super::conns::ConnState::arm_close_after_flush`], breaks the line loop, and returns
-    /// [`ReadOutcome::Continue`] — the caller pairs this with `try_terminate_if_idle` (so an
-    /// armed-close + empty-queue terminates inline rather than lingering for a WRITABLE edge that
-    /// will never come) AND lets `drain_writable` flush any partially-queued response bytes before
-    /// teardown.
+    /// **Oversize line guard.** A line exceeding [`MAX_LINE_BYTES`] is structurally hostile (an
+    /// operator IPC verb is a small JSON object: a name and a few words). The guard arms
+    /// `close_after_flush` via [`super::conns::ConnState::arm_close_after_flush`], breaks the line
+    /// loop, and returns [`ReadOutcome::Continue`] — the caller pairs this with
+    /// `try_terminate_if_idle` (so an armed-close + empty-queue terminates inline rather than
+    /// lingering for a WRITABLE edge that will never come) AND lets `drain_writable` flush any
+    /// partially-queued response bytes before teardown.
     ///
     /// **Read-accumulator size guard.** A peer streaming bytes without ever emitting an LF would
     /// grow `read_buf` unboundedly across ticks — every tick more bytes arrive, no LF, no line gets

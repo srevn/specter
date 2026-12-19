@@ -29,8 +29,8 @@ pub use account::{
     WindowAccount, millis,
 };
 pub use diagnostic::{
-    AbsorbMode, BurstHelper, ClaimKind, DescentWitness, DetachReason, Diagnostic, ForcedWindow,
-    LossyPath, MintEntry, SubRef, WatchStateDiscriminant, WindowTrigger,
+    AbsorbMode, BurstHelper, ClaimKind, DescentWitness, DetachReason, Diagnostic, DiagnosticTag,
+    ForcedWindow, LossyPath, MintEntry, SubRef, WatchStateDiscriminant, WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};

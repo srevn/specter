@@ -86,7 +86,7 @@ fn said(out: &StepOutput) -> Vec<&'static str> {
                     | Diagnostic::WatchOpRejected { .. }
             )
         })
-        .map(Diagnostic::tag)
+        .map(|line| line.tag().as_str())
         .collect()
 }
 

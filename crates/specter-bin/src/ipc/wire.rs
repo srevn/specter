@@ -222,16 +222,11 @@ pub(crate) enum LineBody<'a> {
 }
 
 impl LineBody<'_> {
-    /// Every tag the stream carries: each diagnostic's, in its table's order, then its own.
-    pub(crate) fn tags() -> impl Iterator<Item = &'static str> {
-        Diagnostic::TAGS.into_iter().chain([MISSED])
-    }
-
-    /// The tag it is told under, which `tail --filter` takes.
+    /// The word it is told under: its diagnostic's tag, or the marker's own.
     pub(crate) fn tag(&self) -> &'static str {
         match self {
             Self::Missed { .. } => MISSED,
-            Self::Diagnostic(diagnostic) => diagnostic.tag(),
+            Self::Diagnostic(diagnostic) => diagnostic.tag().as_str(),
         }
     }
 
@@ -328,15 +323,15 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineBody, WireLevel, WireLine, WireTime};
+    use super::{MISSED, WireLevel, WireLine, WireTime};
     use crate::ipc::framing::encode_line;
     use crate::ipc::protocol::{DisabledSource, ReloadTrigger, WireErrorCode, WireReactionKind};
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason,
-        EffectScope, MintEntry, ResourceKind, StateLabel, UnwatchableKind, WatchStateDiscriminant,
-        WindowTrigger,
+        DiagnosticTag, EffectScope, MintEntry, ResourceKind, StateLabel, UnwatchableKind,
+        WatchStateDiscriminant, WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -613,8 +608,8 @@ mod tests {
     }
 
     /// Each line of the stream says the tag its body's table spells, and the lines' tags, a variant's
-    /// rows together and counted once, are [`LineBody::tags`] in its order: a variant with no row
-    /// fails here, and so does a row apart from its variant's.
+    /// rows together and counted once, are the diagnostics' tags in their table's order, then the
+    /// marker's: a variant with no row fails here, and so does a row apart from its variant's.
     #[test]
     fn the_pinned_lines_say_every_tag_in_the_tables_order() {
         let mut tags: Vec<&str> = stream_lines()
@@ -626,7 +621,9 @@ mod tests {
             })
             .collect();
         tags.dedup();
-        assert_eq!(tags, LineBody::tags().collect::<Vec<_>>());
+        let told: Vec<&str> =
+            DiagnosticTag::ALL.map(DiagnosticTag::as_str).into_iter().chain([MISSED]).collect();
+        assert_eq!(tags, told);
     }
 
     /// `docs/control.md`'s *Lines* holds one row for each tag the stream carries, in the order of
@@ -644,7 +641,8 @@ mod tests {
                 Some((tag, cells.split_once(" | ")?.0))
             })
             .collect();
-        let mut known: Vec<&str> = LineBody::tags().collect();
+        let mut known: Vec<&str> =
+            DiagnosticTag::ALL.map(DiagnosticTag::as_str).into_iter().chain([MISSED]).collect();
         known.sort_unstable();
         assert_eq!(rows.iter().map(|&(tag, _)| tag).collect::<Vec<_>>(), known);
         let pinned = stream_lines();

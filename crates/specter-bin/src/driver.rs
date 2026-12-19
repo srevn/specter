@@ -302,7 +302,7 @@ mod tests {
     //! a real bound socket on a tempdir path.
 
     use super::WakingSink;
-    use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
+    use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow, StreamFilter};
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
     use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
@@ -319,10 +319,10 @@ mod tests {
     use specter_config::{Config, LogConfig};
     use specter_core::testkit::{key, true_program};
     use specter_core::{
-        ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryStat, FsEvent,
-        LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId,
-        SpawnSpec, StateLabel, SubRef, WatchFailure, WatchId, WatchOutcome, WatchParameters,
-        WatchRequest,
+        ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
+        EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
+        ResourceId, SpawnSpec, StateLabel, SubRef, WatchFailure, WatchId, WatchOutcome,
+        WatchParameters, WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -571,11 +571,11 @@ settle    = "50ms"
         run_until_response(rig, client).expect("IPC response within test deadline")
     }
 
-    /// A client subscribed to every line the daemon says, its ack read: a line said from here reaches
-    /// it.
-    fn subscribe(rig: &mut TestRig) -> UnixStream {
+    /// A client subscribed to the lines under `tags`, every line where they are none, its ack read:
+    /// a line it takes said from here reaches it.
+    fn subscribe(rig: &mut TestRig, tags: Vec<DiagnosticTag>) -> UnixStream {
         let mut client = ipc_connect(rig);
-        let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name: None });
+        let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name: None, tags });
         assert!(matches!(ack, ResponsePayload::SubscribeAck { .. }), "got {ack:?}");
         client
     }
@@ -1007,7 +1007,11 @@ settle    = "50ms"
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
+        let reply = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Subscribe { name: None, tags: Vec::new() },
+        );
         match reply {
             ResponsePayload::SubscribeAck { sub: None } => {}
             other => panic!("expected SubscribeAck(None) mid-shutdown, got {other:?}"),
@@ -1460,7 +1464,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let mut rig = rig_over(["/srv/w/", "/srv/a/log/"], &text, config_path);
             let numbers = |rig: &TestRig| [watch(rig, "kept").id(), watch(rig, "logs").id()];
             let held = numbers(&rig);
-            let mut stream = subscribe(&mut rig);
+            let mut stream = subscribe(&mut rig, Vec::new());
 
             reload_to(&mut rig, &format!("{toggled}{logs}{kept}"));
             let name = CompactString::const_new("toggled");
@@ -1655,7 +1659,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let mut stream = subscribe(&mut rig);
+        let mut stream = subscribe(&mut rig, Vec::new());
         let mut harness = Harness::new(["/w/"]);
         harness.attach(request("w", "/w"));
         harness.read("w");
@@ -1712,7 +1716,7 @@ actions   = [{{ exec = ["true"] }}]
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
         let held = rig.driver.engine.watch(CONFIG_WATCH).expect("the file's own watch").id();
-        let mut stream = subscribe(&mut rig);
+        let mut stream = subscribe(&mut rig, Vec::new());
         let added =
             "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
         std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
@@ -1738,6 +1742,26 @@ actions   = [{{ exec = ["true"] }}]
         );
     }
 
+    /// A subscription that names a tag is sent the lines under it alone: of a run of the config
+    /// file's own watch, the attach its reload makes, and not the fire said before it.
+    #[test]
+    fn a_subscription_that_names_a_tag_is_sent_its_lines_alone() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let (mut rig, concluded, now) =
+            rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
+        let mut stream = subscribe(&mut rig, vec![DiagnosticTag::SubAttached]);
+        let added =
+            "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
+        std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
+
+        rig.driver.forward(concluded, now);
+
+        assert_eq!(
+            watch_lines(&mut rig, &mut stream, &["sub_fired", "sub_attached"], 1),
+            [("sub_attached".to_owned(), "w".to_owned())],
+        );
+    }
+
     /// A refused run of the config file's own watch is completed failed: the stream says the run
     /// failed after it fired, nothing is taken, and the watch is not left awaiting its run.
     #[test]
@@ -1745,7 +1769,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
-        let mut stream = subscribe(&mut rig);
+        let mut stream = subscribe(&mut rig, Vec::new());
         std::fs::write(rig.driver.loader.path(), "not valid toml [[[").expect("edit the config");
 
         rig.driver.forward(concluded, now);
@@ -1862,14 +1886,24 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
-        let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
+        let reply = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Subscribe { name: None, tags: Vec::new() },
+        );
         match reply {
             ResponsePayload::SubscribeAck { sub: None } => {}
             other => panic!("expected SubscribeAck(None), got {other:?}"),
         }
         // One ConnRole::Sub conn is one subscriber.
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
-        assert!(matches!(conn.role, ConnRole::Sub { filter: None, missed: MissedWindow::Closed }));
+        assert!(matches!(
+            conn.role,
+            ConnRole::Sub {
+                filter: StreamFilter { watch: None, .. },
+                missed: MissedWindow::Closed
+            }
+        ));
     }
 
     /// Subscribe { name: Some("nope") } against an empty engine returns `Err { code:
@@ -1885,7 +1919,10 @@ actions   = [{{ exec = ["true"] }}]
         let reply = ipc_round_trip(
             &mut rig,
             &mut client,
-            &WireRequest::Subscribe { name: Some(CompactString::const_new("nope")) },
+            &WireRequest::Subscribe {
+                name: Some(CompactString::const_new("nope")),
+                tags: Vec::new(),
+            },
         );
         match reply {
             ResponsePayload::Err { code, error } => {
@@ -1917,16 +1954,21 @@ actions   = [{{ exec = ["true"] }}]
         let reply = ipc_round_trip(
             &mut rig,
             &mut client,
-            &WireRequest::Subscribe { name: Some(CompactString::const_new("build")) },
+            &WireRequest::Subscribe {
+                name: Some(CompactString::const_new("build")),
+                tags: Vec::new(),
+            },
         );
         match reply {
             ResponsePayload::SubscribeAck { sub: Some(sub) } => assert_eq!(sub, expected_sub),
             other => panic!("expected SubscribeAck(Some), got {other:?}"),
         }
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
-        assert!(
-            matches!(conn.role, ConnRole::Sub { filter: Some(sub), .. } if sub == expected_sub)
-        );
+        assert!(matches!(
+            conn.role,
+            ConnRole::Sub { filter: StreamFilter { watch: Some(sub), .. }, .. }
+                if sub == expected_sub
+        ));
     }
 
     /// A second `Subscribe` on a conn that already flipped to [`ConnRole::Sub`] is a precondition
@@ -1946,8 +1988,12 @@ actions   = [{{ exec = ["true"] }}]
         let mut client = ipc_connect(&rig);
 
         // First Subscribe: `name = None` → unfiltered tail. The handler acks with `sub = None` and
-        // flips the conn role to `Sub { filter: None, missed: MissedWindow::Closed }`.
-        let reply1 = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
+        // flips the conn role to a `Sub` whose filter names no watch, its missed window closed.
+        let reply1 = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Subscribe { name: None, tags: Vec::new() },
+        );
         assert!(
             matches!(reply1, ResponsePayload::SubscribeAck { sub: None }),
             "first Subscribe acks with sub=None; got {reply1:?}",
@@ -1959,7 +2005,13 @@ actions   = [{{ exec = ["true"] }}]
             let conn =
                 rig.driver.ipc.conn_ref(token).expect("conn lives across the first round-trip");
             assert!(
-                matches!(conn.role, ConnRole::Sub { filter: None, missed: MissedWindow::Closed }),
+                matches!(
+                    conn.role,
+                    ConnRole::Sub {
+                        filter: StreamFilter { watch: None, .. },
+                        missed: MissedWindow::Closed
+                    }
+                ),
                 "post-first-Subscribe role is fresh Sub state",
             );
         }
@@ -1969,7 +2021,10 @@ actions   = [{{ exec = ["true"] }}]
         let reply2 = ipc_round_trip(
             &mut rig,
             &mut client,
-            &WireRequest::Subscribe { name: Some(CompactString::const_new("build")) },
+            &WireRequest::Subscribe {
+                name: Some(CompactString::const_new("build")),
+                tags: Vec::new(),
+            },
         );
         match reply2 {
             ResponsePayload::Err { code, error } => {
@@ -1982,11 +2037,17 @@ actions   = [{{ exec = ["true"] }}]
             other => panic!("expected Err(WireErrorCode::AlreadySubscribed); got {other:?}"),
         }
 
-        // The first subscription's role is untouched — `filter == None` (not `Some(sub_build)`),
+        // The first subscription's role is untouched — its filter names no watch (not `build`),
         // missed window still `Closed` (none opened).
         let conn = rig.driver.ipc.conn_ref(token).expect("conn still in map after refusal");
         assert!(
-            matches!(conn.role, ConnRole::Sub { filter: None, missed: MissedWindow::Closed }),
+            matches!(
+                conn.role,
+                ConnRole::Sub {
+                    filter: StreamFilter { watch: None, .. },
+                    missed: MissedWindow::Closed
+                }
+            ),
             "the first subscription's state survives; got {:?}",
             conn.role,
         );
@@ -2004,7 +2065,11 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_started(config, config_path);
 
         let mut client = ipc_connect(&rig);
-        let _ = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
+        let _ = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Subscribe { name: None, tags: Vec::new() },
+        );
         let token = mio::Token(TOKEN_CONN_BASE);
 
         // Synthesize a pre-existing missed window on the conn. Direct mutation lets the test pin
@@ -2026,7 +2091,10 @@ actions   = [{{ exec = ["true"] }}]
         let reply = ipc_round_trip(
             &mut rig,
             &mut client,
-            &WireRequest::Subscribe { name: Some(CompactString::const_new("build")) },
+            &WireRequest::Subscribe {
+                name: Some(CompactString::const_new("build")),
+                tags: Vec::new(),
+            },
         );
         assert!(
             matches!(
@@ -2213,7 +2281,11 @@ actions   = [{{ exec = ["true"] }}]
         let sub = rig.driver.engine.watch("build").expect("build attached").id();
 
         let mut client = ipc_connect(&rig);
-        let _ = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
+        let _ = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Subscribe { name: None, tags: Vec::new() },
+        );
         let token = mio::Token(TOKEN_CONN_BASE);
 
         // Sanity: the conn is in Sub mode after the ack flushed.
@@ -2692,7 +2764,7 @@ actions = [{ exec = ["true"] }]
         for request in [
             WireRequest::Disable { name: name.clone() },
             WireRequest::Absorb { name: name.clone(), duration_ms: None },
-            WireRequest::Subscribe { name: Some(name) },
+            WireRequest::Subscribe { name: Some(name), tags: Vec::new() },
         ] {
             match ipc_round_trip(&mut rig, &mut client, &request) {
                 ResponsePayload::Err { code, error } => assert_eq!(
@@ -2731,7 +2803,7 @@ actions = [{ exec = ["true"] }]
 
         let mut client = ipc_connect(&rig);
         client.set_read_timeout(Some(Duration::from_millis(50))).expect("set read timeout");
-        write_request(&mut client, &WireRequest::Subscribe { name: None });
+        write_request(&mut client, &WireRequest::Subscribe { name: None, tags: Vec::new() });
 
         // Drive ticks until the ack lands on the wire. The presence of the ack proves the role
         // flipped to Sub — only then can the diagnostic enqueue against this conn.

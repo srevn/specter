@@ -28,8 +28,8 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, StateAccount, StateLabel,
-    UnwatchableKind, UnwatchedAccount, WatchId,
+    AbsorbMode, ClassSet, DiagnosticTag, EffectScope, Failures, LossyPath, StateAccount,
+    StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
 };
 
 use super::framing::InfallibleSerialize;
@@ -83,13 +83,15 @@ pub(crate) enum WireRequest {
         duration_ms: Option<u64>,
     },
     Reload,
-    /// Subscribe to the diagnostic stream. `name` is optional — `None` is an unfiltered tail;
-    /// `Some(n)` scopes the subscription to the watch `n` names: the lines about it, and about each
-    /// match it minted. Resolving the name in the Subscribe handler collapses the historical
-    /// resolve-then-subscribe race window for the `wait` verb.
+    /// Subscribe to the diagnostic stream: to the lines about the watch `name` names, and about each
+    /// match it minted, or to every line where it names none. The name is resolved as the connection
+    /// subscribes, so no line about the watch falls between the two.
     Subscribe {
         #[serde(default)]
         name: Option<CompactString>,
+        /// The tags the stream is held to; none holds it to no tag.
+        #[serde(default)]
+        tags: Vec<DiagnosticTag>,
     },
 }
 
@@ -570,9 +572,9 @@ mod tests {
     use serde_json::{Value, json};
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,
-        ScopeAccount, StateAccount, StateLabel, Termination, UnwatchableKind, UnwatchedAccount,
-        WindowAccount, WindowTrigger,
+        AbsorbMode, BurstAccount, ClassSet, DiagnosticTag, EffectScope, Failures, Holder,
+        LossyPath, Sample, ScopeAccount, StateAccount, StateLabel, Termination, UnwatchableKind,
+        UnwatchedAccount, WindowAccount, WindowTrigger,
     };
     use std::ffi::OsStr;
     use std::num::NonZeroU32;
@@ -581,8 +583,9 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     /// `WireRequest` deserializes the unit-shaped verbs, the name-bearing struct variants, and the
-    /// absent-name form of Subscribe. `#[serde(default)]` on `Subscribe.name` is the load-bearing
-    /// detail — missing field yields `None`, not parse failure.
+    /// absent-name and absent-tags forms of Subscribe. `#[serde(default)]` on `Subscribe.name` and
+    /// `Subscribe.tags` is the load-bearing detail — a missing field yields `None` or no tag, not
+    /// parse failure. A tag of no line is refused with every tag.
     #[test]
     fn wire_request_parses_unit_and_struct_variants() {
         let parsed: WireRequest = serde_json::from_str(r#"{"op":"status"}"#).unwrap();
@@ -596,18 +599,30 @@ mod tests {
 
         let parsed: WireRequest = serde_json::from_str(r#"{"op":"subscribe"}"#).unwrap();
         match parsed {
-            WireRequest::Subscribe { name } => assert_eq!(name, None),
+            WireRequest::Subscribe { name, tags } => {
+                assert_eq!(name, None);
+                assert_eq!(tags, [] as [DiagnosticTag; 0], "no tag holds the stream to none");
+            }
             other => panic!("expected Subscribe(None), got {other:?}"),
         }
 
-        let parsed: WireRequest =
-            serde_json::from_str(r#"{"op":"subscribe","name":"foo"}"#).unwrap();
+        let parsed: WireRequest = serde_json::from_str(
+            r#"{"op":"subscribe","name":"foo","tags":["sub_fired","sub_detached"]}"#,
+        )
+        .unwrap();
         match parsed {
-            WireRequest::Subscribe { name } => {
+            WireRequest::Subscribe { name, tags } => {
                 assert_eq!(name.as_deref(), Some("foo"));
+                assert_eq!(tags, [DiagnosticTag::SubFired, DiagnosticTag::SubDetached]);
             }
             other => panic!("expected Subscribe(Some), got {other:?}"),
         }
+
+        let refusal =
+            serde_json::from_str::<WireRequest>(r#"{"op":"subscribe","tags":["_missed"]}"#)
+                .expect_err("the marker's word is no line's tag")
+                .to_string();
+        assert!(refusal.contains("`_missed`") && refusal.contains("`sub_fired`"), "{refusal}");
     }
 
     /// `WireRequest::Absorb` round-trips through serde with both the absent and present
@@ -669,7 +684,7 @@ mod tests {
         // Baseline: bare serde silently accepts the typo, dropping `names`.
         let lenient: WireRequest = serde_json::from_slice(bytes).expect("bare parse succeeds");
         match lenient {
-            WireRequest::Subscribe { name } => {
+            WireRequest::Subscribe { name, .. } => {
                 assert_eq!(name, None, "bare parse silently drops the typoed `names` key");
             }
             other => panic!("expected Subscribe, got {other:?}"),

@@ -442,23 +442,29 @@ fn wait_for_line<F: Fn(&str) -> bool>(
 
 // ---------- tail --filter unknown exits 2 (no daemon needed) --------
 
-/// `tail --filter <unknown>` exits `2` before any connection attempt. The handler validates the
-/// filter vocabulary against the stream's tags; an unknown tag fails fast with the operator-visible
-/// suggestion list.
+/// `tail --filter` naming no line's tag exits `2` before any connection attempt: the argument's parse
+/// refuses it with every tag, the marker's own word among the refused. Its socket stands absent, so
+/// a `tail` that took the word would fail to connect, not reach a daemon.
 #[test]
 fn tail_unknown_filter_exits_two() {
-    // No daemon needed — pure client-side validation.
+    let sb = Sandbox::new();
     let bin = env!("CARGO_BIN_EXE_specter");
     let out = Command::new(bin)
-        .args(["tail", "--filter", "NotARealVariant"])
+        .arg("tail")
+        .arg("--socket")
+        .arg(&sb.socket)
+        .args(["--filter", "_missed"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
         .expect("spawn tail client");
     assert_eq!(out.status.code(), Some(2), "unknown --filter must exit 2; got {:?}", out.status);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("unknown filter"), "stderr must explain the rejection: {stderr}");
-    assert!(stderr.contains("Known filters:"), "stderr must list the wire vocabulary: {stderr}");
+    assert!(
+        stderr.contains("invalid value '_missed' for '--filter <FILTER>'"),
+        "stderr must explain the rejection: {stderr}"
+    );
+    assert!(stderr.contains("sub_fired"), "stderr must list the tags: {stderr}");
 }
 
 // ---------- subscribe arm shares the dial connect seam --------------
@@ -733,9 +739,9 @@ fn wait_kind_fire_timeout_exits_124() {
 
 // ---------- wait <unknown> exits 1 -----------------------------------
 
-/// `wait <ghost>` against a daemon that has no such watch exits `1` (subscribe-side
-/// `ERR_UNKNOWN_SUB`). Server-side name resolution is atomic with `add_subscriber` so the wait client
-/// cannot silently wait forever on a typo.
+/// `wait <ghost>` against a daemon that has no such watch exits `1` (the subscribe's `unknown_sub`).
+/// The daemon resolves the name as the connection subscribes, so the wait client cannot silently
+/// wait forever on a typo.
 #[test]
 fn wait_unknown_sub_exits_one() {
     let sb = Sandbox::new();
@@ -755,9 +761,9 @@ fn wait_unknown_sub_exits_one() {
 // ---------- wait race-window closed ----------------------------------
 
 /// `specter wait <name>` invoked AFTER an IPC reload that drops the watch from the TOML exits `1`
-/// immediately. Server-side name resolution sees the empty registry and returns `ERR_UNKNOWN_SUB`;
-/// no event window can keep the client waiting. The same structural guarantee covers the disable
-/// race-window — a name resolves to its number on the driver thread, atomic with `add_subscriber`.
+/// immediately. Server-side name resolution sees the empty registry and returns `unknown_sub`; no
+/// event window can keep the client waiting. The same structural guarantee covers the disable
+/// race-window — a name resolves to its number on the driver thread as the connection subscribes.
 #[test]
 fn wait_race_window_closed_via_reload() {
     let sb = Sandbox::new();

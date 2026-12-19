@@ -11,8 +11,8 @@
 //!   ([`crate::ipc::wire::WireTime`], monospaced).
 //! - `<level>` is how loud the daemon judged the line ([`WireLine::level`]), padded to the longest
 //!   level word so every line's tag starts in one column.
-//! - `<tag>` is the same tag `tail --filter` accepts ([`LineBody::tag`]). Operators copy a tag from
-//!   a tail line directly into the next invocation's `--filter`.
+//! - `<tag>` is the word the line is told under ([`LineBody::tag`]): the marker's, or a diagnostic's
+//!   tag, which operators copy from a tail line into the next invocation's `--filter`.
 //! - Field pairs are space-separated `key=value`, a value's control characters written as their
 //!   escapes ([`field`]); operators wanting structured data use `-o json`.
 //!
@@ -73,7 +73,7 @@ pub(crate) fn render(out: &mut String, line: &WireLine<'_>, styler: Styler) {
 #[must_use]
 pub(crate) fn message(diagnostic: &Diagnostic) -> impl Display + '_ {
     fmt::from_fn(move |f| {
-        f.write_str(diagnostic.tag())?;
+        f.write_str(diagnostic.tag().as_str())?;
         write_fields(f, diagnostic, Styler::Plain)
     })
 }

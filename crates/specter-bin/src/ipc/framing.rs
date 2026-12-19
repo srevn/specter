@@ -43,10 +43,9 @@
 
 use std::io;
 
-/// Per-line byte cap. A line past this is structurally hostile — operator IPC verbs are well under
-/// 1 KiB (the largest verb today, `Subscribe`, is ~60 bytes), so 256 KiB is 256× headroom against
-/// any legitimate use and the conn gets terminated rather than allowed to monopolise the driver
-/// thread on a malformed line.
+/// Per-line byte cap. A line past this is structurally hostile — an operator IPC verb is a name and
+/// a few words, so 256 KiB is far past any legitimate use — and the conn gets terminated rather than
+/// allowed to monopolise the driver thread on a malformed line.
 ///
 /// The cap lives here so envelope enforcement is single-source:
 /// [`crate::driver::Hub::read_conn_into_lines`] checks it on incoming bytes, and the per-conn

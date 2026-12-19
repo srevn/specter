@@ -199,14 +199,6 @@ impl<'a> Verb<'a> {
         ExitCode::from(1)
     }
 
-    /// A stderr *hint* — a help continuation that follows an error line but is not itself one (e.g.
-    /// `tail`'s `Known filters: …` listing the wire vocabulary), so it takes no prefix. Painted
-    /// [`style::SECONDARY`] (dimmed) so it reads as guidance, not alarm, and stays visually distinct
-    /// from the [`style::ERROR`] line it trails.
-    pub(crate) fn emit_hint(self, message: fmt::Arguments<'_>) {
-        emit_stderr(self.client, style::SECONDARY, message);
-    }
-
     /// The stdout [`Styler`] the operator's `--color` choice and the stdout TTY / environment gate
     /// pick: every `-o human` render paints through it.
     pub(crate) fn stdout_styler(self) -> Styler {

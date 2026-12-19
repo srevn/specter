@@ -519,19 +519,24 @@ pub enum Diagnostic {
 
 /// Gives `$name` its tags, a row a variant.
 ///
-/// Writes `TAGS`, every tag in the table's order, and `tag`, a line's own. A variant with no row
-/// does not compile.
+/// Writes `$tag`, the tags' enum, a variant a row, with its words by [`crate::words!`]; and `tag`,
+/// a line's own. A variant with no row does not compile.
 macro_rules! tags {
-    ($name:ident { $($variant:ident: $word:literal),+ $(,)? }) => {
-        impl $name {
-            /// Every line's tag, in its table's order.
-            pub const TAGS: [&'static str; [$($word),+].len()] = [$($word),+];
+    ($(#[$meta:meta])* $name:ident => $tag:ident { $($variant:ident: $word:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum $tag {
+            $($variant),+
+        }
 
+        crate::words!($tag { $($variant: $word),+ });
+
+        impl $name {
             /// The tag it is told under.
             #[must_use]
-            pub const fn tag(&self) -> &'static str {
+            pub const fn tag(&self) -> $tag {
                 match self {
-                    $(Self::$variant { .. } => $word,)+
+                    $(Self::$variant { .. } => $tag::$variant,)+
                 }
             }
         }
@@ -540,42 +545,45 @@ macro_rules! tags {
 
 // A row's word is its variant's name as the derive renames it, the `diag` a line is written under:
 // the binary's pinned lines hold the two equal.
-tags!(Diagnostic {
-    StaleProbeResponse: "stale_probe_response",
-    StaleTimer: "stale_timer",
-    EffectCompleteUnawaited: "effect_complete_unawaited",
-    EffectCompleteForUnknownSub: "effect_complete_for_unknown_sub",
-    ProbeVanished: "probe_vanished",
-    ProbeFailed: "probe_failed",
-    EventClassDropped: "event_class_dropped",
-    EventOutsideProofObject: "event_outside_proof_object",
-    EventOnUnwatchedResource: "event_on_unwatched_resource",
-    EventNoConsumer: "event_no_consumer",
-    WatchOpRejected: "watch_op_rejected",
-    BoundNotAsRead: "bound_not_as_read",
-    PendingPathLookFailed: "pending_path_look_failed",
-    PendingPathAwaitingSegment: "pending_path_awaiting_segment",
-    PendingPathUnwatchable: "pending_path_unwatchable",
-    PendingPathMaterialized: "pending_path_materialized",
-    ProfileReaped: "profile_reaped",
-    ProfileParked: "profile_parked",
-    ProfileClaimPurged: "profile_claim_purged",
-    AnchorKindMismatch: "anchor_kind_mismatch",
-    SpliceCrossedUncovered: "splice_crossed_uncovered",
-    EventAbsorbedByRun: "event_absorbed_by_run",
-    QuiescenceCeilingUnreadable: "quiescence_ceiling_unreadable",
-    QuiescenceUnreadable: "quiescence_unreadable",
-    SensorOverflow: "sensor_overflow",
-    SubAttached: "sub_attached",
-    SubFired: "sub_fired",
-    RunFailed: "run_failed",
-    QuiescenceAbsorbed: "quiescence_absorbed",
-    AbsorbArmed: "absorb_armed",
-    SubDetached: "sub_detached",
-    SubRebound: "sub_rebound",
-    DiscoveryMinted: "discovery_minted",
-    DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
-    DiscoveryFanoutThreshold: "discovery_fanout_threshold",
-    DiscoveryDenied: "discovery_denied",
-    InvalidBurstTransition: "invalid_burst_transition"
-});
+tags!(
+    /// The tag a [`Diagnostic`] is told under, apart from any line: what a subscription names.
+    Diagnostic => DiagnosticTag {
+        StaleProbeResponse: "stale_probe_response",
+        StaleTimer: "stale_timer",
+        EffectCompleteUnawaited: "effect_complete_unawaited",
+        EffectCompleteForUnknownSub: "effect_complete_for_unknown_sub",
+        ProbeVanished: "probe_vanished",
+        ProbeFailed: "probe_failed",
+        EventClassDropped: "event_class_dropped",
+        EventOutsideProofObject: "event_outside_proof_object",
+        EventOnUnwatchedResource: "event_on_unwatched_resource",
+        EventNoConsumer: "event_no_consumer",
+        WatchOpRejected: "watch_op_rejected",
+        BoundNotAsRead: "bound_not_as_read",
+        PendingPathLookFailed: "pending_path_look_failed",
+        PendingPathAwaitingSegment: "pending_path_awaiting_segment",
+        PendingPathUnwatchable: "pending_path_unwatchable",
+        PendingPathMaterialized: "pending_path_materialized",
+        ProfileReaped: "profile_reaped",
+        ProfileParked: "profile_parked",
+        ProfileClaimPurged: "profile_claim_purged",
+        AnchorKindMismatch: "anchor_kind_mismatch",
+        SpliceCrossedUncovered: "splice_crossed_uncovered",
+        EventAbsorbedByRun: "event_absorbed_by_run",
+        QuiescenceCeilingUnreadable: "quiescence_ceiling_unreadable",
+        QuiescenceUnreadable: "quiescence_unreadable",
+        SensorOverflow: "sensor_overflow",
+        SubAttached: "sub_attached",
+        SubFired: "sub_fired",
+        RunFailed: "run_failed",
+        QuiescenceAbsorbed: "quiescence_absorbed",
+        AbsorbArmed: "absorb_armed",
+        SubDetached: "sub_detached",
+        SubRebound: "sub_rebound",
+        DiscoveryMinted: "discovery_minted",
+        DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
+        DiscoveryFanoutThreshold: "discovery_fanout_threshold",
+        DiscoveryDenied: "discovery_denied",
+        InvalidBurstTransition: "invalid_burst_transition"
+    }
+);

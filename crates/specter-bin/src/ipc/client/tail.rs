@@ -1,8 +1,8 @@
 //! `specter tail` client handler.
 //!
-//! Subscribes unfiltered, optionally restricts the stream to the tags its `--filter`s name (validated
-//! against [`LineBody::tags`] at handler entry), and emits each surviving event through
-//! [`diagnostic`] (default `-o human`) or the wire's own JSON line (`-o json`).
+//! Subscribes to the lines under the tags its `--filter`s name, every line where they name none,
+//! and emits each line the daemon sends through [`diagnostic`] (default `-o human`) or the wire's
+//! own JSON line (`-o json`).
 //!
 //! # Exit codes
 //!
@@ -10,16 +10,14 @@
 //!   EOF) or a downstream pipe consumer closed (`BrokenPipe`).
 //! - `1` — connect / subscribe / read I/O failure (a parse failure on one streamed line is logged
 //!   to stderr but the loop continues).
-//! - `2` — `--filter <unknown>`: the operator's flag carries a tag that is not part of the wire
-//!   vocabulary. Matches clap's "argument error" exit-code shape.
+//! - `2` — an argument clap refuses, a `--filter` that names no line's tag among them.
 //!
 //! # Filter semantics
 //!
 //! `--filter` is OR across tags — `--filter sub_fired --filter sub_detached` admits either one. Empty
-//! filter (the default) admits every line. Filter validation lives in the handler, not in clap's
-//! `value_parser`, because the vocabulary is the stream's ([`LineBody::tags`]) and `specter-config`
-//! should not depend on `specter-bin`'s wire shape. `run` reports an unknown tag through
-//! [`Verb::emit_error`] ("specter tail: unknown filter …"), matching the other verbs' diagnostics.
+//! filter (the default) admits every line. The daemon selects: the subscribe names the tags, and
+//! the stream carries the lines under them alone, its `_missed` marker among them whatever they name,
+//! so the lines a filter leaves out take no room in this reader's queue.
 //!
 //! # Output buffering
 //!
@@ -37,19 +35,12 @@ use crate::ipc::client::subscribe;
 use crate::ipc::framing::encode_line;
 use crate::ipc::render::diagnostic;
 use crate::ipc::render::style::Styler;
-use crate::ipc::wire::{LineBody, WireLine};
+use crate::ipc::wire::WireLine;
 
 /// Run the `specter tail` stream loop.
 pub(crate) fn run(args: &TailArgs) -> ExitCode {
     let verb = Verb::new(&args.client, "tail");
-    if let Err(tag) = validate_filter(&args.filter) {
-        verb.emit_error(format_args!("unknown filter '{tag}'"));
-        let tags: Vec<&str> = LineBody::tags().collect();
-        verb.emit_hint(format_args!("Known filters: {}", tags.join(", ")));
-        return ExitCode::from(2);
-    }
-
-    let mut subscription = match subscribe::open(verb) {
+    let mut subscription = match subscribe::open(verb, args.filter.clone()) {
         Ok(s) => s,
         Err(code) => return code,
     };
@@ -75,9 +66,6 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
     loop {
         match subscription.read_next() {
             Ok(Some(line)) => {
-                if !should_emit(line.body(), &args.filter) {
-                    continue;
-                }
                 if let Err(error) = emit(&mut stdout, &line, args.output, &mut buf, styler) {
                     // Downstream pipe consumer closed (`BrokenPipe`) or any other stdout failure:
                     // graceful exit. The daemon's stream is healthy; the operator's consumer (`head
@@ -95,26 +83,6 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
             Err(error) => return verb.fail(format_args!("read failed: {error}")),
         }
     }
-}
-
-/// Validate every `--filter <tag>` against [`LineBody::tags`]. Pure — returns the first tag outside
-/// the vocabulary as `Err`, or `Ok(())` when every tag is valid (or the list is empty). The caller
-/// reports the rejection and owns the exit code (`2`, matching clap's argument-error shape), so the
-/// rule pins as a unit test independent of the surrounding I/O.
-fn validate_filter(filter: &[String]) -> Result<(), &str> {
-    match filter.iter().find(|f| !LineBody::tags().any(|tag| tag == f.as_str())) {
-        Some(tag) => Err(tag.as_str()),
-        None => Ok(()),
-    }
-}
-
-/// Filter predicate — `true` iff a line saying `body` should reach stdout.
-///
-/// Empty filter ⇒ admit every line. Non-empty filter ⇒ admit only when `body.tag()` matches one of
-/// the entries (OR across the list). Pure function so the filter rule pins as a unit test independent
-/// of the surrounding I/O.
-fn should_emit(body: &LineBody<'_>, filter: &[String]) -> bool {
-    filter.is_empty() || filter.iter().any(|f| f == body.tag())
 }
 
 /// Write one event to `out` and flush. Returns the underlying `io::Error` on any failure so the
@@ -145,91 +113,4 @@ fn emit<W: Write>(
         }
     }
     out.flush()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{should_emit, validate_filter};
-    use crate::ipc::wire::LineBody;
-    use specter_core::testkit::key;
-    use specter_core::{Diagnostic, SubRef};
-    use std::borrow::Cow;
-    use std::num::NonZeroU32;
-
-    fn sub_fired() -> LineBody<'static> {
-        let sub = SubRef { id: key(1), name: "build".into(), minted_by: None };
-        let fired =
-            Diagnostic::SubFired { sub, profile: key(2), count: NonZeroU32::MIN, forced: None };
-        LineBody::Diagnostic(Cow::Owned(fired))
-    }
-
-    fn missed() -> LineBody<'static> {
-        LineBody::Missed { count: 3 }
-    }
-
-    /// Empty filter admits every variant — the default `tail` behaviour.
-    #[test]
-    fn should_emit_empty_filter_admits_everything() {
-        let filter: Vec<String> = vec![];
-        assert!(should_emit(&sub_fired(), &filter));
-        assert!(should_emit(&missed(), &filter));
-    }
-
-    /// Filter matching the variant's tag admits the event.
-    #[test]
-    fn should_emit_matching_filter_admits_the_variant() {
-        let filter = vec!["sub_fired".to_string()];
-        assert!(should_emit(&sub_fired(), &filter));
-    }
-
-    /// Filter naming a different variant rejects this one. Mirrors the operator's `--filter
-    /// sub_detached` against an incoming `SubFired` line.
-    #[test]
-    fn should_emit_non_matching_filter_rejects() {
-        let filter = vec!["sub_detached".to_string()];
-        assert!(!should_emit(&sub_fired(), &filter));
-    }
-
-    /// Multiple `--filter` entries are OR — either matches admits the event. Catches a future bug
-    /// that re-interpreted the list as AND.
-    #[test]
-    fn should_emit_or_across_multiple_filters() {
-        let filter = vec!["sub_fired".to_string(), "sub_detached".to_string()];
-        assert!(should_emit(&sub_fired(), &filter));
-        assert!(!should_emit(&missed(), &filter));
-    }
-
-    /// The back-pressure marker uses the `_missed` tag — operators filtering for it use the
-    /// underscore-prefixed name (the only `#[serde(rename)]` override on the enum).
-    #[test]
-    fn should_emit_missed_marker_matches_underscore_tag() {
-        let filter = vec!["_missed".to_string()];
-        assert!(should_emit(&missed(), &filter));
-        assert!(!should_emit(&sub_fired(), &filter));
-    }
-
-    /// `validate_filter` accepts an empty list and any list of valid wire-vocabulary tags. Catches
-    /// a future regression that rejected the empty default.
-    #[test]
-    fn validate_filter_accepts_known_tags() {
-        assert!(validate_filter(&[]).is_ok());
-        assert!(validate_filter(&["sub_fired".to_string()]).is_ok());
-        assert!(
-            validate_filter(&["sub_fired".to_string(), "_missed".to_string()]).is_ok(),
-            "the underscore-prefixed back-pressure marker is in the vocabulary",
-        );
-    }
-
-    /// `validate_filter` rejects on the first unknown tag, surfacing it for the caller to report.
-    /// The exit-code policy (`2`, clap's argument-error shape) lives in `run` and is pinned
-    /// end-to-end by the `tail_unknown_filter_exits_two` integration test.
-    #[test]
-    fn validate_filter_rejects_unknown_tag() {
-        let filter = vec!["NotAVariant".to_string()];
-        assert_eq!(
-            validate_filter(&filter),
-            Err("NotAVariant"),
-            "validation surfaces the offending tag",
-        );
-    }
 }

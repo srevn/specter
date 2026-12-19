@@ -20,7 +20,7 @@
 
 use crate::ipc::framing::encode_line;
 use crate::ipc::wire::{WireLine, WireTime};
-use specter_core::{Diagnostic, WatchId};
+use specter_core::{Diagnostic, DiagnosticTag, WatchId};
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 
@@ -66,19 +66,31 @@ pub(in crate::driver) const RESPONSE_TOO_BIG_RESERVE: usize = 1024;
 /// between the two cap surfaces is single-source: bumping either constant moves `ACCEPT_CAP` with it.
 pub(in crate::driver) const ACCEPT_CAP: usize = WRITE_QUEUE_HIGH_WATER - RESPONSE_TOO_BIG_RESERVE;
 
+/// What a subscription takes of the stream: the lines about the watch it names, and about each match
+/// that watch minted, or every line where it names none; under the tags it names, or under every
+/// tag where it names none.
+#[derive(Debug)]
+pub(in crate::driver) struct StreamFilter {
+    pub(in crate::driver) watch: Option<WatchId>,
+    pub(in crate::driver) tags: Vec<DiagnosticTag>,
+}
+
+impl StreamFilter {
+    /// Whether the stream takes `diagnostic`'s line.
+    fn accepts(&self, diagnostic: &Diagnostic) -> bool {
+        (self.tags.is_empty() || self.tags.contains(&diagnostic.tag()))
+            && self.watch.is_none_or(|watch| {
+                diagnostic_sub(diagnostic)
+                    .is_some_and(|about| about.watch == watch || about.minted_by == Some(watch))
+            })
+    }
+}
+
 /// What a line is about, as a filtered stream reads it: a watch, and the template that minted it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DiagnosticSub {
     watch: WatchId,
     minted_by: Option<WatchId>,
-}
-
-impl DiagnosticSub {
-    /// Whether a stream filtered on `filter` takes the line: the line is about that watch, or about
-    /// one it minted.
-    fn reaches(self, filter: WatchId) -> bool {
-        self.watch == filter || self.minted_by == Some(filter)
-    }
 }
 
 /// What `diagnostic` is about, as a filtered stream reads it. A `profile`-keyed line
@@ -191,18 +203,18 @@ pub(in crate::driver) struct ConnState {
 /// it to [`ConnRole::Sub`] via [`ConnState::transition_to_sub`] *after* the `SubscribeAck` bytes
 /// are already in the `write_queue` — the ack-before-fanout ordering the wire-side regression test
 /// pins.
+#[derive(Debug)]
 pub(in crate::driver) enum ConnRole {
     /// Request/response shape: every line is parsed as a `WireRequest` and answered with a
     /// `ResponsePayload`. The fan-out path skips `Requests` conns.
     Requests,
     /// Diagnostic subscriber shape: the fan-out path appends [`WireLine`]s to the `write_queue`.
-    /// `filter` scopes the stream to a watch when set (the `wait <name>` use case); `missed`
-    /// accumulates dropped-due-to-backpressure diagnostics for the next `Missed` marker emission.
+    /// `filter` holds the stream to what the subscribe named; `missed` accumulates
+    /// dropped-due-to-backpressure lines for the next `Missed` marker emission.
     Sub {
-        /// `Some(sub)` ⇒ deliver only the lines a stream filtered on `sub` takes
-        /// ([`DiagnosticSub::reaches`]): a watch's stream, `wait`'s. `None` ⇒ unfiltered (`tail`).
-        /// Resolved server-side at Subscribe time so a typo never reaches the fan-out path.
-        filter: Option<WatchId>,
+        /// What the stream takes ([`StreamFilter::accepts`]): its watch resolved server-side at
+        /// Subscribe time, so a typo never reaches the fan-out path.
+        filter: StreamFilter,
         /// Back-pressure marker window — count + start-of-window timestamp pair, or the closed state.
         /// Flushed lazily as the stream's marker ([`WireLine::missed`]) before the next dispatched
         /// diagnostic so causal order is preserved on the wire. Written by [`ConnState::push_line`]
@@ -301,7 +313,7 @@ impl ConnState {
     /// [`crate::ipc::protocol::WireErrorCode::AlreadySubscribed`] before reaching this method. The
     /// `debug_assert!` here is the contract witness: any future caller that bypasses the handler
     /// gate fails loudly in debug builds.
-    pub(in crate::driver) fn transition_to_sub(&mut self, filter: Option<WatchId>) {
+    pub(in crate::driver) fn transition_to_sub(&mut self, filter: StreamFilter) {
         debug_assert!(
             matches!(self.role, ConnRole::Requests),
             "transition_to_sub on non-Requests role — the Subscribe handler gate is bypassed",
@@ -331,7 +343,7 @@ impl ConnState {
     /// Axes evaluated in order:
     /// 1. `close_after_flush` → skipped (closing conn doesn't accumulate fresh lines).
     /// 2. `role != Sub` → skipped (pre-subscribe conn).
-    /// 3. A `filter` the line does not reach ([`DiagnosticSub::reaches`]) → skipped.
+    /// 3. A line the `filter` does not accept ([`StreamFilter::accepts`]) → skipped.
     /// 4. Capacity gate: combined `(queue_len + marker + line)` must fit under [`ACCEPT_CAP`]. The
     ///    fan-out honours the response-cap reserve too — a streamed line that could fill the reserve
     ///    would deny the next [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err its
@@ -351,13 +363,8 @@ impl ConnState {
         let ConnRole::Sub { filter, missed } = &mut self.role else {
             return;
         };
-        if let Some(want) = filter
-            && !line
-                .body()
-                .diagnostic()
-                .and_then(diagnostic_sub)
-                .is_some_and(|about| about.reaches(*want))
-        {
+        // A marker is no line of the fan-out's: each conn writes its own, from its window.
+        if !line.body().diagnostic().is_some_and(|diagnostic| filter.accepts(diagnostic)) {
             return;
         }
         let bytes = bytes.get_or_init(|| encode_line(line));
@@ -447,17 +454,6 @@ impl std::fmt::Debug for ConnState {
     }
 }
 
-impl std::fmt::Debug for ConnRole {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Requests => f.write_str("Requests"),
-            Self::Sub { filter, missed } => {
-                f.debug_struct("Sub").field("filter", filter).field("missed", missed).finish()
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +491,9 @@ mod tests {
         conn.write_queue.iter().copied().collect()
     }
 
+    /// What a subscription with no selection takes: every line.
+    const EVERY_LINE: StreamFilter = StreamFilter { watch: None, tags: Vec::new() };
+
     /// The missed window of `conn`, a subscription.
     fn window(conn: &ConnState) -> &MissedWindow {
         match &conn.role {
@@ -515,15 +514,16 @@ mod tests {
         assert_eq!(conn.token, mio::Token(0x100));
     }
 
-    /// `transition_to_sub` flips the role and initializes the Sub-side accounting (filter unset,
-    /// missed window closed) to the fresh-window defaults. Pins the post-flip shape.
+    /// `transition_to_sub` flips the role and initializes the Sub-side accounting (the filter it is
+    /// handed, missed window closed) to the fresh-window defaults. Pins the post-flip shape.
     #[test]
     fn transition_to_sub_initializes_sub_state() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         match conn.role {
             ConnRole::Sub { filter, missed } => {
-                assert_eq!(filter, None);
+                assert_eq!(filter.watch, None);
+                assert_eq!(filter.tags, [] as [DiagnosticTag; 0]);
                 assert_eq!(missed, MissedWindow::Closed);
             }
             ConnRole::Requests => panic!("expected Sub role after transition"),
@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn push_line_skips_on_close_after_flush() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         conn.arm_close_after_flush();
         conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());
         assert!(conn.write_queue.is_empty(), "no bytes leak past the gate");
@@ -568,7 +568,7 @@ mod tests {
     #[test]
     fn push_line_skips_on_filter_mismatch() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(Some(key(0x42)));
+        conn.transition_to_sub(StreamFilter { watch: Some(key(0x42)), tags: Vec::new() });
         let other = rebound(key(0x99), None);
         let bytes = OnceCell::new();
         conn.push_line(&WireLine::new(at(0), &other), &bytes);
@@ -583,7 +583,7 @@ mod tests {
     fn push_line_filtered_on_a_template_takes_what_it_minted() {
         let (mut conn, _peer) = fresh_conn();
         let template = key(0x42);
-        conn.transition_to_sub(Some(template));
+        conn.transition_to_sub(StreamFilter { watch: Some(template), tags: Vec::new() });
         let minted = rebound(key(0x43), Some(template));
         let foreign = rebound(key(0x44), Some(key(0x99)));
         let line = WireLine::new(at(0), &minted);
@@ -592,12 +592,24 @@ mod tests {
         assert_eq!(queued(&conn), encode_line(&line), "the match's line alone is queued");
     }
 
+    /// A conn filtered on a tag takes a line under it, and skips a line under another.
+    #[test]
+    fn push_line_filtered_on_a_tag_takes_its_lines_alone() {
+        let (mut conn, _peer) = fresh_conn();
+        conn.transition_to_sub(StreamFilter { watch: None, tags: vec![DiagnosticTag::SubRebound] });
+        let rebound = rebound(key(0x42), None);
+        let line = WireLine::new(at(0), &rebound);
+        conn.push_line(&line, &OnceCell::new());
+        conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());
+        assert_eq!(queued(&conn), encode_line(&line), "the line under the tag alone is queued");
+    }
+
     /// Happy path: an unfiltered Sub-mode conn under the capacity cap queues the line's bytes
     /// verbatim.
     #[test]
     fn push_line_pushes_on_unfiltered_sub() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         let line = WireLine::new(at(0), &Diagnostic::SensorOverflow);
         conn.push_line(&line, &OnceCell::new());
         assert_eq!(queued(&conn), encode_line(&line));
@@ -608,7 +620,7 @@ mod tests {
     #[test]
     fn push_line_drops_and_bumps_missed_on_capacity_overflow() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         // Pre-fill near the soft cap so a line overflows it.
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 10));
         let queue_len_before = conn.write_queue.len();
@@ -624,7 +636,7 @@ mod tests {
     #[test]
     fn push_line_keeps_since_across_subsequent_drops() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
 
         for secs in [100, 200, 301] {
@@ -643,7 +655,7 @@ mod tests {
     #[test]
     fn push_line_flushes_missed_marker_before_diagnostic_in_causal_order() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         // Drive one drop to open a missed window.
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
@@ -670,7 +682,7 @@ mod tests {
     #[test]
     fn push_line_marker_carries_since_not_the_flush_time() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
 
@@ -696,7 +708,7 @@ mod tests {
     #[test]
     fn push_line_drops_when_marker_plus_diagnostic_does_not_fit() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         // Drive one drop to open the marker window.
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
@@ -724,7 +736,7 @@ mod tests {
     #[test]
     fn push_line_closes_the_window_on_flush() {
         let (mut conn, _peer) = fresh_conn();
-        conn.transition_to_sub(None);
+        conn.transition_to_sub(EVERY_LINE);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
 

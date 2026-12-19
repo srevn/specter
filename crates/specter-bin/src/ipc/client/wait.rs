@@ -1,9 +1,9 @@
 //! `specter wait <name>` client handler.
 //!
-//! Subscribes to the watch's stream by name (server resolves the name to its number atomic with
-//! `add_subscriber`; an unknown name fails the Subscribe immediately with
-//! `WireErrorCode::UnknownSub`), then reads streamed lines until one's diagnostic matches the
-//! requested `--kind` (or the deadline fires, or the stream ends without a match).
+//! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
+//! daemon resolves the name as the connection subscribes, and an unknown name fails the Subscribe
+//! at once with `WireErrorCode::UnknownSub`. It then reads streamed lines until one's diagnostic
+//! matches the requested `--kind` (or the deadline fires, or the stream ends without a match).
 //!
 //! # Exit codes
 //!
@@ -45,7 +45,7 @@
 
 use compact_str::CompactString;
 use specter_config::{WaitArgs, WaitKind};
-use specter_core::{Diagnostic, WatchId};
+use specter_core::{Diagnostic, DiagnosticTag, WatchId};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -61,10 +61,11 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     let deadline = args.timeout.map(|d| Instant::now() + d);
 
     let name = CompactString::from(args.name.as_str());
-    let (mut subscription, target) = match subscribe::open_watch(verb, name) {
-        Ok(opened) => opened,
-        Err(code) => return code,
-    };
+    let (mut subscription, target) =
+        match subscribe::open_watch(verb, name, tags(args.kind).to_vec()) {
+            Ok(opened) => opened,
+            Err(code) => return code,
+        };
 
     // Indefinite wait: clear the connect-time 5s deadline once. Re-clearing on every iteration would
     // waste a syscall per event with no observable effect.
@@ -120,9 +121,17 @@ enum Match {
     /// `--kind fire` observed the watch's own [`Diagnostic::SubDetached`]. The watch is gone; no
     /// fire is coming. Exit `2`.
     DetachBeforeFire,
-    /// Not an event this wait decides on — keep reading: a [`Diagnostic::SubRebound`], a fire during
-    /// a detach-wait, a match's own detach, the stream's marker.
+    /// Not an event this wait decides on — keep reading: a match's own detach, the stream's marker.
     Skip,
+}
+
+/// The tags of the lines a wait of `kind` returns at, which its subscription names: the stream
+/// carries no other line about the watch.
+const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
+    match kind {
+        WaitKind::Fire => &[DiagnosticTag::SubFired, DiagnosticTag::SubDetached],
+        WaitKind::Detach => &[DiagnosticTag::SubDetached],
+    }
 }
 
 /// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the number
@@ -130,8 +139,8 @@ enum Match {
 /// match's, but only the target's own detach decides — on a dynamic watch's stream a match's reap
 /// is not the watch leaving.
 ///
-/// A new diagnostic variant about a watch reaches the `Skip` arm by default; that's the right
-/// behaviour — only Fire/Detach are wait-actionable.
+/// The stream carries the lines under the kind's [`tags`], and the marker, which is skipped as any
+/// other line is.
 fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) -> Match {
     match (kind, diagnostic) {
         (WaitKind::Fire, Some(Diagnostic::SubFired { .. })) => Match::Matched,
@@ -171,7 +180,7 @@ fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Match, classify};
+    use super::{Match, classify, tags};
     use specter_config::WaitKind;
     use specter_core::testkit::key;
     use specter_core::{DetachReason, Diagnostic, SubRef};
@@ -198,10 +207,6 @@ mod tests {
         Diagnostic::SubDetached { sub: target(), profile: key(TARGET), reason, running: None }
     }
 
-    fn sub_rebound() -> Diagnostic {
-        Diagnostic::SubRebound { sub: target() }
-    }
-
     /// `--kind fire` against `SubFired` matches — the happy path.
     #[test]
     fn classify_fire_matches_subfired() {
@@ -209,6 +214,7 @@ mod tests {
             classify(WaitKind::Fire, Some(&sub_fired()), key(TARGET)),
             Match::Matched
         ));
+        assert!(tags(WaitKind::Fire).contains(&sub_fired().tag()), "the stream carries it");
     }
 
     /// `--kind detach` against the target's `SubDetached` matches regardless of reason. Operators
@@ -220,6 +226,7 @@ mod tests {
                 classify(WaitKind::Detach, Some(&sub_detached(reason)), key(TARGET)),
                 Match::Matched,
             ));
+            assert!(tags(WaitKind::Detach).contains(&sub_detached(reason).tag()));
         }
     }
 
@@ -228,10 +235,12 @@ mod tests {
     /// failure) so scripts can branch on the cause.
     #[test]
     fn classify_fire_observes_detach_returns_detach_before_fire() {
+        let detached = sub_detached(DetachReason::Removed);
         assert!(matches!(
-            classify(WaitKind::Fire, Some(&sub_detached(DetachReason::Removed)), key(TARGET)),
+            classify(WaitKind::Fire, Some(&detached), key(TARGET)),
             Match::DetachBeforeFire,
         ));
+        assert!(tags(WaitKind::Fire).contains(&detached.tag()), "the stream carries it");
     }
 
     /// On a dynamic watch's stream a match's detach is not the watch leaving: both kinds skip it
@@ -247,23 +256,5 @@ mod tests {
         for kind in [WaitKind::Fire, WaitKind::Detach] {
             assert!(matches!(classify(kind, Some(&reaped), key(TARGET)), Match::Skip));
         }
-    }
-
-    /// `--kind detach` observing a fire is normal — fires happen during a detach-wait. Skip and keep
-    /// reading until the detach (or the deadline) arrives.
-    #[test]
-    fn classify_detach_observes_fire_skips() {
-        assert!(matches!(classify(WaitKind::Detach, Some(&sub_fired()), key(TARGET)), Match::Skip));
-    }
-
-    /// `SubRebound` (a watch's parameters rebound in place, neither a fire nor a detach) is `Skip`
-    /// for both kinds — the watch is alive and in the engine, the operator's wait should continue.
-    #[test]
-    fn classify_subrebound_is_skip_for_both_kinds() {
-        assert!(matches!(classify(WaitKind::Fire, Some(&sub_rebound()), key(TARGET)), Match::Skip));
-        assert!(matches!(
-            classify(WaitKind::Detach, Some(&sub_rebound()), key(TARGET)),
-            Match::Skip
-        ));
     }
 }

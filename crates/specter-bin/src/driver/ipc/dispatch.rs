@@ -29,7 +29,7 @@
 //! request that drives `engine.step` to panic therefore crashes the daemon. A future "recover and
 //! continue" handler would need to thread its disarm site through the engine's probe lattice first.
 
-use super::conns::ConnRole;
+use super::conns::{ConnRole, StreamFilter};
 use super::hub::{EnqueueOutcome, ReadOutcome};
 use super::project;
 use crate::driver::EngineDriver;
@@ -38,7 +38,7 @@ use crate::ipc::framing::{InfallibleSerialize, parse_strict};
 use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
 use compact_str::CompactString;
 use mio::Token;
-use specter_core::WatchId;
+use specter_core::{DiagnosticTag, WatchId};
 use specter_engine::{Input, WatchAccount};
 use specter_sensor::FsWatcher;
 use std::time::{Duration, Instant};
@@ -225,7 +225,9 @@ impl<W: FsWatcher> EngineDriver<W> {
                 );
                 self.respond(token, &ResponsePayload::Show(response));
             }
-            WireRequest::Subscribe { name } => self.on_subscribe(token, name.as_ref()),
+            WireRequest::Subscribe { name, tags } => {
+                self.on_subscribe(token, name.as_deref(), tags);
+            }
             WireRequest::Reload => self.on_reload(token, now),
             WireRequest::Disable { name } => self.on_disable(token, name, now),
             WireRequest::Enable { name } => self.on_enable(token, name.as_str(), now),
@@ -235,7 +237,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// Subscribe arm — three precondition gates, then ack-before-fanout ordering.
+    /// Subscribe arm — three precondition gates, then ack-before-fanout ordering; the stream is held
+    /// to the resolved watch and the request's tags ([`StreamFilter`]).
     ///
     /// 1. **Already-subscribed gate.** A repeat Subscribe on a conn that already flipped to
     ///    [`ConnRole::Sub`] is a client-side bug; left ungated it silently overwrites the prior
@@ -244,14 +247,14 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    than an invisible state mutation.
     /// 2. **Unknown-name gate.** A `Some(name)` that names none of the operator's watches
     ///    ([`project::watch`]) returns [`WireErrorCode::UnknownSub`]. The conn stays in `Requests`
-    ///    (no role flip), so a retry with a valid name still goes through the unfiltered path.
+    ///    (no role flip), so it may subscribe again.
     /// 3. **Ack-then-flip.** With `conn.role` still in `Requests`, any concurrent
     ///    `dispatch_to_subscribers` call skips this conn — no diagnostic can interleave between the
     ///    ack enqueue and the role flip. The ack bytes are already in the `write_queue` when
     ///    [`ConnRole::Sub`] takes effect, so the wire-order contract (`SubscribeAck` precedes every
     ///    future diagnostic) holds structurally. Pinned by the
-    ///    `subscribe_ack_precedes_diagnostic_on_wire` regression test.
-    fn on_subscribe(&mut self, token: Token, name: Option<&CompactString>) {
+    ///    `subscribe_ack_precedes_first_diagnostic_on_wire` regression test.
+    fn on_subscribe(&mut self, token: Token, name: Option<&str>, tags: Vec<DiagnosticTag>) {
         // Gate 1: refuse a second Subscribe with a structured error. `is_some_and` consumes the
         // conn_ref borrow before the following `respond`'s `&mut self` reach.
         let already_subscribed =
@@ -293,7 +296,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             self.ipc
                 .conn_mut(token)
                 .expect("just-Accepted conn must remain in map — same &mut self.ipc borrow")
-                .transition_to_sub(resolved);
+                .transition_to_sub(StreamFilter { watch: resolved, tags });
         }
     }
 

@@ -6,9 +6,9 @@
 
 use super::{lifted, path, request, said};
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryKind,
-    ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateAccount, StateLabel,
-    UnwatchableKind, WatchOutcome, WindowAccount, WindowTrigger,
+    ClassSet, Departure, DescentWitness, Diagnostic, DiagnosticTag, EffectCompletion,
+    EffectOutcome, EntryKind, ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome,
+    StateAccount, StateLabel, UnwatchableKind, WatchOutcome, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, ReactionAccount};
@@ -271,7 +271,7 @@ fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
         let [Diagnostic::PendingPathUnwatchable { segment, kind: named, .. }] = found
             .diagnostics
             .iter()
-            .filter(|line| line.tag() != "sub_attached")
+            .filter(|line| line.tag() != DiagnosticTag::SubAttached)
             .collect::<Vec<_>>()[..]
         else {
             panic!("{kind:?}: its line alone: {:?}", found.diagnostics)

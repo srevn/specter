@@ -296,18 +296,18 @@ specter tail -o json | jq 'select(.diag == "sub_fired")'
 specter tail -o json | jq 'select(.level == "warn" or .level == "error")'
 ```
 
-`--filter` validates against the closed wire vocabulary at handler
-entry — an unknown tag exits `2` with the full list printed to stderr.
-Filtering is client-side (the daemon streams the full set; the client
-discards non-matches). `tail` takes no watch name: a stream scoped to one
-watch is `wait`'s, and the wire's (see *Subscribe semantics*).
+`--filter <tag>` holds the stream to the lines under that tag, and may be
+given more than once; an unknown tag exits `2` with the full list printed
+to stderr. `tail` takes no watch name: a stream scoped to one watch is
+`wait`'s, and the wire's (see *Subscribe semantics*).
 
 Back-pressure: when a slow reader can't drain fast enough, the daemon
 drops events into a per-conn counter and emits a `_missed` marker on
 the next successful write
 (`{"at":"...","level":"warn","diag":"_missed","count":N}`), its time the
 first dropped line's. The marker appears in-order so operators see
-exactly where the gap is.
+exactly where the gap is. The marker counts lines this reader asked for,
+and `tail` prints it under any `--filter`.
 
 Exit codes:
 - `0` — graceful EOF (daemon shutdown or downstream pipe closed)
@@ -489,17 +489,25 @@ during graceful shutdown so operators can observe the daemon's exit.
 ## Subscribe semantics
 
 `tail` and `wait` each turn their connection into a subscription: from
-its answer on, the daemon writes each line it carries to the connection.
-A connection subscribes once: a second subscribe on it answers
-`already_subscribed`. `wait`'s request names a watch, and its answer
-carries the watch's number (`{"kind":"subscribe_ack","sub":<id>}`);
-`tail`'s names none and receives every line.
+its answer on, the daemon writes each line the subscription takes to the
+connection. A connection subscribes once: a second subscribe on it
+answers `already_subscribed`. A subscribe may name a watch (`name`) and
+tags (`tags`); its answer carries the watch's number where it named one
+(`{"kind":"subscribe_ack","sub":<id>}`).
 
 A subscription by name receives the lines about that watch and, for a
 dynamic watch, the lines about each of its matches. A line about a watched
 tree alone (`absorb_armed`, `quiescence_absorbed`, `probe_failed`, …)
-reaches only a subscription that names no watch. A subscription keeps the
-watch it named: an edit that replaces the watch leaves it quiet.
+reaches only a subscription that names no watch. One that names tags
+receives the lines under those tags alone; with none, every tag. `wait`
+names its watch and the tags it returns at, `sub_fired` and
+`sub_detached`. A subscription keeps the watch it named: an edit that
+replaces the watch leaves it quiet.
+
+Three lines come as fast as a tree changes (`event_absorbed_by_run`,
+`event_class_dropped`, `event_outside_proof_object`, each at `trace`). A
+reader that takes them can fall behind under a storm and lose lines,
+which its `_missed` marker counts: name the tags you act on.
 
 No line is lost to the subscribe itself: the subscription is in place
 before its answer is written, so every line after the answer reaches it,

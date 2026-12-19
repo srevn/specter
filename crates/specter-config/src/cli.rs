@@ -4,10 +4,11 @@
 use crate::config::{LogDestination, LogLevel};
 use crate::duration;
 use clap::builder::{
-    Styles,
+    PossibleValuesParser, Styles, TypedValueParser,
     styling::{AnsiColor, Style},
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use specter_core::DiagnosticTag;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -231,13 +232,20 @@ pub struct TailArgs {
 
     /// Restrict the stream to one or more diagnostic tags (e.g. `sub_fired`, `sub_detached`).
     /// Repeatable; case-sensitive. Empty (the default) streams every tag.
-    #[arg(long)]
-    pub filter: Vec<String>,
+    #[arg(long, value_parser = tag(), hide_possible_values = true)]
+    pub filter: Vec<DiagnosticTag>,
 
     /// Output format. `human` pretty-prints one event per line; `json` emits the lossless wire shape
     /// (one JSON object per line, symmetric with the daemon's emission).
     #[arg(long, short = 'o', value_enum, default_value_t = OutputFormat::Human)]
     pub output: OutputFormat,
+}
+
+/// A `--filter`'s parse: a word that is no line's tag is refused with every tag, as a `--kind` of
+/// no kind is. `--help` lists none: the tags are every line the daemon says.
+fn tag() -> impl TypedValueParser<Value = DiagnosticTag> {
+    PossibleValuesParser::new(DiagnosticTag::ALL.map(DiagnosticTag::as_str))
+        .map(|word| DiagnosticTag::named(&word).expect("a possible value is a tag's word"))
 }
 
 /// `specter wait <name>` arguments.
@@ -470,11 +478,11 @@ mod tests {
 
     #[test]
     fn tail_collects_repeated_filter() {
-        let cli =
-            parse(&["specter", "tail", "--filter", "SubFired", "--filter", "SubDetached"]).unwrap();
+        let cli = parse(&["specter", "tail", "--filter", "sub_fired", "--filter", "sub_detached"])
+            .unwrap();
         match cli.command {
             Command::Tail(args) => {
-                assert_eq!(args.filter, vec!["SubFired", "SubDetached"]);
+                assert_eq!(args.filter, [DiagnosticTag::SubFired, DiagnosticTag::SubDetached]);
             }
             other => panic!("expected Tail, got {other:?}"),
         }
