@@ -3,7 +3,7 @@
 use crate::Engine;
 use crate::coverage::is_held;
 use crate::model::ClaimKey;
-use specter_core::{ScanPath, listing_at};
+use specter_core::{ChildEntry, DirChild, ScanPath, listing_at};
 
 /// Panics, naming the breach and its slot, as a step left `engine` with:
 /// - a claim on a slot's watch that is not where its watch says:
@@ -11,6 +11,8 @@ use specter_core::{ScanPath, listing_at};
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
 ///   - a descendant's, on an entry its watch's view does not list;
+/// - a directory below an anchor that its watch's view lists as read, on no slot that holds the
+///   watch's descendant claim: a walk roots at such a directory, and is committed at its slot;
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
@@ -49,6 +51,30 @@ pub fn assert_invariants(engine: &Engine) {
         }
     }
     for (id, watch) in watches.iter() {
+        // The view and the Tree descended together from the anchor, each read directory by its slot
+        // under its parent's.
+        let key = ClaimKey::Descendant(id);
+        let mut dirs: Vec<_> =
+            watch.view_dir().map(|view| (watch.anchor(), view)).into_iter().collect();
+        while let Some((dir, listing)) = dirs.pop() {
+            for (name, entry) in listing.entries() {
+                let ChildEntry::Dir(DirChild::Covered(below)) = entry else {
+                    continue;
+                };
+                let Some(child) = tree.find(dir, name).filter(|&child| {
+                    tree.get(child).is_some_and(|resource| resource.claims().contains_key(&key))
+                }) else {
+                    let resource = tree.get(dir).expect("a slot the descent reached is live");
+                    panic!(
+                        "a directory a view lists as read lacks its claim: {key:?} on {}",
+                        resource.path().join(name.as_str()).display(),
+                    );
+                };
+                dirs.push((child, below));
+            }
+        }
+    }
+    for (id, watch) in watches.iter() {
         assert!(
             tree.get(watch.anchor())
                 .is_some_and(|anchor| anchor.path().as_os_str() == watch.path().as_os_str()),
@@ -74,7 +100,7 @@ mod tests {
     use crate::Engine;
     use crate::model::{ActiveBurst, ClaimKey, PreFirePhase, Watch, WatchState};
     use crate::testkit::{NO_EVENTS, anchor_request, timer, unit_pre};
-    use specter_core::testkit::dir_snapshot;
+    use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
     use specter_core::{ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
 
     /// An engine whose one watch, `w`, anchored at `/d/w`, holds no anchor and no claim: the engine,
@@ -141,6 +167,19 @@ mod tests {
         live.install_view_dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
         let _ = engine.tree.claim(b, ClaimKey::Descendant(watch), NO_EVENTS);
+        assert_invariants(&engine);
+    }
+
+    /// A watch that holds its anchor, `/d/w`, over a view that lists `a` as read, whose slot holds
+    /// no claim.
+    #[test]
+    #[should_panic(expected = "a directory a view lists as read lacks its claim: ")]
+    fn a_directory_its_view_lists_as_read_with_no_claim() {
+        let (mut engine, watch, _, w) = watch_at_d_w();
+        let live = engine.watches.get_mut(watch).expect("an attached watch");
+        let _ = live.materialize_anchor(ResourceKind::Dir);
+        live.install_view_dir(dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]));
+        let _ = engine.tree.ensure_child(w, "a").expect("a live /d/w");
         assert_invariants(&engine);
     }
 
