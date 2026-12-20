@@ -2,7 +2,6 @@
 //! it starts and kept as it ends, and pins where it starts no run.
 
 use crate::Engine;
-use crate::graft::{ensure_descendant, find_descendant};
 use crate::model::{Reaction, Run, RunEnd, StableReason, Tree};
 use crate::output::StepOutput;
 use compact_str::CompactString;
@@ -205,14 +204,13 @@ impl Engine {
 }
 
 /// The files a per-stable-file fire runs on: each file or symlink `diff` created, modified or renamed
-/// into, as its slot under `anchor` and its segment. A deleted entry runs nothing, nor does a
-/// directory or a special file; a symlink does, as it targets a file in practice.
+/// into, as its slot under `anchor` and its path. A deleted entry runs nothing, nor does a directory
+/// or a special file; a symlink does, as it targets a file in practice.
 ///
-/// Each entry resolves to the slot `graft` materialized for it, or, where the Tree no longer holds
-/// one, to one [`ensure_descendant`] materializes, so no file goes unrun for want of a slot. A listed
-/// entry lacks its slot where another watch's commit reaped it — a slot this watch holds no claim
-/// on, as a per-file watch on `structure` holds none on its files — and the entry came back under
-/// its own number before this watch read it as created.
+/// Each entry resolves to its slot, made where the Tree holds none ([`Tree::ensure_descendant`]),
+/// so no file goes unrun for want of one. A listed entry lacks its slot where another watch's commit
+/// reaped it — a slot this watch holds no claim on, as a per-file watch on `structure` holds none
+/// on its files — and the entry came back under its own number before this watch read it as created.
 fn stable_file_targets<'a>(
     tree: &'a mut Tree, anchor: ResourceId, diff: &'a Diff,
 ) -> impl Iterator<Item = (ResourceId, &'a CompactString)> {
@@ -220,11 +218,8 @@ fn stable_file_targets<'a>(
         .iter()
         .chain(&diff.modified)
         .chain(diff.renamed.iter().map(|r| &r.to))
+        // The anchor's own entry is handed to no run.
+        .filter(|entry| !entry.relative.is_empty())
         .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
-        .filter_map(move |entry| {
-            let relative = entry.relative.as_str();
-            find_descendant(tree, anchor, relative)
-                .or_else(|| ensure_descendant(tree, anchor, relative))
-                .map(|resource| (resource, &entry.relative))
-        })
+        .map(move |entry| (tree.ensure_descendant(anchor, &entry.relative), &entry.relative))
 }

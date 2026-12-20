@@ -45,45 +45,6 @@ impl PriorView {
     }
 }
 
-/// Walk `relative` component-by-component beneath `base`, ensuring each slot, so an entry that comes
-/// before its parent's makes its parents' slots first. Returns `None` if `relative` is empty, as
-/// [`find_descendant`] does.
-pub(crate) fn ensure_descendant(
-    tree: &mut Tree, base: ResourceId, relative: &str,
-) -> Option<ResourceId> {
-    let mut segments = relative.split('/').filter(|s| !s.is_empty()).peekable();
-    segments.peek()?;
-    let mut current = base;
-    for segment in segments {
-        current = tree
-            .ensure_child(current, segment)
-            .expect("current is the base or just minted by a prior loop iteration");
-    }
-    Some(current)
-}
-
-/// Walk `relative` component-by-component to find an existing slot. Returns `None` if any segment
-/// fails to resolve OR if `relative` contains no non-empty segments (symmetric with
-/// [`ensure_descendant`] — neither helper degrades to "return the base" for an empty relative path).
-///
-/// `pub(crate)` so descendant-aware sites outside graft can resolve a relative path under a base
-/// without duplicating the component-walk.
-///
-/// **Empty-`relative` discipline.** A `Diff` entry's path (`EntryRef::relative`) is non-empty by
-/// walker construction, but its type admits the empty string. Returning `Some(base)` on the empty
-/// case would cascade into [`release_deleted`] releasing and reaping at the base itself — risking
-/// an anchor's reap from a malformed diff entry. The `peek` short-circuit removes that hazard at
-/// the entry gate.
-pub(crate) fn find_descendant(tree: &Tree, base: ResourceId, relative: &str) -> Option<ResourceId> {
-    let mut segments = relative.split('/').filter(|s| !s.is_empty()).peekable();
-    segments.peek()?;
-    let mut current = base;
-    for segment in segments {
-        current = tree.find(current, segment)?;
-    }
-    Some(current)
-}
-
 // ---------------------------------------------------------------------------
 // the releases, the claims, and graft
 // ---------------------------------------------------------------------------
@@ -129,7 +90,7 @@ pub(crate) fn release_deleted(
     // nothing more: the cascade reaps a parent its last child let go in any order.
     let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in deleted.rev() {
-        if let Some(resource) = find_descendant(tree, base, entry.relative.as_str()) {
+        if let Some(resource) = tree.find_descendant(base, &entry.relative) {
             release_watch(tree, resource, key, out);
             tree.try_reap(resource);
         }
@@ -286,7 +247,7 @@ pub(crate) fn graft(
 
 #[cfg(test)]
 mod tests {
-    use super::{find_descendant, release_deleted};
+    use super::release_deleted;
     use crate::model::{Tree, Watch, Watches};
     use crate::output::StepOutput;
     use crate::testkit::{anchor_request, asks};
@@ -415,9 +376,7 @@ mod tests {
             let slots: Vec<ResourceId> = diff
                 .created
                 .iter()
-                .map(|entry| {
-                    find_descendant(&tree, root, &entry.relative).expect("the entry's slot")
-                })
+                .map(|entry| tree.find_descendant(root, &entry.relative).expect("the entry's slot"))
                 .collect();
             assert_eq!(tree.len(), 2 + slots.len(), "`/` and `/root`, and no other beside them");
             assert!(slots.is_sorted(), "{slots:?}");
@@ -531,7 +490,7 @@ mod tests {
             );
             let slots: Vec<ResourceId> = entries
                 .iter()
-                .map(|relative| find_descendant(&tree, root, relative).expect("the entry's slot"))
+                .map(|relative| tree.find_descendant(root, relative).expect("the entry's slot"))
                 .collect();
             assert_eq!(tree.len(), 2 + slots.len(), "`/` and `/root`, and no other beside them");
             let claim = ClaimKey::Descendant(watch);
@@ -824,7 +783,7 @@ mod tests {
             graft_held(&[]);
 
             let out = graft_held(&[("mount", unlisted(3, 2)), ("rim", unlisted(4, 1))]);
-            let mount = find_descendant(&tree, root, "held/mount").expect("the mount point's slot");
+            let mount = tree.find_descendant(root, "held/mount").expect("the mount point's slot");
             assert_eq!(asks(&tree, &out), [(mount, Some(ClassSet::EMPTY))], "its watch alone");
         }
 
@@ -856,7 +815,7 @@ mod tests {
             graft(watch, root, &view, &mut tree, &mut watches, &mut seeded)
                 .expect("the splice reaches the root");
             let slot =
-                |relative| find_descendant(&tree, root, relative).expect("a slot the view holds");
+                |relative| tree.find_descendant(root, relative).expect("a slot the view holds");
             let [target, below, refused, theirs, elsewhere] =
                 ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
                     .map(slot);

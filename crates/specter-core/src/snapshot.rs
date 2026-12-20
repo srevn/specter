@@ -1017,6 +1017,9 @@ fn names(relative: &Path) -> Option<Vec<&str>> {
 /// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at the same anchor / target: what `new`
 /// shows over `old`.
 ///
+/// Each entry it lists lies below their root, by one name or more: the root's own entry, the empty
+/// path, is a file anchor's alone ([`diff_leaf`]).
+///
 /// Walks in lock-step, pruning equal-`dir_hash` subtrees. Each output list is in **stable depth-first
 /// pre-order**: `BTreeMap` iteration (lexicographic within a directory) then fixed recursion, so a
 /// directory entry is immediately followed by its whole subtree, before the directory's lexical

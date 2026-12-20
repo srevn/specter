@@ -973,10 +973,7 @@ mod tests {
         let slots = slots
             .iter()
             .map(|relative| {
-                relative
-                    .split('/')
-                    .try_fold(root, |parent, name| engine.tree.find(parent, name))
-                    .expect("its view's commit claimed it")
+                engine.tree.find_descendant(root, relative).expect("its view's commit claimed it")
             })
             .collect();
         (engine, watch, root, slots)

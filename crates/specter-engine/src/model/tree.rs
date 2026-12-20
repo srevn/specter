@@ -61,6 +61,29 @@ impl Tree {
         current
     }
 
+    /// The slot of `relative`, a path under `base`'s, each slot on the way made where the Tree holds
+    /// none: `base` itself at the empty path, the base's own entry, of which nothing is read. Panics
+    /// where a slot on the way is not live: `base` is its caller's to hold.
+    pub(crate) fn ensure_descendant(&mut self, base: ResourceId, relative: &str) -> ResourceId {
+        let mut current = base;
+        for segment in relative.split('/').filter(|segment| !segment.is_empty()) {
+            current = self.ensure_child(current, segment).expect("a live base");
+        }
+        current
+    }
+
+    /// The slot of `relative`, a path under `base`'s: `base` itself at the empty path, the base's
+    /// own entry, of which nothing is read. `None` where the Tree holds no slot for a segment on
+    /// the way.
+    #[must_use]
+    pub(crate) fn find_descendant(&self, base: ResourceId, relative: &str) -> Option<ResourceId> {
+        let mut current = base;
+        for segment in relative.split('/').filter(|segment| !segment.is_empty()) {
+            current = self.find(current, segment)?;
+        }
+        Some(current)
+    }
+
     /// `id`'s watch was placed anew, on an object of `kind`: the slot holds that kind until its watch
     /// is placed again. A kept watch writes none: it already stood on the name's object
     /// ([`specter_core::WatchOutcome::Kept`]), whose kind its placement wrote. No-op for a stale
@@ -332,7 +355,7 @@ mod tests {
     use super::{ClaimKey, Resource, Tree};
     use proptest::prelude::*;
     use specter_core::{AttachPath, ClassSet, ResourceId, WatchId};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn ensure_root_is_idempotent() {
@@ -758,5 +781,22 @@ mod tests {
         let a = tree.parent(leaf).unwrap();
         let root = tree.parent(a).unwrap();
         assert!(tree.parent(root).is_none(), "`/` has no parent");
+    }
+
+    /// A path under a base resolves to the slot that ends it, made on the way where the Tree holds
+    /// none and found where it holds one; the empty path, the base's own entry, resolves to the base;
+    /// a path whose slot on the way is gone finds none.
+    #[test]
+    fn a_path_under_a_base_resolves_to_its_slot_the_empty_one_to_the_base() {
+        let mut tree = Tree::default();
+        let base = tree.ensure_path(&tree_path("/w"));
+        let _ = tree.claim(base, ClaimKey::Anchor(WatchId::default()), ClassSet::STRUCTURE);
+        let file = tree.ensure_descendant(base, "d/f");
+        assert_eq!(tree.path_of(file).as_deref(), Some(Path::new("/w/d/f")));
+        assert_eq!(tree.find_descendant(base, "d/f"), Some(file));
+        assert_eq!(tree.ensure_descendant(base, ""), base);
+        assert_eq!(tree.find_descendant(base, ""), Some(base));
+        assert!(tree.try_reap(file), "nothing holds the file or its directory");
+        assert_eq!(tree.find_descendant(base, "d/f"), None, "its directory's slot is gone");
     }
 }
