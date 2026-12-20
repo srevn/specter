@@ -62,8 +62,8 @@ pub(crate) enum CoverageClass {
 /// The walker reads its entries through the same predicate, so pattern, exclude, depth and hidden
 /// semantics co-evolve across the two. They agree only because both measure from the same origin:
 /// this builds each name's path from the anchor, and the walker measures every dirent from the anchor
-/// shipped on `ProbeRequest::Subtree`'s `anchor_path`. A walker measuring from a deeper recursion
-/// root would silently diverge here.
+/// its request ships, [`specter_core::ProbeRequest::anchor_path`]. A walker measuring from a deeper
+/// recursion root would silently diverge here.
 fn classify(
     scan_config: &ScanConfig, names: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
 ) -> CoverageClass {

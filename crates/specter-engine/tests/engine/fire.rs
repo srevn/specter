@@ -7,9 +7,8 @@ use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure,
-    ProbeOutcome, ProbeRequest, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec,
-    StateAccount, StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount,
-    WindowTrigger,
+    ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount,
+    StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -155,10 +154,9 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
     harness.inject("/parentdir/main.rs", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("build");
     let file = Path::new("/parentdir/main.rs");
-    let ProbeRequest::AnchorFile { target_path, .. } = harness.request("build") else {
-        panic!("a file's stat: {:?}", harness.request("build"))
-    };
-    assert_eq!(**target_path, *file, "of the file itself");
+    let request = harness.request("build");
+    assert!(matches!(request.read, ProbeRead::AnchorFile), "a file's stat: {request:?}");
+    assert_eq!(*request.anchor_path, *file, "of the file itself");
 
     let fired = harness.read("build");
 
@@ -368,7 +366,7 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 
     let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
     let line =
-        Diagnostic::StaleProbeResponse { owner: rebase.owner(), correlation: rebase.correlation() };
+        Diagnostic::StaleProbeResponse { owner: rebase.owner, correlation: rebase.correlation };
     assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
     assert_eq!(harness.watch("test").state(harness.now()), waiting);
 }
@@ -395,11 +393,11 @@ fn an_overflow_while_the_command_runs_is_the_runs() {
 #[test]
 fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     let mut harness = rebasing();
-    let rebase = harness.request("test").correlation();
+    let rebase = harness.request("test").correlation;
 
     harness.step(Input::SensorOverflow);
 
-    assert_eq!(harness.request("test").correlation(), rebase, "the read in flight kept");
+    assert_eq!(harness.request("test").correlation, rebase, "the read in flight kept");
     harness.read("test");
     assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
     harness.advance_to_read("test");

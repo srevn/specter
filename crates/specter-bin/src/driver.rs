@@ -320,9 +320,9 @@ mod tests {
     use specter_core::testkit::{key, true_program};
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
-        EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-        ResourceId, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchParameters,
-        WatchRequest,
+        EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRead, ProbeRequest,
+        ProbeResponse, ResourceId, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome,
+        WatchParameters, WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -3028,7 +3028,10 @@ actions = [{ exec = ["true"] }]
 
         let walks = rig.prober.take_submitted();
         assert!(
-            matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == watch),
+            matches!(
+                walks.as_slice(),
+                [ProbeRequest { owner, read: ProbeRead::Subtree(_), .. }] if *owner == watch
+            ),
             "w reads its tree again: {walks:?}",
         );
     }

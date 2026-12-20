@@ -627,9 +627,9 @@ impl Watch {
     }
 
     /// The scan its tree is read under, written at its founding, behind its sharing handle: the probe
-    /// emission ships it cross-thread on `ProbeRequest::Subtree` as a refcount bump, and every other
-    /// reader borrows the scan through it for the named scope predicates (`accepts*` /
-    /// `descends_into` coverage reads, the witness-class requirement), never destructuring the shape.
+    /// emission ships it cross-thread on a walk's request as a refcount bump, and every other reader
+    /// borrows the scan through it for the named scope predicates (`accepts*` / `descends_into`
+    /// coverage reads, the witness-class requirement), never destructuring the shape.
     #[must_use]
     pub(crate) const fn scan_config(&self) -> &Arc<ScanConfig> {
         &self.scan_config

@@ -2,10 +2,10 @@
 //! so an in-place rewrite, which moves no directory's `lstat`, is in its answer.
 
 use crossbeam::channel::unbounded;
-use specter_core::testkit::{entry_path, key, non_zero};
+use specter_core::testkit::{entry_path, key, non_zero, subtree_walk};
 use specter_core::{
-    Diff, DirSnapshot, EntryKind, EntryRef, FsIdentity, ProbeCorrelation, ProbeOutcome,
-    ProbeRequest, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, diff_dir_pair,
+    Diff, DirSnapshot, EntryKind, EntryRef, FsIdentity, ProbeCorrelation, ProbeOutcome, ProbeRead,
+    ProbeRequest, ProofAuthority, SubtreeWalk, diff_dir_pair,
 };
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
@@ -24,18 +24,14 @@ fn whole_subtree_reads_find_an_in_place_write() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let scan_config = Arc::new(ScanConfig::from(SubtreeScan::builder().build()));
     let target: Arc<Path> = Arc::from(root);
     // The walker's answer to a read of the whole subtree over `prior`, the answer before it.
     let read = |correlation: u64, prior: Option<Arc<DirSnapshot>>| {
-        prober.submit(ProbeRequest::Subtree {
+        prober.submit(ProbeRequest {
             owner: key(1),
             correlation: ProbeCorrelation::from(correlation),
-            target_path: Arc::clone(&target),
             anchor_path: Arc::clone(&target),
-            scan_config: Arc::clone(&scan_config),
-            prior,
-            obligation: ProofObligation::WholeSubtree,
+            read: ProbeRead::Subtree(SubtreeWalk { prior, ..subtree_walk(Arc::clone(&target)) }),
         });
         match rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout").outcome {
             ProbeOutcome::SubtreeProven { snapshot, authority: ProofAuthority::Authoritative } => {

@@ -2,10 +2,9 @@
 //! through a `Barrier`-coordinated probe — but the prober is a black box, so we use a *real-fs* slow
 //! probe (a deeply-recursive walk) instead of a test seam.
 
-use super::anchor_request;
 use crossbeam::channel::unbounded;
 use specter_core::ProbeCorrelation;
-use specter_core::testkit::{key, non_zero};
+use specter_core::testkit::{anchor_file_request, key, non_zero};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
 use std::time::{Duration, Instant};
@@ -21,7 +20,7 @@ fn single_worker_drains_more_than_concurrency_serially() {
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     for number in 1..=5 {
-        prober.submit(anchor_request(key(number), path.clone(), number));
+        prober.submit(anchor_file_request(key(number), &path, number));
     }
 
     // Single worker → responses arrive in submit order (FIFO).
@@ -57,7 +56,7 @@ fn pool_with_four_workers_handles_burst() {
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(4)).unwrap();
 
     for number in 1..=20 {
-        prober.submit(anchor_request(key(number), path.clone(), number));
+        prober.submit(anchor_file_request(key(number), &path, number));
     }
 
     let mut received = 0;

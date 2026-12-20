@@ -855,9 +855,9 @@ fn listed_ancestor(
 ///   read.
 /// - No listing to stand on → the anchor, `WholeSubtree`. A file anchor's view is a leaf: kqueue
 ///   per-file FDs surface events at the file directly, and the walker's
-///   [`specter_core::ProbeRequest::AnchorFile`] arm lstat's it, the whole of what the anchor is. A
-///   walk sent over no view — a Seed's, before its first fully read answer — has nothing to root at
-///   or to skip against, so it reads the whole subtree, and says so.
+///   [`specter_core::ProbeRead::AnchorFile`] arm lstat's it, the whole of what the anchor is. A walk
+///   sent over no view — a Seed's, before its first fully read answer — has nothing to root at or
+///   to skip against, so it reads the whole subtree, and says so.
 /// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
 ///   the watch's view lists as read ([`listed_ancestor`]); an LCA not under the watch's path starts
 ///   no descent. Graftability is read where it is defined: the response splices into the view at
@@ -905,8 +905,8 @@ mod tests {
     };
     use specter_core::{
         ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
-        ProbeFailure, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, ResourceId,
-        SubtreeScan, WatchId, WatchRequest, WindowTrigger,
+        ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProofAuthority, ProofObligation,
+        ResourceId, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1110,8 +1110,10 @@ mod tests {
         let look = crate::testkit::settle_timer(&engine, watch);
         let out =
             engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
-        match probe_requests(&out).next().expect("a probe emitted") {
-            ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
+        match &probe_requests(&out).next().expect("a probe emitted").read {
+            ProbeRead::Subtree(SubtreeWalk {
+                obligation: ProofObligation::Chains(chains), ..
+            }) => {
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
                 assert_eq!(
                     read,
@@ -1610,12 +1612,9 @@ mod tests {
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(file_anchor).expect("anchor path resolves");
         assert!(
-            matches!(
-                request,
-                ProbeRequest::AnchorFile { target_path, .. } if *target_path == anchor_path,
-            ),
-            "Standard burst on a File-anchored watch must emit ProbeRequest::AnchorFile \
-             at the anchor's path",
+            matches!(request.read, ProbeRead::AnchorFile) && request.anchor_path == anchor_path,
+            "Standard burst on a File-anchored watch must emit a file's lstat at the anchor's \
+             path: {request:?}",
         );
         let _ = engine.cancel_all_probes();
     }
@@ -1650,8 +1649,10 @@ mod tests {
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
-        match probe_requests(&probe_out).next().expect("a probe emitted") {
-            ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
+        match &probe_requests(&probe_out).next().expect("a probe emitted").read {
+            ProbeRead::Subtree(SubtreeWalk {
+                obligation: ProofObligation::Chains(chains), ..
+            }) => {
                 let has = |want: &Path| chains.iter().any(|p| p.as_ref() == want);
                 assert!(has(&path_a), "the trigger is a chain");
                 assert!(has(&path_b), "a sibling chain is not filtered");
@@ -1672,12 +1673,12 @@ mod tests {
         engine.start_standard_burst(watch, trigger, now, &mut out);
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
-        let read = match probe_requests(&probe_out).next().expect("a probe emitted") {
-            ProbeRequest::Subtree {
+        let read = match &probe_requests(&probe_out).next().expect("a probe emitted").read {
+            ProbeRead::Subtree(SubtreeWalk {
                 target_path,
                 obligation: ProofObligation::Chains(chains),
                 ..
-            } => (Arc::clone(target_path), chains.iter().map(Arc::clone).collect()),
+            }) => (Arc::clone(target_path), chains.iter().map(Arc::clone).collect()),
             other => panic!("a closing read over chains; got {other:?}"),
         };
         let _ = engine.cancel_all_probes();
@@ -1716,12 +1717,12 @@ mod tests {
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
-        match probe_requests(&probe_out).next().expect("a probe emitted") {
-            ProbeRequest::Subtree {
+        match &probe_requests(&probe_out).next().expect("a probe emitted").read {
+            ProbeRead::Subtree(SubtreeWalk {
                 target_path,
                 obligation: ProofObligation::Chains(chains),
                 ..
-            } => {
+            }) => {
                 assert_eq!(*target_path, root_path, "rooted where a and b meet");
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
                 assert_eq!(
@@ -1780,14 +1781,9 @@ mod tests {
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
-        // Subtree variant carries `target_path` and the proof `obligation`; a Standard burst on a
-        // Dir-anchored watch produces `Chains`.
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRequest::Subtree { target_path, obligation, .. } = request else {
-            panic!(
-                "Standard burst on Dir-anchored watch must emit ProbeRequest::Subtree; \
-                 got {request:?}",
-            );
+        let ProbeRead::Subtree(SubtreeWalk { target_path, obligation, .. }) = &request.read else {
+            panic!("Standard burst on Dir-anchored watch must emit a walk; got {request:?}");
         };
         assert_eq!(*target_path, anchor_path, "sibling component-LCA resolves to the anchor");
         let ProofObligation::Chains(chains) = obligation else {
@@ -1816,8 +1812,8 @@ mod tests {
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRequest::Subtree { target_path, obligation, .. } = request else {
-            panic!("expected ProbeRequest::Subtree; got {request:?}");
+        let ProbeRead::Subtree(SubtreeWalk { target_path, obligation, .. }) = &request.read else {
+            panic!("expected a walk; got {request:?}");
         };
         assert_eq!(*target_path, anchor_path, "rooted at the anchor, not at what was told");
         assert!(
@@ -1830,10 +1826,10 @@ mod tests {
     #[test]
     fn transition_to_verifying_ships_anchor_basis_for_sub_anchor_lowest_common_ancestor() {
         // Two grandchildren /root/sub/{a,b} told → component-LCA /root/sub, strictly below the anchor
-        // /root. The emitted Subtree probe ships target_path = /root/sub (recursion root) AND
-        // anchor_path = /root (scope basis). Measuring the walker's `relative` from target_path would
-        // desync exclude/pattern/depth from the engine's coverage for any burst whose LCA sits below
-        // the anchor. (transition_to_verifying_standard_uses_lowest_common_ancestor covers only the
+        // /root. The emitted request ships target_path = /root/sub (recursion root) AND anchor_path =
+        // /root (scope basis). Measuring the walker's `relative` from target_path would desync
+        // exclude/pattern/depth from the engine's coverage for any burst whose LCA sits below the
+        // anchor. (transition_to_verifying_standard_uses_lowest_common_ancestor covers only the
         // sibling-LCA==anchor case; this pins the genuine split.)
         let (mut engine, watch, root, slots) = engine_listing(
             SubtreeScan::builder().build(),
@@ -1865,8 +1861,13 @@ mod tests {
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let sub_path = engine.tree.path_of(sub).expect("sub path resolves");
         let root_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRequest::Subtree { target_path, anchor_path, .. } = request else {
-            panic!("Standard burst must emit ProbeRequest::Subtree; got {request:?}");
+        let ProbeRequest {
+            anchor_path,
+            read: ProbeRead::Subtree(SubtreeWalk { target_path, .. }),
+            ..
+        } = request
+        else {
+            panic!("Standard burst must emit a walk; got {request:?}");
         };
         assert_eq!(*target_path, sub_path, "recursion root is the grandchildren's LCA");
         assert_eq!(*anchor_path, root_path, "scope basis is the watch anchor, not the LCA");

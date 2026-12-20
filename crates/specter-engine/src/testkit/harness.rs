@@ -7,9 +7,9 @@ use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
-    FsIdentity, LeafEntry, LookOutcome, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, WatchFailure, WatchId, WatchOutcome,
-    WatchRequest, WatchSet, Watcher,
+    FsIdentity, LeafEntry, LookOutcome, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest,
+    ProbeResponse, ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, WatchFailure, WatchId,
+    WatchOutcome, WatchRequest, WatchSet, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -107,7 +107,7 @@ impl Harness {
         // Taken out before the step: a read its answer sends for the owner is held in its place.
         if let Input::ProbeResponse(response) = &input
             && let Entry::Occupied(read) = self.reads.entry(response.owner)
-            && read.get().correlation() == response.correlation
+            && read.get().correlation == response.correlation
         {
             read.remove();
         }
@@ -260,11 +260,12 @@ impl Drop for Harness {
     }
 }
 
-/// The prober's answer to `read`, a request the test holds, where [`Harness::answer`] answers the
+/// The prober's answer to `request`, which the test holds, where [`Harness::answer`] answers the
 /// read a watch's name finds in flight.
 #[must_use]
-pub const fn probe_response(read: &ProbeRequest, outcome: ProbeOutcome) -> Input {
-    let response = ProbeResponse { owner: read.owner(), correlation: read.correlation(), outcome };
+pub const fn probe_response(request: &ProbeRequest, outcome: ProbeOutcome) -> Input {
+    let response =
+        ProbeResponse { owner: request.owner, correlation: request.correlation, outcome };
     Input::ProbeResponse(response)
 }
 
@@ -651,21 +652,19 @@ impl Disk {
     /// disk holds no directory a walk cannot read, so the answer is authoritative.
     #[must_use]
     pub fn probe(&self, request: &ProbeRequest) -> ProbeOutcome {
-        match request {
-            ProbeRequest::Subtree { target_path, anchor_path, scan_config, .. } => {
-                match self.find(target_path) {
-                    Some(Object::Dir(target)) => {
-                        let mut relative = ScanPath::default();
-                        let below = target_path.strip_prefix(anchor_path);
-                        for name in below.expect("a walk roots at or under its anchor") {
-                            relative.push(name.to_str().expect("a disk's names are UTF-8"));
-                        }
-                        proven(target.snapshot(scan_config, &mut relative))
+        match &request.read {
+            ProbeRead::Subtree(walk) => match self.find(&walk.target_path) {
+                Some(Object::Dir(target)) => {
+                    let mut relative = ScanPath::default();
+                    let below = walk.target_path.strip_prefix(&request.anchor_path);
+                    for name in below.expect("a walk roots at or under its anchor") {
+                        relative.push(name.to_str().expect("a disk's names are UTF-8"));
                     }
-                    Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
+                    proven(target.snapshot(&walk.scan_config, &mut relative))
                 }
-            }
-            ProbeRequest::AnchorFile { target_path, .. } => match self.find(target_path) {
+                Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
+            },
+            ProbeRead::AnchorFile => match self.find(&request.anchor_path) {
                 Some(Object::Leaf(leaf)) if leaf.kind() == EntryKind::File => {
                     anchor_ok(leaf.clone())
                 }

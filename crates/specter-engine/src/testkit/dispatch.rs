@@ -73,7 +73,7 @@ pub(crate) fn asks(tree: &Tree, out: &StepOutput) -> Vec<(ResourceId, Option<Cla
 /// The correlation of the first read `out` sends ([`probe_requests`]).
 #[must_use]
 pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
-    probe_requests(out).next().map(ProbeRequest::correlation)
+    probe_requests(out).next().map(|request| request.correlation)
 }
 
 /// Read `id`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.

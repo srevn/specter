@@ -98,14 +98,14 @@ fn a_departure_of_a_directory_another_watch_bound_leaves_a_held_anchor_held() {
         harness.disk_mut().create(made);
     }
     harness.attach(anchor_request("two", "/p/b"));
-    let first = harness.request("two").correlation();
+    let first = harness.request("two").correlation;
     let asked = harness.watcher().asks().len();
 
     harness.inject("/p", FsEvent::Gone(Departure::Renamed));
 
     assert_eq!(harness.watch("one").label(), StateLabel::Pending, "its path stops at `a`");
     assert_eq!(harness.watcher().asks()[asked..], ["/p", "/p/b"].map(Path::new));
-    assert_eq!(harness.request("two").correlation(), first, "its first read is the one in flight");
+    assert_eq!(harness.request("two").correlation, first, "its first read is the one in flight");
     let read = harness.conclude("two");
     assert!(read.effects().is_empty(), "the tree it attached over runs nothing: {read:?}");
 }

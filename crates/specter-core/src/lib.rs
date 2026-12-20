@@ -39,8 +39,8 @@ pub use inode::FsIdentity;
 pub use path::{AttachPath, AttachPathError, EntryPath};
 pub use pattern::{MatchChain, PatternError, PatternSpec};
 pub use prober::{
-    NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,
-    ProofObligation,
+    NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
+    ProofAuthority, ProofObligation, SubtreeWalk,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use request::{

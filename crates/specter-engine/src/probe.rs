@@ -40,7 +40,10 @@ use crate::Engine;
 use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Reach, Watch, WatchState};
 use crate::output::StepOutput;
 use crate::path::empty_path;
-use specter_core::{ProbeCorrelation, ProbeRequest, ResourceId, ResourceKind, WatchId, listing_at};
+use specter_core::{
+    ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId, ResourceKind, SubtreeWalk, WatchId,
+    listing_at,
+};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -56,7 +59,7 @@ impl ProbeOp {
     #[must_use]
     pub const fn owner(&self) -> WatchId {
         match self {
-            Self::Probe { request } => request.owner(),
+            Self::Probe { request } => request.owner,
             Self::Cancel { owner } => *owner,
         }
     }
@@ -276,36 +279,17 @@ impl Engine {
         }
     }
 
-    /// Resolve `owner`'s state **once** into the wire it should emit, or `None` if its slot is
-    /// empty/absent (⇒ no probe). The emission-side twin of the response gate ([`Self::probe_gate`]):
-    /// the same one-resolution shape, the disjoint concern. The gates yield the `Copy` route the
-    /// *response* demuxes on; this yields the owned `ProbeRequest` the *request* carries — heavier
-    /// (the scan-config handle, baseline `Arc`, the proof obligation), so it is deliberately a
-    /// separate function rather than a gate caller; emission never depends on the response-shaped
-    /// route enums.
-    ///
-    /// A pure `&self` state→wire projection, with no accumulator drain: this choke reaches no
-    /// burst-mut at all.
-    ///
-    /// Two passes under **one** `watches` resolution:
-    ///
-    /// 1. **Read back.** Match the owner's state; read the correlation *off the armed slot* (`?` ⇒
-    ///    an idle slot returns `None` and nothing is emitted — the structural armed-iff-emitted
-    ///    property), and the walk's root and the proof obligation off the phase that holds them.
-    /// 2. **Render the wire** via `&self.tree`, by the anchor's kind: a file's ⇒ `AnchorFile`, a
-    ///    directory's ⇒ `Subtree` with the watch's path and `scan_config`, `prior`, and that
-    ///    obligation, written with its root when the walk was sent.
+    /// The request of `owner`'s read in flight, or `None` where it has none: its correlation read
+    /// back off the armed slot, its watch's path, and by the anchor's kind a file's `lstat` or the
+    /// walk its phase holds.
     fn probe_emission_request(&self, owner: WatchId) -> Option<ProbeRequest> {
         let watch = self.watches.get(owner)?;
         let anchor = watch.anchor();
 
-        // Read the correlation BACK off the armed slot via the *same* pub projection
-        // `Self::probe_correlation` reads. `?` on an idle slot ⇒ `None` ⇒ no probe:
-        // armed-iff-emitted, structurally. Then the walk's root and what it must read afresh, which
-        // its phase holds, independently of the correlation just read. A `Some` correlation *implies*
-        // a phase that sends a read (Batching / Draining / Awaiting, a watch at rest and one with
-        // no anchor hold no slot), so those arms are structurally dead when the read-back succeeded;
-        // they fold to `None` exactly as the response gate's twin arms do.
+        // Read back through the projection `Self::probe_correlation` reads: a slot with no read in
+        // flight emits nothing. A phase that sends no read (Batching, Draining, Awaiting, a watch
+        // at rest or with no anchor) holds no slot, so its arm below is dead once the read-back
+        // succeeded, and folds to `None` as the response gate's twin arm does.
         let correlation = watch.state().probe_correlation()?;
         let (target, obligation) = match watch.state() {
             WatchState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
@@ -319,27 +303,26 @@ impl Engine {
             WatchState::Idle | WatchState::Pending(_) => return None,
         };
 
-        let target_path = self.tree.path_of(target).unwrap_or_else(empty_path);
-        Some(match watch.kind() {
-            Some(ResourceKind::File) => {
-                ProbeRequest::AnchorFile { owner, correlation, target_path }
-            }
-            // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
-            // `Vanished`, the anchor's loss. `target` is at-or-under the anchor, every walk's being
-            // the walk rule's resolution ([`crate::burst::walk`]), so the walker finds its root's
-            // place under the anchor's path. The proof obligation's chains are shared with the phase
-            // that holds them, not copied.
-            _ => ProbeRequest::Subtree {
-                owner,
-                correlation,
-                target_path,
-                anchor_path: Arc::clone(watch.path()),
-                scan_config: Arc::clone(watch.scan_config()),
-                prior: self
-                    .tree
-                    .names_between(anchor, target)
-                    .and_then(|names| listing_at(watch.view_dir()?, &names).cloned()),
-                obligation: obligation.clone(),
+        Some(ProbeRequest {
+            owner,
+            correlation,
+            anchor_path: Arc::clone(watch.path()),
+            read: match watch.kind() {
+                Some(ResourceKind::File) => ProbeRead::AnchorFile,
+                // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
+                // `Vanished`, the anchor's loss. `target` is at or under the anchor, every walk's
+                // being the walk rule's resolution ([`crate::burst::walk`]), so the walker finds
+                // its root's place under the anchor's path. The obligation's chains are shared with
+                // the phase that holds them, not copied.
+                _ => ProbeRead::Subtree(SubtreeWalk {
+                    target_path: self.tree.path_of(target).unwrap_or_else(empty_path),
+                    scan_config: Arc::clone(watch.scan_config()),
+                    prior: self
+                        .tree
+                        .names_between(anchor, target)
+                        .and_then(|names| listing_at(watch.view_dir()?, &names).cloned()),
+                    obligation: obligation.clone(),
+                }),
             },
         })
     }

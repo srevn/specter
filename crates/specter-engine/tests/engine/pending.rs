@@ -54,10 +54,10 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     harness.attach(request("pending", "/watch/app.log", DEFAULT_EVENTS));
     harness.disk_mut().create("/watch/app.log");
     harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    let first_read = harness.request("pending").correlation();
+    let first_read = harness.request("pending").correlation;
 
     harness.advance(MAX_SETTLE);
-    assert_eq!(harness.request("pending").correlation(), first_read, "the read in flight is kept");
+    assert_eq!(harness.request("pending").correlation, first_read, "the read in flight is kept");
     let out = harness.read("pending");
 
     let [effect] = out.effects() else {
@@ -544,18 +544,14 @@ fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
 fn an_anchor_whose_watch_stands_is_held_at_its_own_answer() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("first", "/src", ClassSet::CONTENT));
-    let first = harness.request("first").correlation();
+    let first = harness.request("first").correlation;
     let asked = harness.watcher().asks().len();
 
     harness.attach(request("second", "/src", ClassSet::CONTENT));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/src"]);
     assert_eq!(harness.watch("second").label(), StateLabel::Verifying, "held, its Seed reading");
-    assert_eq!(
-        harness.request("first").correlation(),
-        first,
-        "its first read is the one in flight"
-    );
+    assert_eq!(harness.request("first").correlation, first, "its first read is the one in flight");
 }
 
 /// A watch that waited says its wait lifted wherever it stood since, and the departure of the

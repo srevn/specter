@@ -1,14 +1,41 @@
-//! A probe request read without matching its variant: production reads none back after the engine
-//! emits it, and the walker matches each variant for its other fields too.
+//! Probe requests as tests build them: a file anchor's, a walk at a default a test writes what it
+//! varies over, and the path a request's read roots at.
 
-use crate::ProbeRequest;
+use crate::{
+    ProbeCorrelation, ProbeRead, ProbeRequest, ProofObligation, ScanConfig, SubtreeScan,
+    SubtreeWalk, WatchId,
+};
 use std::path::Path;
+use std::sync::Arc;
 
-/// The filesystem path `request` targets: every variant carries exactly one.
+/// `owner`'s read of its file anchor at `anchor_path`, correlated `correlation`.
+#[must_use]
+pub fn anchor_file_request(owner: WatchId, anchor_path: &Path, correlation: u64) -> ProbeRequest {
+    ProbeRequest {
+        owner,
+        correlation: ProbeCorrelation::from(correlation),
+        anchor_path: Arc::from(anchor_path),
+        read: ProbeRead::AnchorFile,
+    }
+}
+
+/// A walk as no burst in particular sends it: of the whole tree at `target_path`, under the default
+/// scan, over no earlier listing.
+#[must_use]
+pub fn subtree_walk(target_path: Arc<Path>) -> SubtreeWalk {
+    SubtreeWalk {
+        target_path,
+        scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
+        prior: None,
+        obligation: ProofObligation::WholeSubtree,
+    }
+}
+
+/// The path `request`'s read roots at: a file anchor's own, or a walk's root.
 #[must_use]
 pub fn target_path(request: &ProbeRequest) -> &Path {
-    match request {
-        ProbeRequest::AnchorFile { target_path, .. }
-        | ProbeRequest::Subtree { target_path, .. } => target_path,
+    match &request.read {
+        ProbeRead::AnchorFile => &request.anchor_path,
+        ProbeRead::Subtree(walk) => &walk.target_path,
     }
 }

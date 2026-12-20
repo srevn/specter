@@ -117,9 +117,8 @@ impl StepOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specter_core::testkit::key;
-    use specter_core::{ProbeCorrelation, ProbeRequest};
-    use std::sync::Arc;
+    use specter_core::testkit::{anchor_file_request, key};
+    use std::path::Path;
 
     /// Last-writer-wins per owner: a second op for an owner *replaces* the first, isomorphic to the
     /// sensor's `expected` map. This is what makes "at most one op per owner" structural — the
@@ -129,11 +128,7 @@ mod tests {
         let watch = key(1);
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Probe {
-            request: ProbeRequest::AnchorFile {
-                owner: watch,
-                correlation: ProbeCorrelation::from(7),
-                target_path: Arc::from(std::path::Path::new("/y")),
-            },
+            request: anchor_file_request(watch, Path::new("/y"), 7),
         });
         out.push_probe_op(ProbeOp::Cancel { owner: watch });
 
@@ -154,11 +149,7 @@ mod tests {
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Cancel { owner: watch2 });
         out.push_probe_op(ProbeOp::Probe {
-            request: ProbeRequest::AnchorFile {
-                owner: watch1,
-                correlation: ProbeCorrelation::from(7),
-                target_path: Arc::from(std::path::Path::new("/y")),
-            },
+            request: anchor_file_request(watch1, Path::new("/y"), 7),
         });
 
         assert_eq!(out.probe_ops().len(), 2);

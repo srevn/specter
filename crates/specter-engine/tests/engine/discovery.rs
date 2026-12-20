@@ -7,7 +7,7 @@ use super::{detached, path, request, said, undischarged};
 use specter_core::testkit::{target_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
-    EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
+    EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRead,
     ProofAuthority, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, UnwatchableKind,
     WatchId, WatchRef, WatchRequest,
 };
@@ -726,8 +726,8 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
         })
         .collect();
     assert_eq!(kinds, [ResourceKind::File], "the line says the kind the walk listed");
-    let read = harness.request("beta@/data/a");
-    assert!(matches!(read, ProbeRequest::AnchorFile { .. }), "its Seed stats a file: {read:?}");
+    let request = harness.request("beta@/data/a");
+    assert!(matches!(request.read, ProbeRead::AnchorFile), "its Seed stats a file: {request:?}");
 }
 
 /// Churn inside a match is no change of the set: the dynamic watch's tree ends at the match, so the
@@ -920,8 +920,8 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         StateAccount::Pending { awaits: "log".into(), under: path("/srv/a"), unwatchable: None };
     assert_eq!(harness.watch("disc@/srv/a/log").state(harness.now()), waiting);
     harness.advance(Duration::ZERO);
-    let read = harness.request("disc");
-    assert_eq!(target_path(read), Path::new("/srv/a"), "the departure's look reads its parent");
+    let request = harness.request("disc");
+    assert_eq!(target_path(request), Path::new("/srv/a"), "the departure's look reads its parent");
     harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let out = harness.conclude("disc");
 

@@ -3,9 +3,8 @@
 //! The racy-by-construction "cancel skips a queued probe" case is covered by sibling unit tests via
 //! `run_worker` with a hand-seeded expectation map — that's where determinism is reachable.
 
-use super::anchor_request;
 use crossbeam::channel::unbounded;
-use specter_core::testkit::{key, non_zero};
+use specter_core::testkit::{anchor_file_request, key, non_zero};
 use specter_core::{ProbeCorrelation, ProbeOutcome};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
@@ -34,7 +33,7 @@ fn cancel_after_completion_is_noop() {
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
 
-    prober.submit(anchor_request(watch, path, 1));
+    prober.submit(anchor_file_request(watch, &path, 1));
     let response = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     assert!(matches!(response.outcome, ProbeOutcome::AnchorOk(_)));
 
@@ -55,9 +54,9 @@ fn resubmit_after_cancel_runs_with_new_correlation() {
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
 
-    prober.submit(anchor_request(watch, path.clone(), 1));
+    prober.submit(anchor_file_request(watch, &path, 1));
     prober.cancel(watch);
-    prober.submit(anchor_request(watch, path, 2));
+    prober.submit(anchor_file_request(watch, &path, 2));
 
     // c1 may or may not arrive (race). c2 must arrive.
     let mut got_c2 = false;

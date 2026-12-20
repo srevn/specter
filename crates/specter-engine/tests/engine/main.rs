@@ -23,8 +23,8 @@ mod wanted;
 use specter_core::testkit::target_path;
 use specter_core::{
     ChildEntry, ClassSet, DescentWitness, DetachReason, Diagnostic, DirChild, DirSnapshot,
-    LossyPath, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, StateAccount,
-    StateLabel, WatchRef, WatchRequest,
+    LossyPath, ProbeOutcome, ProbeRead, ProbeRequest, ProofAuthority, ProofObligation,
+    StateAccount, StateLabel, SubtreeWalk, WatchRef, WatchRequest,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
@@ -45,8 +45,8 @@ fn request(name: &str, anchor: &str, events: ClassSet) -> WatchRequest {
 /// The chains `name`'s read in flight reads afresh. Panics where it reads the whole subtree, or none
 /// is in flight.
 fn chains<'h>(harness: &'h Harness, name: &str) -> Vec<&'h Path> {
-    match harness.request(name) {
-        ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
+    match &harness.request(name).read {
+        ProbeRead::Subtree(SubtreeWalk { obligation: ProofObligation::Chains(chains), .. }) => {
             chains.iter().map(AsRef::as_ref).collect()
         }
         other => panic!("{name}'s read reads no chains: {other:?}"),
@@ -56,8 +56,8 @@ fn chains<'h>(harness: &'h Harness, name: &str) -> Vec<&'h Path> {
 /// Whether `name`'s read in flight reads its whole subtree. Panics where none is in flight.
 fn reads_whole(harness: &Harness, name: &str) -> bool {
     matches!(
-        harness.request(name),
-        ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. }
+        harness.request(name).read,
+        ProbeRead::Subtree(SubtreeWalk { obligation: ProofObligation::WholeSubtree, .. })
     )
 }
 

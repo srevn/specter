@@ -54,13 +54,14 @@ use answer::{End, Event, RunTarget, Side};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, unbounded};
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{single_exec_program, target_path};
+use specter_core::testkit::{single_exec_program, subtree_walk, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
-    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,
-    ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, Termination, WatchFailure,
-    WatchId, WatchOutcome, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
+    ProofAuthority, ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk,
+    Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRequest, WatchSet,
+    WatchTarget,
 };
 use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutputParts, TreeSnapshot};
@@ -150,7 +151,7 @@ impl Walker {
     }
 
     fn walk(&self, request: ProbeRequest) -> ProbeResponse {
-        let correlation = request.correlation();
+        let correlation = request.correlation;
         self.prober.submit(request);
         let response = self.answers.recv_timeout(WALK_PATIENCE).expect("the walker answers");
         assert_eq!(response.correlation, correlation, "the walker answers the walk it was handed");
@@ -776,22 +777,19 @@ impl World {
             Baseline::Snapshot(tree) => Some(tree),
             Baseline::Absent | Baseline::Unset => None,
         };
-        let disk = view.as_ref().or(reference).and_then(|read| {
+        let disk = view.as_ref().or(reference).and_then(|tree| {
             let anchor = watch.anchor();
-            let correlation = ProbeCorrelation::from(u64::MAX);
-            let request = match read {
-                TreeSnapshot::Dir(_) => ProbeRequest::Subtree {
-                    owner: watch.id(),
-                    correlation,
-                    target_path: Arc::clone(&anchor),
-                    anchor_path: anchor,
-                    scan_config: Arc::clone(watch.scan_config()),
-                    prior: None,
-                    obligation: ProofObligation::WholeSubtree,
+            let request = ProbeRequest {
+                owner: watch.id(),
+                correlation: ProbeCorrelation::from(u64::MAX),
+                anchor_path: Arc::clone(&anchor),
+                read: match tree {
+                    TreeSnapshot::Dir(_) => ProbeRead::Subtree(SubtreeWalk {
+                        scan_config: Arc::clone(watch.scan_config()),
+                        ..subtree_walk(anchor)
+                    }),
+                    TreeSnapshot::File(_) => ProbeRead::AnchorFile,
                 },
-                TreeSnapshot::File(_) => {
-                    ProbeRequest::AnchorFile { owner: watch.id(), correlation, target_path: anchor }
-                }
             };
             match self.walker.walk(request).outcome {
                 ProbeOutcome::SubtreeProven { snapshot, .. } => Some(TreeSnapshot::Dir(snapshot)),
@@ -859,16 +857,16 @@ impl World {
     }
 
     fn shape(&self, request: &ProbeRequest) -> String {
-        match request {
-            ProbeRequest::Subtree { target_path, obligation, .. } => {
-                let read = match obligation {
+        match &request.read {
+            ProbeRead::Subtree(walk) => {
+                let obligation = match &walk.obligation {
                     ProofObligation::Chains(chains) => format!("chains×{}", chains.iter().count()),
                     ProofObligation::WholeSubtree => "whole".to_owned(),
                 };
-                format!("@{} {read}", self.root.show(target_path))
+                format!("@{} {obligation}", self.root.show(&walk.target_path))
             }
-            ProbeRequest::AnchorFile { target_path, .. } => {
-                format!("anchor file @{}", self.root.show(target_path))
+            ProbeRead::AnchorFile => {
+                format!("anchor file @{}", self.root.show(&request.anchor_path))
             }
         }
     }

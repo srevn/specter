@@ -44,16 +44,12 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
 fn an_event_during_a_walk_keeps_the_walk() {
     let mut harness = Harness::new(["/src/a.rs"]);
     harness.attach(request("build", "/src", DEFAULT_EVENTS));
-    let seed = harness.request("build").correlation();
+    let seed = harness.request("build").correlation;
     harness.disk_mut().create("/src/b.rs");
 
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    assert_eq!(
-        harness.request("build").correlation(),
-        seed,
-        "the Seed's read stands, the one sent"
-    );
+    assert_eq!(harness.request("build").correlation, seed, "the Seed's read stands, the one sent");
     let StateAccount::Verifying { burst, .. } = harness.watch("build").state(harness.now()) else {
         panic!("it reads: {:?}", harness.watch("build").state(harness.now()))
     };

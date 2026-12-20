@@ -7,11 +7,8 @@
 
 use crossbeam::channel::unbounded;
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
-use specter_core::testkit::{key, non_zero};
-use specter_core::{
-    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProofObligation, ScanConfig,
-    SubtreeScan,
-};
+use specter_core::testkit::{key, non_zero, subtree_walk};
+use specter_core::{ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WALK_DESCRIPTORS, WorkerProber};
 use std::fs::File;
@@ -36,14 +33,11 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
     let walk_with_free = |free: usize, correlation: u64| {
         let mut held: Vec<File> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
         held.truncate(held.len() - free);
-        prober.submit(ProbeRequest::Subtree {
+        prober.submit(ProbeRequest {
             owner,
             correlation: ProbeCorrelation::from(correlation),
-            target_path: Arc::clone(&root),
             anchor_path: Arc::clone(&root),
-            scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
-            prior: None,
-            obligation: ProofObligation::WholeSubtree,
+            read: ProbeRead::Subtree(subtree_walk(Arc::clone(&root))),
         });
         let response = rx.recv_timeout(Duration::from_secs(10));
         // The descriptors go back before the next walk, and before `TempDir` needs one to remove

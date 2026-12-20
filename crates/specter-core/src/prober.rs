@@ -61,8 +61,8 @@ impl NonEmptyPathSet {
     }
 }
 
-/// What a [`ProbeRequest::Subtree`] walk must read afresh. Any other directory whose `lstat` has
-/// not moved since its earlier listing may stand on that listing unread.
+/// What a walk ([`SubtreeWalk`]) must read afresh. Any other directory whose `lstat` has not moved
+/// since its earlier listing may stand on that listing unread.
 ///
 /// - [`Self::Chains`] — the root→leaf chains of the paths the walk was sent for: what events named,
 ///   what its burst owes, what no watch speaks for; off them, the event stream vouches for what an
@@ -76,88 +76,51 @@ pub enum ProofObligation {
     WholeSubtree,
 }
 
-/// Engine→walker probe request.
-///
-/// The variant is the contract: the walker dispatches on it; the engine reads it back at no point.
-/// Each variant carries exactly the fields its walker arm consumes — no over-fetching.
-///
-/// `Subtree` is not boxed: every read of a directory sends one, a burst has one read in flight at
-/// most, and the listing it carries is behind an `Arc` already.
+/// What the prober is asked: the read `read`, of the watch `owner`'s tree at `anchor_path`. Its
+/// answer ([`ProbeResponse`]) echoes `owner` and `correlation`.
 #[derive(Debug, Clone)]
-pub enum ProbeRequest {
-    /// File-anchor verify / Seed / Rebase. The walker runs a single `lstat` and returns
-    /// `ProbeOutcome::AnchorOk(LeafEntry)` (or `Vanished` on absent / kind-mismatch / `Failed` on
-    /// I/O). No baseline (a leaf has no descendants to skip), no `obligation` (a single `lstat` is
-    /// definitionally authoritative — no subtree to discharge a proof over).
-    AnchorFile {
-        /// Watch the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
-        /// by the Sensor's expectation-map insertion.
-        owner: WatchId,
-        /// Engine-monotonic correlation token — pairs request with response.
-        correlation: ProbeCorrelation,
-        /// Filesystem path of the anchor at probe-emission time. `Arc::clone` of the slot's
-        /// materialised path — a refcount bump, no rebuild.
-        target_path: Arc<Path>,
-    },
-    /// Subtree verify / Seed / Rebase / Standard. Recursive Dir walk honouring `scan_config`. Walker
-    /// returns `ProbeOutcome::SubtreeProven { snapshot, authority }` rooted at `target_path` (or
-    /// `Vanished` / `Failed`); the `authority` names what the walk had cause to read and could not.
-    Subtree {
-        /// Watch the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
-        /// by the Sensor's expectation-map insertion.
-        owner: WatchId,
-        /// Engine-monotonic correlation token — pairs request with response.
-        correlation: ProbeCorrelation,
-        /// Filesystem path of the directory to walk — the **recursion root** and graft point. The
-        /// deepest start that still covers every chain the walk reads (the deepest directory the
-        /// watch's snapshot lists on the way to their common ancestor; for a read of the whole
-        /// subtree, the anchor), at-or-under `anchor_path`. `Arc::clone` of the slot's materialised
-        /// path, shipped on the wire — the walker holds no slot and never needs the engine's
-        /// `ResourceId`. An empty path is the lone failure mode (the engine's stale-id sentinel);
-        /// the walker treats empty as `Vanished`.
-        target_path: Arc<Path>,
-        /// The watch anchor: the basis every dirent's scope is measured from, as the engine's
-        /// coverage measures it. Measured from `target_path` instead, an anchor-relative glob would
-        /// drop an in-scope leaf whenever the walk roots below the anchor. `target_path` is
-        /// at-or-under it; a walk rooted outside it is a walker fault.
-        anchor_path: Arc<Path>,
-        /// The scan the walk honours: the watch's frozen config behind its sharing handle — a
-        /// refcount bump at emit time; workers read the same allocation concurrently across probes.
-        scan_config: Arc<ScanConfig>,
-        /// The watch's listing of `target_path`, matched to each directory's earlier self by name
-        /// and identity ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh
-        /// read and for one it could not read, and is itself the answer for one the walk reads and
-        /// finds as it holds it. `None` only for a watch that holds no listing yet, whose walk roots
-        /// at the anchor: the engine roots a walk below the anchor only at a directory its snapshot
-        /// lists.
-        prior: Option<Arc<DirSnapshot>>,
-        /// What the walk must read afresh.
-        obligation: ProofObligation,
-    },
+pub struct ProbeRequest {
+    pub owner: WatchId,
+    pub correlation: ProbeCorrelation,
+    /// The path its watch is on: a file anchor's own, or the directory a walk's root lies at or
+    /// under, from which the walk measures every dirent's place as the engine's coverage measures
+    /// it. Measured from the root instead, an anchor-relative glob would drop an in-scope leaf
+    /// wherever the walk roots below the anchor.
+    pub anchor_path: Arc<Path>,
+    pub read: ProbeRead,
 }
 
-impl ProbeRequest {
-    /// Watch the engine demuxes the response back to.
-    #[must_use]
-    pub const fn owner(&self) -> WatchId {
-        match self {
-            Self::AnchorFile { owner, .. } | Self::Subtree { owner, .. } => *owner,
-        }
-    }
-
-    /// Correlation token — pairs request with response.
-    #[must_use]
-    pub const fn correlation(&self) -> ProbeCorrelation {
-        match self {
-            Self::AnchorFile { correlation, .. } | Self::Subtree { correlation, .. } => {
-                *correlation
-            }
-        }
-    }
+/// The read a request asks for, by what its watch's anchor is.
+#[derive(Debug, Clone)]
+pub enum ProbeRead {
+    /// One `lstat` of a file anchor. It carries no earlier listing, a leaf having no descendants to
+    /// skip, and no obligation, a single `lstat` being authoritative.
+    AnchorFile,
+    /// A walk of a directory.
+    Subtree(SubtreeWalk),
 }
 
-/// Walker→engine probe response. Flat — `(owner, correlation)` is the staleness key the engine gates
-/// against the read the owner has in flight; `outcome` carries the per-variant payload.
+/// A walk of a directory of a watch's tree: where it roots, under which scan, over which earlier
+/// listing, and what it must read afresh.
+#[derive(Debug, Clone)]
+pub struct SubtreeWalk {
+    /// The path of the directory the walk reads, at or under the request's `anchor_path`: a walk
+    /// rooted outside it is a walker fault. The empty path is the engine's word for a root its Tree
+    /// no longer holds, which the walker finds gone.
+    pub target_path: Arc<Path>,
+    /// The scan the walk honours, its watch's own.
+    pub scan_config: Arc<ScanConfig>,
+    /// The watch's listing of `target_path`, matched to each directory's earlier self by name and
+    /// identity ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh read and
+    /// for one it could not read, and is itself the answer for one the walk reads and finds as it
+    /// holds it. `None` only for a watch that holds no listing yet, whose walk roots at its anchor.
+    pub prior: Option<Arc<DirSnapshot>>,
+    /// What the walk must read afresh.
+    pub obligation: ProofObligation,
+}
+
+/// What the prober answers a request: its `owner` and `correlation`, the key the engine gates the
+/// answer by against the read the owner has in flight, and what the read found.
 #[derive(Debug, Clone)]
 pub struct ProbeResponse {
     pub owner: WatchId,
@@ -215,12 +178,11 @@ pub enum ProbeFailure {
 /// file's `AnchorOk`, and a directory's `SubtreeProven` with its [`ProofAuthority`] certificate.
 #[derive(Debug, Clone)]
 pub enum ProbeOutcome {
-    /// `AnchorFile` request returned a leaf observation. Sole producer is the walker's
-    /// `probe_anchor_file`. A single `lstat` has no mtime-skip concept, so an anchor read is
-    /// definitionally authoritative — the engine injects [`ProofAuthority::Authoritative`] at
-    /// dispatch; the wire carries no certificate here.
+    /// A file anchor's `lstat` ([`ProbeRead::AnchorFile`]) answered: its leaf. A single `lstat` has
+    /// no mtime-skip concept, so an anchor read is definitionally authoritative — the engine injects
+    /// [`ProofAuthority::Authoritative`] at dispatch; the wire carries no certificate here.
     AnchorOk(LeafEntry),
-    /// `Subtree` request answered: the walk's listing of `target_path`, and its certificate.
+    /// A walk ([`ProbeRead::Subtree`]) answered: its listing of its root, and its certificate.
     SubtreeProven { snapshot: Arc<DirSnapshot>, authority: ProofAuthority },
     /// Nothing at the path, or a kind mismatch (file probe found dir, dir probe found file).
     Vanished,

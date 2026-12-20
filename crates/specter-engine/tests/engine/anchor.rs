@@ -7,7 +7,7 @@ use super::{lifted, path, request, said, unreadable};
 use specter_core::testkit::target_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
-    LossyPath, ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateAccount,
+    LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, StateAccount,
     StateLabel, WatchOutcome,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, probe_response};
@@ -42,14 +42,14 @@ fn an_anchor_whose_watch_finds_nothing_is_seen_to_go_before_any_seed() {
 fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     let mut harness = Harness::new(["/var/log"]);
     harness.attach(request("watch", "/var/log", NO_EVENTS));
-    assert!(matches!(harness.request("watch"), ProbeRequest::AnchorFile { .. }), "a file's stat");
+    assert!(matches!(harness.request("watch").read, ProbeRead::AnchorFile), "a file's stat");
 
     harness.disk_mut().remove("/var/log");
     harness.disk_mut().create("/var/log/");
     harness.read("watch");
 
-    let read = harness.request("watch");
-    assert!(matches!(read, ProbeRequest::Subtree { .. }), "a directory's walk: {read:?}");
+    let request = harness.request("watch");
+    assert!(matches!(request.read, ProbeRead::Subtree(_)), "a directory's walk: {request:?}");
 }
 
 /// A directory anchor a file took the place of is read as a file once it is found again: the watch's
@@ -59,14 +59,14 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
 fn recovery_from_dir_to_file_anchor_uses_anchor_file_probe() {
     let mut harness = Harness::new(["/src/build/"]);
     harness.attach(request("watch", "/src/build", NO_EVENTS));
-    assert!(matches!(harness.request("watch"), ProbeRequest::Subtree { .. }), "a directory's walk");
+    assert!(matches!(harness.request("watch").read, ProbeRead::Subtree(_)), "a directory's walk");
 
     harness.disk_mut().remove("/src/build");
     harness.disk_mut().create("/src/build");
     harness.read("watch");
 
-    let read = harness.request("watch");
-    assert!(matches!(read, ProbeRequest::AnchorFile { .. }), "a file's stat: {read:?}");
+    let request = harness.request("watch");
+    assert!(matches!(request.read, ProbeRead::AnchorFile), "a file's stat: {request:?}");
 }
 
 /// A read that cannot read its file anchor parks the watch; a directory made in the file's place,
@@ -83,8 +83,8 @@ fn anchor_loss_via_probe_failed_recovers_via_subtree() {
     harness.disk_mut().create("/var/log/");
     harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    let read = harness.request("watch");
-    assert!(matches!(read, ProbeRequest::Subtree { .. }), "a directory's walk: {read:?}");
+    let request = harness.request("watch");
+    assert!(matches!(request.read, ProbeRead::Subtree(_)), "a directory's walk: {request:?}");
 }
 
 /// A file watch whose anchor an atomic save replaces finds the replacement in the step that hears
@@ -203,16 +203,16 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
 
     harness.disk_mut().replace("/watch/app.log");
     harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
-    let read = harness.request("mid-verify").correlation();
-    assert_ne!(read, cancelled.correlation(), "the new Seed's read is its own");
+    let read = harness.request("mid-verify").correlation;
+    assert_ne!(read, cancelled.correlation, "the new Seed's read is its own");
 
     let stale = harness.step(probe_response(&cancelled, harness.disk().probe(&cancelled)));
     let line = Diagnostic::StaleProbeResponse {
-        owner: cancelled.owner(),
-        correlation: cancelled.correlation(),
+        owner: cancelled.owner,
+        correlation: cancelled.correlation,
     };
     assert_eq!(stale.diagnostics[..], [line], "said once, by the one gate an answer passes");
-    assert_eq!(harness.request("mid-verify").correlation(), read, "the read in flight stands");
+    assert_eq!(harness.request("mid-verify").correlation, read, "the read in flight stands");
 
     let fired = harness.conclude("mid-verify");
     assert_eq!(fired.effects().len(), 1, "the last save runs once");
@@ -227,12 +227,12 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
 fn a_watch_placed_anew_under_an_unread_file_anchor_is_its_departure() {
     let mut harness = Harness::new(["/w/f"]);
     harness.attach(request("first", "/w/f", ClassSet::CONTENT));
-    let unread = harness.request("first").correlation();
+    let unread = harness.request("first").correlation;
     harness.disk_mut().replace("/w/f");
 
     harness.attach(request("second", "/w/f", ClassSet::CONTENT | ClassSet::METADATA));
 
-    assert_ne!(harness.request("first").correlation(), unread, "its read is sent again");
+    assert_ne!(harness.request("first").correlation, unread, "its read is sent again");
     let fired = harness.conclude("first");
     assert_eq!(fired.effects().len(), 1, "it runs once: {:?}", fired.diagnostics);
 }

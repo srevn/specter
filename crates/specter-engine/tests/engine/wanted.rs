@@ -46,7 +46,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("A");
-    let read = harness.request("A").clone();
+    let request = harness.request("A").clone();
 
     let removal = harness.detach("A");
 
@@ -58,8 +58,8 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
     assert_eq!(harness.engine().active_count(), 0);
 
-    let late = harness.step(probe_response(&read, harness.disk().probe(&read)));
-    let stale = Diagnostic::StaleProbeResponse { owner: watch, correlation: read.correlation() };
+    let late = harness.step(probe_response(&request, harness.disk().probe(&request)));
+    let stale = Diagnostic::StaleProbeResponse { owner: watch, correlation: request.correlation };
     assert_eq!(late.diagnostics[..], [stale]);
 }
 

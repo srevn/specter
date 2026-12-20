@@ -1,5 +1,5 @@
-//! The probe walkers, one per [`specter_core::ProbeRequest`] variant: a file anchor's `lstat`, and
-//! a directory's walk with its certificate.
+//! The probe walkers, one per [`specter_core::ProbeRead`]: a file anchor's `lstat`, and a directory's
+//! walk with its certificate.
 //!
 //! A walk reads a directory's level whole — the open, every entry, every child's `lstat` — before
 //! it enters any child directory, and says in one place ([`WalkContext::level_fault`]) what a failed
@@ -31,7 +31,7 @@ use crate::{ProbeFailureExt, uninterrupted};
 use compact_str::CompactString;
 use specter_core::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, FsIdentity, LeafEntry, PriorDir, ProbeFailure,
-    ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath,
+    ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath, SubtreeWalk,
 };
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -217,8 +217,8 @@ impl Drop for FrameGuard<'_> {
 }
 
 /// One `lstat` of a file anchor. Anything but a regular file is `Vanished`, as is nothing at all.
-pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
-    match uninterrupted(|| std::fs::symlink_metadata(target_path))
+pub(super) fn probe_anchor_file(anchor_path: &Path) -> ProbeOutcome {
+    match uninterrupted(|| std::fs::symlink_metadata(anchor_path))
         .map_err(|e| ProbeFailure::from_io(&e))
     {
         // `is_file` upholds `from_metadata`'s non-directory precondition.
@@ -230,29 +230,29 @@ pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
     }
 }
 
-/// The walk of the directory at `target_path` under `scan_config`, measured from `anchor_path`, over
-/// `prior`, the watch's earlier listing of it.
-pub(super) fn probe_subtree(
-    target_path: &Path, anchor_path: &Path, scan_config: &ScanConfig,
-    prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
-) -> ProbeOutcome {
-    let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path))
+/// The answer to `walk`, a walk of the tree of the anchor at `anchor_path`, which every dirent's
+/// place is measured from.
+pub(super) fn probe_subtree(anchor_path: &Path, walk: &SubtreeWalk) -> ProbeOutcome {
+    let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(&walk.target_path))
         .map_err(|e| ProbeFailure::from_io(&e))
     {
         Ok(metadata) if metadata.is_dir() => DirMetadata::from_metadata(&metadata),
         Ok(_) | Err(None) => return ProbeOutcome::Vanished,
         Err(Some(failure)) => return ProbeOutcome::Failed(failure),
     };
-    let Some(mut frame) = Frame::new(target_path, anchor_path) else {
-        return ProbeOutcome::Failed(walker_fault(target_path, "a walk rooted outside its anchor"));
+    let Some(mut frame) = Frame::new(&walk.target_path, anchor_path) else {
+        return ProbeOutcome::Failed(walker_fault(
+            &walk.target_path,
+            "a walk rooted outside its anchor",
+        ));
     };
     let context = WalkContext {
         anchor_path,
-        scan_config,
-        obligation,
+        scan_config: &walk.scan_config,
+        obligation: &walk.obligation,
         root_dev: root_metadata.fs_id().device(),
     };
-    let prior = PriorDir::root(prior, root_metadata.fs_id());
+    let prior = PriorDir::root(walk.prior.as_ref(), root_metadata.fs_id());
     let mut denied = BTreeSet::new();
     let reached = match context.mtime_skip(&frame.path, root_metadata, prior) {
         Some(listing) => Ok(ReachedDir::Listed(Arc::clone(listing))),
@@ -466,7 +466,7 @@ mod tests {
     use specter_core::{
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern,
         LeafEntry, NonEmptyPathSet, PatternSpec, PriorDir, ProbeFailure, ProbeOutcome,
-        ProofAuthority, ProofObligation, ScanConfig, Stamp, SubtreeScan,
+        ProofAuthority, ProofObligation, ScanConfig, Stamp, SubtreeScan, SubtreeWalk,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -528,9 +528,10 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         std::fs::write(sub.join("f"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let obligation = ProofObligation::WholeSubtree;
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
-        let (context, mut frame) = reading(temp_dir.path(), &scan_config, &obligation);
+        let (context, mut frame) = reading(temp_dir.path(), &walk.scan_config, &obligation);
         let Ok(ReachedDir::Listed(level)) =
             read_level(&context, &mut frame, PriorDir::Listed(&prior))
         else {
@@ -657,9 +658,15 @@ mod tests {
         chain(Path::new("/elsewhere"))
     }
 
-    /// The walk of `root`, its own anchor, from no earlier listing.
-    fn first_walk(root: &Path, scan_config: &ScanConfig) -> ProbeOutcome {
-        probe_subtree(root, root, scan_config, None, &chain_elsewhere())
+    /// A walk of the tree at `root` under `scan_config`, over no earlier listing, that no chain runs
+    /// through: the walk a test writes what it varies over.
+    fn first_walk(root: &Path, scan_config: ScanConfig) -> SubtreeWalk {
+        SubtreeWalk {
+            target_path: Arc::from(root),
+            scan_config: Arc::new(scan_config),
+            prior: None,
+            obligation: chain_elsewhere(),
+        }
     }
 
     /// The listing and certificate of a walk that answered.
@@ -782,7 +789,10 @@ mod tests {
         let path = temp_dir.path().join("nope");
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert!(matches!(first_walk(&path, &scan_config), ProbeOutcome::Vanished));
+        assert!(matches!(
+            probe_subtree(&path, &first_walk(&path, scan_config)),
+            ProbeOutcome::Vanished
+        ));
     }
 
     #[test]
@@ -792,7 +802,10 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert!(matches!(first_walk(&path, &scan_config), ProbeOutcome::Vanished));
+        assert!(matches!(
+            probe_subtree(&path, &first_walk(&path, scan_config)),
+            ProbeOutcome::Vanished
+        ));
     }
 
     #[test]
@@ -800,7 +813,8 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         assert!(snapshot.entries().is_empty());
     }
 
@@ -812,7 +826,10 @@ mod tests {
         std::fs::write(temp_dir.path().join("c"), b"3").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert_eq!(paths, vec!["a".to_string(), "b".to_string(), "c".to_string()]);
     }
 
@@ -823,7 +840,10 @@ mod tests {
         std::fs::write(temp_dir.path().join("sub/file.c"), b"x").unwrap();
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert_eq!(paths, vec!["sub".to_string(), "sub/file.c".to_string()]);
     }
 
@@ -835,7 +855,10 @@ mod tests {
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert_eq!(paths, vec!["sub".to_string()]);
     }
 
@@ -847,7 +870,10 @@ mod tests {
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert_eq!(paths, vec!["sub".to_string()]);
     }
 
@@ -859,7 +885,10 @@ mod tests {
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert_eq!(paths, vec!["sub".to_string(), "sub/grand.c".to_string()]);
     }
 
@@ -871,7 +900,10 @@ mod tests {
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(3)).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         // Depth 1: "a"; depth 2: "a/b"; depth 3: "a/b/c". File is at depth 4 — excluded by
         // max_depth=3.
         assert_eq!(paths, vec!["a".to_string(), "a/b".to_string(), "a/b/c".to_string()]);
@@ -887,7 +919,10 @@ mod tests {
 
         let exclude = GlobPattern::compile("target/**").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().exclude(exclude).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         // `target/**` matches paths under target (and `target` itself with globset's `**` semantics).
         // `target/foo` is excluded.
         assert!(!paths.iter().any(|s| s.starts_with("target/")));
@@ -906,7 +941,10 @@ mod tests {
         let scan_config = ScanConfig::from(
             SubtreeScan::builder().pattern(pattern).max_depth(NonZeroU32::new(1)).build(),
         );
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         // .c files: in. .txt: out. Subdirs: in (Dir bypass).
         assert!(paths.contains(&"main.c".to_string()));
         assert!(!paths.contains(&"foo.txt".to_string()));
@@ -922,7 +960,10 @@ mod tests {
 
         let pattern = GlobPattern::compile("**/*.c").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().pattern(pattern).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert!(paths.contains(&"src".to_string()));
         assert!(paths.contains(&"src/main.c".to_string()));
         assert!(!paths.iter().any(|s| s.contains("foo.txt")));
@@ -936,7 +977,10 @@ mod tests {
         std::fs::write(temp_dir.path().join("main.c"), b"x").unwrap();
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().hidden(false).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert_eq!(paths, vec!["main.c".to_string()]);
     }
 
@@ -948,7 +992,10 @@ mod tests {
         std::fs::write(temp_dir.path().join("main.c"), b"x").unwrap();
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().hidden(true).build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         assert!(paths.contains(&".git".to_string()));
         assert!(paths.contains(&".git/HEAD".to_string()));
         assert!(paths.contains(&"main.c".to_string()));
@@ -963,7 +1010,10 @@ mod tests {
             .unwrap();
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let paths = relative_paths(&first_walk(temp_dir.path(), &scan_config));
+        let paths = relative_paths(&probe_subtree(
+            temp_dir.path(),
+            &first_walk(temp_dir.path(), scan_config),
+        ));
         // `link` is a symlink: emitted as Symlink entry but not descended through. `target` is a
         // real dir: emitted and descended.
         assert!(paths.contains(&"link".to_string()));
@@ -982,7 +1032,8 @@ mod tests {
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         let link_entry = snapshot.entries().get("link").expect("link entry");
         let ChildEntry::Leaf(leaf) = link_entry else {
             panic!("symlink emits as Leaf");
@@ -1008,7 +1059,8 @@ mod tests {
                 .max_depth(NonZeroU32::new(1))
                 .build(),
         );
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         assert!(
             !snapshot.entries().contains_key("link.log"),
             "non-matching symlink is pattern-dropped like any file",
@@ -1038,7 +1090,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("sub/inside.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         let ChildEntry::Dir(dir_child) = snapshot.entries().get("sub").expect("sub entry") else {
             panic!("sub must be a Dir entry");
         };
@@ -1059,7 +1112,8 @@ mod tests {
         std::fs::create_dir_all(temp_dir.path().join("a/b")).unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build());
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         let listing_a = snapshot
             .find_covered_dir("a")
             .expect("a must be Covered — its depth-1 gate `0+1 < 2` is true");
@@ -1086,14 +1140,12 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         rewrite_in_place(temp_dir.path(), "a.c", &prior);
         let second = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &chain_elsewhere(),
+            &SubtreeWalk { prior: Some(Arc::clone(&prior)), ..walk },
         );
         let (snapshot, _) = proven(second);
         assert_eq!(
@@ -1109,7 +1161,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         // Forge a prior with a different mtime; walker enumerates fresh.
         let forged = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(std::time::UNIX_EPOCH, prior.root_metadata().fs_id()),
@@ -1117,10 +1170,7 @@ mod tests {
         ));
         let result = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&forged),
-            &chain_elsewhere(),
+            &SubtreeWalk { prior: Some(Arc::clone(&forged)), ..walk },
         );
         let (snapshot, _) = proven(result);
         assert_eq!(snapshot.entries(), forged.entries(), "the read finds what the listing holds");
@@ -1137,7 +1187,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let forged = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(
                 prior.root_metadata().mtime(),
@@ -1150,10 +1201,7 @@ mod tests {
         ));
         let result = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&forged),
-            &chain_elsewhere(),
+            &SubtreeWalk { prior: Some(Arc::clone(&forged)), ..walk },
         );
         let (snapshot, _) = proven(result);
         assert!(!Arc::ptr_eq(&forged, &snapshot));
@@ -1165,7 +1213,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let forged = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(
                 prior.root_metadata().mtime(),
@@ -1178,10 +1227,7 @@ mod tests {
         ));
         let result = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&forged),
-            &chain_elsewhere(),
+            &SubtreeWalk { prior: Some(Arc::clone(&forged)), ..walk },
         );
         let (snapshot, _) = proven(result);
         assert!(!Arc::ptr_eq(&forged, &snapshot));
@@ -1195,17 +1241,13 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let rewritten = rewrite_in_place(temp_dir.path(), "a.c", &prior);
         // Chains = {target_path} — refuse the skip even though mtime matches.
         let obligation = chain(temp_dir.path());
-        let second = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &obligation,
-        );
+        let second =
+            probe_subtree(temp_dir.path(), &SubtreeWalk { prior: Some(prior), obligation, ..walk });
         let (snapshot, _) = proven(second);
         assert_eq!(
             entry(&snapshot, "a.c"),
@@ -1220,17 +1262,13 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
         std::fs::write(temp_dir.path().join("sub/file.c"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let rewritten = rewrite_in_place(temp_dir.path(), "sub/file.c", &prior);
         // Chains = {tmp/sub/file.c}: descendant; root must enumerate so we can recurse into `sub`.
         let obligation = chain(&temp_dir.path().join("sub").join("file.c"));
-        let second = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &obligation,
-        );
+        let second =
+            probe_subtree(temp_dir.path(), &SubtreeWalk { prior: Some(prior), obligation, ..walk });
         let (snapshot, _) = proven(second);
         assert_eq!(entry(&snapshot, "sub/file.c"), Some(&rewritten));
     }
@@ -1242,7 +1280,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("removed.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         // The stamp put back stands for a removal no stamp shows: one racing the read, after the
         // stamp the read took, or one inside a coarse volume's granule.
         std::fs::remove_file(temp_dir.path().join("removed.c")).unwrap();
@@ -1255,13 +1294,8 @@ mod tests {
         assert_eq!(stamp, prior.root_metadata(), "the stamp is put back");
         // Chains = {tmp/removed.c}: the burst its removal opened.
         let obligation = chain(&temp_dir.path().join("removed.c"));
-        let second = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &obligation,
-        );
+        let second =
+            probe_subtree(temp_dir.path(), &SubtreeWalk { prior: Some(prior), obligation, ..walk });
         let (snapshot, _) = proven(second);
         let names: Vec<&str> = snapshot.entries().keys().map(CompactString::as_str).collect();
         assert_eq!(names, ["kept.c"], "a read lists the level whole, whatever its stamp says");
@@ -1273,7 +1307,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("old.c"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         // As the removal's stamp, for a rename no stamp shows. It moves nothing of its leaf either:
         // the read finds as many entries as the listing holds, each equal to the one in its place.
         std::fs::rename(temp_dir.path().join("old.c"), temp_dir.path().join("new.c")).unwrap();
@@ -1288,10 +1323,7 @@ mod tests {
         let obligation = chain(&temp_dir.path().join("old.c"));
         let second = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &obligation,
+            &SubtreeWalk { prior: Some(Arc::clone(&prior)), obligation, ..walk },
         );
         let (snapshot, _) = proven(second);
         assert_eq!(entry(&snapshot, "new.c"), entry(&prior, "old.c"), "the rename moves no leaf");
@@ -1309,15 +1341,13 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("dir_c")).unwrap();
         std::fs::write(temp_dir.path().join("dir_c/x.c"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         rewrite_in_place(temp_dir.path(), "dir_c/x.c", &prior);
         let obligation = chain(&temp_dir.path().join("dir_a").join("dir_b"));
         let second = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &obligation,
+            &SubtreeWalk { prior: Some(Arc::clone(&prior)), obligation, ..walk },
         );
         let (top, _) = proven(second);
         assert_eq!(
@@ -1338,13 +1368,15 @@ mod tests {
         std::fs::write(temp_dir.path().join("sub/file.c"), b"x").unwrap();
         std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let second = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &ProofObligation::WholeSubtree,
+            &SubtreeWalk {
+                prior: Some(Arc::clone(&prior)),
+                obligation: ProofObligation::WholeSubtree,
+                ..walk
+            },
         );
         let (again, _) = proven(second);
         assert!(Arc::ptr_eq(&prior, &again));
@@ -1385,20 +1417,15 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"hello").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (real, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (real, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let prior_leaf_hash = match real.entries().get("a.c").unwrap() {
             ChildEntry::Leaf(l) => l.leaf_hash(),
             ChildEntry::Dir(_) => panic!(),
         };
 
         let prior = prior_at_unix_epoch(&real, None);
-        let result = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &chain_elsewhere(),
-        );
+        let result = probe_subtree(temp_dir.path(), &SubtreeWalk { prior: Some(prior), ..walk });
         let (snapshot, _) = proven(result);
         let fresh = match snapshot.entries().get("a.c").unwrap() {
             ChildEntry::Leaf(l) => l,
@@ -1417,7 +1444,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("a.c"), b"hello").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (real, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (real, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let real_leaf = match real.entries().get("a.c").unwrap() {
             ChildEntry::Leaf(l) => l.clone(),
             ChildEntry::Dir(_) => panic!(),
@@ -1436,13 +1464,7 @@ mod tests {
         let mismatch_hash = mismatch.leaf_hash();
         let prior = prior_at_unix_epoch(&real, Some(mismatch));
 
-        let result = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &chain_elsewhere(),
-        );
+        let result = probe_subtree(temp_dir.path(), &SubtreeWalk { prior: Some(prior), ..walk });
         let (snapshot, _) = proven(result);
         let fresh = match snapshot.entries().get("a.c").unwrap() {
             ChildEntry::Leaf(l) => l,
@@ -1468,7 +1490,8 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
         std::fs::write(temp_dir.path().join("sub/file.c"), b"hello").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (real, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (real, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let real_sub = Arc::clone(real.find_covered_dir("sub").unwrap());
         let prior_leaf_hash = match real_sub.entries().get("file.c").unwrap() {
             ChildEntry::Leaf(l) => l.leaf_hash(),
@@ -1489,13 +1512,7 @@ mod tests {
             root_entries,
         ));
 
-        let result = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &chain_elsewhere(),
-        );
+        let result = probe_subtree(temp_dir.path(), &SubtreeWalk { prior: Some(prior), ..walk });
         let (top, _) = proven(result);
         let new_sub = top.find_covered_dir("sub").unwrap().as_ref();
         let fresh = match new_sub.entries().get("file.c").unwrap() {
@@ -1515,7 +1532,8 @@ mod tests {
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         let raw = std::fs::symlink_metadata(temp_dir.path()).unwrap();
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         assert_eq!(snapshot.root_metadata().fs_id().inode(), raw.ino());
         assert_eq!(snapshot.root_metadata().fs_id().device(), raw.dev());
     }
@@ -1528,7 +1546,8 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("sub/inner")).unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         match snapshot.entries().get("sub").unwrap() {
             ChildEntry::Dir(dir_child) => {
                 assert!(
@@ -1551,7 +1570,8 @@ mod tests {
                 .max_depth(NonZeroU32::new(1))
                 .build(),
         );
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         assert!(snapshot.entries().contains_key("main.c"));
         assert!(!snapshot.entries().contains_key("foo.txt"));
     }
@@ -1565,7 +1585,8 @@ mod tests {
         let scan_config = ScanConfig::from(
             SubtreeScan::builder().exclude(GlobPattern::compile("target/**").unwrap()).build(),
         );
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         assert!(snapshot.entries().contains_key("main.c"));
         // `target/foo` excluded; `target` itself depends on glob semantics — `target/**` matches
         // paths under target, so `target` itself is in (the prober binary's `recursive` tests pin
@@ -1594,7 +1615,8 @@ mod tests {
         std::fs::write(temp_dir.path().join("mu"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let (snapshot, _) =
+            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         let names: Vec<&str> =
             snapshot.entries().keys().map(compact_str::CompactString::as_str).collect();
         assert_eq!(names, vec!["alpha", "mu", "zeta"]);
@@ -1608,28 +1630,29 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
         std::fs::write(temp_dir.path().join("sub/file.c"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (snapshot1, _) = proven(first_walk(temp_dir.path(), &scan_config));
-        let (snapshot2, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (snapshot1, _) = proven(probe_subtree(temp_dir.path(), &walk));
+        let (snapshot2, _) = proven(probe_subtree(temp_dir.path(), &walk));
         assert_eq!(snapshot1.dir_hash(), snapshot2.dir_hash());
     }
 
     // ---------------------------------------------------------------- anchor scope basis
     //
-    // `ProbeRequest::Subtree` carries the watch anchor distinct from the recursion-root
-    // `target_path`. The walk's frame starts at its root's place under the anchor, so every dirent's
-    // `relative` (hence its depth) is measured from the anchor, and `exclude` / `pattern` /
-    // `max_depth` / `recursive` resolve against the same origin the engine's coverage uses even when
-    // a burst roots the walk at its chains' common ancestor below the anchor. These pins drive
-    // `target` strictly below `anchor`, where measuring `relative` from the walk root instead of
-    // the anchor would diverge from the engine's coverage: a false `Authoritative` for path-shaped
-    // filters (`exclude` / `pattern`), over-inclusion for depth-shaped ones (`max_depth` /
-    // `recursive`).
+    // A request carries its watch's anchor apart from its walk's recursion root, `target_path`. The
+    // walk's frame starts at its root's place under the anchor, so every dirent's `relative` (hence
+    // its depth) is measured from the anchor, and `exclude` / `pattern` / `max_depth` / `recursive`
+    // resolve against the same origin the engine's coverage uses even when a burst roots the walk
+    // at its chains' common ancestor below the anchor. These pins drive `target` strictly below
+    // `anchor`, where measuring `relative` from the walk root instead of the anchor would diverge
+    // from the engine's coverage: a false `Authoritative` for path-shaped filters (`exclude` /
+    // `pattern`), over-inclusion for depth-shaped ones (`max_depth` / `recursive`).
 
-    /// `<temp_dir>/sub/secret/a` under a recursive `exclude=["secret/**"]` config, plus the
-    /// obligation chain through the nested leaf. The recursion root is `<temp_dir>/sub`; the *true*
-    /// anchor is `<temp_dir>`. Shared by the keeps-it (true anchor) and drops-it (anchor set to the
-    /// LCA) pins — they differ only in the `anchor_path` argument to `probe_subtree`.
-    fn nested_secret_fixture(temp_dir: &TempDir) -> (PathBuf, ScanConfig, ProofObligation) {
+    /// `<temp_dir>/sub/secret/a`, and the walk of `<temp_dir>/sub`, its recursion root, under a
+    /// recursive `exclude=["secret/**"]` config with the obligation chain through the nested leaf.
+    /// The *true* anchor is `<temp_dir>`. Shared by the keeps-it (true anchor) and drops-it (anchor
+    /// set to the LCA, the path handed back) pins — they differ only in the anchor `probe_subtree`
+    /// is handed.
+    fn nested_secret_fixture(temp_dir: &TempDir) -> (PathBuf, SubtreeWalk) {
         let target = temp_dir.path().join("sub");
         std::fs::create_dir_all(target.join("secret")).unwrap();
         std::fs::write(target.join("secret/a"), b"x").unwrap();
@@ -1637,7 +1660,8 @@ mod tests {
             SubtreeScan::builder().exclude(GlobPattern::compile("secret/**").unwrap()).build(),
         );
         let obligation = chain(&target.join("secret/a"));
-        (target, scan_config, obligation)
+        let walk = SubtreeWalk { obligation, ..first_walk(&target, scan_config) };
+        (target, walk)
     }
 
     #[test]
@@ -1648,8 +1672,8 @@ mod tests {
         // `Authoritative` over a region never observed. Chain-through + `Authoritative` proves the
         // on-chain leaf was observed, not filtered.
         let temp_dir = TempDir::new().unwrap();
-        let (target, scan_config, obligation) = nested_secret_fixture(&temp_dir);
-        let outcome = probe_subtree(&target, temp_dir.path(), &scan_config, None, &obligation);
+        let (_, walk) = nested_secret_fixture(&temp_dir);
+        let outcome = probe_subtree(temp_dir.path(), &walk);
         let (snapshot, authority) = proven(outcome);
         let mut paths = Vec::new();
         collect_paths(&snapshot, "", &mut paths);
@@ -1681,8 +1705,7 @@ mod tests {
         std::fs::write(target.join("file"), b"x").unwrap();
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let outcome =
-            probe_subtree(&target, temp_dir.path(), &scan_config, None, &chain_elsewhere());
+        let outcome = probe_subtree(temp_dir.path(), &first_walk(&target, scan_config));
         let paths = relative_paths(&outcome);
         assert!(
             paths.is_empty(),
@@ -1697,8 +1720,7 @@ mod tests {
     fn a_root_that_is_gone_is_vanished_whatever_its_anchor() {
         let temp_dir = TempDir::new().unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let outcome =
-            probe_subtree(Path::new(""), temp_dir.path(), &scan_config, None, &chain_elsewhere());
+        let outcome = probe_subtree(temp_dir.path(), &first_walk(Path::new(""), scan_config));
         assert!(matches!(outcome, ProbeOutcome::Vanished), "got {outcome:?}");
     }
 
@@ -1710,12 +1732,12 @@ mod tests {
     fn a_walk_rooted_outside_its_anchor_faults_before_it_stands_on_a_listing() {
         let temp_dir = TempDir::new().unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let anchor = temp_dir.path().join("anchor");
         // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
         // `Failed`.
-        let _ =
-            probe_subtree(temp_dir.path(), &anchor, &scan_config, Some(&prior), &chain_elsewhere());
+        let _ = probe_subtree(&anchor, &SubtreeWalk { prior: Some(prior), ..walk });
     }
 
     // ---------------------------------------------------------------- on-chain filter-drop tripwire
@@ -1734,18 +1756,18 @@ mod tests {
     #[should_panic(expected = "scope regression")]
     fn on_chain_filter_drop_trips_debug_assert() {
         let temp_dir = TempDir::new().unwrap();
-        let (target, scan_config, obligation) = nested_secret_fixture(&temp_dir);
+        let (target, walk) = nested_secret_fixture(&temp_dir);
         // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
         // `Failed`.
-        let _ = probe_subtree(&target, &target, &scan_config, None, &obligation);
+        let _ = probe_subtree(&target, &walk);
     }
 
     #[cfg(not(debug_assertions))]
     #[test]
     fn on_chain_filter_drop_stops_the_walk_in_release() {
         let tmp = TempDir::new().unwrap();
-        let (target, cfg, obligation) = nested_secret_fixture(&tmp);
-        let outcome = probe_subtree(&target, &target, &cfg, None, &obligation);
+        let (target, walk) = nested_secret_fixture(&tmp);
+        let outcome = probe_subtree(&target, &walk);
         assert!(
             matches!(outcome, ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })),
             "a walker fault answers as a worker panic does; got {outcome:?}",
@@ -1773,8 +1795,8 @@ mod tests {
             SubtreeScan::builder().pattern(GlobPattern::compile("*.log").unwrap()).build(),
         );
         let obligation = chain(&temp_dir.path().join("build"));
-        let outcome =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &obligation);
+        let walk = SubtreeWalk { obligation, ..first_walk(temp_dir.path(), scan_config) };
+        let outcome = probe_subtree(temp_dir.path(), &walk);
 
         let (snapshot, authority) = proven(outcome);
         assert!(
@@ -1824,13 +1846,11 @@ mod tests {
         write_non_utf8_file(temp_dir.path());
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let outcome = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            None,
-            &ProofObligation::WholeSubtree,
-        );
+        let walk = SubtreeWalk {
+            obligation: ProofObligation::WholeSubtree,
+            ..first_walk(temp_dir.path(), scan_config)
+        };
+        let outcome = probe_subtree(temp_dir.path(), &walk);
         let (snapshot, authority) = proven(outcome);
         assert_eq!(
             authority,
@@ -1882,8 +1902,8 @@ mod tests {
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         let leaf = on_chain.join("inside.c");
         let walk =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &chain(&leaf));
-        let (snapshot, authority) = proven(walk);
+            SubtreeWalk { obligation: chain(&leaf), ..first_walk(temp_dir.path(), scan_config) };
+        let (snapshot, authority) = proven(probe_subtree(temp_dir.path(), &walk));
 
         assert_eq!(
             snapshot.entries().get("on"),
@@ -1908,17 +1928,18 @@ mod tests {
         std::fs::create_dir(&r).unwrap();
         std::fs::write(r.join("f"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let _list_only = Mode::set(&r, 0o444);
 
-        let walk = probe_subtree(
+        let (snapshot, authority) = proven(probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &chain(&r.join("f")),
-        );
-        let (snapshot, authority) = proven(walk);
+            &SubtreeWalk {
+                prior: Some(Arc::clone(&prior)),
+                obligation: chain(&r.join("f")),
+                ..walk
+            },
+        ));
 
         assert!(Arc::ptr_eq(
             prior.find_covered_dir("r").unwrap(),
@@ -1936,7 +1957,8 @@ mod tests {
         std::fs::create_dir(&d).unwrap();
         std::fs::write(d.join("x.c"), b"x").unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (real, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (real, _) = proven(probe_subtree(temp_dir.path(), &walk));
         // The same directory listed at another moment: its identity, an older `lstat`.
         let real_d = real.find_covered_dir("d").unwrap();
         let moved_d = Arc::new(DirSnapshot::new(
@@ -1953,14 +1975,10 @@ mod tests {
 
         // The chain names a sibling: the root is read, and `d` lies off every chain.
         let sibling = temp_dir.path().join("other.c");
-        let walk = probe_subtree(
+        let (snapshot, authority) = proven(probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &chain(&sibling),
-        );
-        let (snapshot, authority) = proven(walk);
+            &SubtreeWalk { prior: Some(prior), obligation: chain(&sibling), ..walk },
+        ));
 
         assert!(Arc::ptr_eq(
             &moved_d,
@@ -1978,17 +1996,14 @@ mod tests {
         std::fs::create_dir(&d).unwrap();
         let _locked = Mode::set(&d, 0o000);
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, first) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, first) = proven(probe_subtree(temp_dir.path(), &walk));
         assert_eq!(named(&first), [d.as_path()], "first met, it is named");
 
-        let walk = probe_subtree(
+        let (snapshot, authority) = proven(probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &ProofObligation::WholeSubtree,
-        );
-        let (snapshot, authority) = proven(walk);
+            &SubtreeWalk { prior: Some(prior), obligation: ProofObligation::WholeSubtree, ..walk },
+        ));
 
         assert!(matches!(snapshot.entries().get("d"), Some(ChildEntry::Dir(DirChild::Denied(_)))));
         assert_eq!(authority, ProofAuthority::Authoritative);
@@ -2002,7 +2017,8 @@ mod tests {
         let d = temp_dir.path().join("d");
         std::fs::create_dir(&d).unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         let old_id = prior.find_covered_dir("d").unwrap().root_metadata().fs_id();
         // The replacement exists beside the old directory before it takes the name, so the two cannot
         // share an inode.
@@ -2012,9 +2028,10 @@ mod tests {
         let new_id = FsIdentity::from_metadata(&std::fs::symlink_metadata(&d).unwrap());
         let _locked = Mode::set(&d, 0o000);
 
-        let walk =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, Some(&prior), &chain(&d));
-        let (snapshot, authority) = proven(walk);
+        let (snapshot, authority) = proven(probe_subtree(
+            temp_dir.path(),
+            &SubtreeWalk { prior: Some(prior), obligation: chain(&d), ..walk },
+        ));
 
         assert_ne!(old_id, new_id);
         assert_eq!(snapshot.entries().get("d"), Some(&ChildEntry::Dir(DirChild::Denied(new_id))));
@@ -2035,12 +2052,12 @@ mod tests {
         let _list_only = [Mode::set(&full, 0o444), Mode::set(&empty, 0o444)];
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
 
-        let outcome = first_walk(&full, &scan_config);
+        let outcome = probe_subtree(&full, &first_walk(&full, scan_config.clone()));
         assert!(
             matches!(outcome, ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EACCES })),
             "got {outcome:?}",
         );
-        let (snapshot, authority) = proven(first_walk(&empty, &scan_config));
+        let (snapshot, authority) = proven(probe_subtree(&empty, &first_walk(&empty, scan_config)));
         assert!(snapshot.entries().is_empty());
         assert_eq!(authority, ProofAuthority::Authoritative);
     }
@@ -2055,8 +2072,8 @@ mod tests {
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         // The obligation references a leaf that does not exist on disk.
         let obligation = chain(&temp_dir.path().join("deleted.c"));
-        let outcome =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &obligation);
+        let walk = SubtreeWalk { obligation, ..first_walk(temp_dir.path(), scan_config) };
+        let outcome = probe_subtree(temp_dir.path(), &walk);
         let (snapshot, authority) = proven(outcome);
         assert!(
             !snapshot.entries().contains_key("deleted.c"),
@@ -2099,7 +2116,7 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("junk")).unwrap();
 
         let scan_config = chain_scan_config("/srv/app*/log");
-        let outcome = first_walk(temp_dir.path(), &scan_config);
+        let outcome = probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config));
         let paths = relative_paths(&outcome);
         assert_eq!(
             paths,
@@ -2132,8 +2149,8 @@ mod tests {
         std::fs::create_dir(temp_dir.path().join("junk")).unwrap();
         let scan_config = chain_scan_config("/srv/app*/log");
         let obligation = chain(&temp_dir.path().join("app1/log"));
-        let outcome =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &obligation);
+        let walk = SubtreeWalk { obligation, ..first_walk(temp_dir.path(), scan_config) };
+        let outcome = probe_subtree(temp_dir.path(), &walk);
         let (_, authority) = proven(outcome);
         assert_eq!(
             authority,
@@ -2154,17 +2171,15 @@ mod tests {
         std::fs::write(temp_dir.path().join("app1/log"), b"x").unwrap();
         std::fs::create_dir(temp_dir.path().join("app2")).unwrap();
         let scan_config = chain_scan_config("/srv/app*/log");
-        let (prior, _) = proven(first_walk(temp_dir.path(), &scan_config));
+        let walk = first_walk(temp_dir.path(), scan_config);
+        let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
         rewrite_in_place(temp_dir.path(), "app1/log", &prior);
         std::fs::write(temp_dir.path().join("app2/log"), b"x").unwrap();
 
         let obligation = chain(&temp_dir.path().join("absent"));
         let second = probe_subtree(
             temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            Some(&prior),
-            &obligation,
+            &SubtreeWalk { prior: Some(Arc::clone(&prior)), obligation, ..walk },
         );
         let (top, _) = proven(second);
         assert!(
@@ -2191,8 +2206,7 @@ mod tests {
         std::fs::write(target.join("box1/log"), b"x").unwrap();
         std::fs::write(target.join("box1/current"), b"x").unwrap();
         let scan_config = chain_scan_config("/srv/*/data/*/log");
-        let outcome =
-            probe_subtree(&target, temp_dir.path(), &scan_config, None, &chain_elsewhere());
+        let outcome = probe_subtree(temp_dir.path(), &first_walk(&target, scan_config));
         let paths = relative_paths(&outcome);
         assert_eq!(
             paths,
@@ -2219,7 +2233,10 @@ mod tests {
             for path in [file.join("a"), link.join("a")] {
                 for (probe, outcome) in [
                     ("probe_anchor_file", probe_anchor_file(&path)),
-                    ("probe_subtree", first_walk(&path, &scan_config)),
+                    (
+                        "probe_subtree",
+                        probe_subtree(&path, &first_walk(&path, scan_config.clone())),
+                    ),
                 ] {
                     assert!(
                         matches!(outcome, ProbeOutcome::Vanished),
