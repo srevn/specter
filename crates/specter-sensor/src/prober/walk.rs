@@ -1516,15 +1516,15 @@ mod tests {
     /// the drops-it pins, which hand that path as the anchor with the walk rooted at its own entry:
     /// the basis set to the LCA.
     fn nested_secret_fixture(temp_dir: &TempDir) -> (PathBuf, SubtreeWalk) {
-        let target = temp_dir.path().join("sub");
-        std::fs::create_dir_all(target.join("secret")).unwrap();
-        std::fs::write(target.join("secret/a"), b"x").unwrap();
+        let sub = temp_dir.path().join("sub");
+        std::fs::create_dir_all(sub.join("secret")).unwrap();
+        std::fs::write(sub.join("secret/a"), b"x").unwrap();
         let scan_config = ScanConfig::from(
             SubtreeScan::builder().exclude(GlobPattern::compile("secret/**").unwrap()).build(),
         );
-        let obligation = chain(&target.join("secret/a"));
+        let obligation = chain(&sub.join("secret/a"));
         let walk = SubtreeWalk { root: entry_path("sub"), obligation, ..first_walk(scan_config) };
-        (target, walk)
+        (sub, walk)
     }
 
     #[test]
@@ -1561,20 +1561,24 @@ mod tests {
         // depth is the frame's, counted from the anchor, not walk-root-relative (an LCA-relative
         // depth of 1 would wrongly admit it). One pin covers the whole axis: `accepts_structural`
         // and `should_recurse` both read that one depth, so the `max_depth` gate re-bases
-        // identically.
+        // identically. A bound a level deeper lists the file: the walk read `d`.
         let temp_dir = TempDir::new().unwrap();
-        let target = temp_dir.path().join("d");
-        std::fs::create_dir(&target).unwrap();
-        std::fs::write(target.join("file"), b"x").unwrap();
-        let scan_config =
-            ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let walk = SubtreeWalk { root: entry_path("d"), ..first_walk(scan_config) };
-        let paths = relative_paths(&probe_subtree(temp_dir.path(), &walk));
+        let d = temp_dir.path().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("file"), b"x").unwrap();
+        let listed = |depth| {
+            let scan_config =
+                ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(depth)).build());
+            let walk = SubtreeWalk { root: entry_path("d"), ..first_walk(scan_config) };
+            relative_paths(&probe_subtree(temp_dir.path(), &walk))
+        };
+        let paths = listed(1);
         assert!(
             paths.is_empty(),
             "the depth-2 grandchild (anchor-rel `d/file`) is out of scope under a depth of one \
              even though the walk roots at the subdir; got {paths:?}",
         );
+        assert_eq!(listed(2), ["file"], "a depth of two admits it");
     }
 
     // ---------------------------------------------------------------- on-chain filter-drop tripwire
@@ -1593,18 +1597,18 @@ mod tests {
     #[should_panic(expected = "scope regression")]
     fn on_chain_filter_drop_trips_debug_assert() {
         let temp_dir = TempDir::new().unwrap();
-        let (target, walk) = nested_secret_fixture(&temp_dir);
+        let (sub, walk) = nested_secret_fixture(&temp_dir);
         // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
         // `Failed`.
-        let _ = probe_subtree(&target, &SubtreeWalk { root: EntryPath::BASE, ..walk });
+        let _ = probe_subtree(&sub, &SubtreeWalk { root: EntryPath::BASE, ..walk });
     }
 
     #[cfg(not(debug_assertions))]
     #[test]
     fn on_chain_filter_drop_stops_the_walk_in_release() {
         let tmp = TempDir::new().unwrap();
-        let (target, walk) = nested_secret_fixture(&tmp);
-        let outcome = probe_subtree(&target, &SubtreeWalk { root: EntryPath::BASE, ..walk });
+        let (sub, walk) = nested_secret_fixture(&tmp);
+        let outcome = probe_subtree(&sub, &SubtreeWalk { root: EntryPath::BASE, ..walk });
         assert!(
             matches!(outcome, ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })),
             "a walker fault answers as a worker panic does; got {outcome:?}",
@@ -2035,10 +2039,10 @@ mod tests {
         // at depth 2 against the `data` literal and drop it. Its presence pins that positional
         // indexing keeps the anchor basis under walks rooted below the anchor.
         let temp_dir = TempDir::new().unwrap();
-        let target = temp_dir.path().join("app1/data");
-        std::fs::create_dir_all(target.join("box1")).unwrap();
-        std::fs::write(target.join("box1/log"), b"x").unwrap();
-        std::fs::write(target.join("box1/current"), b"x").unwrap();
+        let data = temp_dir.path().join("app1/data");
+        std::fs::create_dir_all(data.join("box1")).unwrap();
+        std::fs::write(data.join("box1/log"), b"x").unwrap();
+        std::fs::write(data.join("box1/current"), b"x").unwrap();
         let scan_config = chain_scan_config("/srv/*/data/*/log");
         let walk = SubtreeWalk { root: entry_path("app1/data"), ..first_walk(scan_config) };
         let paths = relative_paths(&probe_subtree(temp_dir.path(), &walk));
