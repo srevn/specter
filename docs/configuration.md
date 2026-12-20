@@ -64,8 +64,8 @@ the default ([Actions](#actions)).
 - `per-stable-file` — the actions run once for each file or symlink
   created, written or renamed into the tree since the watch's last
   successful run; a deletion, a directory and a special file run nothing.
-  `${specter.path}` is the file. `${specter.relative}` is its
-  anchor-relative path.
+  `${specter.path}` is the file. `${specter.relative}` is its path from
+  the directory the command runs in.
 
 ### `events`
 
@@ -282,6 +282,9 @@ exec = ["./scripts/deploy.sh"]
 
 Each `exec` slot is argv-only — no shell expansion. For shell semantics,
 wrap with `sh -c`.
+
+A command runs in the watched directory; a watch on a single file runs
+its command in the directory that holds the file.
 
 An `exec` may set a `timeout`, a duration such as `"5m"`; one that sets
 none takes four of its watch's `max_settle`. If its process is still

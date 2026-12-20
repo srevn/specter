@@ -26,8 +26,8 @@ use std::sync::Arc;
 /// post-emit state churn) plus the substitution payload the actuator-side resolver reads to render
 /// argv/env/cwd. The fire *shape* — whole-subtree vs per-stable-file — is the [`EffectTarget`] sum.
 /// Every cross-cutting concern ([`target_path`](Effect::target_path), [`file`](Effect::file),
-/// [`relative`](Effect::relative), [`diff`](Effect::diff)) is a derived method, never a stored field,
-/// so a stored projection cannot drift from the shape.
+/// [`diff`](Effect::diff)) is a derived method, never a stored field, so a stored projection cannot
+/// drift from the shape.
 ///
 /// Each `Arc` field is shared, so the Effects of one emit call reuse one allocation each.
 #[derive(Clone, Debug)]
@@ -80,13 +80,6 @@ impl Effect {
             EffectTarget::Subtree { .. } => None,
             EffectTarget::PerFile { relative, .. } => Some(relative),
         }
-    }
-
-    /// `${specter.relative}` / `SPECTER_RELATIVE_PATH` source: [`Self::file`], empty for a subtree
-    /// Effect.
-    #[must_use]
-    pub fn relative(&self) -> &str {
-        self.file().map_or("", EntryPath::as_str)
     }
 
     /// Uniform diff access: `PerFile` always `Some`, Subtree conditional.

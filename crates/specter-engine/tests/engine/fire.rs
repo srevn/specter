@@ -6,9 +6,10 @@ use super::{chains, detached, path, reads_whole, undischarged, unreadable};
 use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure,
-    ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount,
-    StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
+    EffectOutcome, EffectScope, EffectTarget, EntryPath, Failures, FsEvent, Placeholder,
+    ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec,
+    StateAccount, StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount,
+    WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -163,7 +164,7 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
     assert!(matches!(harness.watch("build").view(), Some(TreeSnapshot::File(_))), "a file's view");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert_eq!((&*effect.anchor_path, effect.anchor_kind), (file, ResourceKind::File));
-    assert_eq!(effect.relative(), "", "over the file itself");
+    assert_eq!(effect.target_path(), file, "over the file itself");
 }
 
 /// A change heard under the tree while its command runs is the run's: said absorbed, it sends no
@@ -550,12 +551,15 @@ fn a_per_file_run_of_files_created_written_and_renamed() {
 
     let fired = harness.conclude("fmt");
 
-    let files: Vec<(&str, u64)> = fired
+    let files: Vec<(Option<&str>, u64)> = fired
         .effects()
         .iter()
-        .map(|effect| (effect.relative(), effect.correlation.as_u64()))
+        .map(|effect| (effect.file().map(EntryPath::as_str), effect.correlation.as_u64()))
         .collect();
-    assert_eq!(files, [("a", 1), ("d/b", 2), ("d.txt", 3), ("m", 4), ("z", 5)]);
+    assert_eq!(
+        files,
+        [(Some("a"), 1), (Some("d/b"), 2), (Some("d.txt"), 3), (Some("m"), 4), (Some("z"), 5)]
+    );
 }
 
 /// A watch detached while its command runs is gone at its removal, each kernel watch its tree held
@@ -778,8 +782,9 @@ fn a_per_file_watch_runs_no_directory_a_change_makes() {
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("fmt");
 
-    let files: Vec<&str> = fired.effects().iter().map(Effect::relative).collect();
-    assert_eq!(files, ["main.rs"], "newdir runs nothing");
+    let files: Vec<Option<&str>> =
+        fired.effects().iter().map(|effect| effect.file().map(EntryPath::as_str)).collect();
+    assert_eq!(files, [Some("main.rs")], "newdir runs nothing");
 }
 
 /// A file renamed inside the tree reaches the diff as renamed alone, neither created nor modified:
@@ -796,7 +801,7 @@ fn a_file_renamed_into_place_runs_once_under_its_new_name() {
     let fired = harness.conclude("fmt");
 
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    assert_eq!(effect.relative(), "a.rs");
+    assert_eq!(effect.file().map(EntryPath::as_str), Some("a.rs"));
     let diff = effect.diff().expect("a per-file run carries its diff");
     let [Rename { from, to }] = &diff.renamed[..] else { panic!("one rename: {diff:?}") };
     assert_eq!((from.relative.as_str(), to.relative.as_str()), ("a.rs.tmp", "a.rs"));

@@ -13,10 +13,11 @@
 //! Per-Effect-stable values live on [`Effect`]; the per-stage argv template lives on [`ExecAction`].
 //! The caller resolves each stage of the op at `effect.program.ops()[cursor]` in turn.
 //!
-//! # `target_path` is derived, not stored
+//! # The paths a command is told
 //!
-//! `${specter.path}` and `SPECTER_PATH` render [`Effect::target_path`], which the Effect derives
-//! from its anchor and, for a per-file fire, its file's segment.
+//! `${specter.path}`, `${specter.anchor}` and `${specter.parent}` are absolute, the first
+//! [`Effect::target_path`]. An entry — a per-file Effect's file, each list's, the diff file's — is
+//! said by its path from the directory the command runs in ([`render_relative`]).
 //!
 //! # `SPECTER_DIFF_PATH` slots in alphabetically
 //!
@@ -67,7 +68,7 @@
 //! | `${specter.renamed_to}`  | `SPECTER_RENAMED_TO`   |
 //! | `${specter.excluded}`    | `SPECTER_EXCLUDED`     |
 //!
-//! The env-side surface carries segments only — inodes and rename pairing live in the line-oriented
+//! The env-side surface carries paths alone — inodes and rename pairing live in the line-oriented
 //! `SPECTER_DIFF_PATH` temp file.
 //!
 //! Segments carrying `\n` corrupt the newline-joined value — see [`crate::temp`]'s module-level note
@@ -83,27 +84,16 @@
 //!
 //! # Single rendering pass per resolve
 //!
-//! All four shared single-value derivations — `${specter.path}` / `SPECTER_PATH`, `${specter.anchor}`
-//! / `SPECTER_ANCHOR`, `${specter.parent}` / `SPECTER_PARENT`, and `${specter.time}` / `SPECTER_TIME`
-//! — are rendered exactly once at the top of [`resolve_stage`] and threaded through both
-//! `substitute_argv` and `build_env` as a [`DerivedValues<'a>`] bundle whose `Cow<'a, str>` fields
-//! propagate the input borrow: Subtree fires (where `target_path` and `anchor_path` already live as
-//! `&'a Path`) emit `Cow::Borrowed` on the UTF-8 fast path, so `SPECTER_PATH`, `SPECTER_ANCHOR`,
-//! and `SPECTER_PARENT` cost zero allocations. `PerFile` fires (`target_path = anchor.join(segment)`,
-//! a stack-local `PathBuf`) own. The argv and env surfaces share the same source string for each
-//! placeholder by construction — no risk of one surface formatting differently from the other under
-//! future edits.
-//!
-//! Multi-value env values ([`env_multivalue`]) follow the same discipline: empty source lists
-//! short-circuit to `Cow::Borrowed("")` rather than allocating a zero-byte `String`; populated lists
-//! emit `Cow::Owned` after newline-joining.
+//! Each single value both surfaces print is rendered once, at the top of [`resolve_stage`], into
+//! [`DerivedValues`], which `substitute_argv` and `build_env` each read: a placeholder and its
+//! `SPECTER_*` twin cannot print different bytes.
 
 use crate::env::EnvSnapshot;
 use crate::spawner::{EnvVar, StageSpec};
 use compact_str::CompactString;
 use jiff::Timestamp;
 use specter_core::{
-    ArgPart, ArgTemplate, Effect, EffectTarget, ExecAction, Placeholder, ResourceKind,
+    ArgPart, ArgTemplate, Effect, EffectTarget, EntryPath, ExecAction, Placeholder, ResourceKind,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -139,21 +129,16 @@ impl std::fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
-/// Bundle of the four single-value derivations [`resolve_stage`] renders once and threads through
-/// [`substitute_argv`] and [`build_env`]. The argv and env surfaces share the same byte sequence
-/// for each placeholder by construction — no second source-of-truth can drift under future edits.
-///
-/// All three path-derived fields share one borrow discipline: when [`Effect::target_path`] returns
-/// `Cow::Borrowed` (Subtree fire shape, borrowing from `effect.anchor_path`), `path_lossy` /
-/// `parent_lossy` propagate the borrow into `Cow::Borrowed(&'a str)` on the UTF-8 fast path; when
-/// it returns `Cow::Owned` (`PerFile` fire shape, where `target_path = anchor_path.join(segment)`
-/// lives only on this resolve's stack), both fields own. `anchor_lossy` borrows from
-/// `effect.anchor_path` directly on the UTF-8 fast path. The unified `Cow<'a, str>` shape lets
-/// [`build_env`] move each field into `EnvVar<'a>::value` regardless of which arm is present, so
-/// the downstream env surface neither knows nor cares which fire shape produced the bytes.
+/// What [`resolve_stage`] derives from its Effect once, for [`substitute_argv`] and [`build_env`]:
+/// each single value the two print, and the base each list's entry is said under. A path's value
+/// borrows where its source holds it whole, on the UTF-8 fast path — the anchor's path, the target's
+/// where that is the anchor, a per-file Effect's file said as stored — and owns a path it joins.
 struct DerivedValues<'a> {
     /// `${specter.path}` / `SPECTER_PATH`.
     path_lossy: Cow<'a, str>,
+    /// `${specter.relative}` / `SPECTER_RELATIVE_PATH`: a per-file Effect's file as its command is
+    /// told it ([`render_relative`]), empty for a subtree Effect.
+    relative_lossy: Cow<'a, str>,
     /// `${specter.anchor}` / `SPECTER_ANCHOR`.
     anchor_lossy: Cow<'a, str>,
     /// `${specter.parent}` / `SPECTER_PARENT`. Empty when `target_path.parent()` is `None` (Subtree
@@ -161,6 +146,8 @@ struct DerivedValues<'a> {
     parent_lossy: Cow<'a, str>,
     /// `${specter.time}` / `SPECTER_TIME` — RFC 3339 second-precision.
     time_str: String,
+    /// The anchor's path from the directory the command runs in ([`resolve_cwd`]).
+    base: Option<&'a Path>,
 }
 
 /// Resolve one stage's [`ExecAction`] against its owning [`Effect`] into the [`StageSpec`] its
@@ -179,15 +166,17 @@ pub(crate) fn resolve_stage<'a>(
     effect: &'a Effect, stage: &ExecAction, now: SystemTime, diff_path: Option<&'a Path>,
     env_snapshot: &EnvSnapshot,
 ) -> Result<StageSpec<'a>, ResolveError> {
-    // Materialise the four shared single-value derivations once. The `path_lossy` / `parent_lossy`
-    // pair is rendered together so the input `Cow<'a, Path>`'s borrow arm dispatches once — see
-    // [`render_target_paths`].
+    // The `path_lossy` / `parent_lossy` pair is rendered together so the input `Cow<'a, Path>`'s
+    // borrow arm dispatches once — see [`render_target_paths`].
     let (path_lossy, parent_lossy) = render_target_paths(effect.target_path());
+    let (_, base) = resolve_cwd(effect);
     let derived = DerivedValues {
         path_lossy,
+        relative_lossy: effect.file().map_or(Cow::Borrowed(""), |file| render_relative(file, base)),
         anchor_lossy: effect.anchor_path.to_string_lossy(),
         parent_lossy,
         time_str: format_now(now),
+        base,
     };
 
     let mut argv = substitute_argv(stage, effect, &derived, env_snapshot)?.into_iter();
@@ -200,18 +189,18 @@ pub(crate) fn resolve_stage<'a>(
 /// Render `target_path` and its parent as a `(path_lossy, parent_lossy)` pair of UTF-8-lossy `Cow<'a,
 /// str>`s, preserving the input `Cow`'s borrow discipline.
 ///
-/// - **`Cow::Borrowed`** (Subtree fires — `target_path` is the anchor, borrowed from
-///   `effect.anchor_path`): both projections borrow with lifetime `'a` on the UTF-8 fast path (Unix
-///   paths are UTF-8 in practice), so `SPECTER_PATH` and `SPECTER_PARENT` cost zero allocations.
-/// - **`Cow::Owned`** (`PerFile` fires — `target_path` is the joined `PathBuf` living only on the
-///   resolve stack): both projections allocate. `path_lossy` consumes the `PathBuf` via
-///   `OsString::into_string()`, which transmutes the underlying `Vec<u8>` into a `String` on valid
-///   UTF-8 (strictly cheaper than `.to_string_lossy().into_owned()`, which always copies);
-///   `parent_lossy` falls through `to_string_lossy().into_owned()` on the parent slice because the
-///   `PathBuf` itself is still needed for the path-side consume that follows.
+/// - **`Cow::Borrowed`** (the target is the anchor, borrowed from `effect.anchor_path`): both
+///   projections borrow with lifetime `'a` on the UTF-8 fast path (Unix paths are UTF-8 in practice),
+///   so `SPECTER_PATH` and `SPECTER_PARENT` cost zero allocations.
+/// - **`Cow::Owned`** (a per-file Effect's file below the anchor — `target_path` is the joined
+///   `PathBuf` living only on the resolve stack): both projections allocate. `path_lossy` consumes
+///   the `PathBuf` via `OsString::into_string()`, which transmutes the underlying `Vec<u8>` into a
+///   `String` on valid UTF-8 (strictly cheaper than `.to_string_lossy().into_owned()`, which always
+///   copies); `parent_lossy` falls through `to_string_lossy().into_owned()` on the parent slice
+///   because the `PathBuf` itself is still needed for the path-side consume that follows.
 ///
-/// Returning both projections from one match keeps the borrow analysis linear: the Subtree arm yields
-/// the borrow once for both keys, so a future caller cannot split the arm across two helper
+/// Returning both projections from one match keeps the borrow analysis linear: the borrowed arm
+/// yields the borrow once for both keys, so a future caller cannot split the arm across two helper
 /// invocations and re-walk the same `Path` twice.
 fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str>) {
     match target_path {
@@ -239,42 +228,46 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
     }
 }
 
-/// Choose the spawn cwd for `effect`.
+/// Where `effect`'s command runs, and its anchor's path from there: a directory anchor's command
+/// runs in the anchor, which is no path from itself; a watched file's, in the directory that holds
+/// it, from where the anchor is the file's name. `Command::current_dir` takes a directory alone.
 ///
-/// `Command::current_dir` requires a directory; spawn fails with `ENOTDIR` otherwise. For
-/// File-anchored watches the parent directory is the natural cwd (user scripts use `$SPECTER_PATH`
-/// to locate the file). `Dir`-anchored watches anchor at the path itself.
-///
-/// Every branch is structurally a borrow of `effect.anchor_path` (the path itself, or its parent),
-/// so the function returns `&Path` and the caller passes it straight to `Spawner::spawn` without an
-/// owning hop.
-///
-/// Takes `&Effect` rather than the two flat fields it reads (`anchor_path` + `anchor_kind`): every
-/// production caller already has the `Effect` in hand, and bundling avoids one parameter shape where
-/// a future cwd-relevant Effect field (e.g. an explicit `working_dir` override) would otherwise force
-/// a signature churn.
-///
-/// **`ResourceKind::Unknown` is unreachable.** The engine's emission reads `Watch.kind` via
-/// `unwrap_or(ResourceKind::Dir)` (see `fire.rs::Engine::emit`); Pending watches whose anchor has
-/// not classified are additionally filtered at `covering_watches` before any Effect is constructed.
-/// Together these guarantee that every Effect reaching the actuator carries `anchor_kind ∈ { File,
-/// Dir }`. The `Unknown` arm of this match exists as a typed tripwire — a future emit path that
-/// forgets the `unwrap_or` will panic here in dev rather than surface as an opaque `ENOTDIR` at spawn
-/// time.
+/// The anchor's kind is read here alone, so the directory and the path an entry is said by
+/// ([`render_relative`]) cannot part. No Effect's is [`ResourceKind::Unknown`]: a watch fires on an
+/// anchor it holds as a file or a directory, and the arm panics.
 #[must_use]
-pub(crate) fn resolve_cwd(effect: &Effect) -> &Path {
+pub(crate) fn resolve_cwd(effect: &Effect) -> (&Path, Option<&Path>) {
     let anchor_path: &Path = &effect.anchor_path;
     match effect.anchor_kind {
-        ResourceKind::File => {
-            anchor_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(anchor_path)
-        }
-        ResourceKind::Dir => anchor_path,
-        ResourceKind::Unknown => unreachable!(
-            "Effect.anchor_kind is structurally constrained to File or Dir: \
-             the engine's emission defaults the watch's kind via unwrap_or(Dir), and \
-             Pending watches are filtered at covering_watches before any \
-             Effect is constructed",
-        ),
+        ResourceKind::Dir => (anchor_path, None),
+        ResourceKind::File => match (anchor_path.parent(), anchor_path.file_name()) {
+            (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => (dir, Some(Path::new(name))),
+            // No anchor's path is relative, nor is `/` a file: were one, its command would be spawned
+            // in the file itself, and fail there.
+            _ => (anchor_path, None),
+        },
+        ResourceKind::Unknown => unreachable!("an Effect's anchor is a file or a directory"),
+    }
+}
+
+/// `relative`, an entry under an Effect's anchor, as its command is told it: its path from the
+/// directory the command runs in, never empty. `base` is the anchor's path from there
+/// ([`resolve_cwd`]).
+pub(crate) fn render_relative<'a>(relative: &'a EntryPath, base: Option<&'a Path>) -> Cow<'a, str> {
+    match base {
+        // The anchor's own entry, the directory itself: a directory that replaced a file lists the
+        // file as deleted.
+        None if relative.is_base() => Cow::Borrowed("."),
+        None => Cow::Borrowed(relative.as_str()),
+        // A watched file's own entry is its name; an entry below it is one a directory it replaced
+        // held.
+        Some(base) => match relative.under(base) {
+            Cow::Borrowed(path) => path.to_string_lossy(),
+            Cow::Owned(path) => match path.into_os_string().into_string() {
+                Ok(path) => Cow::Owned(path),
+                Err(path) => Cow::Owned(path.to_string_lossy().into_owned()),
+            },
+        },
     }
 }
 
@@ -322,7 +315,7 @@ fn substitute_one(
             ArgPart::Literal(s) => scratch.push_str(s),
             ArgPart::Placeholder(placeholder) => match placeholder {
                 Placeholder::Path => scratch.push_str(&derived.path_lossy),
-                Placeholder::Relative => scratch.push_str(effect.relative()),
+                Placeholder::Relative => scratch.push_str(&derived.relative_lossy),
                 Placeholder::Anchor => scratch.push_str(&derived.anchor_lossy),
                 Placeholder::Watch => scratch.push_str(&effect.watch_name),
                 Placeholder::Parent => scratch.push_str(&derived.parent_lossy),
@@ -336,7 +329,7 @@ fn substitute_one(
                     // Exact-size allocation per emitted entry. The scratch prefix is the accumulated
                     // literal+single-value content up to this point; `suffix` is the per-entry
                     // suffix. Sizing precisely here is one alloc per emitted slot, no growth.
-                    for_each_multivalue(*placeholder, effect, |suffix| {
+                    for_each_multivalue(*placeholder, effect, derived.base, |suffix| {
                         let mut slot = String::with_capacity(scratch.len() + suffix.len());
                         slot.push_str(scratch);
                         slot.push_str(suffix);
@@ -377,9 +370,10 @@ fn has_multivalue(arg: &ArgTemplate) -> bool {
     arg.parts().iter().any(ArgPart::is_multivalue)
 }
 
-/// Walk a multi-value placeholder's source list, yielding each value as `&str` via `emit`. Zero
-/// allocation: every value is borrowed in-place from `effect.exclude` (Excluded) or the Effect's
-/// diff (the five diff-derived variants), which an Effect without one lists nothing from.
+/// Walk a multi-value placeholder's source list, yielding each value as `&str` via `emit`: each
+/// pattern of `effect.exclude` (Excluded), or each entry of the Effect's diff (the five diff-derived
+/// variants) as its command is told it under `base` ([`render_relative`]). An Effect without a diff
+/// lists nothing from it. A value is borrowed in place but for an entry below a watched file.
 ///
 /// The single-value arms (`Path`, `Relative`, `Anchor`, `Watch`, `Parent`, `Time`) are unreachable
 /// by caller contract — argv routes only the six multi-value variants here, env's [`env_multivalue`]
@@ -388,7 +382,9 @@ fn has_multivalue(arg: &ArgTemplate) -> bool {
 /// Argv ([`substitute_one`]) tiles a clone of the accumulated prefix per emitted value; env
 /// ([`env_multivalue`]) newline-joins into one owned `String`. Both surfaces share this dispatch —
 /// argv and env can't drift on the `Placeholder → source list` mapping.
-fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl FnMut(&str)) {
+fn for_each_multivalue(
+    placeholder: Placeholder, effect: &Effect, base: Option<&Path>, mut emit: impl FnMut(&str),
+) {
     match (placeholder, effect.diff()) {
         (Placeholder::Excluded, _) => {
             for glob in effect.exclude.iter() {
@@ -397,27 +393,27 @@ fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl
         }
         (Placeholder::Created, Some(diff)) => {
             for entry in &diff.created {
-                emit(entry.relative.as_str());
+                emit(&render_relative(&entry.relative, base));
             }
         }
         (Placeholder::Deleted, Some(diff)) => {
             for entry in &diff.deleted {
-                emit(entry.relative.as_str());
+                emit(&render_relative(&entry.relative, base));
             }
         }
         (Placeholder::Modified, Some(diff)) => {
             for entry in &diff.modified {
-                emit(entry.relative.as_str());
+                emit(&render_relative(&entry.relative, base));
             }
         }
         (Placeholder::RenamedFrom, Some(diff)) => {
             for rename in &diff.renamed {
-                emit(rename.from.relative.as_str());
+                emit(&render_relative(&rename.from.relative, base));
             }
         }
         (Placeholder::RenamedTo, Some(diff)) => {
             for rename in &diff.renamed {
-                emit(rename.to.relative.as_str());
+                emit(&render_relative(&rename.to.relative, base));
             }
         }
         (
@@ -440,29 +436,25 @@ fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl
     }
 }
 
-/// Newline-joined render of a multi-value placeholder's source list, no trailing newline. Empty list
-/// (or absent diff) short-circuits to `Cow::Borrowed("")` — distinguishable from "one empty entry"
-/// for shell consumers reading via `while read`, and one fewer `String::new()` allocation per resolve
-/// in the common path where the program doesn't reference diff-derived placeholders (five empty
-/// multi-value categories collapse to five borrowed empty strings). Non-empty lists allocate one
-/// `String` and emit `Cow::Owned`.
-///
-/// The `first` flag (instead of `out.is_empty()`) preserves the separator when an interior entry is
-/// itself empty.
+/// Newline-joined render of a multi-value placeholder's source list under `base`, no trailing
+/// newline. An empty list (or an absent diff) short-circuits to `Cow::Borrowed("")`, one fewer
+/// `String::new()` allocation per resolve in the common path where the program doesn't reference
+/// diff-derived placeholders (five empty multi-value categories collapse to five borrowed empty
+/// strings). Non-empty lists allocate one `String` and emit `Cow::Owned`.
 ///
 /// Returns `Cow<'static, str>` because neither arm borrows from the caller's inputs: the empty arm
 /// is `&'static str` and the non-empty arm is fully owned. The surrounding [`EnvVar<'a>`] field
 /// coerces via the standard `'static: 'a` covariance.
-fn env_multivalue(placeholder: Placeholder, effect: &Effect) -> Cow<'static, str> {
+fn env_multivalue(
+    placeholder: Placeholder, effect: &Effect, base: Option<&Path>,
+) -> Cow<'static, str> {
     let mut out: Option<String> = None;
-    let mut first = true;
-    for_each_multivalue(placeholder, effect, |value| {
-        let buf = out.get_or_insert_with(String::new);
-        if !first {
-            buf.push('\n');
+    for_each_multivalue(placeholder, effect, base, |value| match &mut out {
+        Some(joined) => {
+            joined.push('\n');
+            joined.push_str(value);
         }
-        first = false;
-        buf.push_str(value);
+        None => out = Some(value.to_owned()),
     });
     out.map_or(Cow::Borrowed(""), Cow::Owned)
 }
@@ -510,24 +502,22 @@ const SPECTER_ENV_BASE_COUNT: usize = 15;
 /// regardless of whether a diff is present. Order is fixed for golden-test stability and operator
 /// predictability (e.g., `env | sort` matches positional `getenv` reads).
 ///
-/// `derived` carries the four single-value derivations [`resolve_stage`] pre-rendered (`path_lossy`,
-/// `anchor_lossy`, `parent_lossy`, `time_str`); each field moves into the env vec at its `SPECTER_*`
-/// push site so this function and [`substitute_argv`] emit identical bytes for the corresponding
+/// Each of `derived`'s values ([`DerivedValues`]) moves into the env vec at its `SPECTER_*` push
+/// site, so this function and [`substitute_argv`] emit identical bytes for the corresponding
 /// placeholders.
 ///
 /// Values are `Cow<'a, str>` so the resolver borrows whenever the byte sequence already lives
-/// somewhere stable across the resolve call — the [`Effect`]'s file segment ([`Effect::relative`])
-/// and `watch_name`, the `diff_path` argument, the static `event_kind` / `SPECTER_FORCED` literals,
-/// the empty-multivalue short-circuit, and `derived`'s `path_lossy` / `anchor_lossy` / `parent_lossy`
-/// fields when [`render_target_paths`] returned `Cow::Borrowed` (Subtree fires on the UTF-8 fast
-/// path). Owned strings are emitted only when synthesising bytes that did not previously exist
-/// (`SPECTER_CORRELATION`'s decimal render, populated multi-value joins, `SPECTER_TIME`'s RFC 3339
-/// string), or when `derived`'s path-derived fields fall through `PerFile`'s Owned arm. Keys are
-/// always `&'static str`.
+/// somewhere stable across the resolve call — `watch_name`, the `diff_path` argument, the static
+/// `event_kind` / `SPECTER_FORCED` literals, the empty-multivalue short-circuit, and `derived`'s
+/// values where they borrow. Owned strings are emitted only when synthesising bytes that did not
+/// previously exist (`SPECTER_CORRELATION`'s decimal render, populated multi-value joins,
+/// `SPECTER_TIME`'s RFC 3339 string), or where `derived`'s values own. Keys are always `&'static
+/// str`.
 fn build_env<'a>(
     effect: &'a Effect, derived: DerivedValues<'a>, diff_path: Option<&'a Path>,
 ) -> Vec<EnvVar<'a>> {
-    let DerivedValues { path_lossy, anchor_lossy, parent_lossy, time_str } = derived;
+    let DerivedValues { path_lossy, relative_lossy, anchor_lossy, parent_lossy, time_str, base } =
+        derived;
     // `event_kind` derives from the fire shape — Subtree/PerFile agree with the originating watch's
     // EffectScope by construction, so there is no second source-of-truth to consult.
     let event_kind: &'static str = match effect.target {
@@ -543,11 +533,11 @@ fn build_env<'a>(
     });
     env.push(EnvVar {
         key: "SPECTER_CREATED",
-        value: env_multivalue(Placeholder::Created, effect),
+        value: env_multivalue(Placeholder::Created, effect, base),
     });
     env.push(EnvVar {
         key: "SPECTER_DELETED",
-        value: env_multivalue(Placeholder::Deleted, effect),
+        value: env_multivalue(Placeholder::Deleted, effect, base),
     });
     if let Some(path) = diff_path {
         env.push(EnvVar { key: "SPECTER_DIFF_PATH", value: path.to_string_lossy() });
@@ -555,7 +545,7 @@ fn build_env<'a>(
     env.push(EnvVar { key: "SPECTER_EVENT_KIND", value: Cow::Borrowed(event_kind) });
     env.push(EnvVar {
         key: "SPECTER_EXCLUDED",
-        value: env_multivalue(Placeholder::Excluded, effect),
+        value: env_multivalue(Placeholder::Excluded, effect, base),
     });
     env.push(EnvVar {
         key: "SPECTER_FORCED",
@@ -563,18 +553,18 @@ fn build_env<'a>(
     });
     env.push(EnvVar {
         key: "SPECTER_MODIFIED",
-        value: env_multivalue(Placeholder::Modified, effect),
+        value: env_multivalue(Placeholder::Modified, effect, base),
     });
     env.push(EnvVar { key: "SPECTER_PARENT", value: parent_lossy });
     env.push(EnvVar { key: "SPECTER_PATH", value: path_lossy });
-    env.push(EnvVar { key: "SPECTER_RELATIVE_PATH", value: Cow::Borrowed(effect.relative()) });
+    env.push(EnvVar { key: "SPECTER_RELATIVE_PATH", value: relative_lossy });
     env.push(EnvVar {
         key: "SPECTER_RENAMED_FROM",
-        value: env_multivalue(Placeholder::RenamedFrom, effect),
+        value: env_multivalue(Placeholder::RenamedFrom, effect, base),
     });
     env.push(EnvVar {
         key: "SPECTER_RENAMED_TO",
-        value: env_multivalue(Placeholder::RenamedTo, effect),
+        value: env_multivalue(Placeholder::RenamedTo, effect, base),
     });
     env.push(EnvVar { key: "SPECTER_TIME", value: Cow::Owned(time_str) });
     env.push(EnvVar { key: "SPECTER_WATCH", value: Cow::Borrowed(&effect.watch_name) });
@@ -630,8 +620,8 @@ mod tests {
         }
     }
 
-    /// The resolver derives `target_path` from `(anchor_path, relative())` at spawn time. Tests pass
-    /// the anchor + relative pair; the helper does no extra dispatch.
+    /// The resolver derives `target_path` from the anchor and, for a per-file Effect, its file at
+    /// spawn time. Tests pass the anchor and the file's path; the helper does no extra dispatch.
     ///
     /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file relative path, `PerStableFile`
     /// ⇒ per-file relative path); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
@@ -1389,9 +1379,9 @@ mod tests {
         }
     }
 
-    /// A subtree Effect on a file anchor, whose diff holds the anchor's own entry written: the
-    /// entry's path is empty, so `${specter.modified}` renders one empty argv slot and
-    /// `SPECTER_MODIFIED` the empty string an empty list renders. Its kind is the subtree's.
+    /// A subtree Effect on a file anchor, whose diff holds the anchor's own entry written: its
+    /// command runs in the directory that holds the file, so `${specter.modified}` and
+    /// `SPECTER_MODIFIED` say the entry by the file's name. Its kind is the subtree's.
     #[test]
     fn resolve_a_subtree_effect_on_a_file_anchor() {
         let diff = Diff { modified: smallvec![entry_ref("", 1)], ..Default::default() };
@@ -1409,11 +1399,35 @@ mod tests {
             )
         };
         let spec = resolve(&effect);
-        assert_eq!(argv(&spec), ["lint", ""]);
-        assert_eq!(spec.env.iter().find(|e| e.key == "SPECTER_MODIFIED").unwrap().value, "");
+        assert_eq!(argv(&spec), ["lint", "f"]);
+        assert_eq!(spec.env.iter().find(|e| e.key == "SPECTER_MODIFIED").unwrap().value, "f");
         assert_eq!(
             spec.env.iter().find(|e| e.key == "SPECTER_EVENT_KIND").unwrap().value,
             "dir-subtree"
+        );
+    }
+
+    /// An entry is said by its path from the directory its command runs in. A directory anchor's
+    /// command runs in the anchor: an entry is said as stored, and the anchor's own `.`. A watched
+    /// file's runs in the directory that holds it: the file's own entry is said by its name, and an
+    /// entry below it under that name.
+    #[test]
+    fn an_entry_is_said_from_the_directory_its_command_runs_in() {
+        let anchored = |anchor_kind, anchor_path: &str| Effect {
+            anchor_kind,
+            anchor_path: Arc::from(Path::new(anchor_path)),
+            ..effect()
+        };
+        let (dir, file) =
+            (anchored(ResourceKind::Dir, "/p/k"), anchored(ResourceKind::File, "/p/f"));
+        assert_eq!(super::resolve_cwd(&dir), (Path::new("/p/k"), None));
+        assert_eq!(super::resolve_cwd(&file), (Path::new("/p"), Some(Path::new("f"))));
+        let said = |effect: &Effect, relative: &str| {
+            super::render_relative(&entry_path(relative), super::resolve_cwd(effect).1).into_owned()
+        };
+        assert_eq!(
+            [said(&dir, "a/b"), said(&dir, ""), said(&file, ""), said(&file, "x")],
+            ["a/b", ".", "f", "f/x"]
         );
     }
 

@@ -3,12 +3,12 @@
 use super::{Harness, next_correlation};
 use specter_actuator::testkit::{file_effect, per_file_effect, steps_program, subtree_effect};
 use specter_core::testkit::{entry_path, non_zero};
-use specter_core::{CorrelationId, Effect, EffectOutcome, EffectTarget};
+use specter_core::{CorrelationId, Effect, EffectOutcome, EffectTarget, ResourceKind};
 use std::path::Path;
 use std::time::Duration;
 
-/// Build a `setup` closure that hands a `PerFile` [`Effect`] the file at `relative`, so the
-/// resolver-derived `relative()` / `target_path()` reflect it.
+/// Build a `setup` closure that hands a `PerFile` [`Effect`] the file at `relative`, so what the
+/// resolver derives from it (`${specter.relative}`, [`Effect::target_path`]) reflects it.
 fn set_relative(relative: &'static str) -> impl FnOnce(&mut Effect) {
     move |effect: &mut Effect| {
         let EffectTarget::PerFile { relative: file, .. } = &mut effect.target else {
@@ -152,6 +152,30 @@ fn child_receives_specter_diff_path_when_diff_present() {
     harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "created\ta.rs\t7\n");
+}
+
+/// A watched file's command runs in the directory that holds the file, and reads the file's own
+/// entry in its diff file by the file's name.
+#[test]
+fn child_of_a_watched_file_reads_its_own_entry_by_its_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (file, out_path) = (dir.path().join("f"), dir.path().join("out"));
+    std::fs::write(&file, "f").expect("write the watched file");
+    let script = format!("cat \"$SPECTER_DIFF_PATH\" > {out}", out = out_path.display());
+    let program = steps_program([["/bin/sh", "-c", script.as_str()]]);
+    // A fire that created the file itself, its diff handed to a subtree Effect on the file.
+    let created = file_effect("", &[("", 7)], next_correlation(), program, &file);
+    let mut harness = Harness::new(non_zero(2));
+    harness.submit(Effect {
+        anchor_kind: ResourceKind::File,
+        target: EffectTarget::Subtree { diff: created.diff().cloned() },
+        ..created
+    });
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok);
+    harness.shutdown();
+    let captured = std::fs::read_to_string(&out_path).expect("read captured");
+    assert_eq!(captured, "created\tf\t7\n");
 }
 
 #[test]

@@ -14,7 +14,7 @@ Single-value placeholders render one string into the surrounding argv slot.
 | Placeholder           | Meaning                                                |
 |-----------------------|--------------------------------------------------------|
 | `${specter.path}`     | Absolute path of the target (`per-stable-file`) or anchor (`subtree-root`) |
-| `${specter.relative}` | Path relative to the watch anchor (empty for `subtree-root`) |
+| `${specter.relative}` | The file's path from the directory the command runs in (empty for `subtree-root`) |
 | `${specter.anchor}`   | Absolute path of the watch's anchor                    |
 | `${specter.parent}`   | Parent of `${specter.path}` (empty only for a subtree-root anchored at `/`) |
 | `${specter.watch}`    | The watch's name (`[[watch]] name`); a dynamic watch's match is handed `<name>@<path>` |
@@ -24,14 +24,14 @@ Multi-value placeholders produce **one argv slot per value**, with any
 surrounding literal prefix tiled into each slot; an empty list drops
 the entire surrounding slot.
 
-| Placeholder                | Source                                        |
-|----------------------------|-----------------------------------------------|
-| `${specter.created}`       | New entries (anchor-relative paths)           |
-| `${specter.deleted}`       | Deleted entries                               |
-| `${specter.modified}`      | Entries whose size or modification time moved |
-| `${specter.renamed_from}`  | Source side of each rename                    |
-| `${specter.renamed_to}`    | Target side of each rename                    |
-| `${specter.excluded}`      | The watch's `exclude` patterns                |
+| Placeholder                | Source                                                     |
+|----------------------------|------------------------------------------------------------|
+| `${specter.created}`       | New entries (paths from the directory the command runs in) |
+| `${specter.deleted}`       | Deleted entries                                            |
+| `${specter.modified}`      | Entries whose size or modification time moved              |
+| `${specter.renamed_from}`  | Source side of each rename                                 |
+| `${specter.renamed_to}`    | Target side of each rename                                 |
+| `${specter.excluded}`      | The watch's `exclude` patterns                             |
 
 The five change lists say what changed since the watch's last successful
 run — before its first, since the tree it found when it attached; an
@@ -104,11 +104,11 @@ inherited parent environment.
 
 The diff file holds one change a line, tab-separated: its kind
 (`created`, `deleted`, `modified`, or a rename as a `renamed_from` line
-and a `renamed_to` line), its path relative to the anchor, and its inode
-number. A name holding a newline or a tab breaks both this file's lines
-and the lists' variables. On Linux the kernel refuses a command one of
-whose variables passes 128 KiB: the run fails, and so does each later
-one while its list stays that long.
+and a `renamed_to` line), its path from the directory the command runs
+in, and its inode number. A name holding a newline or a tab breaks both
+this file's lines and the lists' variables. On Linux the kernel refuses
+a command one of whose variables passes 128 KiB: the run fails, and so
+does each later one while its list stays that long.
 
 ## Escape rules
 

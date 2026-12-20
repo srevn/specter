@@ -340,11 +340,13 @@ impl<'a> ActuatorState<'a> {
             return;
         }
         // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
+        let (_, base) = resolve::resolve_cwd(&effect);
         let diff = effect.diff().and_then(|diff| {
             DiffTempFile::create(
                 &self.actuator.temp_dir,
                 self.actuator.pid,
                 effect.correlation,
+                base,
                 diff,
             )
             .inspect_err(|error| {
@@ -381,7 +383,7 @@ impl<'a> ActuatorState<'a> {
         let (name, file, index) =
             (&plan.effect.watch_name, plan.effect.file().map(display), plan.cursor);
         let now = SystemTime::now();
-        let cwd = resolve::resolve_cwd(&plan.effect);
+        let (cwd, _) = resolve::resolve_cwd(&plan.effect);
         let diff_path = plan.diff.as_ref().map(DiffTempFile::path);
         let execs = plan.op().body().stages();
 
