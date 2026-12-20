@@ -367,7 +367,7 @@ impl EntryStat {
 /// Filesystem entry kind. `#[repr(u8)]` with explicit discriminants pins the hash encoding (folded
 /// as `kind as u8` in `leaf_hash`): a reordering is a breaking change the golden tests show.
 #[repr(u8)]
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum EntryKind {
     File = 0,
     Dir = 1,

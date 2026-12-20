@@ -40,22 +40,16 @@ impl Diff {
     }
 }
 
-/// Lightweight reference into a snapshot entry — the shape downstream consumers need (`segment` for
-/// path joining, `kind` for File/Dir dispatch, `fs_id` for cross-snapshot identity).
-///
-/// The `fs_id` field carries both inode and device, so the diff atom is faithful to the kernel's
-/// identity model across multi-mount setups (the snapshot walker already keys cross-filesystem
-/// boundary detection on the device half). The actuator's `SPECTER_DIFF_PATH` wire format currently
-/// exposes only the inode half (one identifier per entry, matching `stat -c %i`); device exposure
-/// waits on a paired `$SPECTER_DEVICE` resolver decision.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+/// An entry a diff lists: its path under the diff's root, empty at a file anchor's own leaf
+/// ([`EntryRef::at_anchor`]), its kind and its identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EntryRef {
     pub relative: CompactString,
     pub kind: EntryKind,
     pub fs_id: FsIdentity,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rename {
     pub from: EntryRef,
     pub to: EntryRef,
