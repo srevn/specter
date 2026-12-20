@@ -848,21 +848,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_subtree_non_recursive_omits_grandchildren() {
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
-        std::fs::write(temp_dir.path().join("sub/file.c"), b"x").unwrap();
-
-        let scan_config =
-            ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let paths = relative_paths(&probe_subtree(
-            temp_dir.path(),
-            &first_walk(temp_dir.path(), scan_config),
-        ));
-        assert_eq!(paths, vec!["sub".to_string()]);
-    }
-
-    #[test]
     fn probe_subtree_max_depth_one_excludes_grandchildren() {
         let temp_dir = TempDir::new().unwrap();
         std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
@@ -1076,15 +1061,15 @@ mod tests {
     // ---------------------------------------------------------------- static Uncovered emission
     //
     // `DirChild::Uncovered(fs_id)` is what the shape's recursion edge emits for a directory it does
-    // not enter: `!recursive`, beyond `max_depth`, or on another device. The tests below pin the
-    // first two; a mount cannot be built portably (see `walk.rs`'s inline pin of the device gate).
+    // not enter: at `max_depth`, or on another device. The tests below pin the first at a bound of
+    // one and of two; a mount cannot be built portably (`should_recurse_device_gate_is_shape_policy`
+    // pins the device's half).
 
     #[test]
-    fn probe_subtree_recursive_false_emits_uncovered_at_depth_one_dir_child() {
-        // With `recursive=false`, the walker enumerates the anchor's direct children but does not
-        // descend into any depth-1 directory. Each depth-1 directory dirent is stored as
-        // `DirChild::Uncovered` — the walker knows it's a directory but its config refuses the
-        // recursion.
+    fn probe_subtree_max_depth_one_emits_uncovered_at_depth_one_dir_child() {
+        // Under `max_depth = 1` the walker lists the anchor's direct children and enters none of
+        // them: each depth-1 directory is `DirChild::Uncovered`, known a directory, its recursion
+        // refused by the scan.
         let temp_dir = TempDir::new().unwrap();
         std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
         std::fs::write(temp_dir.path().join("sub/inside.c"), b"x").unwrap();
@@ -1097,8 +1082,7 @@ mod tests {
         };
         assert!(
             matches!(dir_child, DirChild::Uncovered(_)),
-            "recursive=false must emit DirChild::Uncovered for the depth-1 \
-             dir, got {dir_child:?}",
+            "max_depth = 1 must emit DirChild::Uncovered for the depth-1 dir, got {dir_child:?}",
         );
     }
 
@@ -1536,71 +1520,6 @@ mod tests {
             proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
         assert_eq!(snapshot.root_metadata().fs_id().inode(), raw.ino());
         assert_eq!(snapshot.root_metadata().fs_id().device(), raw.dev());
-    }
-
-    #[test]
-    fn dir_snapshot_uncovered_branches_have_subtree_none() {
-        // max_depth=1 + grandchild dir → the depth-1 dir's subtree is None.
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
-        std::fs::create_dir(temp_dir.path().join("sub/inner")).unwrap();
-        let scan_config =
-            ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let (snapshot, _) =
-            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
-        match snapshot.entries().get("sub").unwrap() {
-            ChildEntry::Dir(dir_child) => {
-                assert!(
-                    matches!(dir_child, DirChild::Uncovered(_)),
-                    "depth-1 dir uncovered (max_depth=1) ⇒ DirChild::Uncovered"
-                );
-            }
-            ChildEntry::Leaf(_) => panic!(),
-        }
-    }
-
-    #[test]
-    fn dir_snapshot_pattern_filtered_files_absent() {
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::write(temp_dir.path().join("main.c"), b"x").unwrap();
-        std::fs::write(temp_dir.path().join("foo.txt"), b"x").unwrap();
-        let scan_config = ScanConfig::from(
-            SubtreeScan::builder()
-                .pattern(GlobPattern::compile("**/*.c").unwrap())
-                .max_depth(NonZeroU32::new(1))
-                .build(),
-        );
-        let (snapshot, _) =
-            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
-        assert!(snapshot.entries().contains_key("main.c"));
-        assert!(!snapshot.entries().contains_key("foo.txt"));
-    }
-
-    #[test]
-    fn dir_snapshot_excluded_paths_absent() {
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::create_dir(temp_dir.path().join("target")).unwrap();
-        std::fs::write(temp_dir.path().join("target/foo"), b"x").unwrap();
-        std::fs::write(temp_dir.path().join("main.c"), b"x").unwrap();
-        let scan_config = ScanConfig::from(
-            SubtreeScan::builder().exclude(GlobPattern::compile("target/**").unwrap()).build(),
-        );
-        let (snapshot, _) =
-            proven(probe_subtree(temp_dir.path(), &first_walk(temp_dir.path(), scan_config)));
-        assert!(snapshot.entries().contains_key("main.c"));
-        // `target/foo` excluded; `target` itself depends on glob semantics — `target/**` matches
-        // paths under target, so `target` itself is in (the prober binary's `recursive` tests pin
-        // the same).
-        let target_present = snapshot.entries().contains_key("target");
-        let target_uncovered = match snapshot.entries().get("target") {
-            Some(ChildEntry::Dir(DirChild::Covered(s))) => s.entries().is_empty(),
-            Some(ChildEntry::Dir(DirChild::Uncovered(_))) => true,
-            _ => true,
-        };
-        assert!(
-            !target_present || target_uncovered,
-            "target's subtree (if present) must be empty post-exclude"
-        );
     }
 
     // ---------------------------------------------------------------- determinism
