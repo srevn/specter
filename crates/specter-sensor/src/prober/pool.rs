@@ -223,34 +223,19 @@ impl WorkerProber {
 
 impl Prober for WorkerProber {
     fn submit(&self, request: ProbeRequest) {
+        let (owner, correlation) = (request.owner(), request.correlation());
         // Lock-then-send: the map insert commits before the channel send, so the worker that races
         // to `recv` cannot observe the request without also observing the expectation. The lock is
         // released at the statement's end, before the send; the BTreeMap insert is durable across
         // the lock release.
-        lock_expected(&self.expected).insert(request.owner(), request.correlation());
-        // `queue_tx` is `None` post-shutdown (explicit or Drop). A submit landing here means the
-        // bin ordered the watches' teardown after the prober teardown — a controller bug worth a
-        // `debug!` rather than a panic. Routes to the same log statement as the `Err(SendError)`
-        // arm so an operator sees one shape for "prober queue closed; submit dropped" across both
-        // pre-disconnect and post-disconnect calls.
-        let Some(queue_tx) = self.queue_tx.as_ref() else {
-            tracing::debug!(
-                owner = %request.owner(),
-                correlation = %request.correlation(),
-                "prober queue closed; submit dropped",
-            );
-            return;
-        };
-        if let Err(crossbeam::channel::SendError(dropped)) = queue_tx.send(request) {
-            // Symmetric with the response-side `debug!` at the bottom of `run_worker`: the queue
-            // closes only when every worker has exited (the receivers are dropped), which under
-            // current ownership only happens via `WorkerProber::shutdown` — i.e. clean teardown.
-            // `debug!` matches that severity.
-            tracing::debug!(
-                owner = %dropped.owner(),
-                correlation = %dropped.correlation(),
-                "prober queue closed; submit dropped",
-            );
+        lock_expected(&self.expected).insert(owner, correlation);
+        // The queue is closed once the pool is shut down, explicitly or by `Drop` (`queue_tx` is
+        // `None`), or once every worker has exited (the send fails), which only the daemon's teardown
+        // brings about. A submit landing on it means the bin ordered the watches' teardown after
+        // the prober's: a controller bug worth a `debug!`, as a worker's exit on a closed sink is,
+        // rather than a panic.
+        if self.queue_tx.as_ref().is_none_or(|queue_tx| queue_tx.send(request).is_err()) {
+            tracing::debug!(%owner, %correlation, "prober queue closed; submit dropped");
         }
     }
 
