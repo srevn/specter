@@ -862,73 +862,28 @@ fn the_command_never_reports_for_one_file_of_three() {
         );
 }
 
-/// A per-file watch on `structure` alone, which holds no watch of its files, beside a second watch
-/// of `w`: `a` and `b` made at 1000. The per-file run's first command moves `a` out of `w` 100 ms
-/// in, and fails for it, each of its two commands lasting two seconds. The second watch is there
-/// for its commit: its command is over at 300 ms, and its read commits `w` without `a` while that
-/// run is in flight, reaping `a`'s slot. The run holds the file whose command failed by its path,
-/// so `a` alone is owed, and it has left: `b`, which succeeded, does not run again. `c` made at 8000,
-/// once the run rests.
+/// A per-file watch on `structure` alone, which holds no watch of its files: `a` and `b` made
+/// at 1000. The run's first command moves `a` out of `w` 100 ms in, and fails for it, each of its
+/// two commands lasting two seconds. The run holds the file whose command failed by its path, so
+/// `a` alone is owed, and a failed file that left the tree is owed nothing: `b`, which succeeded,
+/// does not run again. `c` made at 8000, once the run rests.
 #[test]
-fn a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
+fn a_per_file_run_failing_for_the_file_it_moves_away() {
     on(Watch::at("w").per_file().events(STRUCTURE))
-        .watch(Watch::at("w").named("w2"))
         .at(1000, Op::write("w/a", 1))
         .at(1000, Op::write("w/b", 1))
         .command(1, Command::lasting(2000).failed_for("a"))
         .at(At::fire(1, 100), Op::rename("w/a", "a"))
-        .command_of("w2", 1, Command::lasting(300))
         .at(8000, Op::write("w/c", 1))
         .run()
         .pins(
             "
-            2 w idle
-            2 w2 idle
-            2004 w #1 held {a=1 b=1} per-file[a,b]
-            2004 w2 #1 held {a=1 b=1} diff c:[a,b]
-            2306 w2 idle
-            6006 w idle
-            9004 w #2 held {b=1 c=1} per-file[c]
-            9004 w2 #2 held {b=1 c=1} diff c:[c]
-            9304 w2 idle
-            9306 w idle
-            end w: idle; view = disk; reference = disk
-            end w2: idle; view = disk; reference = disk
-            ",
-        );
-}
-
-/// A per-file watch on `structure` alone holds no watch of its files, beside a second watch of `w`
-/// that is detached once it has read: `a` there at the attach, `t` made at 1000. Half a second into
-/// the per-file command's three-second run `a` moves out of `w`, and the second watch commits `w`
-/// without it, reaping its slot; `a` moves back at 2000, under its own number, before the per-file
-/// watch reads. At 6000 `a` is appended and `c` made: `a` is in the per-file watch's diff, and runs
-/// with no slot.
-#[test]
-fn a_per_file_target_whose_slot_another_watch_reaped() {
-    on(Watch::at("w").per_file().events(STRUCTURE))
-        .with(Op::write("w/a", 1))
-        .watch(Watch::at("w").named("w2").detached(At::fire(1, 1000)))
-        .at(1000, Op::write("w/t", 1))
-        .command(1, Command::lasting(3000))
-        .command_of("w2", 1, Command::lasting(300))
-        .at(At::fire(1, 500), Op::rename("w/a", "a"))
-        .at(At::fire(1, 2000), Op::rename("a", "w/a"))
-        .at(6000, Op::append("w/a", 1))
-        .at(6000, Op::write("w/c", 1))
-        .run()
-        .pins(
-            "
-            2 w idle
-            2 w2 idle
-            2004 w #1 held {a=1 t=1} per-file[t]
-            2004 w2 #1 held {a=1 t=1} diff c:[t]
-            2304 w2 idle
-            3004 w2 gone
-            5006 w idle
-            7004 w #2 held {a=2 c=1 t=1} per-file[a,c]
-            7606 w idle
-            end w: idle; view = disk; reference = disk
+            2 idle
+            2004 #1 held {a=1 b=1} per-file[a,b]
+            6006 idle
+            9004 #2 held {b=1 c=1} per-file[c]
+            9306 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }

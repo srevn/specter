@@ -79,8 +79,8 @@ fn watched_as(watch: &Watch, listing: &DirSnapshot, entry: &ChildEntry) -> Optio
 ///
 /// A release reads the slot's claims, never [`watched_as`]: what the watch holds there is given back,
 /// so no change in what an install would decide — what the name holds since, or a rule that moved —
-/// can strand a kernel watch. A slot the watch made with no kernel watch has nothing to give back,
-/// and is reaped all the same.
+/// can strand a kernel watch. An entry the watch asked no watch for has nothing to give back: a slot
+/// the Tree holds at its name is another holder's, which the reap leaves.
 pub(crate) fn release_deleted(
     diff: &Diff, watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
@@ -114,15 +114,12 @@ pub(crate) fn release_view(
     release_deleted(&Diff::all_deleted(&listing), id, anchor, tree, out);
 }
 
-/// Ensure a slot under `base` for each entry `diff` created or renamed to, and claim its kernel watch
-/// for `watch` where the entry, as `answer` lists it, holds one ([`watched_as`]). `answer` is the
-/// walk's answer at `base`, its root's slot, which graft found live: every slot made lies below it.
-/// Each listing on an entry's way is asked before its slot is made, so an entry `answer` does not
-/// list makes none; a diff made over `answer` lists no such entry.
-///
-/// The slots are made in the diff's order, the created entries before those renamed to. No order is
-/// promised by it: a slot's number is its place in the Tree's allocation history, and a reaped number
-/// is handed out again.
+/// Claim for `watch` the kernel watch of each entry `diff` created or renamed to that holds one, as
+/// `answer` lists it ([`watched_as`]), at its slot under `base`, made where the Tree holds none: an
+/// entry that holds no watch takes no slot. `answer` is the walk's answer at `base`, its root's slot,
+/// which graft found live: every slot made lies below it. Each listing on an entry's way is asked
+/// before its slot is made, so an entry `answer` does not list makes none; a diff made over `answer`
+/// lists no such entry.
 fn claim_created(
     diff: &Diff, watch: &Watch, id: WatchId, base: ResourceId, answer: &DirSnapshot,
     tree: &mut Tree, out: &mut StepOutput,
@@ -144,8 +141,9 @@ fn claim_created(
         let (dir, listing) = match frames.last() {
             Some(&(_, dir, listing)) => (dir, listing),
             // The answer's listings and the Tree's slots descended together by the names above the
-            // entry's own, each slot made where the Tree holds none, so an entry that comes before
-            // its directory's own makes that directory's slot first; kept for the entries after it.
+            // entry's own, each slot made where the Tree holds none: an entry that comes before its
+            // directory's own, a rename's, makes that directory's slot, which the directory's entry
+            // claims at its turn. The frame is kept for the entries after it.
             None => {
                 let (mut dir, mut listing) = (base, answer);
                 let mut above = entry.relative.segments();
@@ -164,10 +162,11 @@ fn claim_created(
         let Some(read) = listing.entries().get(name) else {
             continue;
         };
+        let Some(mask) = watched_as(watch, listing, read) else {
+            continue;
+        };
         let resource = tree.ensure_child(dir, name).expect("the commit's root is live");
-        if let Some(mask) = watched_as(watch, listing, read) {
-            claim_watch(tree, resource, key, mask, out);
-        }
+        claim_watch(tree, resource, key, mask, out);
         if let ChildEntry::Dir(DirChild::Covered(below)) = read {
             frames.push((entry.relative.as_str(), resource, below));
         }
@@ -283,7 +282,8 @@ mod tests {
         #[test]
         fn a_structure_only_watch_claims_directories_alone() {
             // Diff::all_created over a fresh response ⇒ every entry is a creation. A mask that hears
-            // listings alone ⇒ the Dir's watch is asked for, the Leaf's is not.
+            // listings alone ⇒ the Dir's watch is asked for, the Leaf's is not, and the Leaf takes
+            // no slot.
             let (mut tree, watches, root, watch) = anchor(ClassSet::STRUCTURE);
             let response = dir_snapshot_nested_at(
                 100,
@@ -301,7 +301,7 @@ mod tests {
                 &mut tree,
                 &mut out,
             );
-            assert!(tree.find(root, "a.rs").is_some());
+            assert_eq!(tree.find(root, "a.rs"), None, "the Leaf asks no watch, and takes no slot");
             let sub = tree.find(root, "sub").expect("a slot for the Dir");
             assert_eq!(
                 asks(&tree, &out),
@@ -338,11 +338,11 @@ mod tests {
             );
         }
 
-        /// A first read makes its slots in its diff's order, a directory's before those of what it
-        /// holds and of the siblings after it, and claims each entry as its own listing holds it.
-        /// `d.txt` and `d2` open with `d`'s name and are not under it.
+        /// A first read claims each entry that holds a watch, in the listing that holds it, at a
+        /// slot of its own, and takes a slot for no other: `d.txt` and `d2` open with `d`'s name
+        /// and are not under it, and the symlink `z` holds no watch.
         #[test]
-        fn a_first_read_makes_its_slots_in_its_diffs_order() {
+        fn a_first_read_takes_a_slot_for_each_entry_it_claims_and_no_other() {
             let (mut tree, watches, root, watch) = anchor(ClassSet::CONTENT);
             let d = covered_at(
                 2,
@@ -372,23 +372,18 @@ mod tests {
                 &mut tree,
                 &mut out,
             );
-            let slots: Vec<ResourceId> = diff
-                .created
-                .iter()
-                .map(|entry| tree.find_descendant(root, &entry.relative).expect("the entry's slot"))
-                .collect();
-            assert_eq!(tree.len(), 2 + slots.len(), "`/` and `/root`, and no other beside them");
-            assert!(slots.is_sorted(), "{slots:?}");
             let claimed: Vec<&str> = diff
                 .created
                 .iter()
-                .zip(&slots)
-                .filter(|&(_, &slot)| {
-                    tree.get(slot).is_some_and(crate::model::Resource::is_claimed)
+                .filter(|entry| {
+                    tree.find_descendant(root, &entry.relative)
+                        .and_then(|slot| tree.get(slot))
+                        .is_some_and(crate::model::Resource::is_claimed)
                 })
-                .map(|(entry, _)| entry.relative.as_str())
+                .map(|entry| entry.relative.as_str())
                 .collect();
             assert_eq!(claimed, ["d", "d/e", "d/e/f", "d/g", "d.txt", "d2", "d2/h"]);
+            assert_eq!(tree.len(), 2 + claimed.len(), "`/` and `/root`, and no other beside them");
         }
 
         #[test]
@@ -823,8 +818,9 @@ mod tests {
             let slot = |relative| {
                 tree.find_descendant(root, &entry_path(relative)).expect("a slot the view holds")
             };
-            let [sub, below, refused, theirs, elsewhere] =
-                ["sub", "sub/below", "sub/refused", "sub/theirs", "other/elsewhere"].map(slot);
+            let [sub, below, refused, elsewhere] =
+                ["sub", "sub/below", "sub/refused", "other/elsewhere"].map(slot);
+            let theirs = tree.ensure_child(sub, "theirs").expect("a live sub");
             let another = ClaimKey::Descendant(WatchId::default());
             crate::claim::claim_watch(&mut tree, theirs, another, ClassSet::CONTENT, &mut seeded);
             for departed in [sub, below, theirs, elsewhere] {

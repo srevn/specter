@@ -88,8 +88,9 @@ struct MatchSet {
 impl MatchSet {
     /// Walk `listing`, the Tree under its slot `anchor` and `prior` — what the baseline holds for
     /// `listing`'s root — in lockstep, down to the terminus `terminus_depth` levels below the anchor
-    /// (at least one, by the pattern's parser). Each chain directory resolves to its slot once: found
-    /// where the graft made it, made where a reap took it since.
+    /// (at least one, by the pattern's parser). Each chain directory resolves to its slot once, the
+    /// one its view's claim holds; a match's slot is made where the Tree holds none, for the match
+    /// the pass mints there.
     fn resolve(
         tree: &mut Tree, anchor: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
         terminus_depth: u32,

@@ -1269,9 +1269,8 @@ fn stage(
         ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {
             staged.push(StagedEntry::new(parent.child(name), entry, pair_eligible));
         }
-        // A denied directory stages nothing: a diff entry is a slot and, for an interior directory,
-        // a watch — on a directory the process may not read, a watch the kernel refuses. It enters
-        // a diff when its branch opens.
+        // A denied directory stages nothing: it enters a diff when its branch opens, with its
+        // listing.
         ChildEntry::Dir(DirChild::Denied(_)) => {}
     }
 }
