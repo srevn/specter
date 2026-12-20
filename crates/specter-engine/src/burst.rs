@@ -1877,41 +1877,6 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    #[test]
-    fn transition_to_verifying_reuses_target_arc_as_anchor_when_lowest_common_ancestor_is_anchor() {
-        // Sibling-LCA resolves to the anchor (target == anchor), so the producer takes the
-        // `Arc::clone(&target_path)` fast path: the emitted anchor_path is byte-equal to target_path
-        // AND the same allocation — a refcount bump, not a second `path_of` walk.
-        let (mut engine, watch, root, a, b) = engine_with_two_children();
-        let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
-        let now = Instant::now();
-        let mut out = StepOutput::default();
-        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_b)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
-
-        let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
-
-        let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
-        let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRequest::Subtree { target_path, anchor_path: emitted_anchor, .. } = request else {
-            panic!("Standard burst must emit ProbeRequest::Subtree; got {request:?}");
-        };
-        assert_eq!(*target_path, anchor_path, "sibling-LCA resolves to the anchor");
-        assert_eq!(*emitted_anchor, anchor_path, "anchor_path field carries the anchor");
-        assert!(
-            Arc::ptr_eq(target_path, emitted_anchor),
-            "target == anchor takes the Arc::clone fast path (one allocation)",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
     /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a Tree
     /// and a watch each test builds: paths root at the deepest directory on the way to their
     /// component-LCA — of the paths, not of surviving slot ids — that the watch's view lists,

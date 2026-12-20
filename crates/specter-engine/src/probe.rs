@@ -293,8 +293,8 @@ impl Engine {
     ///    an idle slot returns `None` and nothing is emitted — the structural armed-iff-emitted
     ///    property), and the walk's root and the proof obligation off the phase that holds them.
     /// 2. **Render the wire** via `&self.tree`, by the anchor's kind: a file's ⇒ `AnchorFile`, a
-    ///    directory's ⇒ `Subtree` with the watch's `scan_config`, `prior`, and that obligation,
-    ///    written with its root when the walk was sent.
+    ///    directory's ⇒ `Subtree` with the watch's path and `scan_config`, `prior`, and that
+    ///    obligation, written with its root when the walk was sent.
     fn probe_emission_request(&self, owner: WatchId) -> Option<ProbeRequest> {
         let watch = self.watches.get(owner)?;
         let anchor = watch.anchor();
@@ -325,34 +325,22 @@ impl Engine {
                 ProbeRequest::AnchorFile { owner, correlation, target_path }
             }
             // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
-            // `Vanished`, the anchor's loss. The proof obligation's chains are shared with the phase
+            // `Vanished`, the anchor's loss. `target` is at-or-under the anchor, every walk's being
+            // the walk rule's resolution ([`crate::burst::walk`]), so the walker finds its root's
+            // place under the anchor's path. The proof obligation's chains are shared with the phase
             // that holds them, not copied.
-            _ => {
-                let scan_config = Arc::clone(watch.scan_config());
-                let prior = self
+            _ => ProbeRequest::Subtree {
+                owner,
+                correlation,
+                target_path,
+                anchor_path: Arc::clone(watch.path()),
+                scan_config: Arc::clone(watch.scan_config()),
+                prior: self
                     .tree
                     .names_between(anchor, target)
-                    .and_then(|names| listing_at(watch.view_dir()?, &names).cloned());
-                // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
-                // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path` —
-                // a refcount bump, not a second tree walk; otherwise resolve the anchor's own path.
-                // `target` is at-or-under `anchor` — every walk's is the walk rule's resolution
-                // ([`crate::burst::walk`]) — so the walker finds its root's place under the anchor.
-                let anchor_path = if target == anchor {
-                    Arc::clone(&target_path)
-                } else {
-                    self.tree.path_of(anchor).unwrap_or_else(empty_path)
-                };
-                ProbeRequest::Subtree {
-                    owner,
-                    correlation,
-                    target_path,
-                    anchor_path,
-                    scan_config,
-                    prior,
-                    obligation: obligation.clone(),
-                }
-            }
+                    .and_then(|names| listing_at(watch.view_dir()?, &names).cloned()),
+                obligation: obligation.clone(),
+            },
         })
     }
 }
