@@ -64,8 +64,9 @@ the default ([Actions](#actions)).
 - `per-stable-file` — the actions run once for each file or symlink
   created, written or renamed into the tree since the watch's last
   successful run; a deletion, a directory and a special file run nothing.
-  `${specter.path}` is the file. `${specter.relative}` is its path from
-  the directory the command runs in.
+  A watch on a single file runs for that file. `${specter.path}` is the
+  file. `${specter.relative}` is its path from the directory the command
+  runs in.
 
 ### `events`
 

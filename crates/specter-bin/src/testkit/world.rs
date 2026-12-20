@@ -495,7 +495,8 @@ impl World {
         {
             self.marks.exits.insert((name.clone(), nth), self.clock.now);
         }
-        let file = effect.file().map_or_else(String::new, |file| format!(" for {file}"));
+        let file =
+            effect.file().map_or_else(String::new, |file| format!(" for {}", answer::entry(file)));
         let stopped = match &outcome {
             EffectOutcome::Failed(Termination::Stopped) => ", stopped",
             EffectOutcome::Ok | EffectOutcome::Failed(_) => "",

@@ -202,8 +202,6 @@ fn stable_files(diff: &Diff) -> Box<[EntryPath]> {
         .iter()
         .chain(&diff.modified)
         .chain(diff.renamed.iter().map(|r| &r.to))
-        // The anchor's own entry is handed to no run.
-        .filter(|entry| !entry.relative.is_base())
         .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
         .map(|entry| entry.relative.clone())
         .collect();

@@ -99,8 +99,10 @@ fn a_file_anchor_appended_under_a_per_file_watch() {
         .pins(
             "
             2 idle
-            2002 idle
-            6002 idle
+            2002 #1 held file=2 per-file[.]
+            2302 idle
+            6002 #2 held file=3 per-file[.]
+            6302 idle
             end: idle; view = disk; reference = disk
             ",
         );

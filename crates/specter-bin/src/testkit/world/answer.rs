@@ -129,7 +129,7 @@ pub(super) fn render(events: &[(u64, Event)], ends: &[End], named: bool) -> Vec<
                 let target = match target {
                     RunTarget::Subtree(diff) => format!(" diff {diff}"),
                     RunTarget::PerFile(files) => {
-                        let files: Vec<&str> = files.iter().map(EntryPath::as_str).collect();
+                        let files: Vec<&str> = files.iter().map(entry).collect();
                         format!(" per-file[{}]", files.join(","))
                     }
                 };
@@ -284,17 +284,19 @@ fn rest(kind: EntryKind, size: u64) -> String {
     }
 }
 
+/// An entry's label: its path under the anchor, `.` at the anchor's own.
+pub(super) fn entry(relative: &EntryPath) -> &str {
+    if relative.is_base() { "." } else { relative.as_str() }
+}
+
 /// A diff's label; `-` where the run was handed none.
 pub(super) fn diff(diff: Option<&Diff>) -> String {
     let Some(diff) = diff else { return "-".to_owned() };
     if diff.is_empty() {
         return "∅".to_owned();
     }
-    // A file anchor's own entry has no path below it.
-    let show =
-        |relative: &EntryPath| if relative.is_base() { "." } else { relative.as_str() }.to_owned();
     let names = |refs: &[specter_core::EntryRef]| {
-        counted(refs.iter().map(|r| (show(&r.relative), String::new()))).join(",")
+        counted(refs.iter().map(|r| (entry(&r.relative).to_owned(), String::new()))).join(",")
     };
     let mut parts = Vec::new();
     for (tag, refs) in [("c", &diff.created), ("d", &diff.deleted), ("m", &diff.modified)] {
@@ -306,7 +308,7 @@ pub(super) fn diff(diff: Option<&Diff>) -> String {
         let renames: Vec<String> = diff
             .renamed
             .iter()
-            .map(|r| format!("{}>{}", show(&r.from.relative), show(&r.to.relative)))
+            .map(|r| format!("{}>{}", entry(&r.from.relative), entry(&r.to.relative)))
             .collect();
         parts.push(format!("r:[{}]", renames.join(",")));
     }

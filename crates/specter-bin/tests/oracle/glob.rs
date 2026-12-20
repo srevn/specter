@@ -185,8 +185,10 @@ fn a_matched_log_made_and_appended_under_a_per_file_glob() {
             "
             2 w/*.log idle
             1154 w/*.log idle
-            2158 w/*.log@w/a.log idle
-            6002 w/*.log@w/a.log idle
+            2158 w/*.log@w/a.log #1 held file=1 per-file[.]
+            2458 w/*.log@w/a.log idle
+            6002 w/*.log@w/a.log #2 held file=2 per-file[.]
+            6302 w/*.log@w/a.log idle
             end w/*.log: idle; disk {a.log=2}; view {a.log=1}; reference {a.log=1}
             end w/*.log@w/a.log: idle; view = disk; reference = disk
             ",
