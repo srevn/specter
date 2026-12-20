@@ -81,7 +81,7 @@ fn watched_as(watch: &Watch, listing: &DirSnapshot, entry: &ChildEntry) -> Optio
 /// so no change in what an install would decide — what the name holds since, or a rule that moved —
 /// can strand a kernel watch. An entry the watch asked no watch for has nothing to give back: a slot
 /// the Tree holds at its name is another holder's, which the reap leaves.
-pub(crate) fn release_deleted(
+fn release_deleted(
     diff: &Diff, watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
     let key = ClaimKey::Descendant(watch);
@@ -98,10 +98,33 @@ pub(crate) fn release_deleted(
     }
 }
 
-/// Take `id`'s view and give back every claim under it ([`release_deleted`], over all the view
-/// lists): the view's entries are those claims' membership, so the two go together, at the anchor's
-/// loss and at the watch's reap. Nothing where the watch holds no view, or a file's, which lists
-/// nothing below its anchor: a second call finds none.
+/// Give back the [`ClaimKey::Descendant`] claim `watch` holds at each entry `listing` holds, at its
+/// slot under `dir`, the listing's own, and reap each slot nothing holds any more. Like
+/// [`release_deleted`], it reads the slot's claims, never [`watched_as`].
+fn release_listed(
+    listing: &DirSnapshot, watch: WatchId, dir: ResourceId, tree: &mut Tree, out: &mut StepOutput,
+) {
+    let key = ClaimKey::Descendant(watch);
+    for (name, entry) in listing.entries() {
+        let Some(resource) = tree.find(dir, name) else {
+            continue;
+        };
+        release_watch(tree, resource, key, out);
+        // A slot that went had no child, so nothing below it holds a claim. Under one that stands,
+        // the last reap below it may take it and `dir` with it, their claims given back first: the
+        // entries after this one then find no slot, and hold none.
+        if !tree.try_reap(resource)
+            && let ChildEntry::Dir(DirChild::Covered(below)) = entry
+        {
+            release_listed(below, watch, resource, tree, out);
+        }
+    }
+}
+
+/// Take `id`'s view and give back every claim under it ([`release_listed`]): the view's entries are
+/// those claims' membership, so the two go together, at the anchor's loss and at the watch's reap.
+/// Nothing where the watch holds no view, or a file's, which lists nothing below its anchor: a second
+/// call finds none.
 pub(crate) fn release_view(
     id: WatchId, tree: &mut Tree, watches: &mut Watches, out: &mut StepOutput,
 ) {
@@ -112,7 +135,7 @@ pub(crate) fn release_view(
     let Some(TreeSnapshot::Dir(listing)) = watch.take_view() else {
         return;
     };
-    release_deleted(&Diff::all_deleted(&listing), id, anchor, tree, out);
+    release_listed(&listing, id, anchor, tree, out);
 }
 
 /// Claim for `watch` the kernel watch of each entry `diff` created or renamed to that holds one, as
@@ -606,6 +629,37 @@ mod tests {
                 [(leaf, None)],
                 "a release gives back the watch the watch holds, whatever the slot's kind became",
             );
+        }
+    }
+
+    mod release_view {
+        use super::*;
+        use crate::graft::{graft, release_view};
+        use crate::model::ClaimKey;
+        use specter_core::EntryPath;
+
+        /// A view let go gives back its watch's claim at each slot it holds, `d/e` below `d`, and
+        /// reaps both; it passes `d/f`, a file that holds no slot, and leaves `g` the slot another
+        /// watch's claim holds.
+        #[test]
+        fn gives_back_its_claims_at_every_depth_and_leaves_another_watchs_slot() {
+            let (mut tree, mut watches, root, watch) = anchor(ClassSet::STRUCTURE);
+            let d = covered_at(2, &[("e", covered_at(3, &[])), ("f", leaf(EntryKind::File, 4))]);
+            let view = dir_snapshot_nested_at(100, &[("d", d), ("g", leaf(EntryKind::File, 5))]);
+            let mut seeded = StepOutput::default();
+            graft(watch, &EntryPath::BASE, &view, &mut tree, &mut watches, &mut seeded)
+                .expect("the splice reaches the root");
+            let d = tree.find(root, "d").expect("the listed directory's slot");
+            let e = tree.find(d, "e").expect("the slot of the directory it lists");
+            let g = tree.ensure_child(root, "g").expect("a live /root");
+            let another = ClaimKey::Descendant(WatchId::default());
+            crate::claim::claim_watch(&mut tree, g, another, ClassSet::CONTENT, &mut seeded);
+
+            let mut out = StepOutput::default();
+            release_view(watch, &mut tree, &mut watches, &mut out);
+            assert_eq!(asks(&tree, &out), [(d, None), (e, None)], "the view's two watches let go");
+            assert_eq!(tree.find(root, "g"), Some(g), "another watch's slot stands");
+            assert_eq!(tree.len(), 3, "`/`, `/root` and `g`, and no other beside them");
         }
     }
 

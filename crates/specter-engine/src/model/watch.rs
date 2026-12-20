@@ -414,9 +414,9 @@ impl Baseline {
 ///
 /// **`Dir.view` is dual-purpose.** Besides the drift-comparison snapshot, its entries *are* the
 /// covered-descendant watch-claim membership set: [`Watch::take_view`] hands the live `Dir` snapshot
-/// to the wholesale-deletion walk that releases every per-descendant claim. A parallel descendant-id
-/// collection would duplicate exactly what the snapshot already encodes (and re-introduce the drift
-/// surface this sum removes); the live `Dir` snapshot is the single source of that membership.
+/// to the release that gives back each listed entry's claim. A parallel descendant-id collection
+/// would duplicate exactly what the snapshot already encodes (and re-introduce the drift surface
+/// this sum removes); the live `Dir` snapshot is the single source of that membership.
 #[derive(Debug)]
 enum AnchorClassification {
     /// The watch holds no anchor: none found yet, or the one it held lost.
@@ -1226,11 +1226,7 @@ impl Watch {
         }
     }
 
-    /// Take the live view, leaving the arm's `view` `None` and the baseline untouched — the
-    /// covered-descendant claim-release primitive. The returned `Dir` snapshot's entries *are* the
-    /// descendant membership set its caller walks via wholesale deletion
-    /// (`crate::graft::release_view`). Idempotent (a second call finds `None`); `File` has no
-    /// descendants and `Unclassified` has no snapshot.
+    /// Take the live view, leaving the baseline untouched.
     pub(crate) fn take_view(&mut self) -> Option<TreeSnapshot> {
         match &mut self.classification {
             AnchorClassification::Dir { view } => view.take().map(TreeSnapshot::Dir),
