@@ -21,14 +21,13 @@ fn relative_paths(
     scan_config: ScanConfig,
 ) -> BTreeSet<String> {
     let watch = key(1);
-    let anchor_path: Arc<Path> = Arc::from(anchor);
     prober.submit(ProbeRequest {
         owner: watch,
         correlation: ProbeCorrelation::from(1),
-        anchor_path: Arc::clone(&anchor_path),
+        anchor_path: Arc::from(anchor),
         read: ProbeRead::Subtree(SubtreeWalk {
             scan_config: Arc::new(scan_config),
-            ..subtree_walk(anchor_path)
+            ..subtree_walk()
         }),
     });
     let response = rx.recv_timeout(Duration::from_secs(2)).expect("response");

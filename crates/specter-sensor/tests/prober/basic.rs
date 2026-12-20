@@ -15,12 +15,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn subtree_request(watch: WatchId, anchor_path: &Path, correlation: u64) -> ProbeRequest {
-    let anchor_path: Arc<Path> = Arc::from(anchor_path);
     ProbeRequest {
         owner: watch,
         correlation: ProbeCorrelation::from(correlation),
-        anchor_path: Arc::clone(&anchor_path),
-        read: ProbeRead::Subtree(subtree_walk(anchor_path)),
+        anchor_path: Arc::from(anchor_path),
+        read: ProbeRead::Subtree(subtree_walk()),
     }
 }
 

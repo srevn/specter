@@ -4,7 +4,7 @@
 //! watch runs as any watch does; it outlives its match's loss, and finds its anchor again itself.
 
 use super::{detached, path, request, said, undischarged};
-use specter_core::testkit::{target_path, true_program};
+use specter_core::testkit::{root_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRead,
@@ -921,7 +921,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     assert_eq!(harness.watch("disc@/srv/a/log").state(harness.now()), waiting);
     harness.advance(Duration::ZERO);
     let request = harness.request("disc");
-    assert_eq!(target_path(request), Path::new("/srv/a"), "the departure's look reads its parent");
+    assert_eq!(root_path(request), Path::new("/srv/a"), "the departure's look reads its parent");
     harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let out = harness.conclude("disc");
 

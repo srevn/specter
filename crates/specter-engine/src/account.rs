@@ -7,7 +7,6 @@ use crate::model::{
     AbsorbWindow, ActiveBurst, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
     PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, Watch, WatchState,
 };
-use crate::path::empty_path;
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
     ScopeAccount, SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
@@ -83,7 +82,7 @@ impl<'e> WatchAccount<'e> {
     #[must_use]
     pub fn state(self, now: Instant) -> StateAccount {
         // A slot of the watch's path is held by its anchor's; where the Tree holds no path, the empty
-        // path stands in, as at the engine's other held slots.
+        // path stands in.
         let tree = &self.engine.tree;
         let path = |slot| LossyPath::from(tree.path_of(slot).unwrap_or_else(empty_path));
         let awaiting = |name: ResourceId, unwatchable| StateAccount::Pending {
@@ -291,6 +290,11 @@ pub enum ReactionAccount<'e> {
     /// A dynamic watch: it mints a watch a match, each running `parameters` over a tree heard by
     /// `events`, and holds `minted_count` of them.
     Mint { parameters: &'e WatchParameters, events: ClassSet, minted_count: usize },
+}
+
+/// What [`WatchAccount::state`] says for a slot the Tree holds no path of: the empty path.
+fn empty_path() -> Arc<Path> {
+    Arc::from(Path::new(""))
 }
 
 /// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where

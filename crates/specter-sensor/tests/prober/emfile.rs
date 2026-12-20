@@ -37,7 +37,7 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
             owner,
             correlation: ProbeCorrelation::from(correlation),
             anchor_path: Arc::clone(&root),
-            read: ProbeRead::Subtree(subtree_walk(Arc::clone(&root))),
+            read: ProbeRead::Subtree(subtree_walk()),
         });
         let response = rx.recv_timeout(Duration::from_secs(10));
         // The descriptors go back before the next walk, and before `TempDir` needs one to remove

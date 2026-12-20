@@ -452,7 +452,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         (
             Diagnostic::SpliceCrossedUncovered {
                 watch: reference("watch@/srv/a", 92, Some(192)),
-                path: Some(path(b"/srv/a/b\xe9")),
+                path: path(b"/srv/a/b\xe9"),
             },
             json!({
                 "diag": "splice_crossed_uncovered", "level": "warn",
@@ -460,17 +460,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 "path": "/srv/a/b\u{fffd}",
             }),
             "watch=watch@/srv/a  path=/srv/a/b\u{fffd}",
-        ),
-        (
-            Diagnostic::SpliceCrossedUncovered {
-                watch: reference("watch@/srv/a", 92, Some(192)),
-                path: None,
-            },
-            json!({
-                "diag": "splice_crossed_uncovered", "level": "warn",
-                "watch": "watch@/srv/a", "id": id(92), "minted_by": id(192), "path": null,
-            }),
-            "watch=watch@/srv/a",
         ),
         (
             // A change in every class, so the order its words are joined in is pinned whole.

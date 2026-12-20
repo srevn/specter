@@ -20,7 +20,7 @@ mod refusal;
 mod seed;
 mod wanted;
 
-use specter_core::testkit::target_path;
+use specter_core::testkit::root_path;
 use specter_core::{
     ChildEntry, ClassSet, DescentWitness, DetachReason, Diagnostic, DirChild, DirSnapshot,
     LossyPath, ProbeOutcome, ProbeRead, ProbeRequest, ProofAuthority, ProofObligation,
@@ -138,7 +138,7 @@ fn undischarged<const N: usize>(
     for dir in dirs.map(Path::new) {
         assert_eq!(
             dir.parent(),
-            Some(target_path(request)),
+            Some(&*root_path(request)),
             "{} is no entry of the read",
             dir.display()
         );

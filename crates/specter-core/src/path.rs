@@ -66,8 +66,9 @@ impl AttachPath {
 /// The path of an entry under a base, a watch's anchor or a walk's root below it: its segments alone,
 /// spelled `a/b`, and none at the base's own entry.
 ///
-/// Below the base its one door is [`Self::child`], handed a name as a listing holds it, so a reader
-/// takes each segment as a listing's name: not empty, holding no `/`. Nothing here checks one.
+/// Below the base its doors are [`Self::child`] and its [`FromIterator`], each handed names as a
+/// listing holds them, so a reader takes each segment as a listing's name: not empty, holding no
+/// `/`. Nothing here checks one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EntryPath(CompactString);
 
@@ -146,6 +147,20 @@ impl EntryPath {
     }
 }
 
+/// The entry the names lead to from the base: the base's own entry where there are none.
+impl<'a> FromIterator<&'a str> for EntryPath {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(names: I) -> Self {
+        // One buffer, where a `child` a name would copy the path at each.
+        let mut names = names.into_iter();
+        let mut path = names.next().map_or_default(CompactString::new);
+        for name in names {
+            path.push('/');
+            path.push_str(name);
+        }
+        Self(path)
+    }
+}
+
 impl fmt::Display for EntryPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -188,11 +203,13 @@ mod tests {
 
     /// An entry's path is its names joined, read back as segments from either end and as its
     /// directory's path and its name; the base's own entry has none of either, and its child is the
-    /// name alone.
+    /// name alone. Names collected are the path their `child`s make, and none the base's own entry.
     #[test]
     fn an_entrys_path_is_its_names_joined() {
         let path = EntryPath::BASE.child("d").child("e").child("f");
         assert_eq!(path.as_str(), "d/e/f");
+        assert_eq!(["d", "e", "f"].into_iter().collect::<EntryPath>(), path);
+        assert_eq!(std::iter::empty().collect::<EntryPath>(), EntryPath::BASE);
         assert_eq!(path.segments().collect::<Vec<_>>(), ["d", "e", "f"]);
         assert_eq!(path.segments().rev().collect::<Vec<_>>(), ["f", "e", "d"]);
         assert_eq!((path.split_name(), path.parent()), (("d/e", "f"), "d/e"));

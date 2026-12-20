@@ -5,7 +5,7 @@ use crate::model::{
     ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
     ProbeSlot, Run, WatchState,
 };
-use specter_core::{CorrelationId, ProofObligation, ResourceId, TimerId};
+use specter_core::{CorrelationId, EntryPath, ProofObligation, TimerId};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -83,12 +83,12 @@ pub(crate) fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
     burst
 }
 
-/// A rebase in flight that no test answers: its slot idle, whole at a root none resolves.
+/// A rebase in flight that no test answers: its slot idle, of its anchor's whole tree.
 #[must_use]
 pub(crate) fn rebasing() -> PostFirePhase {
     PostFirePhase::Rebasing {
         slot: ProbeSlot::default(),
-        target: ResourceId::default(),
+        root: EntryPath::BASE,
         obligation: ProofObligation::WholeSubtree,
         sent: Instant::now(),
     }

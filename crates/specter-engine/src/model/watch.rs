@@ -884,8 +884,8 @@ impl Watch {
 
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_))` — the `&self` mirror of
     /// [`Self::pre_fire_burst_mut`]. A read of the state's structural shape, never a transition;
-    /// the engine's pre-fire dispatch reads (the [`PreFirePhase::Verifying`] target, the window a
-    /// conclusion counts by) route through this instead of re-matching `state()` inline.
+    /// the engine's pre-fire dispatch reads (what a [`PreFirePhase::Verifying`] walk covers, the
+    /// window a conclusion counts by) route through this instead of re-matching `state()` inline.
     #[must_use]
     pub(crate) const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.state {
@@ -1274,9 +1274,9 @@ mod tests {
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
     use compact_str::CompactString;
     use specter_core::{
-        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, FsIdentity,
-        LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SettleSpec, SpawnSpec,
-        StateLabel, SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
+        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, EntryPath,
+        FsIdentity, LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SettleSpec,
+        SpawnSpec, StateLabel, SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1617,8 +1617,6 @@ mod tests {
     /// `is_draining` is true exactly on `Active(PreFire(Draining))`.
     #[test]
     fn is_draining_is_true_only_on_active_pre_fire_draining() {
-        let resource = ResourceId::default();
-
         // Active PreFire Draining — true.
         let draining = WatchState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
             PreFirePhase::Draining,
@@ -1634,7 +1632,7 @@ mod tests {
                 PreFirePhase::Verifying {
                     reach: Reach::Close,
                     slot: ProbeSlot::default(),
-                    target: resource,
+                    root: EntryPath::BASE,
                     covers: EntryNotes::default(),
                     obligation: ProofObligation::WholeSubtree,
                     sent: Instant::now(),
@@ -1703,13 +1701,12 @@ mod tests {
     /// anchor and a resting burst hold no slot.
     #[test]
     fn probe_correlation_and_take_probe_track_the_slot_of_the_phase_that_reads() {
-        let resource = ResourceId::default();
         let correlation = ProbeCorrelation::from(42);
         let mut reading = WatchState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::armed(correlation),
-                target: resource,
+                root: EntryPath::BASE,
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
@@ -1854,7 +1851,7 @@ mod tests {
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::default(),
-                target: resource,
+                root: EntryPath::BASE,
                 covers,
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
@@ -2369,7 +2366,7 @@ mod tests {
             PostFireBurst::new(
                 PostFirePhase::Rebasing {
                     slot: ProbeSlot::armed(correlation),
-                    target: resource,
+                    root: EntryPath::BASE,
                     obligation: ProofObligation::WholeSubtree,
                     sent: Instant::now(),
                 },

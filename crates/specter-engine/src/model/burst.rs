@@ -5,7 +5,7 @@ use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
     ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryPath, EntryRef, Failures, FsEvent,
-    LeafEntry, ProofAuthority, ProofObligation, ResourceId, Termination, TimerId, WindowTrigger,
+    LeafEntry, ProofAuthority, ProofObligation, Termination, TimerId, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -374,17 +374,17 @@ pub(crate) enum PreFirePhase {
     /// A walk in flight.
     ///
     /// `reach` is which read the walk is. `slot` holds the correlation the response must echo;
-    /// consuming the response disarms it exactly once — the structural consume-once guarantee.
-    /// `target` is the walk's root, where its answer is committed, and `obligation` what the walker
-    /// was told to read afresh: one value, built from what the walk reads when it was sent. `covers`
-    /// is what the walk took of [`PreFireBurst::named`]: its answer's announcements, beside what
-    /// was noted while it ran. `sent` is when the walk was sent: an answer meets the window open
-    /// where anything opened it less than a `settle` before then, or since
+    /// consuming the response disarms it exactly once — the structural consume-once guarantee. `root`
+    /// is where the walk roots under its anchor and its answer is committed, and `obligation` what
+    /// the walker was told to read afresh: one value, built from what the walk reads when it was
+    /// sent. `covers` is what the walk took of [`PreFireBurst::named`]: its answer's announcements,
+    /// beside what was noted while it ran. `sent` is when the walk was sent: an answer meets the
+    /// window open where anything opened it less than a `settle` before then, or since
     /// ([`PreFireBurst::window`]).
     Verifying {
         reach: Reach,
         slot: ProbeSlot,
-        target: ResourceId,
+        root: EntryPath,
         covers: EntryNotes,
         obligation: ProofObligation,
         sent: Instant,
@@ -455,12 +455,12 @@ pub(crate) struct PostFireBurst {
 pub(crate) enum PostFirePhase {
     Awaiting(Run),
     /// The run's one read, in flight. `slot` holds the correlation its response must echo; the single
-    /// disarm at response dispatch is the consume-once guarantee. `target` is the walk's root, where
-    /// its answer is committed, `obligation` what the walker was told to read afresh, and `sent`
-    /// when it was sent: the run's last completion.
+    /// disarm at response dispatch is the consume-once guarantee. `root` is where the walk roots
+    /// under its anchor and its answer is committed, `obligation` what the walker was told to read
+    /// afresh, and `sent` when it was sent: the run's last completion.
     Rebasing {
         slot: ProbeSlot,
-        target: ResourceId,
+        root: EntryPath,
         obligation: ProofObligation,
         sent: Instant,
     },
@@ -1080,7 +1080,7 @@ impl PreFireBurst {
     /// being left out of the [`PostFireBurst::new`] construction:
     /// - `deadline` — an armed timer lazy-drops by [`ActiveBurst::timer_token`]'s post-fire arm once
     ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
-    /// - Pre-fire probe target — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
+    /// - The pre-fire walk's root — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase.
     /// - `unread` and `next_read` — the pre-fire reads' own record and pace.
     /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
@@ -1341,7 +1341,7 @@ mod tests {
     };
     use crate::model::probe::ProbeSlot;
     use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
-    use specter_core::{CorrelationId, ProofAuthority, ProofObligation, ResourceId, Termination};
+    use specter_core::{CorrelationId, EntryPath, ProofAuthority, ProofObligation, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -1370,7 +1370,7 @@ mod tests {
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::default(),
-                target: ResourceId::default(),
+                root: EntryPath::BASE,
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
                 sent,
@@ -1391,7 +1391,7 @@ mod tests {
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::default(),
-                target: ResourceId::default(),
+                root: EntryPath::BASE,
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),

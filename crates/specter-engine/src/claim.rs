@@ -565,15 +565,20 @@ impl Engine {
             Viewer::Entry(_) => {
                 let names = self.tree.names_between(watch.anchor(), resource)?;
                 let (name, above) = names.split_last()?;
-                Some(match listing_at(watch.view_dir()?, above)?.entries().get(*name)? {
-                    ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
-                    ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
-                        ViewVerdict::dir(entry_listing.root_metadata(), bound)
-                    }
-                    ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
-                        ViewVerdict::identity(*read, bound)
-                    }
-                })
+                Some(
+                    match listing_at(watch.view_dir()?, above.iter().copied())?
+                        .entries()
+                        .get(*name)?
+                    {
+                        ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
+                        ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
+                            ViewVerdict::dir(entry_listing.root_metadata(), bound)
+                        }
+                        ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
+                            ViewVerdict::identity(*read, bound)
+                        }
+                    },
+                )
             }
         }
     }

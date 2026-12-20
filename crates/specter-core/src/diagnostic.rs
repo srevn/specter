@@ -434,15 +434,14 @@ pub enum Diagnostic {
         prior_kind: ResourceKind,
         response_kind: ResourceKind,
     },
-    /// A walk's answer that the watch's view holds no place for: its root, at `path`, lies outside
-    /// the anchor, or below a directory the view holds no listing of. A contract breach, since every
-    /// walk roots at its anchor or at a directory its view lists: the view stays, and the next walk
-    /// converges. `path` is none where the Tree no longer holds the root, which a breach may have
-    /// let go.
+    /// A walk's answer that the watch's view holds no place for: its root, at `path`, lies below a
+    /// directory the view holds no listing of, or where the Tree holds no slot. A contract breach,
+    /// since every walk roots at its anchor or at a directory its view lists as read, whose slot
+    /// its watch's claim holds: the view stays, and the next walk converges.
     SpliceCrossedUncovered {
         #[serde(flatten)]
         watch: WatchRef,
-        path: Option<LossyPath>,
+        path: LossyPath,
     },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
     /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.

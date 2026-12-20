@@ -642,9 +642,9 @@ impl Disk {
         dir.mtime = mtime;
     }
 
-    /// What a walk of the disk answers `request`, as the walker answers it: a subtree by the target's
+    /// What a walk of the disk answers `request`, as the walker answers it: a subtree by its root's
     /// listing under the request's scan, each entry's place counted from the anchor, `Vanished` where
-    /// the target is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
+    /// the root is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
     /// A read whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
     ///
     /// Every directory in scope is read afresh, as a walk under no obligation and over no prior reads
@@ -653,14 +653,13 @@ impl Disk {
     #[must_use]
     pub fn probe(&self, request: &ProbeRequest) -> ProbeOutcome {
         match &request.read {
-            ProbeRead::Subtree(walk) => match self.find(&walk.target_path) {
-                Some(Object::Dir(target)) => {
+            ProbeRead::Subtree(walk) => match self.find(&walk.root.under(&request.anchor_path)) {
+                Some(Object::Dir(dir)) => {
                     let mut relative = ScanPath::default();
-                    let below = walk.target_path.strip_prefix(&request.anchor_path);
-                    for name in below.expect("a walk roots at or under its anchor") {
-                        relative.push(name.to_str().expect("a disk's names are UTF-8"));
+                    for segment in walk.root.segments() {
+                        relative.push(segment);
                     }
-                    proven(target.snapshot(&walk.scan_config, &mut relative))
+                    proven(dir.snapshot(&walk.scan_config, &mut relative))
                 }
                 Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
             },

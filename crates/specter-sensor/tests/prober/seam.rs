@@ -24,14 +24,14 @@ fn whole_subtree_reads_find_an_in_place_write() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let target: Arc<Path> = Arc::from(root);
+    let anchor_path: Arc<Path> = Arc::from(root);
     // The walker's answer to a read of the whole subtree over `prior`, the answer before it.
     let read = |correlation: u64, prior: Option<Arc<DirSnapshot>>| {
         prober.submit(ProbeRequest {
             owner: key(1),
             correlation: ProbeCorrelation::from(correlation),
-            anchor_path: Arc::clone(&target),
-            read: ProbeRead::Subtree(SubtreeWalk { prior, ..subtree_walk(Arc::clone(&target)) }),
+            anchor_path: Arc::clone(&anchor_path),
+            read: ProbeRead::Subtree(SubtreeWalk { prior, ..subtree_walk() }),
         });
         match rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout").outcome {
             ProbeOutcome::SubtreeProven { snapshot, authority: ProofAuthority::Authoritative } => {

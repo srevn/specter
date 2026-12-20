@@ -3,14 +3,14 @@
 use crate::Engine;
 use crate::model::{
     ActiveBurst, ClaimKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, ProbeSlot, Reach, Run, StableReason, TimerKind, Tree, Watch,
-    WatchState, WindowOpening, WindowReopening,
+    PreFireBurst, PreFirePhase, ProbeSlot, Reach, Run, StableReason, TimerKind, Watch, WatchState,
+    WindowOpening, WindowReopening,
 };
 use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
-    BurstHelper, ClassSet, Diagnostic, DirSnapshot, NonEmptyPathSet, ProofObligation, ResourceId,
+    BurstHelper, ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation,
     SettleSpec, WatchId, WatchStateDiscriminant, WindowTrigger,
 };
 use std::path::Path;
@@ -471,8 +471,7 @@ impl Engine {
         // The read is *loud*: `require` proved `Active(PreFire)` and nothing mutates watch state
         // between the gate and here, so a `None` is a broken state machine, not a silent no-probe
         // wedge.
-        let tree = &self.tree;
-        let Some((target, obligation)) = self.watches.get(id).and_then(|watch| {
+        let Some((root, obligation)) = self.watches.get(id).and_then(|watch| {
             let burst = watch.pre_fire_burst()?;
             let read = match reach {
                 Reach::Look => burst.look(),
@@ -480,13 +479,13 @@ impl Engine {
             };
             // A burst names something at its birth or owes the whole subtree, and what it owes only
             // grows: a read of nothing is a should-never, which degrades to the whole subtree.
-            Some(walk(watch, read, tree).unwrap_or_else(|| {
+            Some(walk(watch, read).unwrap_or_else(|| {
                 debug_assert!(
                     false,
                     "transition_to_verifying: nothing to read for watch {id:?}; \
                      degrading to the whole subtree",
                 );
-                (watch.anchor(), ProofObligation::WholeSubtree)
+                (EntryPath::BASE, ProofObligation::WholeSubtree)
             }))
         }) else {
             unreachable!(
@@ -510,7 +509,7 @@ impl Engine {
         burst.phase = PreFirePhase::Verifying {
             reach,
             slot: ProbeSlot::armed(self.correlations.next()),
-            target,
+            root,
             covers: burst.named.take(reach),
             obligation,
             sent: now,
@@ -543,7 +542,7 @@ impl Engine {
     /// nothing. Asked at the run's last completion, where the watch is past its fire: a miss there
     /// is a broken state machine, never a run that left nothing to read.
     #[must_use]
-    pub(crate) fn rebase_walk(&self, id: WatchId) -> Option<(ResourceId, ProofObligation)> {
+    pub(crate) fn rebase_walk(&self, id: WatchId) -> Option<(EntryPath, ProofObligation)> {
         let Some((watch, burst)) =
             self.watches.get(id).and_then(|w| Some((w, w.post_fire_burst()?)))
         else {
@@ -551,7 +550,7 @@ impl Engine {
                 "rebase_walk: watch {id:?} not Active(PostFire) at its run's last completion"
             );
         };
-        walk(watch, burst.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
+        walk(watch, burst.rebase(|| self.unwatched_entries(id).into_scope()))
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — a sweep rests the burst once nothing holds
@@ -617,7 +616,7 @@ impl Engine {
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
-    /// sent at `now`: the walk rooted at `target`, to read `obligation` ([`Self::rebase_walk`]). A
+    /// sent at `now`: the walk rooted at `root`, to read `obligation` ([`Self::rebase_walk`]). A
     /// fresh correlation is minted and the `Rebasing` phase is written armed with it, in one move:
     /// the slot *is* the phase, so one probe per watch holds by representability (`Awaiting` holds
     /// no slot). [`Self::emit_owner_probe`] reads the walk back off the phase.
@@ -628,7 +627,7 @@ impl Engine {
     /// Probe op while failing to write the phase — stranding the correlation, whose late response
     /// would stale-detect against an unarmed state.
     pub(crate) fn transition_to_rebasing(
-        &mut self, watch: WatchId, target: ResourceId, obligation: ProofObligation, now: Instant,
+        &mut self, watch: WatchId, root: EntryPath, obligation: ProofObligation, now: Instant,
         out: &mut StepOutput,
     ) {
         if !self.require(watch, BurstHelper::TransitionToRebasing, out) {
@@ -654,7 +653,7 @@ impl Engine {
         // single variant payload, as `Verifying`'s do.
         burst.phase = PostFirePhase::Rebasing {
             slot: ProbeSlot::armed(self.correlations.next()),
-            target,
+            root,
             obligation,
             sent: now,
         };
@@ -820,31 +819,23 @@ const fn admits(helper: BurstHelper, observed: WatchStateDiscriminant) -> bool {
     }
 }
 
-/// Descend `listing` and the `Tree` together from `anchor` along `below`, a path under it, and return
-/// the slot where the descent stops: at the first component `listing` does not hold as a directory
-/// it read, or the Tree holds no slot for. A walk rooted there has its prior in `listing`, and its
-/// answer grafts — the splice resolves the same names through the same listings.
+/// Descend `listing` along `below`, a path under the directory it lists, and return the path where
+/// the descent stops: at the first component `listing` does not hold as a directory it read. A walk
+/// rooted there has its prior in `listing`, and its answer grafts — the splice resolves the same
+/// names through the same listings.
 ///
-/// A leaf, a boundary, an unlisted name and a reaped slot each stop the descent one level up, so
-/// every stop moves the root only *up*: the result is an ancestor-or-equal of `below`.
-fn listed_ancestor(
-    anchor: ResourceId, listing: &Arc<DirSnapshot>, below: &Path, tree: &Tree,
-) -> ResourceId {
-    let (mut resource, mut frame) = (anchor, listing);
-    for component in below.components() {
-        // A non-UTF-8 component names nothing a listing can hold.
-        let Some(segment) = component.as_os_str().to_str() else {
-            break;
-        };
-        let Some(next_frame) = frame.find_covered_dir(segment) else {
-            break;
-        };
-        let Some(next_resource) = tree.find(resource, segment) else {
-            break;
-        };
-        (resource, frame) = (next_resource, next_frame);
-    }
-    resource
+/// A leaf, a boundary and an unlisted name each stop the descent one level up, so every stop moves
+/// the root only *up*: the result is an ancestor-or-equal of `below`.
+fn listed_ancestor(listing: &Arc<DirSnapshot>, below: &Path) -> EntryPath {
+    below
+        .components()
+        .scan(listing, |frame, component| {
+            // A non-UTF-8 component names nothing a listing can hold.
+            let name = component.as_os_str().to_str()?;
+            *frame = frame.find_covered_dir(name)?;
+            Some(name)
+        })
+        .collect()
 }
 
 /// Where a walk sent to read `read` roots, and what it must read afresh there — one value, so the
@@ -862,15 +853,10 @@ fn listed_ancestor(
 ///   the watch's view lists as read ([`listed_ancestor`]); an LCA not under the watch's path starts
 ///   no descent. Graftability is read where it is defined: the response splices into the view at
 ///   the root, which takes a read listing at every hop, and the emission ships the root's own listing
-///   as the walk's prior. The LCA is of *paths*, so a slot reaped mid-burst cannot collapse the scope
-///   below where something was named; the descent moves the root only up from it, so no chain is
-///   clipped.
-pub(crate) fn walk(
-    watch: &Watch, read: PathScope, tree: &Tree,
-) -> Option<(ResourceId, ProofObligation)> {
-    let anchor = watch.anchor();
+///   as the walk's prior. The descent moves the root only up from the LCA, so no chain is clipped.
+pub(crate) fn walk(watch: &Watch, read: PathScope) -> Option<(EntryPath, ProofObligation)> {
     let PathScope::Paths(paths) = read else {
-        return Some((anchor, ProofObligation::WholeSubtree));
+        return Some((EntryPath::BASE, ProofObligation::WholeSubtree));
     };
     let chains = NonEmptyPathSet::new(paths.into())?;
     Some(match watch.view_dir() {
@@ -878,10 +864,10 @@ pub(crate) fn walk(
             chains
                 .lowest_common_ancestor()
                 .strip_prefix(watch.path())
-                .map_or(anchor, |below| listed_ancestor(anchor, listing, below, tree)),
+                .map_or(EntryPath::BASE, |below| listed_ancestor(listing, below)),
             ProofObligation::Chains(chains),
         ),
-        None => (anchor, ProofObligation::WholeSubtree),
+        None => (EntryPath::BASE, ProofObligation::WholeSubtree),
     })
 }
 
@@ -904,8 +890,8 @@ mod tests {
         anchor_ok, covered, dir_snapshot, dir_snapshot_nested, entry_path, file_leaf, proven,
     };
     use specter_core::{
-        ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
-        ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProofAuthority, ProofObligation,
+        ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, EntryPath, FsEvent, FsIdentity,
+        LeafEntry, ProbeFailure, ProbeOutcome, ProbeRead, ProofAuthority, ProofObligation,
         ResourceId, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowTrigger,
     };
     use std::collections::BTreeSet;
@@ -1595,7 +1581,7 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn transition_to_verifying_on_file_anchor_targets_anchor() {
+    fn transition_to_verifying_on_file_anchor_reads_its_lstat() {
         // File-anchored watch: a Standard burst's walk roots at the anchor itself, not the parent
         // dir. The walk rule reads a File-kind anchor whole before any path-LCA resolution. This
         // test pins that through the emission path — rooting past the anchor would route the probe
@@ -1668,17 +1654,17 @@ mod tests {
     /// where the read rooted and the chains it read.
     fn closing_read(
         engine: &mut Engine, watch: specter_core::WatchId, trigger: EntryNote,
-    ) -> (Arc<Path>, Vec<Arc<Path>>) {
+    ) -> (EntryPath, Vec<Arc<Path>>) {
         let (now, mut out) = (Instant::now(), StepOutput::default());
         engine.start_standard_burst(watch, trigger, now, &mut out);
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
         let read = match &probe_requests(&probe_out).next().expect("a probe emitted").read {
             ProbeRead::Subtree(SubtreeWalk {
-                target_path,
+                root,
                 obligation: ProofObligation::Chains(chains),
                 ..
-            }) => (Arc::clone(target_path), chains.iter().map(Arc::clone).collect()),
+            }) => (root.clone(), chains.iter().map(Arc::clone).collect()),
             other => panic!("a closing read over chains; got {other:?}"),
         };
         let _ = engine.cancel_all_probes();
@@ -1692,9 +1678,9 @@ mod tests {
     /// ancestor of all it owes — not at `b` alone.
     #[test]
     fn a_closing_read_reads_again_all_the_burst_owes() {
-        let (mut engine, watch, root, a, b) = engine_with_two_children();
-        let (root_path, path_a, path_b) =
-            (rpath(&engine, root), rpath(&engine, a), rpath(&engine, b));
+        let (mut engine, watch, anchor, a, b) = engine_with_two_children();
+        let (anchor_path, path_a, path_b) =
+            (rpath(&engine, anchor), rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
         engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
@@ -1702,8 +1688,8 @@ mod tests {
         let _ = engine.take_owner_probe(watch);
         let surprise = WindowReopening {
             by: WindowTrigger::Surprise,
-            owed: std::iter::once(Arc::clone(&root_path)).collect(),
-            path: Some(Arc::clone(&root_path)),
+            owed: std::iter::once(Arc::clone(&anchor_path)).collect(),
+            path: Some(Arc::clone(&anchor_path)),
         };
         engine.note_walk_read(watch, Some(surprise), now);
         engine.note(
@@ -1719,16 +1705,16 @@ mod tests {
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
         match &probe_requests(&probe_out).next().expect("a probe emitted").read {
             ProbeRead::Subtree(SubtreeWalk {
-                target_path,
+                root,
                 obligation: ProofObligation::Chains(chains),
                 ..
             }) => {
-                assert_eq!(*target_path, root_path, "rooted where a and b meet");
+                assert_eq!(*root, EntryPath::BASE, "rooted where a and b meet");
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
                 assert_eq!(
                     read,
-                    [root_path.as_ref(), path_a.as_ref(), path_b.as_ref()],
-                    "the root, which the read found moved unannounced, and a, which it covered, too"
+                    [anchor_path.as_ref(), path_a.as_ref(), path_b.as_ref()],
+                    "the anchor, which the read found moved unannounced, and a, which it covered"
                 );
             }
             other => panic!("a closing read over chains; got {other:?}"),
@@ -1742,11 +1728,11 @@ mod tests {
     /// that opens on it is finished unread.
     #[test]
     fn a_closing_read_reads_every_unbound_slot_of_its_view() {
-        let (mut engine, watch, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, _, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         assert_eq!(
             closing_read(&mut engine, watch, EntryNote::Listing(Arc::clone(&path_a))),
-            (Arc::clone(&path_a), vec![Arc::clone(&path_a)]),
+            (entry_path("a"), vec![Arc::clone(&path_a)]),
             "b's watch speaks for it",
         );
 
@@ -1755,14 +1741,14 @@ mod tests {
         engine.finish_burst_to_idle(watch, &mut StepOutput::default());
         assert_eq!(
             closing_read(&mut engine, watch, EntryNote::Listing(Arc::clone(&path_a))),
-            (rpath(&engine, root), vec![path_a, path_b]),
+            (EntryPath::BASE, vec![path_a, path_b]),
             "b's watch left with its object: the close reads it beside what it was told",
         );
     }
 
     #[test]
     fn transition_to_verifying_standard_uses_lowest_common_ancestor() {
-        let (mut engine, watch, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, _, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         // Standard burst told two siblings → component-LCA of `/root/a` + `/root/b` is `/root`,
@@ -1781,11 +1767,10 @@ mod tests {
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
-        let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRead::Subtree(SubtreeWalk { target_path, obligation, .. }) = &request.read else {
+        let ProbeRead::Subtree(SubtreeWalk { root, obligation, .. }) = &request.read else {
             panic!("Standard burst on Dir-anchored watch must emit a walk; got {request:?}");
         };
-        assert_eq!(*target_path, anchor_path, "sibling component-LCA resolves to the anchor");
+        assert_eq!(*root, EntryPath::BASE, "sibling component-LCA resolves to the anchor");
         let ProofObligation::Chains(chains) = obligation else {
             panic!("Standard burst obligation must be Chains; got {obligation:?}");
         };
@@ -1801,7 +1786,7 @@ mod tests {
         // whose mtime held from the view unread, and a root below the anchor leaves what lies outside
         // it unread. (The control that hears both classes reads chains:
         // `transition_to_verifying_standard_uses_lowest_common_ancestor`.)
-        let (mut engine, watch, root, a, _b) = engine_with_two_children_masked(NO_EVENTS);
+        let (mut engine, watch, _, a, _b) = engine_with_two_children_masked(NO_EVENTS);
         let path_a = rpath(&engine, a);
         let now = Instant::now();
         let mut out = StepOutput::default();
@@ -1811,11 +1796,10 @@ mod tests {
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
-        let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRead::Subtree(SubtreeWalk { target_path, obligation, .. }) = &request.read else {
+        let ProbeRead::Subtree(SubtreeWalk { root, obligation, .. }) = &request.read else {
             panic!("expected a walk; got {request:?}");
         };
-        assert_eq!(*target_path, anchor_path, "rooted at the anchor, not at what was told");
+        assert_eq!(*root, EntryPath::BASE, "rooted at the anchor, not at what was told");
         assert!(
             matches!(obligation, ProofObligation::WholeSubtree),
             "the whole subtree, no frame taken from the view unread; got {obligation:?}",
@@ -1823,165 +1807,87 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    #[test]
-    fn transition_to_verifying_ships_anchor_basis_for_sub_anchor_lowest_common_ancestor() {
-        // Two grandchildren /root/sub/{a,b} told → component-LCA /root/sub, strictly below the anchor
-        // /root. The emitted request ships target_path = /root/sub (recursion root) AND anchor_path =
-        // /root (scope basis). Measuring the walker's `relative` from target_path would desync
-        // exclude/pattern/depth from the engine's coverage for any burst whose LCA sits below the
-        // anchor. (transition_to_verifying_standard_uses_lowest_common_ancestor covers only the
-        // sibling-LCA==anchor case; this pins the genuine split.)
-        let (mut engine, watch, root, slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot_nested(&[(
-                "sub",
-                covered(dir_snapshot_nested(&[
-                    ("a", covered(dir_snapshot(&[]))),
-                    ("b", covered(dir_snapshot(&[]))),
-                ])),
-            )]),
-            &["sub", "sub/a", "sub/b"],
-        );
-        let (sub, a, b) = (slots[0], slots[1], slots[2]);
-        let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
-        let now = Instant::now();
-        let mut out = StepOutput::default();
-        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_b)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
-
-        let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
-
-        let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
-        let sub_path = engine.tree.path_of(sub).expect("sub path resolves");
-        let root_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let ProbeRequest {
-            anchor_path,
-            read: ProbeRead::Subtree(SubtreeWalk { target_path, .. }),
-            ..
-        } = request
-        else {
-            panic!("Standard burst must emit a walk; got {request:?}");
-        };
-        assert_eq!(*target_path, sub_path, "recursion root is the grandchildren's LCA");
-        assert_eq!(*anchor_path, root_path, "scope basis is the watch anchor, not the LCA");
-        assert_ne!(
-            target_path, anchor_path,
-            "the split is real: the LCA is strictly below the anchor",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a Tree
-    /// and a watch each test builds: paths root at the deepest directory on the way to their
-    /// component-LCA — of the paths, not of surviving slot ids — that the watch's view lists,
-    /// descended from the always-live anchor together with the Tree, and are read as chains; a file
-    /// anchor, or the whole subtree owed, roots at the anchor and reads it whole; nothing to read
-    /// is no walk.
+    /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a watch
+    /// each test builds: paths root at the deepest directory on the way to their component-LCA that
+    /// the watch's view lists as read, the view read alone, and are read as chains; a file anchor,
+    /// or the whole subtree owed, roots at the anchor and reads it whole; nothing to read is no walk.
     mod walk {
         use crate::burst::walk;
-        use crate::model::{PathScope, PathSet, Tree, Watch};
+        use crate::model::{PathScope, PathSet, Watch};
         use crate::testkit::{anchor_request, path_set};
-        use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested};
+        use specter_core::testkit::{
+            covered, denied, dir_snapshot, dir_snapshot_nested, entry_path,
+        };
         use specter_core::{
-            ClassSet, DirSnapshot, EntryKind, ProofObligation, ResourceId, ResourceKind,
+            ClassSet, DirSnapshot, EntryKind, EntryPath, ProofObligation, ResourceId, ResourceKind,
             SubtreeScan, WatchRequest,
         };
         use std::num::NonZeroU32;
         use std::sync::Arc;
 
-        /// A Tree under `/` holding the anchor `/root` and a slot at each anchor-relative path of
-        /// `slots` (returned in order), and a watch on `/root` under `scan` whose view is `snapshot`.
-        /// The slots only name what an event can land on: the root is read off the view alone.
-        fn watch_listing(
-            scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
-        ) -> (Tree, Watch, ResourceId, Vec<ResourceId>) {
-            let mut tree = Tree::default();
-            let fs_root = tree.ensure_root();
-            let root = tree.ensure_child(fs_root, "root").expect("a live /");
-            let slots = slots
-                .iter()
-                .map(|relative| {
-                    relative.split('/').fold(root, |parent, segment| {
-                        tree.ensure_child(parent, segment).expect("test live parent")
-                    })
-                })
-                .collect();
+        /// A watch on `/root` under `scan` whose view is `snapshot`, at a slot no Tree holds: the
+        /// rule reads the view and the watch's path alone.
+        fn watch_listing(scan: SubtreeScan, snapshot: Arc<DirSnapshot>) -> Watch {
             let request = WatchRequest {
                 scan,
                 events: ClassSet::SUBTREE_CHANGES,
                 ..anchor_request("w", "/root")
             };
-            let mut watch = Watch::requested(root, &request);
+            let mut watch = Watch::requested(ResourceId::default(), &request);
             let _ = watch.materialize_anchor(ResourceKind::Dir);
             watch.install_view_dir(snapshot);
-            (tree, watch, root, slots)
+            watch
         }
 
-        /// [`watch_listing`] of the two read directories `a` and `b`, each slotted.
-        fn watch_with_two_children() -> (Tree, Watch, ResourceId, ResourceId, ResourceId) {
+        /// [`watch_listing`] of the two read directories `a` and `b`.
+        fn watch_with_two_children() -> Watch {
             let view = dir_snapshot_nested(&[
                 ("a", covered(dir_snapshot(&[]))),
                 ("b", covered(dir_snapshot(&[]))),
             ]);
-            let (tree, watch, root, slots) =
-                watch_listing(SubtreeScan::builder().build(), view, &["a", "b"]);
-            (tree, watch, root, slots[0], slots[1])
+            watch_listing(SubtreeScan::builder().build(), view)
         }
 
-        /// A Tree under `/` holding `/parentdir/main.rs`, and a watch that holds the file as its
-        /// anchor: hands back the file's slot.
-        fn watch_with_file_anchor() -> (Tree, Watch, ResourceId) {
-            let mut tree = Tree::default();
-            let fs_root = tree.ensure_root();
-            let parent = tree.ensure_child(fs_root, "parentdir").expect("a live /");
-            let file = tree.ensure_child(parent, "main.rs").expect("test live parent");
+        /// A watch that holds the file `/parentdir/main.rs` as its anchor.
+        fn watch_with_file_anchor() -> Watch {
             let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let request = WatchRequest {
                 scan: one_level,
                 events: ClassSet::SUBTREE_CHANGES,
                 ..anchor_request("w", "/parentdir/main.rs")
             };
-            let mut watch = Watch::requested(file, &request);
+            let mut watch = Watch::requested(ResourceId::default(), &request);
             let _ = watch.materialize_anchor(ResourceKind::File);
-            (tree, watch, file)
+            watch
         }
 
         /// Where a walk over `paths` roots for `watch`.
-        fn root_of(tree: &Tree, watch: &Watch, paths: PathSet) -> ResourceId {
-            walk(watch, PathScope::Paths(paths), tree).expect("paths to read").0
+        fn root_of(watch: &Watch, paths: PathSet) -> EntryPath {
+            walk(watch, PathScope::Paths(paths)).expect("paths to read").0
         }
 
         #[test]
         fn over_no_paths_is_no_walk() {
             // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
             // takes no read for an empty one either.
-            let (tree, watch, ..) = watch_with_two_children();
-            assert!(walk(&watch, PathScope::Paths(PathSet::new()), &tree).is_none());
-            let (tree, file, _) = watch_with_file_anchor();
-            assert!(walk(&file, PathScope::Paths(PathSet::new()), &tree).is_none());
+            assert!(walk(&watch_with_two_children(), PathScope::Paths(PathSet::new())).is_none());
+            assert!(walk(&watch_with_file_anchor(), PathScope::Paths(PathSet::new())).is_none());
         }
 
         #[test]
         fn one_path_at_the_anchor_roots_at_the_anchor() {
             // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent
             // never leaves it.
-            let (tree, watch, root, _a, _b) = watch_with_two_children();
-            assert_eq!(root_of(&tree, &watch, path_set(&["/root"])), root);
+            let watch = watch_with_two_children();
+            assert_eq!(root_of(&watch, path_set(&["/root"])), EntryPath::BASE);
         }
 
         #[test]
         fn one_deep_path_roots_at_itself() {
             // One path at a deeper directory the listing holds as read: the lone-path LCA is that
-            // path, and the descent reaches its slot.
-            let (tree, watch, _root, a, _b) = watch_with_two_children();
-            assert_eq!(root_of(&tree, &watch, path_set(&["/root/a"])), a);
+            // path, and the descent reaches it.
+            let watch = watch_with_two_children();
+            assert_eq!(root_of(&watch, path_set(&["/root/a"])), entry_path("a"));
         }
 
         #[test]
@@ -1990,23 +1896,22 @@ mod tests {
             // is the file itself. The listing holds it as a leaf, not as a directory it read, so
             // the descent stops at the directory that lists it. A walk reads directories — a
             // File-rooted walk is misread downstream as the anchor's removal.
-            let (tree, watch, root, _slots) = watch_listing(
+            let watch = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot(&[("f", EntryKind::File, 1)]),
-                &["f"],
             );
             assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/f"])),
-                root,
-                "a lone File leaf roots the walk at the directory that lists it, not the File slot",
+                root_of(&watch, path_set(&["/root/f"])),
+                EntryPath::BASE,
+                "a lone File leaf roots the walk at the directory that lists it, not at the file",
             );
         }
 
         #[test]
         fn two_siblings_root_at_their_parent() {
             // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
-            let (tree, watch, root, _a, _b) = watch_with_two_children();
-            assert_eq!(root_of(&tree, &watch, path_set(&["/root/a", "/root/b"])), root);
+            let watch = watch_with_two_children();
+            assert_eq!(root_of(&watch, path_set(&["/root/a", "/root/b"])), EntryPath::BASE);
         }
 
         #[test]
@@ -2014,7 +1919,7 @@ mod tests {
             // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
             // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read;
             // the descent reaches it — not collapsing to the anchor and not returning either leaf.
-            let (tree, watch, _root, slots) = watch_listing(
+            let watch = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[(
                     "l1",
@@ -2026,11 +1931,10 @@ mod tests {
                         ])),
                     )])),
                 )]),
-                &["l1/l2", "l1/l2/a/x", "l1/l2/b/y"],
             );
             assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
-                slots[0],
+                root_of(&watch, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
+                entry_path("l1/l2"),
                 "component-LCA of leaves under a and b is l2",
             );
         }
@@ -2042,28 +1946,15 @@ mod tests {
             // of the dir, observed through co-located demand) can still name it. The descent stops
             // above it, at `l1`, whose read observes the boundary's identity. Rooted at `l2` the
             // commit's splice — unable to look `l2` up as a read directory — would refuse.
-            let (tree, watch, _root, slots) = watch_listing(
+            let watch = watch_listing(
                 SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build(),
                 dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]),
-                &["l1", "l1/l2"],
             );
             assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/l1/l2"])),
-                slots[0],
+                root_of(&watch, path_set(&["/root/l1/l2"])),
+                entry_path("l1"),
                 "a boundary Dir roots the walk at the directory that lists it",
             );
-        }
-
-        #[test]
-        fn recursive_false_roots_at_the_anchor() {
-            // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone,
-            // so the descent never leaves the anchor — the wholesale-replace arm that always grafts.
-            let (tree, watch, root, _slots) = watch_listing(
-                SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-                dir_snapshot(&[("a", EntryKind::Dir, 1)]),
-                &["a"],
-            );
-            assert_eq!(root_of(&tree, &watch, path_set(&["/root/a"])), root);
         }
 
         #[test]
@@ -2073,82 +1964,49 @@ mod tests {
             // own churn names it; but the walker stopped at the device boundary and listed it
             // `Uncovered`. The descent reads the listing, not the shape: it stops at the anchor,
             // which lists `mnt`. A walk rooted at `mnt` would carry no prior and could not graft.
-            let (tree, watch, root, _slots) = watch_listing(
+            let watch = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot(&[("mnt", EntryKind::Dir, 1)]),
-                &["mnt"],
             );
             assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/mnt"])),
-                root,
+                root_of(&watch, path_set(&["/root/mnt"])),
+                EntryPath::BASE,
                 "a mount root roots the walk at the directory that lists it",
             );
         }
 
         #[test]
-        fn an_unlisted_slot_roots_at_the_nearest_listed_dir() {
-            // The Tree holds `a/c`, a slot this watch's listing does not hold — another watch
-            // anchored inside the subtree keeps it alive, and an event there reaches this watch by
-            // scope. The descent stops at `a`, the deepest directory the listing holds on the way:
-            // rooted at `c` the walk would carry no prior, and the splice could not find `c` in the
-            // listing it splices into.
-            let (tree, watch, _root, slots) = watch_listing(
+        fn an_unlisted_path_roots_at_the_nearest_listed_dir() {
+            // `a/c` is a path this watch's listing does not hold: another watch anchored inside the
+            // subtree holds a slot there, and an event at it reaches this watch by scope. The descent
+            // stops at `a`, the deepest directory the listing holds on the way: rooted at `c` the
+            // walk would carry no prior, and the splice could not find `c` in the listing it splices
+            // into.
+            let watch = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]),
-                &["a", "a/c"],
             );
             assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/a/c"])),
-                slots[0],
-                "an unlisted slot roots the walk at the nearest directory the listing holds",
+                root_of(&watch, path_set(&["/root/a/c"])),
+                entry_path("a"),
+                "an unlisted path roots the walk at the nearest directory the listing holds",
             );
         }
 
         #[test]
         fn a_denied_dir_roots_at_its_parent_dir() {
             // The listing holds `a` denied — the walk could not read it — while another watch
-            // anchored beneath it keeps the slots alive and an event there reaches this watch by
-            // scope. The descent stops at the anchor, which lists `a`: a walk rooted at `a` would
-            // have no prior to stand on.
-            let (tree, watch, root, _slots) = watch_listing(
+            // anchored beneath it holds slots there and an event at them reaches this watch by scope.
+            // The descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no
+            // prior to stand on.
+            let watch = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[("a", denied(1))]),
-                &["a", "a/x"],
             );
             assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/a/x"])),
-                root,
+                root_of(&watch, path_set(&["/root/a/x"])),
+                EntryPath::BASE,
                 "a denied directory roots the walk at the directory that lists it",
-            );
-        }
-
-        #[test]
-        fn a_reaped_slot_roots_one_level_up() {
-            // The listing still holds `a/gone`, but its slot was reaped, so the Tree names nothing
-            // there: the descent stops one level up, at `a` — not at the anchor. The path stays the
-            // basis and the stop moves the root only up; silently (no diagnostic — delete-recreate
-            // churn would flood logs).
-            let (mut tree, watch, _root, slots) = watch_listing(
-                SubtreeScan::builder().build(),
-                dir_snapshot_nested(&[(
-                    "a",
-                    covered(dir_snapshot_nested(&[
-                        ("gone", covered(dir_snapshot(&[]))),
-                        ("kept", covered(dir_snapshot(&[]))),
-                    ])),
-                )]),
-                &["a", "a/gone", "a/kept"],
-            );
-            let (a, gone) = (slots[0], slots[1]);
-            assert!(tree.try_reap(gone));
-            assert!(
-                tree.get(a).is_some(),
-                "fixture: the sibling slot keeps `a` live across the reap's upward cascade",
-            );
-            assert_eq!(
-                root_of(&tree, &watch, path_set(&["/root/a/gone"])),
-                a,
-                "a reaped slot stops the descent one level up, not at the anchor",
             );
         }
 
@@ -2159,25 +2017,25 @@ mod tests {
             // coverage. The whole subtree owed reads the anchor whole, whatever paths a directory
             // anchor names, and so does a walk over no view, which has nothing to root at or skip
             // against.
-            let (tree, file, file_anchor) = watch_with_file_anchor();
+            let file = watch_with_file_anchor();
             for read in [PathScope::Paths(path_set(&["/parentdir/main.rs"])), PathScope::Whole] {
                 assert!(matches!(
-                    walk(&file, read, &tree),
-                    Some((resource, ProofObligation::WholeSubtree)) if resource == file_anchor,
+                    walk(&file, read),
+                    Some((root, ProofObligation::WholeSubtree)) if root.is_base(),
                 ));
             }
 
-            let (tree, mut watch, root, _a, _b) = watch_with_two_children();
+            let mut watch = watch_with_two_children();
             assert!(matches!(
-                walk(&watch, PathScope::Whole, &tree),
-                Some((resource, ProofObligation::WholeSubtree)) if resource == root,
+                walk(&watch, PathScope::Whole),
+                Some((root, ProofObligation::WholeSubtree)) if root.is_base(),
             ));
             let _ = watch.take_view();
             let paths = PathScope::Paths(path_set(&["/root/a"]));
             assert!(
                 matches!(
-                    walk(&watch, paths, &tree),
-                    Some((resource, ProofObligation::WholeSubtree)) if resource == root,
+                    walk(&watch, paths),
+                    Some((root, ProofObligation::WholeSubtree)) if root.is_base(),
                 ),
                 "over no view",
             );

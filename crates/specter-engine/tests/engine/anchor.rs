@@ -4,7 +4,7 @@
 //! below the anchor that finds its root gone or denied loses nothing.
 
 use super::{lifted, path, request, said, unreadable};
-use specter_core::testkit::target_path;
+use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
     LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, StateAccount,
@@ -283,7 +283,7 @@ fn walking_below_the_anchor() -> Harness {
     harness.disk_mut().write("/w/d/e/f", 1);
     harness.inject("/w/d/e/f", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("w");
-    assert_eq!(target_path(harness.request("w")), Path::new("/w/d/e"), "rooted at f's listing");
+    assert_eq!(root_path(harness.request("w")), Path::new("/w/d/e"), "rooted at f's listing");
     harness
 }
 
@@ -305,7 +305,7 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
         );
         assert_eq!(harness.watcher().held(), held, "nothing let go");
         harness.advance_to_read("w");
-        assert_eq!(target_path(harness.request("w")), Path::new(listing));
+        assert_eq!(root_path(harness.request("w")), Path::new(listing));
     }
 }
 
@@ -332,7 +332,7 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
         first.diagnostics,
     );
     harness.advance_to_read("w");
-    assert_eq!(target_path(harness.request("w")), Path::new("/w/d/e"), "the same root, again");
+    assert_eq!(root_path(harness.request("w")), Path::new("/w/d/e"), "the same root, again");
     let mut last = harness.answer("w", denied());
     assert!(unreadable(&last).is_empty(), "named once a burst");
     while harness.watch("w").label() != StateLabel::Idle {
@@ -362,7 +362,7 @@ fn rebasing_below_the_anchor() -> Harness {
     harness.disk_mut().write("/w/d/f", 2);
     harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
-    assert_eq!(target_path(harness.request("w")), Path::new("/w/d"), "rooted at f's listing");
+    assert_eq!(root_path(harness.request("w")), Path::new("/w/d"), "rooted at f's listing");
     harness
 }
 
@@ -383,7 +383,7 @@ fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
     );
     assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst restarts on it");
     harness.advance_to_read("w");
-    assert_eq!(target_path(harness.request("w")), Path::new("/w"), "the listing that held it");
+    assert_eq!(root_path(harness.request("w")), Path::new("/w"), "the listing that held it");
 }
 
 /// A read after a run whose root below the anchor refuses its own `lstat` could not read: the root

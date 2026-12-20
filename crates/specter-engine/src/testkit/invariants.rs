@@ -42,7 +42,7 @@ pub fn assert_invariants(engine: &Engine) {
                         .zip(tree.names_between(holder.anchor(), id))
                         .and_then(|(view, names)| {
                             let (name, above) = names.split_last()?;
-                            listing_at(view, above)?.entries().get(*name)
+                            listing_at(view, above.iter().copied())?.entries().get(*name)
                         })
                         .is_some(),
                 },

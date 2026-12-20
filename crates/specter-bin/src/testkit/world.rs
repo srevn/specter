@@ -54,7 +54,7 @@ use answer::{End, Event, RunTarget, Side};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, unbounded};
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{single_exec_program, subtree_walk, target_path};
+use specter_core::testkit::{root_path, single_exec_program, subtree_walk};
 use specter_core::{
     ArgPart, ArgTemplate, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
@@ -447,23 +447,23 @@ impl World {
         let now = self.clock.now;
         let due: Vec<Walk> = self.unread.extract_if(.., |walk| walk.emitted + 1 == now).collect();
         for Walk { number, owner, emitted, request } in due {
-            let target = target_path(&request).to_path_buf();
+            let root = root_path(&request).into_owned();
             let response = self.walker.walk(request);
             if let ProbeOutcome::SubtreeProven { snapshot, .. } = &response.outcome {
-                self.mark_reads(ahead, owner, &target, snapshot);
+                self.mark_reads(ahead, owner, &root, snapshot);
             }
             self.unanswered.push(Read { number, emitted, response });
         }
     }
 
-    /// Mark the first read of each path a change waits on that `owner`'s walk of `target` lists.
-    fn mark_reads(&mut self, ahead: &Schedule, owner: WatchId, target: &Path, read: &DirSnapshot) {
+    /// Mark the first read of each path a change waits on that `owner`'s walk rooted at `root` lists.
+    fn mark_reads(&mut self, ahead: &Schedule, owner: WatchId, root: &Path, read: &DirSnapshot) {
         for change in &ahead.changes {
             let At::Read { name, path, .. } = &change.at else { continue };
             let key = (name.clone(), path.clone());
             let by = name.as_deref().is_none_or(|name| self.watch_of(name) == Some(owner));
             let path = self.root.0.join(path.as_str());
-            let listed = path.strip_prefix(target).is_ok_and(|relative| lists(read, relative));
+            let listed = path.strip_prefix(root).is_ok_and(|relative| lists(read, relative));
             if by && listed && !self.marks.reads.contains_key(&key) {
                 self.marks.reads.insert(key, self.clock.now);
             }
@@ -778,15 +778,14 @@ impl World {
             Baseline::Absent | Baseline::Unset => None,
         };
         let disk = view.as_ref().or(reference).and_then(|tree| {
-            let anchor = watch.anchor();
             let request = ProbeRequest {
                 owner: watch.id(),
                 correlation: ProbeCorrelation::from(u64::MAX),
-                anchor_path: Arc::clone(&anchor),
+                anchor_path: watch.anchor(),
                 read: match tree {
                     TreeSnapshot::Dir(_) => ProbeRead::Subtree(SubtreeWalk {
                         scan_config: Arc::clone(watch.scan_config()),
-                        ..subtree_walk(anchor)
+                        ..subtree_walk()
                     }),
                     TreeSnapshot::File(_) => ProbeRead::AnchorFile,
                 },
@@ -863,7 +862,7 @@ impl World {
                     ProofObligation::Chains(chains) => format!("chains×{}", chains.iter().count()),
                     ProofObligation::WholeSubtree => "whole".to_owned(),
                 };
-                format!("@{} {obligation}", self.root.show(&walk.target_path))
+                format!("@{} {obligation}", self.root.show(&walk.root.under(&request.anchor_path)))
             }
             ProbeRead::AnchorFile => {
                 format!("anchor file @{}", self.root.show(&request.anchor_path))

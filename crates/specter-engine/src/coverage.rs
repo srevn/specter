@@ -41,8 +41,8 @@ use std::borrow::BorrowMut;
 ///   every shape descends into), every covered Leaf (`leaf_hash` folds where the parent enumerated
 ///   it — a leaf's interior *is* its content), and every covered Dir the shape descends into.
 ///
-/// Neither the pre-fire target nor the watch a commit asks for reads this classification: both read
-/// what the snapshot listed.
+/// Neither a walk's root nor the watch a commit asks for reads this classification: both read what
+/// the snapshot listed.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum CoverageClass {
     Outside,

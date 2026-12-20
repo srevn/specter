@@ -761,12 +761,11 @@ mod tests {
         let (out_tx, out_rx) = unbounded();
         let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
         let watch = key(1);
-        let root: Arc<Path> = Arc::from(temp_dir.path());
         prober.submit(ProbeRequest {
             owner: watch,
             correlation: ProbeCorrelation::from(1),
-            anchor_path: Arc::clone(&root),
-            read: ProbeRead::Subtree(subtree_walk(root)),
+            anchor_path: Arc::from(temp_dir.path()),
+            read: ProbeRead::Subtree(subtree_walk()),
         });
 
         let recv_result = out_rx.recv_timeout(Duration::from_secs(20));

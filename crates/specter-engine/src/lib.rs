@@ -16,7 +16,6 @@ mod graft;
 mod input;
 mod model;
 mod output;
-mod path;
 mod probe;
 mod timer;
 mod transitions;

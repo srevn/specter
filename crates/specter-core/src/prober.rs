@@ -1,6 +1,7 @@
 //! What the prober is asked and what it answers.
 
 use crate::ids::{ProbeCorrelation, WatchId};
+use crate::path::EntryPath;
 use crate::scan::ScanConfig;
 use crate::snapshot::{DirSnapshot, LeafEntry};
 use serde::{Deserialize, Serialize};
@@ -82,10 +83,10 @@ pub enum ProofObligation {
 pub struct ProbeRequest {
     pub owner: WatchId,
     pub correlation: ProbeCorrelation,
-    /// The path its watch is on: a file anchor's own, or the directory a walk's root lies at or
-    /// under, from which the walk measures every dirent's place as the engine's coverage measures
-    /// it. Measured from the root instead, an anchor-relative glob would drop an in-scope leaf
-    /// wherever the walk roots below the anchor.
+    /// The path its watch is on: a file anchor's own, or the directory a walk's root lies under,
+    /// from which the walk measures every dirent's place as the engine's coverage measures it.
+    /// Measured from the root instead, an anchor-relative glob would drop an in-scope leaf wherever
+    /// the walk roots below the anchor.
     pub anchor_path: Arc<Path>,
     pub read: ProbeRead,
 }
@@ -104,16 +105,14 @@ pub enum ProbeRead {
 /// listing, and what it must read afresh.
 #[derive(Debug, Clone)]
 pub struct SubtreeWalk {
-    /// The path of the directory the walk reads, at or under the request's `anchor_path`: a walk
-    /// rooted outside it is a walker fault. The empty path is the engine's word for a root its Tree
-    /// no longer holds, which the walker finds gone.
-    pub target_path: Arc<Path>,
+    /// The directory the walk reads, by its path under the request's `anchor_path`.
+    pub root: EntryPath,
     /// The scan the walk honours, its watch's own.
     pub scan_config: Arc<ScanConfig>,
-    /// The watch's listing of `target_path`, matched to each directory's earlier self by name and
-    /// identity ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh read and
-    /// for one it could not read, and is itself the answer for one the walk reads and finds as it
-    /// holds it. `None` only for a watch that holds no listing yet, whose walk roots at its anchor.
+    /// The watch's listing of `root`, matched to each directory's earlier self by name and identity
+    /// ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh read and for one
+    /// it could not read, and is itself the answer for one the walk reads and finds as it holds it.
+    /// `None` only for a watch that holds no listing yet, whose walk roots at its anchor.
     pub prior: Option<Arc<DirSnapshot>>,
     /// What the walk must read afresh.
     pub obligation: ProofObligation,

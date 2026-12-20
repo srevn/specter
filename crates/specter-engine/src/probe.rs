@@ -8,29 +8,21 @@
 //!    `Engine.correlations` [`crate::counter::MonotonicCounter`] field. The phantom-typed counter
 //!    makes cross-space misuse (minting a [`specter_core::CorrelationId`] from it, or vice versa) a
 //!    compile error, and saturation an unconditional panic.
-//! 2. **State-derived projections.** [`Engine::probe_gate`] is the response path's sole projection:
-//!    one `watches` resolution yielding the gated correlation (the staleness identity) *and* the
-//!    routing class ([`ProbeRoute`]) together, so a `ProbeResponse` resolves the owner's state twice
-//!    (gate, then the [`Engine::take_owner_probe`] disarm) instead of three times.
-//!    [`Engine::probe_correlation`] stays the standalone *liveness* projection every launch guard
-//!    and double-arm backstop reads — the gate is additive, not its replacement. At most one probe
-//!    per owner is structural: one owner is in one state variant, which holds exactly one
-//!    [`crate::model::ProbeSlot`]. The consume triad is layered: `ProbeSlot::disarm` is the
-//!    slot-level consume, [`Engine::take_owner_probe`] the state-level disarm,
-//!    [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke every abandon site
-//!    routes through.
+//! 2. **State-derived projections.** [`Engine::probe_gate`] is the response path's: the route
+//!    ([`ProbeRoute`]) of the read in flight a response answers, the staleness identity and the
+//!    routing class in one. [`Engine::probe_correlation`] is the *liveness* projection every launch
+//!    guard and double-arm backstop reads. At most one probe per owner is structural: one owner is
+//!    in one state variant, which holds exactly one [`crate::model::ProbeSlot`]. The consume triad
+//!    is layered: `ProbeSlot::disarm` is the slot-level consume, [`Engine::take_owner_probe`] the
+//!    state-level disarm, [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke
+//!    every abandon site routes through.
 //! 3. **Request emission.** [`Engine::emit_owner_probe`] is the sole [`ProbeOp::Probe`] construction
-//!    site — one choke that resolves the owner's state *once*, reads the correlation **back off the
-//!    armed slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no
-//!    second copy of the correlation can diverge), takes the root and the proof obligation the phase
-//!    that holds the walk was given, and renders the kind-dispatched wire. Every read is immutable:
-//!    the choke is a pure `&self` state→wire projection, with no accumulator drain. It reads engine
-//!    state, so it homes here without the SRP compromise the prior stateless `emit_*` constructors
-//!    carried. Read-back and the launch sites' loud arm are **co-required**, not redundant: read-back
-//!    guarantees no stranded correlation reaches the wire; the loud arm guarantees an arm-guard miss
-//!    is a crash, not a silent no-probe wedge. Neither subsumes the other. The gate (item 2) is the
-//!    response-side twin — same one-resolution shape, disjoint concern (route demux vs. wire
-//!    emission), so emission never depends on the response-shaped route enum.
+//!    site: the request projected from the owner's state, its correlation read **back off the armed
+//!    slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no second
+//!    copy of the correlation can diverge) and its walk off the phase that holds it. Read-back and
+//!    the launch sites' loud arm are **co-required**, not redundant: read-back guarantees no stranded
+//!    correlation reaches the wire; the loud arm guarantees an arm-guard miss is a crash, not a
+//!    silent no-probe wedge. Neither subsumes the other.
 //! 4. **Consume-once tripwire.** [`DispatchLedger`] (debug builds only) records the high-water
 //!    correlation dispatched per owner. The structural laws (arm-once on the slot, disarm-once via
 //!    [`Engine::take_owner_probe`]) make a double-dispatch unconstructable; the ledger is the
@@ -39,9 +31,8 @@
 use crate::Engine;
 use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Reach, Watch, WatchState};
 use crate::output::StepOutput;
-use crate::path::empty_path;
 use specter_core::{
-    ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId, ResourceKind, SubtreeWalk, WatchId,
+    EntryPath, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceKind, SubtreeWalk, WatchId,
     listing_at,
 };
 use std::sync::Arc;
@@ -65,26 +56,20 @@ impl ProbeOp {
     }
 }
 
-/// State-derived routing class for a probe response — what the dispatcher needs that the response
-/// wire does not supply.
+/// What the dispatch of a probe response reads off the phase whose read it answers, which the
+/// response does not carry. A read is a burst's, before its fire or after it, so the route is total
+/// over exactly those two shapes.
 ///
-/// A read is a burst's, before its fire or after it, so the route is total over exactly those two
-/// shapes. The response handler matches this directly.
-///
-/// Computed by [`Engine::probe_gate`] from the watch's *current* state alongside the gated
-/// correlation, in the one resolution the response makes of it. It is [`Copy`] and is captured
-/// *before* the slot is disarmed: disarm empties the slot but leaves the carrier's variant intact,
-/// so a route captured first stays valid through dispatch.
-///
-/// Each carries `target`, the walk's root and where its answer is committed, read off its phase.
-/// `Verifying` also carries `reach`, which read the walk is — a look's answer is never folded — and
-/// `sent`, the window a closing read's answer is judged against.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+/// Each carries `root`, where the walk roots under its anchor and its answer is committed: a clone,
+/// since the dispatch moves on the phase that holds it. `Verifying` also carries `reach`, which read
+/// the walk is — a look's answer is never folded — and `sent`, the window a closing read's answer
+/// is judged against.
+#[derive(Debug)]
 pub(crate) enum ProbeRoute {
     /// Watch pre-fire stability probe.
-    Verifying { reach: Reach, target: ResourceId, sent: Instant },
+    Verifying { reach: Reach, root: EntryPath, sent: Instant },
     /// Watch post-fire rebase probe.
-    Rebasing { target: ResourceId },
+    Rebasing { root: EntryPath },
 }
 
 /// Debug-only consume-once tripwire.
@@ -141,51 +126,32 @@ impl Engine {
         self.watches.get(owner).and_then(|w| w.state().probe_correlation())
     }
 
-    /// The response-path gate: a watch's in-flight probe correlation **and** routing class, from
-    /// one `watches` resolution.
-    ///
-    /// Folds the staleness identity and the routing class into a single lookup. The correlation is
-    /// read through the public state surface ([`crate::model::WatchState::probe_correlation`] — the
-    /// same projection [`Self::probe_correlation`] reads, so the engine never reaches past that
-    /// surface into a carrier's slot), so a `ProbeResponse` resolves the watch's state twice (here,
-    /// then the [`Self::take_owner_probe`] disarm) rather than three times. The route is [`Copy`];
-    /// the caller gates on the correlation, disarms once, then dispatches on the route — the disarm
-    /// leaves the carrier variant intact, so the route stays valid through dispatch.
-    ///
-    /// `Some((correlation, route))` iff the watch is in a probe-bearing carrier with an armed slot;
-    /// `None` otherwise — an absent `WatchId`, a non-probe-bearing phase (`Idle` / `Batching` /
-    /// `Draining` / `Awaiting`), or no probe in flight — ⇒ the caller emits `StaleProbeResponse`.
-    /// "Armed slot but no route" is unrepresentable: every state whose `probe_correlation` is `Some`
-    /// is, by the same case split, a routable carrier, so there is no armed-but-unroutable arm —
-    /// that case folds structurally into this single `None`.
-    ///
-    /// Distinct from [`Self::probe_correlation`], the standalone *liveness* projection the launch
-    /// guards and double-arm backstops read; the gate is the response path's additive fold, not a
-    /// replacement.
-    ///
-    /// The emission-side twin is [`Self::probe_emission_request`] (driven by
-    /// [`Self::emit_owner_probe`]): the same one-`watches`-resolution shape, resolving the owner's
-    /// state into the outgoing `ProbeRequest` rather than this response-demux route.
-    pub(crate) fn probe_gate(&self, id: WatchId) -> Option<(ProbeCorrelation, ProbeRoute)> {
-        let watch = self.watches.get(id)?;
-        let correlation = watch.state().probe_correlation()?;
-        let route = match watch.state() {
+    /// The route of `id`'s read in flight that `received` answers; `None` where `id` has no such
+    /// read — gone, or in a phase that sends none, or its read cancelled or sent again — which the
+    /// response path says stale. Read through [`crate::model::WatchState::probe_correlation`], the
+    /// projection [`Self::probe_correlation`] reads, so an armed slot is a routable phase by the
+    /// same case split: no read in flight goes unrouted.
+    pub(crate) fn probe_gate(&self, id: WatchId, received: ProbeCorrelation) -> Option<ProbeRoute> {
+        let watch = self
+            .watches
+            .get(id)
+            .filter(|watch| watch.state().probe_correlation() == Some(received))?;
+        match watch.state() {
             WatchState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
-                PreFirePhase::Verifying { reach, target, sent, .. } => {
-                    Some(ProbeRoute::Verifying { reach: *reach, target: *target, sent: *sent })
+                PreFirePhase::Verifying { reach, root, sent, .. } => {
+                    Some(ProbeRoute::Verifying { reach: *reach, root: root.clone(), sent: *sent })
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
             WatchState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
-                PostFirePhase::Rebasing { target, .. } => {
-                    Some(ProbeRoute::Rebasing { target: *target })
+                PostFirePhase::Rebasing { root, .. } => {
+                    Some(ProbeRoute::Rebasing { root: root.clone() })
                 }
                 PostFirePhase::Awaiting(_) => None,
             },
             // No slot, structurally — the read-back above already returned `None` for both.
             WatchState::Idle | WatchState::Pending(_) => None,
-        }?;
-        Some((correlation, route))
+        }
     }
 
     /// Consume the owner's in-flight probe and return its correlation (`None` if none was in flight).
@@ -281,23 +247,22 @@ impl Engine {
 
     /// The request of `owner`'s read in flight, or `None` where it has none: its correlation read
     /// back off the armed slot, its watch's path, and by the anchor's kind a file's `lstat` or the
-    /// walk its phase holds.
+    /// walk its phase holds, over the view's listing at the walk's root.
     fn probe_emission_request(&self, owner: WatchId) -> Option<ProbeRequest> {
         let watch = self.watches.get(owner)?;
-        let anchor = watch.anchor();
 
         // Read back through the projection `Self::probe_correlation` reads: a slot with no read in
         // flight emits nothing. A phase that sends no read (Batching, Draining, Awaiting, a watch
         // at rest or with no anchor) holds no slot, so its arm below is dead once the read-back
         // succeeded, and folds to `None` as the response gate's twin arm does.
         let correlation = watch.state().probe_correlation()?;
-        let (target, obligation) = match watch.state() {
+        let (root, obligation) = match watch.state() {
             WatchState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
-                PreFirePhase::Verifying { target, obligation, .. } => (*target, obligation),
+                PreFirePhase::Verifying { root, obligation, .. } => (root, obligation),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
             WatchState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
-                PostFirePhase::Rebasing { target, obligation, .. } => (*target, obligation),
+                PostFirePhase::Rebasing { root, obligation, .. } => (root, obligation),
                 PostFirePhase::Awaiting(_) => return None,
             },
             WatchState::Idle | WatchState::Pending(_) => return None,
@@ -310,17 +275,15 @@ impl Engine {
             read: match watch.kind() {
                 Some(ResourceKind::File) => ProbeRead::AnchorFile,
                 // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
-                // `Vanished`, the anchor's loss. `target` is at or under the anchor, every walk's
-                // being the walk rule's resolution ([`crate::burst::walk`]), so the walker finds
-                // its root's place under the anchor's path. The obligation's chains are shared with
-                // the phase that holds them, not copied.
+                // `Vanished`, the anchor's loss. The obligation's chains are shared with the phase
+                // that holds them, not copied.
                 _ => ProbeRead::Subtree(SubtreeWalk {
-                    target_path: self.tree.path_of(target).unwrap_or_else(empty_path),
+                    root: root.clone(),
                     scan_config: Arc::clone(watch.scan_config()),
-                    prior: self
-                        .tree
-                        .names_between(anchor, target)
-                        .and_then(|names| listing_at(watch.view_dir()?, &names).cloned()),
+                    prior: watch
+                        .view_dir()
+                        .and_then(|view| listing_at(view, root.segments()))
+                        .cloned(),
                     obligation: obligation.clone(),
                 }),
             },

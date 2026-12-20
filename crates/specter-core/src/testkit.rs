@@ -13,5 +13,5 @@ pub use builders::{
     dir_snapshot_nested_at, entry_path, file_leaf, key, leaf, non_zero, proven, uncovered,
 };
 pub use effect::effect;
-pub use prober::{anchor_file_request, subtree_walk, target_path};
+pub use prober::{anchor_file_request, root_path, subtree_walk};
 pub use program::{predicate_then_program, single_exec_program, true_program};

@@ -9,16 +9,16 @@ use crate::engine::is_timer_referenced;
 use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
     ActiveBurst, AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
-    PathScope, PathSet, PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TimerKind,
-    TreeSnapshot, Watch, WatchState, WindowReopening, quiescence_verdict, reopens,
+    PathScope, PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TimerKind, TreeSnapshot,
+    Watch, WatchState, WindowReopening, quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
-    FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
-    ResourceId, ResourceKind, SettleSpec, TimerId, WatchId, WindowTrigger, diff_leaf,
+    EntryPath, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
+    ResourceId, ResourceKind, SettleSpec, TimerId, WatchId, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -173,11 +173,9 @@ impl Engine {
         let watch = response.owner;
         let received = response.correlation;
 
-        // One resolution yields the gated correlation *and* the routing class. The route is captured
-        // with the gate — before the disarm — so it stays valid through dispatch (disarm empties
-        // the slot but leaves the carrier variant intact). An absent gate or a `received` mismatch
+        // The gate reads the armed slot, so it comes before the disarm. A response it routes nowhere
         // is every stale path.
-        let Some((_, route)) = self.probe_gate(watch).filter(|&(c, _)| c == received) else {
+        let Some(route) = self.probe_gate(watch, received) else {
             out.diagnostics
                 .push(Diagnostic::StaleProbeResponse { owner: watch, correlation: received });
             return;
@@ -193,11 +191,11 @@ impl Engine {
         self.dispatch_ledger.record(watch, received);
 
         match route {
-            ProbeRoute::Verifying { reach, target, sent } => {
-                self.dispatch_pre_fire(watch, reach, target, sent, response.outcome, now, out);
+            ProbeRoute::Verifying { reach, root, sent } => {
+                self.dispatch_pre_fire(watch, reach, &root, sent, response.outcome, now, out);
             }
-            ProbeRoute::Rebasing { target } => {
-                self.dispatch_rebase(watch, target, response.outcome, now, out);
+            ProbeRoute::Rebasing { root } => {
+                self.dispatch_rebase(watch, &root, response.outcome, now, out);
             }
         }
     }
@@ -217,13 +215,13 @@ impl Engine {
     ///   without, and the certificate lowers to `Authoritative`. A [`Denial::Hole`] shape's stays
     ///   unread.
     /// - **Read, or not.** An answer that read all it was sent for is the view from its arrival,
-    ///   before it is judged ([`Engine::commit`] at `target`, the walk's root), so the watch set
-    ///   follows the tree at the pace of reads, and its diff is sorted ([`Self::window_reopening`]);
-    ///   one the walker could not fully read changes nothing.
+    ///   before it is judged ([`Engine::commit`] at `root`, the walk's), so the watch set follows
+    ///   the tree at the pace of reads, and its diff is sorted ([`Self::window_reopening`]); one
+    ///   the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
-        &mut self, id: WatchId, target: ResourceId, outcome: ProbeOutcome, last: bool,
-        now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, root: &EntryPath, outcome: ProbeOutcome, last: bool, now: Instant,
+        out: &mut StepOutput,
     ) -> CertifiedResponse {
         let (answer, authority) = match outcome {
             ProbeOutcome::AnchorOk(leaf) => {
@@ -284,13 +282,13 @@ impl Engine {
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the watch's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
-        match self.commit(id, target, answer, out) {
-            Some(commit) => CertifiedResponse::Read(self.window_reopening(id, target, &commit)),
+        match self.commit(id, root, answer, out) {
+            Some(commit) => CertifiedResponse::Read(self.window_reopening(id, root, &commit)),
             None => {
                 debug_assert!(
                     false,
                     "certify_probe_response: the view could not take an answer at its walk's root \
-                     (watch = {id:?}, target = {target:?})",
+                     (watch = {id:?}, root = {root:?})",
                 );
                 self.abandon_burst(id, now, out);
                 CertifiedResponse::Degraded
@@ -298,12 +296,12 @@ impl Engine {
         }
     }
 
-    /// What `commit`, the answer of `id`'s walk rooted at `target`, reopens the burst's window for
+    /// What `commit`, the answer of `id`'s walk rooted at `root`, reopens the burst's window for
     /// ([`reopens`]), against what the walk covered, what was noted while it ran and what the burst
     /// owes. Nothing where the commit was the watch's first read, which is its baseline, and nothing
     /// past its fire: a rebase's cut proves nothing.
     fn window_reopening(
-        &self, id: WatchId, target: ResourceId, commit: &Commit,
+        &self, id: WatchId, root: &EntryPath, commit: &Commit,
     ) -> Option<WindowReopening> {
         let watch = self.watches.get(id)?;
         let burst = watch.pre_fire_burst()?;
@@ -315,19 +313,9 @@ impl Engine {
             PriorView::Absence => None,
             PriorView::View(prior) => Some(prior),
         };
-        // The commit has just reached `target`, so its path resolves; a miss reopens the window
-        // rather than conclude over a diff nothing sorted.
-        let Some(base) = self.tree.path_of(target) else {
-            debug_assert!(false, "window_reopening: the commit's root {target:?} resolves no path");
-            return Some(WindowReopening {
-                by: WindowTrigger::Event,
-                owed: PathSet::new(),
-                path: None,
-            });
-        };
         reopens(
             &commit.diff,
-            &base,
+            &root.under(watch.path()),
             prior,
             &commit.answer,
             [covers, &burst.named],
@@ -339,7 +327,7 @@ impl Engine {
     /// The single Verifying-phase choke: certify the response through
     /// [`Self::certify_probe_response`], then hand it to the pre-fire consequence of what it is.
     /// The certifier owns the lower→kind-check→commit spine (shared with [`Self::dispatch_rebase`]);
-    /// this routine owns only the pre-fire consequence. `reach` is which read the walk is, `target`
+    /// this routine owns only the pre-fire consequence. `reach` is which read the walk is, `root`
     /// where it was rooted and `sent` when, all read off its `Verifying` phase by the gate. Only a
     /// closing read's answer is ever the burst's last, so only its answer is lowered at the bound.
     ///
@@ -348,11 +336,11 @@ impl Engine {
     /// anchor itself ([`Self::dispatch_rebase`] maps the same variants to its own). `Degraded` ⇒
     /// nothing: the certifier already resolved the terminal.
     fn dispatch_pre_fire(
-        &mut self, watch: WatchId, reach: Reach, target: ResourceId, sent: Instant,
+        &mut self, watch: WatchId, reach: Reach, root: &EntryPath, sent: Instant,
         outcome: ProbeOutcome, now: Instant, out: &mut StepOutput,
     ) {
         let last = reach == Reach::Close && self.is_deadline_reached(watch);
-        match self.certify_probe_response(watch, target, outcome, last, now, out) {
+        match self.certify_probe_response(watch, root, outcome, last, now, out) {
             CertifiedResponse::Read(reopening) => {
                 self.dispatch_pre_fire_read(watch, reopening, reach, sent, now, out);
             }
@@ -360,10 +348,10 @@ impl Engine {
                 self.dispatch_pre_fire_unread(watch, denied, reach, sent, now, out);
             }
             CertifiedResponse::Vanished => {
-                self.dispatch_pre_fire_vanished(watch, target, now, out);
+                self.dispatch_pre_fire_vanished(watch, root, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_pre_fire_failed(watch, target, reach, sent, failure, now, out);
+                self.dispatch_pre_fire_failed(watch, root, reach, sent, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
@@ -377,26 +365,26 @@ impl Engine {
     /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
     /// resolved the terminal.
     fn dispatch_rebase(
-        &mut self, watch: WatchId, target: ResourceId, outcome: ProbeOutcome, now: Instant,
+        &mut self, watch: WatchId, root: &EntryPath, outcome: ProbeOutcome, now: Instant,
         out: &mut StepOutput,
     ) {
-        match self.certify_probe_response(watch, target, outcome, true, now, out) {
+        match self.certify_probe_response(watch, root, outcome, true, now, out) {
             CertifiedResponse::Read(_) => self.dispatch_rebase_read(watch, now, out),
             CertifiedResponse::Unread(denied) => {
                 self.dispatch_rebase_unread(watch, denied.iter(), now, out);
             }
             CertifiedResponse::Vanished => {
-                self.dispatch_rebase_vanished(watch, target, now, out);
+                self.dispatch_rebase_vanished(watch, root, now, out);
             }
             CertifiedResponse::Failed(failure) => {
-                self.dispatch_rebase_failed(watch, target, failure, now, out);
+                self.dispatch_rebase_failed(watch, root, failure, now, out);
             }
             CertifiedResponse::Degraded => {}
         }
     }
 
-    /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `id`'s view:
-    /// a directory's through [`graft`], which brings the claims under `target` to it; a file anchor's
+    /// Commit `answer`, a walk's answer at `root` that read all it was sent for, to `id`'s view: a
+    /// directory's through [`graft`], which brings the claims under the root to it; a file anchor's
     /// leaf in place ([`crate::model::Watch::install_view_file`]), its diff of the two leaves, or
     /// of the leaf alone where the view held none, and its watch asked for again where it departed
     /// ([`claim_departed`]). Returns what it committed; `None` where the view holds no place for
@@ -404,12 +392,12 @@ impl Engine {
     ///
     /// The answer's kind is the watch's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
-    pub(crate) fn commit(
-        &mut self, id: WatchId, target: ResourceId, answer: TreeSnapshot, out: &mut StepOutput,
+    fn commit(
+        &mut self, id: WatchId, root: &EntryPath, answer: TreeSnapshot, out: &mut StepOutput,
     ) -> Option<Commit> {
         match answer {
             TreeSnapshot::Dir(listing) => {
-                graft(id, target, &listing, &mut self.tree, &mut self.watches, out)
+                graft(id, root, &listing, &mut self.tree, &mut self.watches, out)
             }
             TreeSnapshot::File(leaf) => {
                 let watch = self.watches.get_mut(id)?;
@@ -420,7 +408,8 @@ impl Engine {
                     answer: TreeSnapshot::File(leaf.clone()),
                 };
                 watch.install_view_file(leaf);
-                claim_departed(id, target, &mut self.tree, out);
+                // At the watch's anchor: a file's read roots there.
+                claim_departed(id, watch.anchor(), &mut self.tree, out);
                 Some(commit)
             }
         }
@@ -523,8 +512,8 @@ impl Engine {
                         self.end_run(id, end, now, out);
                         self.rebase_baseline(id);
                         match self.rebase_walk(id) {
-                            Some((target, obligation)) => {
-                                self.transition_to_rebasing(id, target, obligation, now, out);
+                            Some((root, obligation)) => {
+                                self.transition_to_rebasing(id, root, obligation, now, out);
                             }
                             None => self.restart_or_finish(id, now, out),
                         }
@@ -871,7 +860,7 @@ impl Engine {
         }
     }
 
-    /// (pre-fire, Vanished) — the walk found nothing at `target`, its root.
+    /// (pre-fire, Vanished) — the walk found nothing at `root`.
     ///
     /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there — the anchor
     /// is gone: [`Diagnostic::ProbeVanished`], then its loss ([`Self::lose_anchor`]).
@@ -881,27 +870,21 @@ impl Engine {
     /// the walk read ([`Self::note_walk_read`]), noted as one is ([`Self::note`]) and narrated by
     /// nothing: the next walk reads the listing that held the root, one level up — a look, or the
     /// closing read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root
-    /// that goes on vanishing climbs to the anchor in at most its depth. No claim is released. The
-    /// watch's claim on the root holds its slot, so its path resolves; where it does not, the walk
-    /// degrades to the anchor's loss.
+    /// that goes on vanishing climbs to the anchor in at most its depth. No claim is released.
     fn dispatch_pre_fire_vanished(
-        &mut self, id: WatchId, target: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, root: &EntryPath, now: Instant, out: &mut StepOutput,
     ) {
         let Some(watch) = self.watches.get(id) else {
             return;
         };
-        let anchor = watch.anchor();
-        match self.tree.path_of(target) {
-            Some(root) if target != anchor => {
-                self.note_walk_read(id, None, now);
-                self.note(id, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
-                self.rest_or_close(id, now, out);
-            }
-            _ => {
-                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
-                self.lose_anchor(id, out);
-            }
+        if root.is_base() {
+            out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
+            self.lose_anchor(id, out);
+        } else {
+            let gone = EntryNote::Gone(Arc::from(root.under(watch.path())));
+            self.note_walk_read(id, None, now);
+            self.note(id, &gone, NoteOrigin::Own, now, out);
+            self.rest_or_close(id, now, out);
         }
     }
 
@@ -926,26 +909,25 @@ impl Engine {
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
-        &mut self, id: WatchId, target: ResourceId, reach: Reach, sent: Instant,
+        &mut self, id: WatchId, root: &EntryPath, reach: Reach, sent: Instant,
         failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
         let Some(watch) = self.watches.get(id) else {
             return;
         };
-        let anchor = watch.anchor();
-        match (failure, self.tree.path_of(target)) {
-            (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
-                let denied = NonEmptyPathSet::new(BTreeSet::from([root]))
+        match failure {
+            ProbeFailure::Denied { .. } if root.is_base() => {
+                out.diagnostics
+                    .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
+                self.refuse_anchor(id, DescentFinding::Refused(watch.anchor()), out);
+            }
+            ProbeFailure::Denied { .. } => {
+                let unread = Arc::from(root.under(watch.path()));
+                let denied = NonEmptyPathSet::new(BTreeSet::from([unread]))
                     .expect("a set of one path is not empty");
                 self.dispatch_pre_fire_unread(id, denied, reach, sent, now, out);
             }
-            (ProbeFailure::Denied { .. }, _) => {
-                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics
-                    .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.refuse_anchor(id, DescentFinding::Refused(anchor), out);
-            }
-            (ProbeFailure::Pressure { .. }, _) => {
+            ProbeFailure::Pressure { .. } => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
                 self.note_walk_unread(id, [], now, out);
@@ -990,7 +972,7 @@ impl Engine {
         self.abandon_burst(id, now, out);
     }
 
-    /// (Rebase, Vanished) — the walk found nothing at `target`, its root, the post-fire mirror of
+    /// (Rebase, Vanished) — the walk found nothing at `root`, the post-fire mirror of
     /// [`Self::dispatch_pre_fire_vanished`].
     ///
     /// At the anchor — its departure while the command ran was the run's ([`Self::depart_anchor`])
@@ -1004,22 +986,18 @@ impl Engine {
     /// the listing that held the root. Nothing is parked — all the walk was sent for was at or under
     /// the root, and went with it.
     fn dispatch_rebase_vanished(
-        &mut self, id: WatchId, target: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, root: &EntryPath, now: Instant, out: &mut StepOutput,
     ) {
         let Some(watch) = self.watches.get(id) else {
             return;
         };
-        let anchor = watch.anchor();
-        match self.tree.path_of(target) {
-            Some(root) if target != anchor => {
-                self.note(id, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
-                self.restart_or_finish(id, now, out);
-            }
-            _ => {
-                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
-                self.lose_anchor(id, out);
-            }
+        if root.is_base() {
+            out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
+            self.lose_anchor(id, out);
+        } else {
+            let gone = EntryNote::Gone(Arc::from(root.under(watch.path())));
+            self.note(id, &gone, NoteOrigin::Own, now, out);
+            self.restart_or_finish(id, now, out);
         }
     }
 
@@ -1034,24 +1012,23 @@ impl Engine {
     ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
     ///   takes [`Engine::note_walk_unread`].
     fn dispatch_rebase_failed(
-        &mut self, id: WatchId, target: ResourceId, failure: ProbeFailure, now: Instant,
+        &mut self, id: WatchId, root: &EntryPath, failure: ProbeFailure, now: Instant,
         out: &mut StepOutput,
     ) {
         let Some(watch) = self.watches.get(id) else {
             return;
         };
-        let anchor = watch.anchor();
-        match (failure, self.tree.path_of(target)) {
-            (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
-                self.dispatch_rebase_unread(id, [&root], now, out);
-            }
-            (ProbeFailure::Denied { .. }, _) => {
-                debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
+        match failure {
+            ProbeFailure::Denied { .. } if root.is_base() => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.refuse_anchor(id, DescentFinding::Refused(anchor), out);
+                self.refuse_anchor(id, DescentFinding::Refused(watch.anchor()), out);
             }
-            (ProbeFailure::Pressure { .. }, _) => {
+            ProbeFailure::Denied { .. } => {
+                let unread = Arc::from(root.under(watch.path()));
+                self.dispatch_rebase_unread(id, [&unread], now, out);
+            }
+            ProbeFailure::Pressure { .. } => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
                 self.dispatch_rebase_unread(id, [], now, out);
