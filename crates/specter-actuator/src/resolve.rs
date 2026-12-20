@@ -232,9 +232,9 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// runs in the anchor, which is no path from itself; a watched file's, in the directory that holds
 /// it, from where the anchor is the file's name. `Command::current_dir` takes a directory alone.
 ///
-/// The anchor's kind is read here alone, so the directory and the path an entry is said by
-/// ([`render_relative`]) cannot part. No Effect's is [`ResourceKind::Unknown`]: a watch fires on an
-/// anchor it holds as a file or a directory, and the arm panics.
+/// The anchor's kind is read here alone, so the directory, the path an entry is said by
+/// ([`render_relative`]) and the event kind cannot part. No Effect's is [`ResourceKind::Unknown`]:
+/// a watch fires on an anchor it holds as a file or a directory, and the arm panics.
 #[must_use]
 pub(crate) fn resolve_cwd(effect: &Effect) -> (&Path, Option<&Path>) {
     let anchor_path: &Path = &effect.anchor_path;
@@ -518,11 +518,11 @@ fn build_env<'a>(
 ) -> Vec<EnvVar<'a>> {
     let DerivedValues { path_lossy, relative_lossy, anchor_lossy, parent_lossy, time_str, base } =
         derived;
-    // `event_kind` derives from the fire shape — Subtree/PerFile agree with the originating watch's
-    // EffectScope by construction, so there is no second source-of-truth to consult.
-    let event_kind: &'static str = match effect.target {
-        EffectTarget::Subtree { .. } => "dir-subtree",
-        EffectTarget::PerFile { .. } => "file",
+    // What `SPECTER_PATH` names: a subtree Effect's anchor, a file where its command runs in the
+    // directory that holds it; a per-file Effect's file.
+    let event_kind: &'static str = match (&effect.target, base) {
+        (EffectTarget::Subtree { .. }, None) => "dir-subtree",
+        (EffectTarget::Subtree { .. }, Some(_)) | (EffectTarget::PerFile { .. }, _) => "file",
     };
     let capacity = SPECTER_ENV_BASE_COUNT + usize::from(diff_path.is_some());
     let mut env: Vec<EnvVar<'a>> = Vec::with_capacity(capacity);
@@ -624,7 +624,8 @@ mod tests {
     /// spawn time. Tests pass the anchor and the file's path; the helper does no extra dispatch.
     ///
     /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file relative path, `PerStableFile`
-    /// ⇒ per-file relative path); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
+    /// ⇒ per-file relative path); on the directory anchor it builds, the shape decides
+    /// `SPECTER_EVENT_KIND`.
     fn make_effect(
         watch_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
         relative: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
@@ -1381,7 +1382,8 @@ mod tests {
 
     /// A subtree Effect on a file anchor, whose diff holds the anchor's own entry written: its
     /// command runs in the directory that holds the file, so `${specter.modified}` and
-    /// `SPECTER_MODIFIED` say the entry by the file's name. Its kind is the subtree's.
+    /// `SPECTER_MODIFIED` say the entry by the file's name. Its kind is a file's, what `SPECTER_PATH`
+    /// names.
     #[test]
     fn resolve_a_subtree_effect_on_a_file_anchor() {
         let diff = Diff { modified: smallvec![entry_ref("", 1)], ..Default::default() };
@@ -1401,10 +1403,7 @@ mod tests {
         let spec = resolve(&effect);
         assert_eq!(argv(&spec), ["lint", "f"]);
         assert_eq!(spec.env.iter().find(|e| e.key == "SPECTER_MODIFIED").unwrap().value, "f");
-        assert_eq!(
-            spec.env.iter().find(|e| e.key == "SPECTER_EVENT_KIND").unwrap().value,
-            "dir-subtree"
-        );
+        assert_eq!(spec.env.iter().find(|e| e.key == "SPECTER_EVENT_KIND").unwrap().value, "file");
     }
 
     /// An entry is said by its path from the directory its command runs in. A directory anchor's
