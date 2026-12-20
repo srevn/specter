@@ -281,7 +281,7 @@ mod tests {
         use specter_core::diff_dir_pair;
 
         #[test]
-        fn a_subtree_only_watch_claims_dir_creates_only() {
+        fn a_structure_only_watch_claims_directories_alone() {
             // Diff::all_created over a fresh response ⇒ every entry is a creation. A mask that hears
             // listings alone ⇒ the Dir's watch is asked for, the Leaf's is not.
             let (mut tree, watches, root, watch) = anchor(ClassSet::STRUCTURE);
@@ -311,7 +311,7 @@ mod tests {
         }
 
         #[test]
-        fn a_per_file_watch_claims_a_leaf_create() {
+        fn a_content_watch_claims_files_and_directories() {
             // A mask that hears files ⇒ a Leaf's watch is asked for too.
             let (mut tree, watches, root, watch) = anchor(ClassSet::CONTENT);
             let response = dir_snapshot_nested_at(
@@ -334,7 +334,7 @@ mod tests {
             assert_eq!(
                 asks(&tree, &out),
                 [(slot("a.rs"), Some(ClassSet::CONTENT)), (slot("sub"), Some(ClassSet::CONTENT))],
-                "the watch of both the Dir and the Leaf under per-file"
+                "the watch of both the Dir and the Leaf"
             );
         }
 
@@ -537,7 +537,7 @@ mod tests {
         }
 
         #[test]
-        fn a_per_file_leaf_deletion_releases_its_watch() {
+        fn a_file_deletion_releases_its_watch() {
             // A mask that hears files: a covered Leaf holds its watch's claim, and its deletion lets
             // it go, as its creation claimed it.
             let (mut tree, _, root, watch) = anchor(ClassSet::CONTENT);
@@ -568,8 +568,8 @@ mod tests {
         fn a_release_gives_back_the_held_watch_whatever_the_slot_became() {
             // A bind can place a shared slot's watch anew on a directory between this watch's install
             // and its release: at the rim of a one-level bound a directory is a boundary, where no
-            // install puts a kernel watch. The release gives the per-file claim back all the same,
-            // or it, the slot and its kernel watch would stay for the daemon's lifetime.
+            // install puts a kernel watch. The release gives the file's claim back all the same, or
+            // it, the slot and its kernel watch would stay for the daemon's lifetime.
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
@@ -678,9 +678,9 @@ mod tests {
 
         #[test]
         fn watches_no_symlink_or_special_leaf() {
-            // A per-file watch watches its regular file; then the file is replaced by a FIFO, beside
-            // a symlink and a new regular file. The replaced file gives its watch back, the new file
-            // takes one, and the FIFO and the symlink take none.
+            // A watch that hears files watches its regular file; then the file is replaced by a FIFO,
+            // beside a symlink and a new regular file. The replaced file gives its watch back, the
+            // new file takes one, and the FIFO and the symlink take none.
             let (mut tree, mut watches, root, watch) = anchor(ClassSet::CONTENT);
             let mut graft_response = |tree: &mut Tree, response| {
                 let mut out = StepOutput::default();
@@ -942,7 +942,7 @@ mod tests {
                 .expect("descendant `nested.rs` must be materialised");
             assert!(
                 tree.get(nested).is_some_and(crate::model::Resource::is_claimed),
-                "a per-file watch claims what the new directory lists",
+                "a watch that hears files claims what the new directory lists",
             );
         }
     }
