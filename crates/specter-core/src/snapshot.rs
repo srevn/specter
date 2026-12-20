@@ -1026,10 +1026,11 @@ fn names(relative: &Path) -> Option<Vec<&str>> {
 /// Walks in lock-step, pruning equal-`dir_hash` subtrees. Each output list is in **stable depth-first
 /// pre-order**: `BTreeMap` iteration (lexicographic within a directory) then fixed recursion, so a
 /// directory entry is immediately followed by its whole subtree, before the directory's lexical
-/// siblings. Deterministic and replay-stable (`Diff: PartialEq`) but **not** a flat lexicographic
-/// sort of `parent/child` paths: the two diverge whenever a sibling sorts between a directory and
-/// its children (`d.txt` between `d` and `d/file`, since `/` = 0x2F sorts after `.` = 0x2E).
-/// `renamed` is in old-side traversal order, not sorted by `from` (see `pair_renames`).
+/// siblings: [`EntryPath`]'s order. Deterministic and replay-stable (`Diff: PartialEq`) but **not**
+/// a flat lexicographic sort of `parent/child` paths: the two diverge whenever a sibling sorts
+/// between a directory and its children (`d.txt` between `d` and `d/file`, since `/` = 0x2F sorts
+/// after `.` = 0x2E). `renamed` is in old-side traversal order, not sorted by `from` (see
+/// `pair_renames`).
 ///
 /// Cross-level rename detection: the per-level walk collects deltas keyed by `fs_id`; a
 /// `pair_renames` post-pass then pairs `Created` and `Deleted` across the whole walk into `Renamed`.
@@ -2933,8 +2934,8 @@ mod tests {
         #[test]
         fn created_is_depth_first_preorder_not_flat_lex() {
             // Contract pin: `created` is stable depth-first pre-order — a directory entry, then its
-            // whole subtree, then the directory's lexical siblings — NOT a flat lexicographic sort
-            // of `parent/child` paths.
+            // whole subtree, then the directory's lexical siblings — which is `EntryPath`'s order,
+            // and NOT a flat lexicographic sort of `parent/child` paths.
             //
             // `{"d": Dir{"file"}, "d.txt": Leaf}` is the minimal divergent fixture: depth-first
             // pre-order yields ["d", "d/file", "d.txt"], while a flat-lex sort would place "d.txt"
@@ -2963,6 +2964,10 @@ mod tests {
                 created,
                 vec!["d", "d/file", "d.txt"],
                 "created must be stable depth-first pre-order",
+            );
+            assert!(
+                diff.created.iter().map(|entry| &entry.relative).is_sorted(),
+                "pre-order is the paths' own order",
             );
 
             let mut flat_lex = created.clone();

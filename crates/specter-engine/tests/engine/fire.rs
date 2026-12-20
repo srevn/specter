@@ -531,9 +531,8 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 }
 
 /// A per-file run of files created, written and renamed at once: `z`, `d/b` and `d.txt` made, `m`
-/// written and `old` renamed to `a`. The fire numbers its Effects in the order it pushes them, the
-/// created in the diff's order, then the written, then the renamed; the step hands them in their
-/// files' slots' order, `m`'s made by the first read and the others' by the burst's commit.
+/// written and `old` renamed to `a`. The fire hands its files in their paths' order, `d/b` before
+/// `d.txt`, and numbers them in it.
 #[test]
 fn a_per_file_run_of_files_created_written_and_renamed() {
     let mut harness = Harness::new(["/src/d/", "/src/m", "/src/old"]);
@@ -556,7 +555,7 @@ fn a_per_file_run_of_files_created_written_and_renamed() {
         .iter()
         .map(|effect| (effect.relative(), effect.correlation.as_u64()))
         .collect();
-    assert_eq!(files, [("m", 4), ("d/b", 1), ("d.txt", 2), ("z", 3), ("a", 5)]);
+    assert_eq!(files, [("a", 1), ("d/b", 2), ("d.txt", 3), ("m", 4), ("z", 5)]);
 }
 
 /// A watch detached while its command runs is gone at its removal, each kernel watch its tree held

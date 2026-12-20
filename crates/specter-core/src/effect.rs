@@ -73,8 +73,8 @@ impl Effect {
         }
     }
 
-    /// A per-file Effect's file, by its slot: one fire's Effects leave in their slots' order. `None`
-    /// for a subtree Effect, which is alone in its step.
+    /// A per-file Effect's file, by its slot, which its completion carries back
+    /// ([`EffectCompletion::new`]); `None` for a subtree Effect.
     #[must_use]
     pub const fn resource(&self) -> Option<ResourceId> {
         match &self.target {

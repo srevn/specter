@@ -887,7 +887,7 @@ fn a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
             2004 w2 #1 held {a=1 b=1} diff c:[a,b]
             2306 w2 idle
             6006 w idle
-            9004 w #2 held {b=1 c=1} per-file[c,b]
+            9004 w #2 held {b=1 c=1} per-file[b,c]
             9004 w2 #2 held {b=1 c=1} diff c:[c]
             9304 w2 idle
             9606 w idle

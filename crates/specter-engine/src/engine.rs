@@ -75,8 +75,8 @@ impl Engine {
     }
 
     /// The pure step: `input` at `now`, deterministic and total, with no call out. What it hands
-    /// back is sealed ([`StepOutput::sort_for_emission`]), the slots it owes the sensor a word on
-    /// and the watches it sends down their paths left in it for the round ([`Self::answer_watches`]).
+    /// back holds the slots it owes the sensor a word on and the watches it sends down their paths,
+    /// left in it for the round ([`Self::answer_watches`]).
     #[must_use]
     pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> StepOutput {
         let mut out = StepOutput::default();
@@ -103,7 +103,6 @@ impl Engine {
                 self.on_arm_absorb(watch, duration, now, &mut out);
             }
         }
-        out.sort_for_emission();
         out
     }
 
@@ -201,8 +200,7 @@ impl Engine {
             debug_assert!(false, "a detach is handed a watch the registry holds (watch = {id:?})");
             return;
         };
-        // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
-        // lines read as what its detach caused.
+        // Said first, so each match's lines read as what its detach caused.
         out.diagnostics.push(Diagnostic::WatchDetached {
             watch: watch.reference(id),
             reason,

@@ -827,7 +827,7 @@ fn a_failed_per_file_run_then_a_change() {
             2 idle
             2004 #1 held {a=1 trig=1} per-file[trig]
             2306 idle
-            7004 #2 held {a=1 new=1 out=1 trig=1} per-file[trig,new]
+            7004 #2 held {a=1 new=1 out=1 trig=1} per-file[new,trig]
             7604 idle
             end: idle; view = disk; reference = disk
             ",
@@ -871,7 +871,7 @@ fn a_per_file_run_failing_for_one_file_of_a_new_directory() {
             2 idle
             2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
             2604 idle
-            7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
+            7004 #2 held {c=1 d/{a=1 b=1}} per-file[c,d/a]
             7604 idle
             end: idle; view = disk; reference = disk
             ",

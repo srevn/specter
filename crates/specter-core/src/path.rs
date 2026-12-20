@@ -3,6 +3,7 @@
 
 use compact_str::CompactString;
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::fmt;
 use std::path::Path;
 
@@ -161,6 +162,26 @@ impl<'a> FromIterator<&'a str> for EntryPath {
     }
 }
 
+/// The order a listing iterates in: a directory before its entries, and those before the sibling
+/// whose name extends the directory's, `d/b` before `d.txt`. The base's own entry is the least.
+impl Ord for EntryPath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // By bytes, the separator before any other: the segments' order, no name holding one. Where
+        // one path is the other's start, the shorter is first.
+        let key = |byte: u8| (byte != b'/', byte);
+        match self.0.bytes().zip(other.0.bytes()).find(|(a, b)| a != b) {
+            Some((a, b)) => key(a).cmp(&key(b)),
+            None => self.0.len().cmp(&other.0.len()),
+        }
+    }
+}
+
+impl PartialOrd for EntryPath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl fmt::Display for EntryPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -170,6 +191,8 @@ impl fmt::Display for EntryPath {
 #[cfg(test)]
 mod tests {
     use super::{AttachPath, AttachPathError, EntryPath};
+    use proptest::prelude::*;
+    use std::cmp::Ordering;
     use std::path::Path;
 
     /// Each empty segment and each `.` is dropped, so a path written two ways is held one way; `/`
@@ -234,5 +257,32 @@ mod tests {
         assert_eq!(name.parent_under(base).as_os_str(), "/w/f");
         assert_eq!(deep.under(base).as_os_str(), "/w/f/n/g");
         assert_eq!(deep.parent_under(base).as_os_str(), "/w/f/n");
+    }
+
+    /// Paths order as a listing iterates: the base's own entry first, a directory before its entries,
+    /// and those before each sibling whose name extends the directory's, whatever byte follows it
+    /// there.
+    #[test]
+    fn an_entrys_path_orders_as_a_listing_iterates() {
+        let listed: Vec<EntryPath> = ["", "d", "d/b", "d-x", "d.txt"]
+            .iter()
+            .map(|path| path.split_terminator('/').collect())
+            .collect();
+        assert!(listed.is_sorted_by(|a, b| a < b), "{listed:?}");
+    }
+
+    proptest! {
+        /// Paths order by their segments, and compare equal where they are equal alone, whatever
+        /// byte below the separator a name holds.
+        #[test]
+        fn an_entrys_path_orders_by_its_segments(
+            a in proptest::collection::vec("[-.ab]{1,2}", 0..4),
+            b in proptest::collection::vec("[-.ab]{1,2}", 0..4),
+        ) {
+            let a: EntryPath = a.iter().map(String::as_str).collect();
+            let b: EntryPath = b.iter().map(String::as_str).collect();
+            prop_assert_eq!(a.cmp(&b), a.segments().cmp(b.segments()));
+            prop_assert_eq!(a.cmp(&b) == Ordering::Equal, a == b);
+        }
     }
 }

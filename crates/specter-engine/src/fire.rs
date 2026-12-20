@@ -2,11 +2,11 @@
 //! it starts and kept as it ends, and pins where it starts no run.
 
 use crate::Engine;
-use crate::model::{Reaction, Run, RunEnd, StableReason, Tree};
+use crate::model::{Reaction, Run, RunEnd, StableReason};
 use crate::output::StepOutput;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, ForcedWindow,
-    LossyPath, ResourceId, ResourceKind, WatchId,
+    LossyPath, ResourceKind, WatchId,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -83,9 +83,10 @@ impl Engine {
     /// Hand `id`, a watch that runs, the view's difference from its baseline
     /// ([`crate::model::Watch::net_diff`]), by the scope of what it runs: a subtree's one Effect at
     /// the anchor, carrying the diff where its program reads one; a per-file run's one Effect for
-    /// each file [`stable_file_targets`] yields. The diff is built where an Effect first reads it
-    /// and shared through one `Arc`. Where the deadline forced the conclusion (`reason`), every
-    /// Effect is told so, and its line says what the deadline cut short ([`ForcedWindow`]).
+    /// each file [`stable_files`] gives, each taking the next number in their order. The diff is
+    /// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced
+    /// the conclusion (`reason`), every Effect is told so, and its line says what the deadline cut
+    /// short ([`ForcedWindow`]).
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none. A
     /// watch that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
@@ -143,14 +144,15 @@ impl Engine {
             }
             EffectScope::PerStableFile => {
                 let mut files: u32 = 0;
-                for (resource, relative) in
-                    stable_file_targets(&mut self.tree, watch.anchor(), &diff)
-                {
+                for relative in stable_files(&diff) {
                     out.push_effect(effect(
                         self.effect_correlations.next(),
                         EffectTarget::PerFile {
-                            resource,
-                            relative: relative.clone(),
+                            // Made where the Tree holds none, so no file goes unrun for want of one:
+                            // another watch's commit reaps a slot this watch holds no claim on, as
+                            // a per-file watch on `structure` holds none on its files.
+                            resource: self.tree.ensure_descendant(watch.anchor(), &relative),
+                            relative,
                             diff: Arc::clone(&*diff),
                         },
                     ));
@@ -202,23 +204,21 @@ impl Engine {
     }
 }
 
-/// The files a per-stable-file fire runs on: each file or symlink `diff` created, modified or renamed
-/// into, as its slot under `anchor` and its path. A deleted entry runs nothing, nor does a directory
-/// or a special file; a symlink does, as it targets a file in practice.
-///
-/// Each entry resolves to its slot, made where the Tree holds none ([`Tree::ensure_descendant`]),
-/// so no file goes unrun for want of one. A listed entry lacks its slot where another watch's commit
-/// reaped it — a slot this watch holds no claim on, as a per-file watch on `structure` holds none
-/// on its files — and the entry came back under its own number before this watch read it as created.
-fn stable_file_targets<'a>(
-    tree: &'a mut Tree, anchor: ResourceId, diff: &'a Diff,
-) -> impl Iterator<Item = (ResourceId, &'a EntryPath)> {
-    diff.created
+/// The files a per-file run is handed, in their paths' order: each file or symlink `diff` created,
+/// modified or renamed to. A deleted entry runs nothing, nor does a directory or a special file; a
+/// symlink does, as it targets a file in practice.
+fn stable_files(diff: &Diff) -> Box<[EntryPath]> {
+    let mut files: Box<[EntryPath]> = diff
+        .created
         .iter()
         .chain(&diff.modified)
         .chain(diff.renamed.iter().map(|r| &r.to))
         // The anchor's own entry is handed to no run.
         .filter(|entry| !entry.relative.is_base())
         .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
-        .map(move |entry| (tree.ensure_descendant(anchor, &entry.relative), &entry.relative))
+        .map(|entry| entry.relative.clone())
+        .collect();
+    // Stable: `created` and `modified` each come in this order, so it merges two runs.
+    files.sort();
+    files
 }

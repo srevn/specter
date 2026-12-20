@@ -121,9 +121,8 @@ pub(crate) fn release_view(
 /// list makes none; a diff made over `answer` lists no such entry.
 ///
 /// The slots are made in the diff's order, the created entries before those renamed to. No order is
-/// promised by it: a slot's number is its place in the Tree's allocation history, a reaped number
-/// is handed out again, and a per-file run starts its Effects by that number
-/// ([`specter_core::Effect::resource`]).
+/// promised by it: a slot's number is its place in the Tree's allocation history, and a reaped number
+/// is handed out again.
 fn claim_created(
     diff: &Diff, watch: &Watch, id: WatchId, base: ResourceId, answer: &DirSnapshot,
     tree: &mut Tree, out: &mut StepOutput,
@@ -341,8 +340,7 @@ mod tests {
 
         /// A first read makes its slots in its diff's order, a directory's before those of what it
         /// holds and of the siblings after it, and claims each entry as its own listing holds it.
-        /// The order is held for what reads it: a per-file run starts its Effects by slot. `d.txt`
-        /// and `d2` open with `d`'s name and are not under it.
+        /// `d.txt` and `d2` open with `d`'s name and are not under it.
         #[test]
         fn a_first_read_makes_its_slots_in_its_diffs_order() {
             let (mut tree, watches, root, watch) = anchor(ClassSet::CONTENT);

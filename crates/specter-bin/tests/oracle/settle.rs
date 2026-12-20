@@ -450,9 +450,7 @@ fn a_file_created_under_a_per_file_watch() {
 }
 
 /// A per-file watch over `m`, `old` and `d/`: `z`, `d/b` and `d.txt` made at 1000, `m` appended and
-/// `old` renamed to `a`. The run takes its files in the order their slots were made: `m`'s by the
-/// first read, the others' by the burst's commit, which makes the created in the diff's order and
-/// then the renamed.
+/// `old` renamed to `a`. The run takes its files in their paths' order, `d/b` before `d.txt`.
 #[test]
 fn files_created_written_and_renamed_under_a_per_file_watch() {
     on(Watch::at("w").per_file())
@@ -468,7 +466,7 @@ fn files_created_written_and_renamed_under_a_per_file_watch() {
         .pins(
             "
             2 idle
-            2004 #1 held {a=1 d/{b=1} d.txt=1 m=2 z=1} per-file[m,d/b,d.txt,z,a]
+            2004 #1 held {a=1 d/{b=1} d.txt=1 m=2 z=1} per-file[a,d/b,d.txt,m,z]
             3504 idle
             end: idle; view = disk; reference = disk
             ",

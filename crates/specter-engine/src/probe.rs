@@ -195,8 +195,7 @@ impl Engine {
     }
 
     /// Abandon **every** in-flight probe across all watches, emitting one [`ProbeOp::Cancel`] per
-    /// owner that had one outstanding. Returns the sealed [`StepOutput`] the caller forwards to the
-    /// prober.
+    /// owner that had one outstanding. Returns the [`StepOutput`] the caller forwards to the prober.
     ///
     /// This is the **graceful-shutdown probe drain**, called before the engine is dropped: a read
     /// in flight panics where the `Engine` is dropped with it, and a normal shutdown routinely
@@ -208,8 +207,7 @@ impl Engine {
     ///
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
-    /// armed slot is enumerated exactly once. Its output is sealed like every other
-    /// `StepOutput`-returning entry point's, and owes no slot a word for the round to answer.
+    /// armed slot is enumerated exactly once. Its output owes no slot a word for the round to answer.
     #[must_use]
     pub fn cancel_all_probes(&mut self) -> StepOutput {
         let mut out = StepOutput::default();
@@ -221,7 +219,6 @@ impl Engine {
         for owner in owners {
             self.cancel_owner_probe(owner, &mut out);
         }
-        out.sort_for_emission();
         out
     }
 
@@ -298,10 +295,9 @@ mod tests {
     use specter_core::WatchId;
 
     /// The shutdown's drain cancels every read in flight, a cancel an owner in owner order, and asks
-    /// no watch and runs nothing: its output is sealed as a step's is, with nothing for the round
-    /// to answer.
+    /// no watch and runs nothing: its output holds nothing for the round to answer.
     #[test]
-    fn cancel_all_probes_returns_sealed_output() {
+    fn cancel_all_probes_cancels_each_read_in_owner_order() {
         let mut harness = Harness::new(["/src/", "/dist/"]);
         for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
             harness.attach(anchor_request(name, anchor));

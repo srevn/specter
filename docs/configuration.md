@@ -258,8 +258,8 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
 `actions` is an array. Its entries run in order, and the first that fails
 ends the run, those after it not run: the run has failed
 ([When a watch runs](#when-a-watch-runs)). A watch runs its commands one
-at a time — a per-file watch one file after another — and at most
-`--concurrency` watches run at once, twice the CPUs by default.
+at a time — a per-file watch one file after another, in path order — and
+at most `--concurrency` watches run at once, twice the CPUs by default.
 
 The inline form:
 

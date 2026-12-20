@@ -293,7 +293,6 @@ impl Engine {
                 self.descend(descents, doubts, watcher, out);
             }
         }
-        out.sort_for_emission();
     }
 
     /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, tells the claims

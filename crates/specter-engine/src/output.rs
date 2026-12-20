@@ -1,7 +1,6 @@
 //! `StepOutput` — the engine's per-step buffer.
 //!
-//! Six streams ride one value; shapes and seal mechanisms differ because the consumers and roles
-//! differ:
+//! Six streams ride one value; their shapes differ because the consumers and roles differ:
 //!
 //! - **`asks`** — the crate's `BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>`, the round's level:
 //!   the slots a step owes the sensor a word on, each beside the claims that asked. Order is
@@ -15,19 +14,15 @@
 //! - **`probe_ops`** — private `BTreeMap<WatchId, ProbeOp>`. Order is intrinsic to the [`WatchId`]
 //!   key; sealed structurally — a per-owner last-writer-wins upsert ([`StepOutput::push_probe_op`])
 //!   makes "at most one op per owner, in owner order" unrepresentable to violate.
-//! - **`effects`** — private `SmallVec<[Effect; 2]>`, resealed at the boundary by
-//!   [`StepOutput::sort_for_emission`].
-//! - **`diagnostics`** — `pub SmallVec<[Diagnostic; 2]>`. Insertion order, intentionally unsealed:
-//!   operator-readable, not part of the determinism contract.
+//! - **`effects`** — private `SmallVec<[Effect; 2]>`: one fire's, in the order their commands start,
+//!   which the fire sets as it pushes them ([`crate::Engine::emit`]).
+//! - **`diagnostics`** — `pub SmallVec<[Diagnostic; 2]>`. Insertion order: operator-readable, not
+//!   part of the determinism contract.
 //!
 //! Probe **correctness** is the engine's response gate, not this stream's. A stale or superseded
 //! response folds to `StaleProbeResponse` regardless of op order; the per-owner shape mirrors the
 //! sensor's `expected` map only to spare the missed-syscall stall an unstructured stream could
 //! induce.
-//!
-//! Residual discipline: every `StepOutput`-returning entry point calls
-//! [`StepOutput::sort_for_emission`] before returning, and so does the round,
-//! [`crate::Engine::answer_watches`], which writes answers into one.
 
 use crate::model::ClaimKey;
 use crate::probe::ProbeOp;
@@ -41,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct StepOutputParts {
     /// The reads the step sends and cancels, by their owner.
     pub probe_ops: BTreeMap<WatchId, ProbeOp>,
-    /// The Effects the step runs, in emission order ([`Effect::resource`]).
+    /// The Effects the step runs, in the order their commands start.
     pub effects: SmallVec<[Effect; 2]>,
     /// The lines the step says, in the order said.
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
@@ -63,20 +58,20 @@ pub struct StepOutput {
 }
 
 impl StepOutput {
-    /// Append an [`Effect`] in unsorted (insertion) order. [`Self::sort_for_emission`] re-establishes
-    /// the contract before the value is handed downstream.
+    /// Append an [`Effect`] of the step's one fire, in the order its commands start: nothing reorders
+    /// them after.
     pub(crate) fn push_effect(&mut self, effect: Effect) {
         self.effects.push(effect);
     }
 
-    /// The emitted effects: in sort order once the step reseals them, in push order before.
+    /// The Effects the step runs, in the order their commands start.
     #[must_use]
     pub fn effects(&self) -> &[Effect] {
         &self.effects
     }
 
     /// Record `op` under its owner, in place of the owner's last: the map's one writer, so a key is
-    /// its op's owner. The `probe_ops` analogue of [`Self::push_effect`].
+    /// its op's owner.
     ///
     /// The upsert silently swallows a `Cancel` when a `Probe` for the same owner lands in the same
     /// step — an anchor's loss cancels a walk in flight, and the Seed of the replacement the look
@@ -103,14 +98,6 @@ impl StepOutput {
             effects: self.effects,
             diagnostics: self.diagnostics,
         }
-    }
-
-    /// Seal the order-determined stream: `effects`, one watch's a step, a per-file run's by its
-    /// files' slots ([`Effect::resource`]). `asks`, `descents`, `doubts` and `probe_ops` are
-    /// key-ordered by construction (no reseal); `diagnostics` follow insertion order (not part of
-    /// the contract).
-    pub(crate) fn sort_for_emission(&mut self) {
-        self.effects.sort_by_key(Effect::resource);
     }
 }
 
@@ -139,9 +126,9 @@ mod tests {
         );
     }
 
-    /// Distinct owners are independent keys: both survive, in owner order however they were pushed,
-    /// before any seal. The map is owner-keyed, not a single slot — the per-owner replace must not
-    /// collapse different owners.
+    /// Distinct owners are independent keys: both survive, in owner order however they were pushed.
+    /// The map is owner-keyed, not a single slot — the per-owner replace must not collapse different
+    /// owners.
     #[test]
     fn push_probe_op_keeps_distinct_owners() {
         let watch1 = key(1);

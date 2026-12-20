@@ -177,8 +177,8 @@ impl Engine {
     /// its conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
     /// then [`Self::mint_missing`] at each match, [`Self::reap_vanished`] and [`Self::close_pass`].
     ///
-    /// Matches go in path order. Diagnostics are not resealed, so this is the `StepOutput`'s order,
-    /// and identically driven engines mint identical numbers. Every mint precedes every reap, so no
+    /// Matches go in path order, which is the order of their lines in the `StepOutput`, and
+    /// identically driven engines mint identical numbers. Every mint precedes every reap, so no
     /// number a reap frees is reused by a mint of the same pass; and each miss of the pass enters
     /// by the state its dynamic watch came in with, read before the first mint.
     ///
