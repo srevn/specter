@@ -8,14 +8,13 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn cap_two_with_four_distinct_watches_serializes_two_at_a_time() {
-    // With cap=2 and four distinct (sub, resource) pairs, the wall-clock time should be ~2x a single
-    // child's runtime, not ~4x.
+    // With cap=2 and four distinct watches, the wall-clock time should be ~2x a single child's
+    // runtime, not ~4x.
     let mut harness = Harness::new(non_zero(2));
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for index in 0..4 {
         harness.submit(per_file_effect(
-            index + 1,
             index + 1,
             index + 1,
             steps_program([["/bin/sh", "-c", "sleep 0.2"]]),
@@ -38,15 +37,14 @@ fn cap_two_with_four_distinct_watches_serializes_two_at_a_time() {
 
 #[test]
 fn per_watch_serializes_per_file_burst() {
-    // One watch, four distinct files → 4 per-file Effects; cap=4 so the permits aren't binding. A
-    // watch's Effects run one at a time all the same. Expect wall-time ~4x a single child's runtime.
+    // One watch, 4 per-file Effects; cap=4 so the permits aren't binding. A watch's Effects run one
+    // at a time all the same. Expect wall-time ~4x a single child's runtime.
     let mut harness = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for index in 0..4 {
         harness.submit(per_file_effect(
             42, // one watch
-            index + 1,
             index + 1,
             steps_program([["/bin/sh", "-c", "sleep 0.15"]]),
             dir.path(),
@@ -72,7 +70,6 @@ fn distinct_watches_run_concurrently_under_cap() {
         harness.submit(per_file_effect(
             index + 1, // distinct watches
             index + 1,
-            index + 1,
             steps_program([["/bin/sh", "-c", "sleep 0.15"]]),
             dir.path(),
         ));
@@ -93,20 +90,8 @@ fn engine_receives_one_effect_complete_per_spawn() {
     // Sanity: the actuator emits exactly one EffectComplete per Effect; the wait_for helper counts.
     let mut harness = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
-    harness.submit(per_file_effect(
-        1,
-        1,
-        1,
-        steps_program([["/bin/sh", "-c", "exit 0"]]),
-        dir.path(),
-    ));
-    harness.submit(per_file_effect(
-        2,
-        2,
-        2,
-        steps_program([["/bin/sh", "-c", "exit 0"]]),
-        dir.path(),
-    ));
+    harness.submit(per_file_effect(1, 1, steps_program([["/bin/sh", "-c", "exit 0"]]), dir.path()));
+    harness.submit(per_file_effect(2, 2, steps_program([["/bin/sh", "-c", "exit 0"]]), dir.path()));
     let completions = harness.wait_for_effect_completes(2, Duration::from_secs(5));
     harness.shutdown();
     assert_eq!(completions.len(), 2);

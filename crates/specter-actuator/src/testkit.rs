@@ -14,7 +14,7 @@ use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody}
 use specter_core::testkit::{effect, entry_path, key};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
-    EffectTarget, EntryKind, EntryPath, EntryRef, ExecAction, FsIdentity, ResourceId,
+    EffectTarget, EntryKind, EntryRef, ExecAction, FsIdentity, ResourceId,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -255,14 +255,14 @@ where
     )
 }
 
-/// The per-file Effect of the watch `watch`, for the file at slot `resource`, correlated
+/// The per-file Effect of the watch `watch` for the file `f` under its anchor, correlated
 /// `correlation`: `program` run in `cwd`.
 ///
-/// Each id is the [`key`] of the slot its argument names, its file is the anchor's own entry and
-/// its diff is empty.
+/// Its watch is the [`key`] of the slot its argument names, its file's slot the null key, and its
+/// diff empty.
 #[must_use]
 pub fn per_file_effect(
-    watch: u64, resource: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
+    watch: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
 ) -> Effect {
     Effect {
         watch: key(watch),
@@ -270,8 +270,8 @@ pub fn per_file_effect(
         program,
         anchor_path: Arc::from(cwd),
         target: EffectTarget::PerFile {
-            resource: key(resource),
-            relative: EntryPath::BASE,
+            resource: ResourceId::default(),
+            relative: entry_path("f"),
             diff: Arc::default(),
         },
         ..effect()

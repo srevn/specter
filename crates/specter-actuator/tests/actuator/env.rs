@@ -38,7 +38,7 @@ fn assert_env_var_received(
         format!("printf '%s' \"${{{name}}}\" > {out}", name = name, out = out_path.display());
     let mut harness = Harness::new(non_zero(2));
     let mut effect =
-        per_file_effect(1, 1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
+        per_file_effect(1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
     setup(&mut effect);
     let expected = expected_for(dir.path());
     harness.submit(effect);

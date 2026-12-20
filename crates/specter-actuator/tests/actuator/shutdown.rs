@@ -14,13 +14,7 @@ fn shutdown_sigkills_term_resistant_child() {
     let dir = tempfile::tempdir().expect("tempdir");
     // Trap TERM (no-op) and loop until the SIGKILL.
     let script = "trap '' TERM; while :; do sleep 0.05; done";
-    harness.submit(per_file_effect(
-        1,
-        1,
-        1,
-        steps_program([["/bin/sh", "-c", script]]),
-        dir.path(),
-    ));
+    harness.submit(per_file_effect(1, 1, steps_program([["/bin/sh", "-c", script]]), dir.path()));
     std::thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
     harness.shutdown_tx.send(()).expect("shutdown");

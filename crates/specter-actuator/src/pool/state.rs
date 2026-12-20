@@ -547,7 +547,7 @@ mod tests {
     use super::super::SubprocessActuator;
     use super::{ActuatorState, ReapedStep};
     use crate::testkit::{
-        EngineIn, MockSpawner, SignalRecord, actuator, per_file_effect, steps_program,
+        EngineIn, MockSpawner, SignalRecord, actuator, file_effect, per_file_effect, steps_program,
     };
     use crate::{EffectCompleteSender, SendError};
     use crossbeam::channel::{Receiver, bounded, unbounded};
@@ -626,8 +626,8 @@ mod tests {
     fn a_reap_naming_no_running_plan_changes_nothing() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let live = per_file_effect(20, 1, 1, true_program(), Path::new("/"));
-        let queued = per_file_effect(21, 2, 2, true_program(), Path::new("/"));
+        let live = per_file_effect(20, 1, true_program(), Path::new("/"));
+        let queued = per_file_effect(21, 2, true_program(), Path::new("/"));
         let (live_watch, queued_watch) = (live.watch, queued.watch);
         state.on_submit(live);
         state.on_submit(queued); // its turn waits for the one permit
@@ -646,15 +646,15 @@ mod tests {
     fn a_failed_step_ends_its_plan_with_its_outcome() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let effect = per_file_effect(11, 11, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
-        let (watch, resource) = (effect.watch, effect.resource());
+        let effect = per_file_effect(11, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
+        let (watch, correlation) = (effect.watch, effect.correlation);
         state.on_submit(effect);
 
         let failed = EffectOutcome::Failed(Termination::Exit { code: 2 });
         state.on_reap(rig.reap(&reaped, rig.pid(0), failed));
 
         let completion = rig.completion();
-        assert_eq!((completion.watch, completion.resource), (watch, resource));
+        assert_eq!((completion.watch, completion.correlation), (watch, correlation));
         assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Exit { code: 2 })));
         assert_eq!(rig.spawner.spawns().len(), 1, "no later step spawns");
         assert!(state.slots.is_empty(), "the slot goes with its plan");
@@ -667,7 +667,7 @@ mod tests {
     fn a_step_ok_short_of_the_last_spawns_the_next() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let effect = per_file_effect(10, 10, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
+        let effect = per_file_effect(10, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
         let watch = effect.watch;
         state.on_submit(effect);
 
@@ -689,11 +689,11 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
         let two_steps = steps_program([["/bin/true"]; 2]);
-        state.on_submit(per_file_effect(1, 1, 1, two_steps, Path::new("/")));
-        state.on_submit(per_file_effect(2, 2, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(1, 1, two_steps, Path::new("/")));
+        state.on_submit(per_file_effect(2, 2, true_program(), Path::new("/")));
         let step0 = rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok);
 
-        state.on_submit(per_file_effect(3, 3, 3, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(3, 3, true_program(), Path::new("/")));
         assert_eq!(rig.started(), [1], "the submit starts nothing");
         state.on_reap(step0);
         for index in 1..3 {
@@ -710,8 +710,8 @@ mod tests {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
         let three_steps = steps_program([["/bin/true"]; 3]);
-        state.on_submit(per_file_effect(15, 15, 1, three_steps, Path::new("/")));
-        state.on_submit(per_file_effect(15, 15, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(15, 1, three_steps, Path::new("/")));
+        state.on_submit(per_file_effect(15, 2, true_program(), Path::new("/")));
 
         state.on_reap_drop(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
 
@@ -743,7 +743,7 @@ mod tests {
         let probe = TempDirProbe { dir: dir.path().to_path_buf(), held_a_file: Mutex::default() };
         let (reap_tx, reaped) = bounded(1);
         let mut state = ActuatorState::new(&actuator, &spawner, &probe, reap_tx);
-        state.on_submit(per_file_effect(50, 50, 1, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(50, 1, true_program(), Path::new("/")));
         let step = &spawner.spawns()[0];
         assert!(
             step.env
@@ -765,14 +765,14 @@ mod tests {
     fn a_program_of_no_command_ends_its_plan_as_it_starts() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let effect = per_file_effect(40, 40, 1, Arc::default(), Path::new("/"));
-        let (watch, resource) = (effect.watch, effect.resource());
+        let effect = per_file_effect(40, 1, Arc::default(), Path::new("/"));
+        let (watch, correlation) = (effect.watch, effect.correlation);
 
         state.on_submit(effect);
-        state.on_submit(per_file_effect(41, 41, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(41, 2, true_program(), Path::new("/")));
 
         let completion = rig.completion();
-        assert_eq!((completion.watch, completion.resource), (watch, resource));
+        assert_eq!((completion.watch, completion.correlation), (watch, correlation));
         assert!(matches!(completion.outcome, EffectOutcome::Ok));
         assert_eq!(rig.started(), [2], "it spawns nothing, and the next starts");
         assert!(!state.slots.contains_key(&watch), "its slot goes with it");
@@ -785,9 +785,8 @@ mod tests {
     fn a_watchs_effects_start_in_the_order_they_were_submitted() {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
-        for (resource, correlation) in [(3, 1), (1, 2), (2, 3)] {
-            let effect = per_file_effect(1, resource, correlation, true_program(), Path::new("/"));
-            state.on_submit(effect);
+        for (file, correlation) in [("b", 1), ("c", 2), ("a", 3)] {
+            state.on_submit(file_effect(file, &[], correlation, true_program(), Path::new("/")));
         }
         for index in 0..2 {
             state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
@@ -803,15 +802,9 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
         for correlation in 1..=3 {
-            state.on_submit(per_file_effect(
-                1,
-                correlation,
-                correlation,
-                true_program(),
-                Path::new("/"),
-            ));
+            state.on_submit(per_file_effect(1, correlation, true_program(), Path::new("/")));
         }
-        state.on_submit(per_file_effect(2, 9, 9, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(2, 9, true_program(), Path::new("/")));
         for index in 0..3 {
             state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
@@ -825,9 +818,9 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
         // Its plan holds the one permit.
-        state.on_submit(per_file_effect(2, 99, 99, true_program(), Path::new("/")));
-        for resource in 1..=30_000 {
-            let effect = per_file_effect(1, resource, resource, true_program(), Path::new("/"));
+        state.on_submit(per_file_effect(2, 99, true_program(), Path::new("/")));
+        for correlation in 1..=30_000 {
+            let effect = per_file_effect(1, correlation, true_program(), Path::new("/"));
             state.on_submit(effect);
         }
 
@@ -844,9 +837,9 @@ mod tests {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
         let two_steps = steps_program([["/bin/true"]; 2]);
-        state.on_submit(per_file_effect(1, 1, 1, two_steps, Path::new("/")));
-        state.on_submit(per_file_effect(1, 1, 2, true_program(), Path::new("/")));
-        state.on_submit(per_file_effect(1, 1, 3, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(1, 1, two_steps, Path::new("/")));
+        state.on_submit(per_file_effect(1, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(1, 3, true_program(), Path::new("/")));
         for index in 0..4 {
             state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
@@ -866,7 +859,7 @@ mod tests {
     fn a_plan_dropped_outside_finish_is_loud() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let effect = per_file_effect(30, 30, 1, true_program(), Path::new("/"));
+        let effect = per_file_effect(30, 1, true_program(), Path::new("/"));
         let watch = effect.watch;
         state.on_submit(effect);
 
@@ -881,8 +874,8 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
         let two_steps = steps_program([["/bin/true"]; 2]);
-        state.on_submit(per_file_effect(31, 31, 1, two_steps, Path::new("/")));
-        state.on_submit(per_file_effect(32, 32, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(31, 1, two_steps, Path::new("/")));
+        state.on_submit(per_file_effect(32, 2, true_program(), Path::new("/")));
 
         drop(state);
 
