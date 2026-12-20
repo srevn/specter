@@ -1,10 +1,7 @@
 //! A slot of the [`crate::model::Tree`], and the keys of the claims on its watch.
 //!
 //! A slot's fields are the Tree's: each is written only by the route that keeps an index in step
-//! with it, and a write anywhere else corrupts the Tree. `kind` is read through [`Resource::kind`]
-//! or [`Resource::kind_or_file`], never as the field: readers disagree on what `Unknown` means (a
-//! pattern's bypass, a file's shape, not a directory), so each says which it takes, and it is written
-//! through [`crate::model::Tree::set_kind`].
+//! with it, and a write anywhere else corrupts the Tree.
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -89,13 +86,7 @@ pub(crate) struct Resource {
     /// ([`crate::model::Tree::attach_watch`], [`crate::model::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
-    /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
-    /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine
-    /// writes the classified kind via [`crate::model::Tree::set_kind`] once a walk's commit or a
-    /// mint shows the entry; a slot read as a symlink or a special file stays `Unknown`
-    /// ([`specter_core::UnwatchableKind`]). Read via [`Resource::kind`] (returns
-    /// `Option<ResourceKind>`, with `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown →
-    /// File).
+    /// Read through [`Resource::kind`], and written by [`crate::model::Tree::set_kind`] alone.
     pub(super) kind: ResourceKind,
     /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
@@ -170,25 +161,12 @@ impl Resource {
         &self.path
     }
 
-    /// Probed kind of this slot. `None` means the slot has not yet been classified — a slot of a
-    /// watch's path no walk has listed, or one whose name a symlink or a special file holds.
-    /// Consumers must explicitly handle the unprobed case.
-    ///
-    /// Use [`Resource::kind_or_file`] where an unclassified slot reads as File-shape.
+    /// The kind of the object the slot's watch was last placed on. An event at the slot comes from
+    /// a placed watch, so [`ResourceKind::Unknown`], where no watch was, is met by an event stepped
+    /// by hand alone.
     #[must_use]
-    pub(crate) const fn kind(&self) -> Option<ResourceKind> {
-        match self.kind {
-            ResourceKind::File => Some(ResourceKind::File),
-            ResourceKind::Dir => Some(ResourceKind::Dir),
-            ResourceKind::Unknown => None,
-        }
-    }
-
-    /// Probed kind, with the unprobed case collapsed to [`ResourceKind::File`]
-    /// ([`ResourceKind::effective`]).
-    #[must_use]
-    pub(crate) const fn kind_or_file(&self) -> ResourceKind {
-        self.kind.effective()
+    pub(crate) const fn kind(&self) -> ResourceKind {
+        self.kind
     }
 
     /// Read-only view of the per-Resource claims map, which the Tree's edges write

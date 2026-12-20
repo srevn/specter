@@ -61,8 +61,10 @@ impl Tree {
         current
     }
 
-    /// Set the probed kind on the slot, from a read that has just observed its inode and classified
-    /// it. No-op for stale `id`.
+    /// `id`'s watch was placed anew, on an object of `kind`: the slot holds that kind until its watch
+    /// is placed again. A kept watch writes none: it already stood on the name's object
+    /// ([`specter_core::WatchOutcome::Kept`]), whose kind its placement wrote. No-op for a stale
+    /// `id`.
     pub(crate) fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
         if let Some(resource) = self.resources.get_mut(id) {
             resource.kind = kind;

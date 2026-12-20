@@ -461,8 +461,8 @@ pub(crate) struct Watch {
     /// under its key on any other slot awaits an answer, inside a step's round alone.
     prefix: Option<ResourceId>,
     /// The anchor's kind and its view as one sum; the discriminant *is* the kind, and "no view while
-    /// unclassified" holds by construction. `Resource.kind` is a separate Tree-side parallel cache
-    /// the engine never consults for the anchor's own kind in any post-attach path.
+    /// unclassified" holds by construction. The anchor's slot holds the kind its watch was placed
+    /// on ([`crate::model::Resource::kind`]), which no reader takes for the anchor's.
     classification: AnchorClassification,
     /// What owes a fresh read before the next fire — what a verdict terminal that read nothing
     /// (`Abandon`, a rebase that could not read) parked of what its burst owed a read, surviving

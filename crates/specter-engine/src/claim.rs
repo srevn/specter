@@ -351,11 +351,12 @@ impl Engine {
     }
 
     /// The watch was placed anew on the object the name holds, as `bound`, by a registration that
-    /// vouches for no look and no read before it. Beside the claims that awaited it, told as
-    /// [`Self::keep`] tells them, each watch anchored there with no claim looks down its path again,
-    /// as each that rests there on an absence does; each that stands there holding its anchor looks
-    /// to say whether it still does; and every view of the slot is compared. A watch that rests there
-    /// on a refusal is told nothing: a registration puts no absence in doubt.
+    /// vouches for no look and no read before it. The slot takes that object's kind
+    /// ([`Tree::set_kind`]). Beside the claims that awaited it, told as [`Self::keep`] tells them,
+    /// each watch anchored there with no claim looks down its path again, as each that rests there
+    /// on an absence does; each that stands there holding its anchor looks to say whether it still
+    /// does; and every view of the slot is compared. A watch that rests there on a refusal is told
+    /// nothing: a registration puts no absence in doubt.
     ///
     /// Each anchor's holder is read at its own claim's turn: a hold this answer makes follows the
     /// registration, and is not compared; one made before it was made over the object the
@@ -364,6 +365,7 @@ impl Engine {
         &mut self, resource: ResourceId, askers: &[ClaimKey], bound: &EntryStat, now: Instant,
         out: &mut StepOutput,
     ) {
+        self.tree.set_kind(resource, bound.kind());
         out.descents.extend(self.anchored_without_claim(resource));
         for claim in self.claims(resource) {
             match claim {

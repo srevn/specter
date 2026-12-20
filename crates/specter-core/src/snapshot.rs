@@ -448,17 +448,6 @@ impl TryFrom<EntryKind> for ResourceKind {
     }
 }
 
-impl ResourceKind {
-    /// File-shape for a slot not yet classified: [`Self::Unknown`] collapses to [`Self::File`].
-    #[must_use]
-    pub const fn effective(self) -> Self {
-        match self {
-            Self::Unknown => Self::File,
-            other => other,
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // DirChild
 // ---------------------------------------------------------------------------
@@ -1797,13 +1786,6 @@ mod tests {
         #[test]
         fn defaults_to_unknown() {
             assert_eq!(ResourceKind::default(), ResourceKind::Unknown);
-        }
-
-        #[test]
-        fn effective_collapses_unknown_to_file() {
-            assert_eq!(ResourceKind::Unknown.effective(), ResourceKind::File);
-            assert_eq!(ResourceKind::File.effective(), ResourceKind::File);
-            assert_eq!(ResourceKind::Dir.effective(), ResourceKind::Dir);
         }
     }
 

@@ -192,6 +192,24 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
     assert_eq!(harness.watch("ls").label(), StateLabel::Idle);
 }
 
+/// A departure is of the object the slot's watch was placed on: a directory's is a listing's though
+/// a read has listed a link at its name since, so a watch whose mask hears listings alone hears it
+/// — here through a watch anchored at the directory, whose watch the old directory still holds.
+#[test]
+fn a_directorys_departure_is_heard_after_a_link_takes_its_name() {
+    let mut harness = Harness::new(["/x/sub/"]);
+    harness.attach(request("sub", "/x/sub", DEFAULT_EVENTS));
+    harness.read("sub");
+    harness.disk_mut().remove("/x/sub");
+    harness.disk_mut().symlink("/x/sub");
+    harness.attach(request("ls", "/x", ClassSet::STRUCTURE));
+    harness.read("ls");
+
+    let gone = harness.inject("/x/sub", FsEvent::Gone(Departure::Removed));
+
+    assert_eq!(harness.watch("ls").label(), StateLabel::Batching, "{:?}", gone.diagnostics);
+}
+
 /// A directory a watch's scan lists but does not descend into is held by its identity alone, so a
 /// change in its listing moves nothing that watch proves: where another watch, anchored there, hears
 /// the change, it opens that watch's burst, and the first drops it.

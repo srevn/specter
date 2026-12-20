@@ -1939,7 +1939,6 @@ mod tests {
             let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
             let root = tree.ensure_child(fs_root, "root").expect("a live /");
-            tree.set_kind(root, ResourceKind::Dir);
             let slots = slots
                 .iter()
                 .map(|relative| {
@@ -1976,9 +1975,7 @@ mod tests {
             let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
             let parent = tree.ensure_child(fs_root, "parentdir").expect("a live /");
-            tree.set_kind(parent, ResourceKind::Dir);
             let file = tree.ensure_child(parent, "main.rs").expect("test live parent");
-            tree.set_kind(file, ResourceKind::File);
             let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let request = WatchRequest {
                 scan: one_level,

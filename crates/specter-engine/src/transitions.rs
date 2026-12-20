@@ -67,11 +67,9 @@ impl Engine {
         // Noted once, the same to every watch the event reaches, off an `Arc::clone` of the slot's
         // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
         // kind, which gives a departure its class and each covering watch its class of the slot, is
-        // read off the live slot too: the departure's own dispatch below can reap it. An unprobed
-        // slot reads as File-shape (`kind_or_file`), conservative toward driving: a file is
-        // `Interior` wherever its scan admits it.
+        // read off the live slot too: the departure's own dispatch below can reap it.
         let note = EntryNote::new(Arc::clone(resource.path()), event);
-        let resource_kind = resource.kind_or_file();
+        let resource_kind = resource.kind();
 
         let classes = match event {
             FsEvent::Changed(classes) => {

@@ -156,9 +156,6 @@ impl Engine {
             );
             return;
         };
-        // An event at the terminus is routed by its slot's kind, and the pass meets slots no graft
-        // kinded: one a reap took and the pass made anew.
-        self.tree.set_kind(terminus, kind);
         let id = self.register(watch, out);
         self.claim_anchor(id, out);
         out.diagnostics.push(Diagnostic::DiscoveryMinted {

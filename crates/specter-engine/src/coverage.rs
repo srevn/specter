@@ -170,9 +170,9 @@ pub(crate) fn holding_descendants<'a>(
         // The hold first; then strict descendancy by parent pointers alone — `Tree::ancestors` starts
         // above the watch's own anchor, so `ancestor` and its co-anchors fail it — which spares a
         // holder outside `ancestor`'s tree the climb's scans; and only then the climb, the costliest
-        // term. It starts from the anchor as its watch holds it, for no read of a watch kinds its
-        // own anchor's slot: a holder holds its anchor, so it has a kind, and a directory is the
-        // side that holds, a `pattern` passing what it would refuse as a file.
+        // term. It starts from the anchor as its watch holds it: a holder holds its anchor, so it
+        // has a kind, and a directory is the side that holds, a `pattern` passing what it would
+        // refuse as a file.
         watch.holds_ancestors()
             && tree.ancestors(watch.anchor()).any(|above| above == ancestor.anchor())
             && chain_reaches(

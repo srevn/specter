@@ -698,8 +698,8 @@ fn two_dynamic_watches_on_one_pattern_each_walk_it_and_mint_their_own() {
 }
 
 /// A mint founds its tree on what the walk lists, wherever the match's slot came from: here one a
-/// reap took and the pass makes anew, unkinded, whose watch's first read stats the regular file the
-/// walk listed.
+/// reap took and the commit makes anew, whose watch's first read stats the regular file the walk
+/// listed.
 #[test]
 fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     let mut harness = Harness::new(["/data/a"]);
