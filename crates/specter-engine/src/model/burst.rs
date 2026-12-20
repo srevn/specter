@@ -4,8 +4,8 @@
 use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
-    ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryPath, EntryRef, Failures, FsEvent,
-    LeafEntry, ProofAuthority, ProofObligation, Termination, TimerId, WindowTrigger,
+    ChildEntry, ClassSet, CorrelationId, Diff, EffectOutcome, EntryKind, EntryPath, EntryRef,
+    Failures, FsEvent, LeafEntry, ProofAuthority, ProofObligation, TimerId, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -481,8 +481,8 @@ pub(crate) struct Residual {
     pub(crate) opened: Option<WindowOpening>,
 }
 
-/// The Effects one fire emitted, still in flight: their consecutive correlations, how many are out,
-/// and how those that failed ended.
+/// The Effects one fire emitted, still in flight: their consecutive correlations, the file each was
+/// handed, how many are out, and how those that failed ended.
 ///
 /// A completion counts once, toward the run that minted its correlation. The run counts down rather
 /// than ticking Effects off, so a completion delivered twice while it is in flight would end it
@@ -491,6 +491,9 @@ pub(crate) struct Residual {
 pub(crate) struct Run {
     first: CorrelationId,
     len: NonZeroU32,
+    /// A per-file run's files, one an Effect, in its Effects' order. A subtree run holds none: its
+    /// one Effect was handed the whole subtree.
+    files: Box<[EntryPath]>,
     outstanding: u32,
     failures: Option<Failures>,
 }
@@ -503,11 +506,19 @@ pub struct RunEnd {
 }
 
 impl Run {
-    /// The run of the `len` Effects whose correlations follow on from `first`, none of them
-    /// completed.
+    /// The run of a subtree fire's one Effect, minted `first` and not completed.
     #[must_use]
-    pub(crate) const fn new(first: CorrelationId, len: NonZeroU32) -> Self {
-        Self { first, len, outstanding: len.get(), failures: None }
+    pub(crate) fn new(first: CorrelationId) -> Self {
+        Self { first, len: NonZeroU32::MIN, files: Box::default(), outstanding: 1, failures: None }
+    }
+
+    /// The run of a per-file fire's Effects, one a file of `files` in their order, minted from
+    /// `first` on and none of them completed; `None` over no file, and over more than a `u32` counts,
+    /// which no fire holds.
+    #[must_use]
+    pub(crate) fn with_files(first: CorrelationId, files: Box<[EntryPath]>) -> Option<Self> {
+        let len = NonZeroU32::new(u32::try_from(files.len()).ok()?)?;
+        Some(Self { first, len, files, outstanding: len.get(), failures: None })
     }
 
     /// How many Effects the fire emitted.
@@ -523,11 +534,24 @@ impl Run {
         self.outstanding
     }
 
-    /// Counts the completion of the Effect minted `correlation`, which failed as `failure` says or
-    /// exited Ok: [`AwaitVerdict::Unawaited`] where the run did not mint it or has ended; its end
-    /// where it was the last.
+    /// A per-file run's files, in its Effects' order; none for a subtree run.
+    #[must_use]
+    pub(crate) fn files(&self) -> &[EntryPath] {
+        &self.files
+    }
+
+    /// The file the Effect minted `correlation` was handed; `None` for a subtree run's, which was
+    /// handed the whole subtree.
+    fn file(&self, correlation: CorrelationId) -> Option<&EntryPath> {
+        let offset = correlation.as_u64().checked_sub(self.first.as_u64())?;
+        self.files.get(usize::try_from(offset).ok()?)
+    }
+
+    /// Counts the completion of the Effect minted `correlation`, which ended as `outcome` says:
+    /// [`AwaitVerdict::Unawaited`] where the run did not mint it or has ended; its end where it was
+    /// the last.
     pub(super) fn note(
-        &mut self, correlation: CorrelationId, failure: Option<Termination>,
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome,
     ) -> AwaitVerdict {
         let minted = correlation
             .as_u64()
@@ -536,7 +560,7 @@ impl Run {
         if !minted || self.outstanding == 0 {
             return AwaitVerdict::Unawaited;
         }
-        if let Some(last) = failure {
+        if let EffectOutcome::Failed(last) = outcome {
             let count = self.failures.map_or(NonZeroU32::MIN, |f| f.count.saturating_add(1));
             self.failures = Some(Failures { count, last });
         }
@@ -1189,23 +1213,29 @@ impl PostFireBurst {
         }
     }
 
-    /// Apply the completion of the Effect minted `correlation`, which failed as `failure` says —
-    /// how it ended, and what it was handed — or exited Ok, returning its verdict: the awaited
-    /// [`Run`] counts it, and what it failed over joins [`Self::failed`]; `Rebasing` awaits none,
-    /// and a completion no run awaits joins nothing.
+    /// Apply the completion of the Effect minted `correlation`, which ended as `outcome` says,
+    /// returning its verdict: the awaited [`Run`] counts it, and where it failed, what it was handed
+    /// joins [`Self::failed`], read under `base`: its file's path, or the whole subtree for a subtree
+    /// run's. `Rebasing` awaits none, and a completion no run awaits joins nothing.
     #[must_use]
     fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
     ) -> AwaitVerdict {
-        let (ended, failed) = failure.unzip();
-        let verdict = match &mut self.phase {
-            PostFirePhase::Awaiting(run) => run.note(correlation, ended),
-            PostFirePhase::Rebasing { .. } => AwaitVerdict::Unawaited,
+        let PostFirePhase::Awaiting(run) = &mut self.phase else {
+            return AwaitVerdict::Unawaited;
         };
-        if let Some(failed) = failed
+        let verdict = run.note(correlation, outcome);
+        if let EffectOutcome::Failed(_) = outcome
             && !matches!(verdict, AwaitVerdict::Unawaited)
         {
-            self.failed.union(failed);
+            match run.file(correlation) {
+                Some(file) => {
+                    if let PathScope::Paths(failed) = &mut self.failed {
+                        failed.insert(Arc::from(file.under(base)));
+                    }
+                }
+                None => self.failed = PathScope::Whole,
+            }
         }
         verdict
     }
@@ -1260,10 +1290,10 @@ impl ActiveBurst {
     /// [`AwaitVerdict::Unawaited`] — same shape-fold as [`Self::timer_token`], no wildcard.
     #[must_use]
     pub(super) fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
     ) -> AwaitVerdict {
         match self {
-            Self::PostFire(burst) => burst.note_effect_completion(correlation, failure),
+            Self::PostFire(burst) => burst.note_effect_completion(correlation, outcome, base),
             Self::PreFire(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -1336,12 +1366,15 @@ pub enum TimerKind {
 mod tests {
     use super::{
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet,
-        PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, RunEnd,
+        PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
         StableReason, TimerKind, Window, WindowOpening, WindowTrigger, quiescence_verdict,
     };
     use crate::model::probe::ProbeSlot;
     use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
-    use specter_core::{CorrelationId, EntryPath, ProofAuthority, ProofObligation, Termination};
+    use specter_core::testkit::entry_path;
+    use specter_core::{
+        CorrelationId, EffectOutcome, EntryPath, ProofAuthority, ProofObligation, Termination,
+    };
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -1458,39 +1491,44 @@ mod tests {
         let run = run(5, 3);
         assert_eq!((run.len(), run.outstanding()), (non_zero(3), 3));
         let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run);
-        let mut complete = |number, failed: Option<Termination>| {
-            let failure = failed.map(|ended| (ended, PathScope::Whole));
-            burst.note_effect_completion(CorrelationId::from(number), failure)
+        let mut complete = |number, outcome| {
+            burst.note_effect_completion(CorrelationId::from(number), outcome, Path::new("/w"))
         };
-        assert_eq!(complete(4, None), AwaitVerdict::Unawaited, "before its first");
-        assert_eq!(complete(8, None), AwaitVerdict::Unawaited, "past its last");
-        assert_eq!(complete(5, Some(Termination::Exit { code: 1 })), AwaitVerdict::Decremented);
-        assert_eq!(complete(6, None), AwaitVerdict::Decremented);
+        assert_eq!(complete(4, EffectOutcome::Ok), AwaitVerdict::Unawaited, "before its first");
+        assert_eq!(complete(8, EffectOutcome::Ok), AwaitVerdict::Unawaited, "past its last");
+        let exited = EffectOutcome::Failed(Termination::Exit { code: 1 });
+        assert_eq!(complete(5, exited), AwaitVerdict::Decremented);
+        assert_eq!(complete(6, EffectOutcome::Ok), AwaitVerdict::Decremented);
         let failures = Failures { count: non_zero(2), last: Termination::Signal { signal: 15 } };
         let end = RunEnd { commands: non_zero(3), failures: Some(failures) };
-        assert_eq!(complete(7, Some(Termination::Signal { signal: 15 })), AwaitVerdict::Ended(end));
-        assert_eq!(complete(7, None), AwaitVerdict::Unawaited, "the run has ended");
+        let signalled = EffectOutcome::Failed(Termination::Signal { signal: 15 });
+        assert_eq!(complete(7, signalled), AwaitVerdict::Ended(end));
+        assert_eq!(complete(7, EffectOutcome::Ok), AwaitVerdict::Unawaited, "the run has ended");
     }
 
-    /// What a completion failed joins what the run failed only where the run counts it.
+    /// What a failed Effect was handed joins what the run failed where its run counts it, read under
+    /// the base: a per-file Effect's file there, the base itself for its own entry, and a subtree
+    /// Effect's the whole subtree. A failure no run awaits joins nothing, nor does an Effect that
+    /// exited Ok.
     #[test]
     fn note_effect_completion_joins_what_failed_where_its_run_counts_it() {
-        let correlation = CorrelationId::from;
-        let failed = |owed| Some((Termination::Exit { code: 1 }, owed));
-        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(5, 3));
-        let _ = burst
-            .note_effect_completion(correlation(5), failed(PathScope::Paths(path_set(&["/w/a"]))));
-        let _ = burst.note_effect_completion(
-            correlation(9),
-            failed(PathScope::Paths(path_set(&["/w/stray"]))),
-        );
-        let _ = burst.note_effect_completion(correlation(6), None);
-        let PathScope::Paths(paths) = &burst.failed else {
-            panic!("one no run awaits joins nothing: {:?}", burst.failed);
+        let base = Path::new("/w");
+        let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
+        let files = ["", "a", "d/b"].map(entry_path).into();
+        let run = Run::with_files(CorrelationId::from(5), files).expect("three files");
+        let mut per_file = batching_burst(timer(1), timer(1)).into_post_fire(run);
+        for (number, outcome) in [(5, failed), (9, failed), (6, EffectOutcome::Ok), (7, failed)] {
+            let _ = per_file.note_effect_completion(CorrelationId::from(number), outcome, base);
+        }
+        let PathScope::Paths(paths) = &per_file.failed else {
+            panic!("a per-file run fails its files alone: {:?}", per_file.failed);
         };
-        assert_eq!(held(paths), [Path::new("/w/a")], "one no run awaits joins nothing");
-        let _ = burst.note_effect_completion(correlation(7), failed(PathScope::Whole));
-        assert!(matches!(burst.failed, PathScope::Whole));
+        assert_eq!(held(paths), [Path::new("/w"), Path::new("/w/d/b")]);
+
+        let run = Run::new(CorrelationId::from(1));
+        let mut subtree = batching_burst(timer(1), timer(1)).into_post_fire(run);
+        let _ = subtree.note_effect_completion(CorrelationId::from(1), failed, base);
+        assert!(matches!(subtree.failed, PathScope::Whole));
     }
 
     /// `Rebasing` awaits no run, so a completion there counts nothing.
@@ -1498,7 +1536,11 @@ mod tests {
     fn note_effect_completion_on_rebasing_is_unawaited() {
         let mut burst = PostFireBurst::new(rebasing(), Residual::default());
         assert_eq!(
-            burst.note_effect_completion(CorrelationId::from(1), None),
+            burst.note_effect_completion(
+                CorrelationId::from(1),
+                EffectOutcome::Ok,
+                Path::new("/w")
+            ),
             AwaitVerdict::Unawaited
         );
     }

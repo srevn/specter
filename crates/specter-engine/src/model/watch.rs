@@ -14,8 +14,8 @@ use crate::model::reaction::{
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
 use specter_core::{
-    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, ProbeCorrelation, ProbeFailure,
-    ResourceId, ResourceKind, ScanConfig, StateLabel, Termination, TimerId, UnwatchableKind,
+    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, ProbeCorrelation,
+    ProbeFailure, ResourceId, ResourceKind, ScanConfig, StateLabel, TimerId, UnwatchableKind,
     WatchId, WatchParameters, WatchRef, WatchRequest, WatchStateDiscriminant, WatchTarget,
 };
 use std::borrow::Cow;
@@ -107,10 +107,10 @@ impl WatchState {
     /// [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as [`Self::timer_token`].
     #[must_use]
     fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
     ) -> AwaitVerdict {
         match self {
-            Self::Active(burst) => burst.note_effect_completion(correlation, failure),
+            Self::Active(burst) => burst.note_effect_completion(correlation, outcome, base),
             Self::Idle | Self::Pending(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -1073,14 +1073,15 @@ impl Watch {
         self.state.take_probe()
     }
 
-    /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
-    /// exited Ok, toward the run the watch awaits — pure delegation through the state machine to
-    /// the [`PostFireBurst`] whose [`crate::model::Run`] is the count's one writer.
+    /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
+    /// the run the watch awaits — pure delegation through the state machine to the [`PostFireBurst`]
+    /// whose [`crate::model::Run`] is the count's one writer. What a failed Effect was handed is
+    /// read under the watch's path.
     #[must_use]
     pub(crate) fn note_effect_completion(
-        &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome,
     ) -> AwaitVerdict {
-        self.state.note_effect_completion(correlation, failure)
+        self.state.note_effect_completion(correlation, outcome, &self.path)
     }
 
     /// Park what the live burst owes a read in the standing obligation, unioned onto what is already
@@ -1581,7 +1582,9 @@ mod tests {
     use crate::testkit::{
         awaiting, batching_burst, held, path_set, rebasing, run, timer, unit_pre,
     };
-    use specter_core::{CorrelationId, ProbeCorrelation, ProofObligation, WindowTrigger};
+    use specter_core::{
+        CorrelationId, EffectOutcome, ProbeCorrelation, ProofObligation, WindowTrigger,
+    };
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -1813,17 +1816,21 @@ mod tests {
         let correlation = CorrelationId::from;
         let resource = ResourceId::default();
         let mut watch = founded(resource);
+        let outcome = EffectOutcome::Ok;
 
-        assert_eq!(watch.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
+        assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
         let _ = watch.materialize_anchor(ResourceKind::Dir);
-        assert_eq!(watch.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
+        assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
         watch.transition_state(active_pre_fire());
-        assert_eq!(watch.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
+        assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
 
         watch.transition_state(awaiting(run(1, 2)));
-        assert_eq!(watch.note_effect_completion(correlation(1), None), AwaitVerdict::Decremented);
+        assert_eq!(
+            watch.note_effect_completion(correlation(1), outcome),
+            AwaitVerdict::Decremented
+        );
         assert!(matches!(
-            watch.note_effect_completion(correlation(2), None),
+            watch.note_effect_completion(correlation(2), outcome),
             AwaitVerdict::Ended(_)
         ));
     }

@@ -12,7 +12,7 @@ use crate::model::tree::Tree;
 use crate::model::watch::Watch;
 use slotmap::SlotMap;
 use specter_core::{
-    CorrelationId, ResourceId, ResourceKind, SettleSpec, StateLabel, Termination, WatchId,
+    CorrelationId, EffectOutcome, ResourceId, ResourceKind, SettleSpec, StateLabel, WatchId,
     WatchParameters, WatchRef,
 };
 use std::collections::BTreeMap;
@@ -262,18 +262,17 @@ impl Watches {
         self.orphan_runs.values()
     }
 
-    /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
-    /// exited Ok, toward the run kept under `id`. Its last takes the run out of the registry and
-    /// its number off its anchor's slot, which is reaped where nothing else holds it.
+    /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
+    /// the run kept under `id`. Its last takes the run out of the registry and its number off its
+    /// anchor's slot, which is reaped where nothing else holds it.
     #[must_use]
     pub(crate) fn note_orphan_completion(
-        &mut self, tree: &mut Tree, id: WatchId, correlation: CorrelationId,
-        failure: Option<Termination>,
+        &mut self, tree: &mut Tree, id: WatchId, correlation: CorrelationId, outcome: EffectOutcome,
     ) -> OrphanVerdict {
         let Entry::Occupied(mut orphan) = self.orphan_runs.entry(id) else {
             return OrphanVerdict::Unawaited;
         };
-        match orphan.get_mut().run.note(correlation, failure) {
+        match orphan.get_mut().run.note(correlation, outcome) {
             AwaitVerdict::Decremented => OrphanVerdict::Decremented,
             AwaitVerdict::Ended(end) => {
                 let OrphanRun { watch, anchor, .. } = orphan.remove();
@@ -318,8 +317,8 @@ mod tests {
     use crate::model::watch::Watch;
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, awaiting, discovery_request, run};
     use specter_core::{
-        CorrelationId, DescentWitness, EffectScope, Failures, MintEntry, ResourceId, ResourceKind,
-        SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
+        CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
+        ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -432,16 +431,17 @@ mod tests {
         let watch = watches.insert(&mut tree, running);
         let reference = watches.get(watch).expect("filed").reference(watch);
         watches.remove(&mut tree, watch);
-        let mut complete = |correlation, failure| {
+        let mut complete = |correlation, outcome| {
             let correlation = CorrelationId::from(correlation);
-            watches.note_orphan_completion(&mut tree, watch, correlation, failure)
+            watches.note_orphan_completion(&mut tree, watch, correlation, outcome)
         };
 
-        assert_eq!(complete(4, None), OrphanVerdict::Unawaited, "another run's");
-        assert_eq!(complete(5, Some(Termination::Stopped)), OrphanVerdict::Decremented);
+        assert_eq!(complete(4, EffectOutcome::Ok), OrphanVerdict::Unawaited, "another run's");
+        let stopped = EffectOutcome::Failed(Termination::Stopped);
+        assert_eq!(complete(5, stopped), OrphanVerdict::Decremented);
         let failures = Some(Failures { count: NonZeroU32::MIN, last: Termination::Stopped });
         let end = RunEnd { commands: NonZeroU32::new(2).expect("two"), failures };
-        assert_eq!(complete(6, None), OrphanVerdict::Ended(reference, end));
+        assert_eq!(complete(6, EffectOutcome::Ok), OrphanVerdict::Ended(reference, end));
         assert_eq!(watches.orphan_runs().count(), 0, "the run is gone");
         assert!(tree.get(resource).is_none(), "and its slot with it");
     }

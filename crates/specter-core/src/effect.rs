@@ -9,7 +9,7 @@
 //! actuator from the Effect it completes.
 
 use crate::diff::Diff;
-use crate::ids::{CorrelationId, ResourceId, WatchId};
+use crate::ids::{CorrelationId, WatchId};
 use crate::path::EntryPath;
 use crate::program::ActionProgram;
 use crate::scan::GlobPattern;
@@ -25,16 +25,16 @@ use std::sync::Arc;
 /// The flat fields are irreducible identity scalars (frozen at emit time; `watch` survives any
 /// post-emit state churn) plus the substitution payload the actuator-side resolver reads to render
 /// argv/env/cwd. The fire *shape* — whole-subtree vs per-stable-file — is the [`EffectTarget`] sum.
-/// Every cross-cutting concern ([`target_path`](Effect::target_path), [`resource`](Effect::resource),
-/// [`file`](Effect::file), [`relative`](Effect::relative), [`diff`](Effect::diff)) is a derived
-/// method, never a stored field, so a stored projection cannot drift from the shape.
+/// Every cross-cutting concern ([`target_path`](Effect::target_path), [`file`](Effect::file),
+/// [`relative`](Effect::relative), [`diff`](Effect::diff)) is a derived method, never a stored field,
+/// so a stored projection cannot drift from the shape.
 ///
 /// Each `Arc` field is shared, so the Effects of one emit call reuse one allocation each.
 #[derive(Clone, Debug)]
 pub struct Effect {
     pub watch: WatchId,
-    /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the run that
-    /// emitted it to count.
+    /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]): the run that
+    /// emitted it counts it, and reads by it the file it was handed.
     pub correlation: CorrelationId,
     pub forced: bool,
     pub watch_name: Arc<str>,
@@ -58,7 +58,7 @@ pub enum EffectTarget {
     Subtree { diff: Option<Arc<Diff>> },
     /// Per-stable-file fire, on the file at `relative` under the anchor: `target_path` is its path
     /// there. `diff` is mandatory: the type guarantees the `PerStableFile ⇒ needs_diff` invariant.
-    PerFile { resource: ResourceId, relative: EntryPath, diff: Arc<Diff> },
+    PerFile { relative: EntryPath, diff: Arc<Diff> },
 }
 
 impl Effect {
@@ -70,16 +70,6 @@ impl Effect {
         match &self.target {
             EffectTarget::Subtree { .. } => Cow::Borrowed(&*self.anchor_path),
             EffectTarget::PerFile { relative, .. } => relative.under(&self.anchor_path),
-        }
-    }
-
-    /// A per-file Effect's file, by its slot, which its completion carries back
-    /// ([`EffectCompletion::new`]); `None` for a subtree Effect.
-    #[must_use]
-    pub const fn resource(&self) -> Option<ResourceId> {
-        match &self.target {
-            EffectTarget::Subtree { .. } => None,
-            EffectTarget::PerFile { resource, .. } => Some(*resource),
         }
     }
 
@@ -148,12 +138,11 @@ pub struct Failures {
 }
 
 /// One Effect's completion, built from it as its plan ends ([`Self::new`]): whose it is, which it
-/// is, the file a per-file Effect was handed, and how its plan ended.
+/// is, and how its plan ended.
 #[derive(Debug, Clone, Copy)]
 pub struct EffectCompletion {
     pub watch: WatchId,
     pub correlation: CorrelationId,
-    pub resource: Option<ResourceId>,
     pub outcome: EffectOutcome,
 }
 
@@ -161,11 +150,6 @@ impl EffectCompletion {
     /// The completion of `effect`, which ended with `outcome`.
     #[must_use]
     pub const fn new(effect: &Effect, outcome: EffectOutcome) -> Self {
-        Self {
-            watch: effect.watch,
-            correlation: effect.correlation,
-            resource: effect.resource(),
-            outcome,
-        }
+        Self { watch: effect.watch, correlation: effect.correlation, outcome }
     }
 }

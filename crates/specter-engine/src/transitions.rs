@@ -9,16 +9,16 @@ use crate::engine::is_timer_referenced;
 use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
     ActiveBurst, AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
-    PathScope, PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TimerKind, TreeSnapshot,
-    Watch, WatchState, WindowReopening, quiescence_verdict, reopens,
+    PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TimerKind, TreeSnapshot, Watch,
+    WatchState, WindowReopening, quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
-    EntryPath, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
-    ResourceId, ResourceKind, SettleSpec, TimerId, WatchId, diff_leaf,
+    AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EntryPath, FsEvent,
+    NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
+    ResourceKind, SettleSpec, TimerId, WatchId, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -463,10 +463,10 @@ impl Engine {
     /// burst awaits, and a number the registry lacks is a run kept past its watch, where one is
     /// ([`crate::model::Watches::note_orphan_completion`]).
     ///
-    /// A watch's run is told how the command ended and what it was handed, which joins what the run
-    /// failed (`PostFireBurst::failed`) where its run counts it, the baseline moving over none of
-    /// it: the whole subtree where a subtree Effect failed, and a failed per-file Effect's file,
-    /// the path of its slot. The awaited run owns its count and its zero-edge
+    /// A watch's run is told how the command ended. Where it failed, what the run handed the Effect
+    /// joins what the run failed (`PostFireBurst::failed`), the baseline moving over none of it:
+    /// the whole subtree where a subtree Effect failed, and a failed per-file Effect's file. The
+    /// awaited run owns its count and its zero-edge
     /// ([`crate::model::Watch::note_effect_completion`]); this routes the verdict, matched by value:
     /// - `Ended` ⇒ the run ended ([`Engine::end_run`]), and the baseline moves over the run's input,
     ///   but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that
@@ -478,63 +478,43 @@ impl Engine {
     /// - `Unawaited` ⇒ a completion no run awaits, said by the watch
     ///   ([`Diagnostic::EffectCompleteUnawaited`]).
     ///
-    /// A run kept past its watch has no baseline, and is told how the command ended alone. Its last
-    /// completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and that nothing
-    /// of the watch is left ([`Diagnostic::WatchReaped`]), and rests what it held
+    /// A run kept past its watch has no baseline, so what a failed command was handed joins nothing.
+    /// Its last completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and
+    /// that nothing of the watch is left ([`Diagnostic::WatchReaped`]), and rests what it held
     /// ([`Engine::sweep_draining`]). A completion neither a watch nor a kept run awaits is said by
     /// its number alone ([`Diagnostic::EffectCompleteForUnknownWatch`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
-        let EffectCompletion { watch: id, correlation, resource, outcome } = completion;
+        let EffectCompletion { watch: id, correlation, outcome } = completion;
         match self.watches.get_mut(id) {
-            Some(watch) => {
-                let failure = match outcome {
-                    EffectOutcome::Ok => None,
-                    // A subtree Effect names no file, and a slot another watch's release reaped while
-                    // the run was in flight resolves no path: the whole subtree, so the baseline
-                    // moves less, never more.
-                    EffectOutcome::Failed(ended) => Some((
-                        ended,
-                        resource
-                            .and_then(|resource| self.tree.path_of(resource))
-                            .map_or(PathScope::Whole, |file| {
-                                PathScope::Paths(std::iter::once(file).collect())
-                            }),
-                    )),
-                };
-                match watch.note_effect_completion(correlation, failure) {
-                    AwaitVerdict::Decremented => {}
-                    // `Awaiting` commits nothing, so the view is still the tree the fire was decided
-                    // on, and the baseline moves to it here, once: a run that left nothing to read
-                    // ends on this move, the residual's paths holding their fire-time state there.
-                    AwaitVerdict::Ended(end) => {
-                        self.end_run(id, end, now, out);
-                        self.rebase_baseline(id);
-                        match self.rebase_walk(id) {
-                            Some((root, obligation)) => {
-                                self.transition_to_rebasing(id, root, obligation, now, out);
-                            }
-                            None => self.restart_or_finish(id, now, out),
+            Some(watch) => match watch.note_effect_completion(correlation, outcome) {
+                AwaitVerdict::Decremented => {}
+                // `Awaiting` commits nothing, so the view is still the tree the fire was decided
+                // on, and the baseline moves to it here, once: a run that left nothing to read ends
+                // on this move, the residual's paths holding their fire-time state there.
+                AwaitVerdict::Ended(end) => {
+                    self.end_run(id, end, now, out);
+                    self.rebase_baseline(id);
+                    match self.rebase_walk(id) {
+                        Some((root, obligation)) => {
+                            self.transition_to_rebasing(id, root, obligation, now, out);
                         }
-                    }
-                    // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor
-                    // ended mid-run, the watch perhaps having fired again since.
-                    AwaitVerdict::Unawaited => {
-                        out.diagnostics.push(Diagnostic::EffectCompleteUnawaited {
-                            watch: watch.reference(id),
-                            correlation,
-                            outcome,
-                        });
+                        None => self.restart_or_finish(id, now, out),
                     }
                 }
-            }
+                // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor
+                // ended mid-run, the watch perhaps having fired again since.
+                AwaitVerdict::Unawaited => {
+                    out.diagnostics.push(Diagnostic::EffectCompleteUnawaited {
+                        watch: watch.reference(id),
+                        correlation,
+                        outcome,
+                    });
+                }
+            },
             None => {
-                let failure = match outcome {
-                    EffectOutcome::Ok => None,
-                    EffectOutcome::Failed(ended) => Some(ended),
-                };
-                match self.watches.note_orphan_completion(&mut self.tree, id, correlation, failure)
+                match self.watches.note_orphan_completion(&mut self.tree, id, correlation, outcome)
                 {
                     OrphanVerdict::Decremented => {}
                     OrphanVerdict::Ended(watch, end) => {
@@ -1552,7 +1532,6 @@ mod tests {
                         None => EffectCompletion {
                             watch,
                             correlation: CorrelationId::default(),
-                            resource: None,
                             outcome: EffectOutcome::Ok,
                         },
                     };

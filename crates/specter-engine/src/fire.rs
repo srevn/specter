@@ -9,7 +9,6 @@ use specter_core::{
     LossyPath, ResourceKind, WatchId,
 };
 use std::cell::LazyCell;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -121,7 +120,8 @@ impl Engine {
         let exclude =
             watch.scan_config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
         let diff = LazyCell::new(|| Arc::new(watch.net_diff()));
-        // Each Effect takes the next correlation: the run is the `pushed` that follow from here.
+        // Each Effect takes the next correlation, in its run's order, so the run's nth is `first`
+        // plus n.
         let first = self.effect_correlations.upcoming();
         let effect = |correlation, target| Effect {
             watch: id,
@@ -134,48 +134,37 @@ impl Engine {
             exclude: Arc::clone(&exclude),
             target,
         };
-        let pushed: u32 = match spec.scope() {
+        let run = match spec.scope() {
             EffectScope::SubtreeRoot => {
                 out.push_effect(effect(
                     self.effect_correlations.next(),
                     EffectTarget::Subtree { diff: spec.needs_diff().then(|| Arc::clone(&*diff)) },
                 ));
-                1
+                Run::new(first)
             }
             EffectScope::PerStableFile => {
-                let mut files: u32 = 0;
-                for relative in stable_files(&diff) {
+                let run = Run::with_files(first, stable_files(&diff))?;
+                for relative in run.files() {
                     out.push_effect(effect(
                         self.effect_correlations.next(),
                         EffectTarget::PerFile {
-                            // Made where the Tree holds none, so no file goes unrun for want of one:
-                            // another watch's commit reaps a slot this watch holds no claim on, as
-                            // a per-file watch on `structure` holds none on its files.
-                            resource: self.tree.ensure_descendant(watch.anchor(), &relative),
-                            relative,
+                            relative: relative.clone(),
                             diff: Arc::clone(&*diff),
                         },
                     ));
-                    files = files.saturating_add(1);
                 }
-                files
+                run
             }
         };
-        debug_assert_eq!(
-            self.effect_correlations.upcoming().as_u64() - first.as_u64(),
-            u64::from(pushed),
-            "every correlation a fire mints is one of its Effects",
-        );
-        let len = NonZeroU32::new(pushed)?;
         out.diagnostics.push(Diagnostic::WatchFired {
             watch: watch.reference(id),
-            count: len,
+            count: run.len(),
             forced,
         });
         if let Some(watch) = self.watches.get_mut(id) {
-            watch.record_fired(len, now);
+            watch.record_fired(run.len(), now);
         }
-        Some(Run::new(first, len))
+        Some(run)
     }
 
     /// `id`'s run ended as `end`, at `now`: the watch keeps it

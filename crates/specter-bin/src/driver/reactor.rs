@@ -602,7 +602,6 @@ mod tests {
             .send(EffectCompletion {
                 watch: WatchId::default(),
                 correlation: CorrelationId::default(),
-                resource: None,
                 outcome: EffectOutcome::Ok,
             })
             .expect("queue completion");
@@ -737,7 +736,6 @@ mod tests {
             .send(EffectCompletion {
                 watch: WatchId::default(),
                 correlation: CorrelationId::default(),
-                resource: None,
                 outcome: EffectOutcome::Ok,
             })
             .expect("send a completion");

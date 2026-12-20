@@ -594,8 +594,7 @@ mod tests {
     use specter_core::testkit::{effect, entry_path, single_exec_program};
     use specter_core::{
         ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind,
-        EntryRef, ExecAction, FsIdentity, GlobPattern, Placeholder, Rename, ResourceId,
-        ResourceKind,
+        EntryRef, ExecAction, FsIdentity, GlobPattern, Placeholder, Rename, ResourceKind,
     };
     use std::borrow::Cow;
     use std::path::Path;
@@ -643,7 +642,6 @@ mod tests {
         let target = match scope {
             EffectScope::SubtreeRoot => EffectTarget::Subtree { diff },
             EffectScope::PerStableFile => EffectTarget::PerFile {
-                resource: ResourceId::default(),
                 relative: entry_path(relative),
                 // PerFile diff is mandatory. Callers that passed `None` did not reference a
                 // diff-derived placeholder, which an empty `Diff::default()` renders as no diff

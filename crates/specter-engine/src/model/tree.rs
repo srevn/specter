@@ -61,19 +61,6 @@ impl Tree {
         current
     }
 
-    /// The slot of `relative`, a path under `base`'s, each slot on the way made where the Tree holds
-    /// none: `base` itself at the base's own entry, of which nothing is read. Panics where a slot
-    /// on the way is not live: `base` is its caller's to hold.
-    pub(crate) fn ensure_descendant(
-        &mut self, base: ResourceId, relative: &EntryPath,
-    ) -> ResourceId {
-        let mut current = base;
-        for segment in relative.segments() {
-            current = self.ensure_child(current, segment).expect("a live base");
-        }
-        current
-    }
-
     /// The slot of `relative`, a path under `base`'s: `base` itself at the base's own entry, of which
     /// nothing is read. `None` where the Tree holds no slot for a segment on the way.
     #[must_use]
@@ -359,7 +346,7 @@ mod tests {
     use proptest::prelude::*;
     use specter_core::testkit::entry_path;
     use specter_core::{AttachPath, ClassSet, EntryPath, ResourceId, WatchId};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     #[test]
     fn ensure_root_is_idempotent() {
@@ -787,19 +774,17 @@ mod tests {
         assert!(tree.parent(root).is_none(), "`/` has no parent");
     }
 
-    /// A path under a base resolves to the slot that ends it, made on the way where the Tree holds
-    /// none and found where it holds one; the base's own entry, of no segment, resolves to the base;
-    /// a path whose slot on the way is gone finds none.
+    /// A path under a base resolves to the slot that ends it; the base's own entry, of no segment,
+    /// resolves to the base; a path whose slot on the way is gone finds none.
     #[test]
     fn a_path_under_a_base_resolves_to_its_slot_the_empty_one_to_the_base() {
         let mut tree = Tree::default();
         let base = tree.ensure_path(&tree_path("/w"));
         let _ = tree.claim(base, ClaimKey::Anchor(WatchId::default()), ClassSet::STRUCTURE);
+        let dir = tree.ensure_child(base, "d").expect("a live base");
+        let file = tree.ensure_child(dir, "f").expect("a live directory");
         let relative = entry_path("d/f");
-        let file = tree.ensure_descendant(base, &relative);
-        assert_eq!(tree.path_of(file).as_deref(), Some(Path::new("/w/d/f")));
         assert_eq!(tree.find_descendant(base, &relative), Some(file));
-        assert_eq!(tree.ensure_descendant(base, &EntryPath::BASE), base);
         assert_eq!(tree.find_descendant(base, &EntryPath::BASE), Some(base));
         assert!(tree.try_reap(file), "nothing holds the file or its directory");
         assert_eq!(tree.find_descendant(base, &relative), None, "its directory's slot is gone");

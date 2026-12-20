@@ -6,7 +6,6 @@ use crate::model::{
     ProbeSlot, Run, WatchState,
 };
 use specter_core::{CorrelationId, EntryPath, ProofObligation, TimerId};
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,11 +16,12 @@ pub(crate) fn timer(number: u64) -> TimerId {
     TimerId::from(number)
 }
 
-/// The run of the `len` Effects whose correlations follow on from `first`.
+/// The per-file run of the `len` Effects whose correlations follow on from `first`, each handed a
+/// file named by its place.
 #[must_use]
 pub(crate) fn run(first: u64, len: u32) -> Run {
-    let len = NonZeroU32::new(len).expect("a run holds an Effect");
-    Run::new(CorrelationId::from(first), len)
+    let files = (0..len).map(|place| EntryPath::BASE.child(&place.to_string())).collect();
+    Run::with_files(CorrelationId::from(first), files).expect("a run holds an Effect")
 }
 
 /// A watch's state past its fire, awaiting `run`.

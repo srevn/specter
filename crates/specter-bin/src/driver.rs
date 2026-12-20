@@ -2949,7 +2949,6 @@ actions = [{ exec = ["true"] }]
             .send(EffectCompletion {
                 watch: WatchId::default(),
                 correlation: specter_core::CorrelationId::default(),
-                resource: None,
                 outcome: specter_core::EffectOutcome::Ok,
             })
             .expect("send into wake'd channel");
@@ -2992,7 +2991,6 @@ actions = [{ exec = ["true"] }]
             .send(EffectCompletion {
                 watch: WatchId::default(),
                 correlation: specter_core::CorrelationId::default(),
-                resource: None,
                 outcome: specter_core::EffectOutcome::Ok,
             })
             .expect("queue effect complete");
