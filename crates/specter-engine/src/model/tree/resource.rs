@@ -114,8 +114,9 @@ impl Resource {
 
     /// Whether anything holds this slot: a child, a watch anchored at it or a run kept past its watch
     /// there, or a claim on the slot's watch. [`crate::model::Tree::try_reap`] removes a slot below
-    /// `/` iff this is `false`, and nothing else removes one: a slot nothing holds stands until a
-    /// reap reaches it.
+    /// `/` iff this is `false`, and nothing else removes one. No step leaves a slot below `/` that
+    /// nothing holds: each maker ([`crate::model::Tree::ensure_child`]) holds what it makes before
+    /// its step ends, and each holder that lets go of one reaps it.
     ///
     /// No one of the three stands for the others: a Pending watch's anchor is held by the watch alone
     /// until its path is on disk, and a slot between that anchor and its prefix by its child alone.

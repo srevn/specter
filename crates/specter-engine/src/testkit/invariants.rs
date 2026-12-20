@@ -3,9 +3,11 @@
 use crate::Engine;
 use crate::coverage::is_held;
 use crate::model::ClaimKey;
-use specter_core::{ChildEntry, DirChild, ScanPath, listing_at};
+use specter_core::{ChildEntry, DirChild, ResourceId, ScanPath, listing_at};
+use std::collections::BTreeSet;
+use std::iter;
 
-/// Panics, naming the breach and its slot, as a step left `engine` with:
+/// Panics, naming the breach, as a step left `engine` with:
 /// - a claim on a slot's watch that is not where its watch says:
 ///   - any claim, under a number the registry lacks: it outlives its watch;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
@@ -16,7 +18,10 @@ use specter_core::{ChildEntry, DirChild, ScanPath, listing_at};
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
-///   drained for it.
+///   drained for it;
+/// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
+///   or run kept past one, and no slot below it that one of them holds. No reader lists such a slot,
+///   so the slots held are counted against the Tree's, and the breach names none.
 ///
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
@@ -90,6 +95,23 @@ pub fn assert_invariants(engine: &Engine) {
             watch.path().display(),
         );
     }
+    // Each live slot a claim, a watch or a kept run holds, and each slot above one: every slot but
+    // `/`, which stands held or not and is among them wherever any is. A number whose slot is gone
+    // counts none, or it would hide a slot nothing holds.
+    let held: BTreeSet<ResourceId> = tree
+        .bound()
+        .chain(tree.unbound())
+        .chain(watches.iter().map(|(_, watch)| watch.anchor()))
+        .chain(watches.orphan_runs().map(|run| run.anchor))
+        .filter(|&id| tree.get(id).is_some())
+        .flat_map(|id| iter::once(id).chain(tree.ancestors(id)))
+        .collect();
+    assert!(
+        tree.len() <= held.len().max(1),
+        "a slot stands, held by nothing: {} of the Tree's {} slots are held",
+        held.len(),
+        tree.len(),
+    );
 }
 
 #[cfg(test)]
@@ -203,6 +225,15 @@ mod tests {
         let _ = live.materialize_anchor(ResourceKind::Dir);
         let draining = unit_pre(PreFirePhase::Draining, timer(1));
         live.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(draining))));
+        assert_invariants(&engine);
+    }
+
+    /// A slot below `/d` that no claim, no watch and no slot below it holds.
+    #[test]
+    #[should_panic(expected = "a slot stands, held by nothing: 3 of the Tree's 4 slots are held")]
+    fn a_slot_held_by_nothing() {
+        let (mut engine, _, d, _) = watch_at_d_w();
+        let _ = engine.tree.ensure_child(d, "v").expect("a live /d");
         assert_invariants(&engine);
     }
 }
