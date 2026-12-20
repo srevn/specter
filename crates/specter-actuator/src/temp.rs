@@ -17,7 +17,7 @@
 //! ```
 //!
 //! Each rename emits two consecutive lines (same inode in both, since a rename keeps its inode within
-//! the one filesystem a probe reads). Path is anchor-relative (`EntryRef.segment`); user scripts
+//! the one filesystem a probe reads). Path is anchor-relative (`EntryRef::relative`); user scripts
 //! join with `$SPECTER_ANCHOR` for absolute.
 //!
 //! # Lifecycle

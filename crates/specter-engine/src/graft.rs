@@ -69,8 +69,8 @@ pub(crate) fn ensure_descendant(
 /// `pub(crate)` so descendant-aware sites outside graft can resolve a relative path under a base
 /// without duplicating the component-walk.
 ///
-/// **Empty-`relative` discipline.** `Diff` entry segments (`EntryRef.segment: CompactString`) are
-/// non-empty by walker construction, but the type admits empty. Returning `Some(base)` on the empty
+/// **Empty-`relative` discipline.** A `Diff` entry's path (`EntryRef::relative`) is non-empty by
+/// walker construction, but its type admits the empty string. Returning `Some(base)` on the empty
 /// case would cascade into [`release_deleted`] releasing and reaping at the base itself — risking
 /// an anchor's reap from a malformed diff entry. The `peek` short-circuit removes that hazard at
 /// the entry gate.
