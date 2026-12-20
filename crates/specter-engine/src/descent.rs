@@ -28,6 +28,7 @@ use specter_core::{
     ResourceId, ResourceKind, WatchId, Watcher,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
@@ -193,7 +194,6 @@ impl Engine {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let anchor = watch.anchor();
         let Some(descent) = watch.materialize_anchor(kind) else {
             return;
         };
@@ -204,22 +204,20 @@ impl Engine {
                 witness: descent.witness(),
             });
         }
-        if let Some(dir) = self.tree.parent(anchor) {
-            self.stand(id, dir, out);
-        }
         let trigger = match descent.witness() {
             DescentWitness::Unobserved => None,
             DescentWitness::Appeared => {
-                if let Some(watch) = self.watches.get_mut(id) {
-                    watch.note_appeared();
-                }
+                watch.note_appeared();
                 let note = match kind {
                     ResourceKind::File => EntryNote::File,
                     ResourceKind::Dir | ResourceKind::Unknown => EntryNote::Listing,
                 };
-                Some(note(self.anchor_path(anchor)))
+                Some(note(Arc::clone(watch.path())))
             }
         };
+        if let Some(dir) = self.tree.parent(watch.anchor()) {
+            self.stand(id, dir, out);
+        }
         self.start_seed_burst(id, trigger, now, out);
     }
 

@@ -5,7 +5,6 @@ use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
 use crate::model::{Reaction, Run, RunEnd, StableReason, Tree};
 use crate::output::StepOutput;
-use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
@@ -13,7 +12,6 @@ use specter_core::{
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -117,14 +115,12 @@ impl Engine {
                 Some(ForcedWindow { by, path: path.map(LossyPath::from) })
             }
         };
-        let anchor = watch.anchor();
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
         let anchor_kind = watch.kind().unwrap_or(ResourceKind::Dir);
         // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
         let exclude =
             watch.scan_config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
-        let anchor_path: Arc<Path> = self.tree.path_of(anchor).unwrap_or_else(empty_path);
         let diff = LazyCell::new(|| Arc::new(watch.net_diff()));
         // Each Effect takes the next correlation: the run is the `pushed` that follow from here.
         let first = self.effect_correlations.upcoming();
@@ -134,7 +130,7 @@ impl Engine {
             forced: forced.is_some(),
             watch_name: Arc::clone(watch.name()),
             program: Arc::clone(spec.program()),
-            anchor_path: Arc::clone(&anchor_path),
+            anchor_path: Arc::clone(watch.path()),
             anchor_kind,
             exclude: Arc::clone(&exclude),
             target,
@@ -149,7 +145,9 @@ impl Engine {
             }
             EffectScope::PerStableFile => {
                 let mut files: u32 = 0;
-                for (resource, relative) in stable_file_targets(&mut self.tree, anchor, &diff) {
+                for (resource, relative) in
+                    stable_file_targets(&mut self.tree, watch.anchor(), &diff)
+                {
                     out.push_effect(effect(
                         self.effect_correlations.next(),
                         EffectTarget::PerFile {
@@ -198,18 +196,11 @@ impl Engine {
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps
-    /// ([`crate::model::Watch::rebase_baseline`]), read under the anchor's path. A live watch's
-    /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
-    /// left as it is rather than moved over it.
+    /// ([`crate::model::Watch::rebase_baseline`]).
     pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
-        let Some(watch) = self.watches.get_mut(id) else {
-            return;
-        };
-        let Some(base) = self.tree.path_of(watch.anchor()) else {
-            debug_assert!(false, "a live watch's anchor resolves a path (watch = {id:?})");
-            return;
-        };
-        watch.rebase_baseline(&base);
+        if let Some(watch) = self.watches.get_mut(id) {
+            watch.rebase_baseline();
+        }
     }
 }
 

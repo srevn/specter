@@ -820,22 +820,18 @@ const fn admits(helper: BurstHelper, observed: WatchStateDiscriminant) -> bool {
     }
 }
 
-/// Descend `listing` and the `Tree` together from `anchor` along `path`, and return the slot where
-/// the descent stops: at the first component `listing` does not hold as a directory it read, or the
-/// Tree holds no slot for. A walk rooted there has its prior in `listing`, and its answer grafts —
-/// the splice resolves the same names through the same listings.
+/// Descend `listing` and the `Tree` together from `anchor` along `below`, a path under it, and return
+/// the slot where the descent stops: at the first component `listing` does not hold as a directory
+/// it read, or the Tree holds no slot for. A walk rooted there has its prior in `listing`, and its
+/// answer grafts — the splice resolves the same names through the same listings.
 ///
 /// A leaf, a boundary, an unlisted name and a reaped slot each stop the descent one level up, so
-/// every stop moves the root only *up*: the result is an ancestor-or-equal of `path`. A `path` not
-/// under the anchor never starts the descent.
+/// every stop moves the root only *up*: the result is an ancestor-or-equal of `below`.
 fn listed_ancestor(
-    anchor: ResourceId, listing: &Arc<DirSnapshot>, path: &Path, tree: &Tree,
+    anchor: ResourceId, listing: &Arc<DirSnapshot>, below: &Path, tree: &Tree,
 ) -> ResourceId {
-    let Some(relative) = tree.get(anchor).and_then(|a| path.strip_prefix(a.path()).ok()) else {
-        return anchor;
-    };
     let (mut resource, mut frame) = (anchor, listing);
-    for component in relative.components() {
+    for component in below.components() {
         // A non-UTF-8 component names nothing a listing can hold.
         let Some(segment) = component.as_os_str().to_str() else {
             break;
@@ -863,11 +859,12 @@ fn listed_ancestor(
 ///   walk sent over no view — a Seed's, before its first fully read answer — has nothing to root at
 ///   or to skip against, so it reads the whole subtree, and says so.
 /// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
-///   the watch's view lists as read ([`listed_ancestor`]). Graftability is read where it is defined:
-///   the response splices into the view at the root, which takes a read listing at every hop, and
-///   the emission ships the root's own listing as the walk's prior. The LCA is of *paths*, so a slot
-///   reaped mid-burst cannot collapse the scope below where something was named; the descent moves
-///   the root only up from it, so no chain is clipped.
+///   the watch's view lists as read ([`listed_ancestor`]); an LCA not under the watch's path starts
+///   no descent. Graftability is read where it is defined: the response splices into the view at
+///   the root, which takes a read listing at every hop, and the emission ships the root's own listing
+///   as the walk's prior. The LCA is of *paths*, so a slot reaped mid-burst cannot collapse the scope
+///   below where something was named; the descent moves the root only up from it, so no chain is
+///   clipped.
 pub(crate) fn walk(
     watch: &Watch, read: PathScope, tree: &Tree,
 ) -> Option<(ResourceId, ProofObligation)> {
@@ -878,7 +875,10 @@ pub(crate) fn walk(
     let chains = NonEmptyPathSet::new(paths.into())?;
     Some(match watch.view_dir() {
         Some(listing) => (
-            listed_ancestor(anchor, listing, chains.lowest_common_ancestor(), tree),
+            chains
+                .lowest_common_ancestor()
+                .strip_prefix(watch.path())
+                .map_or(anchor, |below| listed_ancestor(anchor, listing, below, tree)),
             ProofObligation::Chains(chains),
         ),
         None => (anchor, ProofObligation::WholeSubtree),

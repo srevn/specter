@@ -63,7 +63,7 @@ impl<'e> WatchAccount<'e> {
     /// one's.
     #[must_use]
     pub fn anchor(self) -> Arc<Path> {
-        self.engine.anchor_path(self.watch.anchor())
+        Arc::clone(self.watch.path())
     }
 
     /// What its bursts are timed by: a match's is its dynamic watch's, and a dynamic watch's its

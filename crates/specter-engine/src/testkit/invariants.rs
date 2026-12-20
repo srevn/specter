@@ -11,6 +11,8 @@ use specter_core::{ScanPath, listing_at};
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
 ///   - a descendant's, on an entry its watch's view does not list;
+/// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
+///   on, and the Tree joins the slot's from its segments;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
 ///   drained for it.
 ///
@@ -46,13 +48,20 @@ pub fn assert_invariants(engine: &Engine) {
             );
         }
     }
+    for (id, watch) in watches.iter() {
+        assert!(
+            tree.get(watch.anchor())
+                .is_some_and(|anchor| anchor.path().as_os_str() == watch.path().as_os_str()),
+            "a watch's path is not its anchor's: {id:?} on {}",
+            watch.path().display(),
+        );
+    }
     let mut scratch = ScanPath::default();
     for (id, watch) in watches.iter().filter(|(_, watch)| watch.state().is_draining()) {
-        let anchor = tree.get(watch.anchor()).expect("a draining watch's anchor is live");
         assert!(
             is_held(tree, watches, watch, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
-            anchor.path().display()
+            watch.path().display(),
         );
     }
 }
@@ -132,6 +141,17 @@ mod tests {
         live.install_view_dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
         let _ = engine.tree.claim(b, ClaimKey::Descendant(watch), NO_EVENTS);
+        assert_invariants(&engine);
+    }
+
+    /// A watch founded at the slot of `/d` from a request for `/d/w`.
+    #[test]
+    #[should_panic(expected = "a watch's path is not its anchor's: ")]
+    fn a_watch_whose_path_is_not_its_anchors() {
+        let (mut engine, _, d, _) = watch_at_d_w();
+        let _ = engine
+            .watches
+            .insert(&mut engine.tree, Watch::requested(d, &anchor_request("v", "/d/w")));
         assert_invariants(&engine);
     }
 

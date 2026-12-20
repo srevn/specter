@@ -348,8 +348,14 @@ mod tests {
     /// of `path`.
     fn minted(watches: &Watches, template: WatchId, resource: ResourceId, path: &str) -> Watch {
         let dynamic = watches.get(template).expect("a filed dynamic watch");
-        Watch::minted(template, dynamic, resource, Path::new(path), DescentWitness::Unobserved)
-            .expect("a dynamic watch mints")
+        Watch::minted(
+            template,
+            dynamic,
+            resource,
+            Arc::from(Path::new(path)),
+            DescentWitness::Unobserved,
+        )
+        .expect("a dynamic watch mints")
     }
 
     #[test]

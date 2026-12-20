@@ -446,6 +446,8 @@ pub(crate) struct Watch {
     events: ClassSet,
     /// What it does when its tree settles, and what that keeps: the one discriminant of its kind.
     reaction: Reaction,
+    /// The path it is on, written at its founding alone with its anchor, that path's slot.
+    path: Arc<Path>,
     /// The Tree slot its stability machine anchors at, where it was founded.
     ///
     /// **Write-once**, at its founding: re-assigning this would desynchronise the anchor slot's
@@ -494,16 +496,17 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// The watch `request` asks for, at `anchor`, its slot: a watch that runs under the request's
-    /// knobs, or, for a pattern, a dynamic watch on its chain that stamps them on each match
-    /// ([`MintSpec`]), its own walk heard by the classes that witness a match set, whatever the
-    /// request says, so settle-window silence witnesses its matches. Nothing but intent stands behind
-    /// a request, so it has seen nothing of its path.
+    /// The watch `request` asks for, at `anchor`, the slot of its path: a watch that runs under the
+    /// request's knobs, or, for a pattern, a dynamic watch on its chain that stamps them on each
+    /// match ([`MintSpec`]), its own walk heard by the classes that witness a match set, whatever
+    /// the request says, so settle-window silence witnesses its matches. Nothing but intent stands
+    /// behind a request, so it has seen nothing of its path.
     ///
     /// The request is borrowed, a set keeping it: what the watch keeps of it is cloned.
     #[must_use]
     pub(crate) fn requested(anchor: ResourceId, request: &WatchRequest) -> Self {
         let WatchRequest { name, target, scan, events, parameters } = request;
+        let path = Arc::from(target.path().as_path());
         match target {
             WatchTarget::Path(_) => Self::new(
                 Arc::clone(name),
@@ -513,6 +516,7 @@ impl Watch {
                     origin: WatchOrigin::Declared(parameters.clone()),
                     state: SpawnState::default(),
                 },
+                path,
                 anchor,
                 DescentWitness::Unobserved,
             ),
@@ -524,6 +528,7 @@ impl Watch {
                     spec: MintSpec::new(scan.clone(), *events, parameters.clone()),
                     state: MintState::default(),
                 },
+                path,
                 anchor,
                 DescentWitness::Unobserved,
             ),
@@ -539,7 +544,8 @@ impl Watch {
     /// never a request's.
     #[must_use]
     pub(crate) fn minted(
-        template: WatchId, dynamic: &Self, anchor: ResourceId, path: &Path, witness: DescentWitness,
+        template: WatchId, dynamic: &Self, anchor: ResourceId, path: Arc<Path>,
+        witness: DescentWitness,
     ) -> Option<Self> {
         let Reaction::Mint { spec, .. } = &dynamic.reaction else {
             return None;
@@ -555,22 +561,24 @@ impl Watch {
                 origin: WatchOrigin::Minted { template },
                 state: SpawnState::default(),
             },
+            path,
             anchor,
             witness,
         ))
     }
 
-    /// A watch at `anchor` that holds no anchor and has not looked for it, having seen `witness` of
-    /// its path: no view, a baseline never set, no prefix, nothing owed.
+    /// A watch on `path`, at `anchor`, that holds no anchor and has not looked for it, having seen
+    /// `witness` of its path: no view, a baseline never set, no prefix, nothing owed.
     fn new(
         name: Arc<str>, scan_config: Arc<ScanConfig>, events: ClassSet, reaction: Reaction,
-        anchor: ResourceId, witness: DescentWitness,
+        path: Arc<Path>, anchor: ResourceId, witness: DescentWitness,
     ) -> Self {
         Self {
             name,
             scan_config,
             events,
             reaction,
+            path,
             anchor,
             prefix: None,
             classification: AnchorClassification::Unclassified,
@@ -580,15 +588,19 @@ impl Watch {
         }
     }
 
-    /// Whether [`Self::requested`] founds this watch's seat from `request`: its kind of watch, and
-    /// the scan its tree is read under and the mask it hears it by, or, a dynamic watch's, its chain
-    /// and the scan and the mask it stamps. Neither its name nor its parameters are compared: its
-    /// caller found it by its name, and an edit of its parameters rebinds it ([`Self::rebind`]).
-    /// The anchor's path is its caller's to compare.
+    /// Whether it sits where `request` asks: at its path, and on the seat [`Self::requested`] founds
+    /// from `request` — its kind of watch, and the scan its tree is read under and the mask it hears
+    /// it by, or, a dynamic watch's, its chain and the scan and the mask it stamps. Neither its name
+    /// nor its parameters are compared: its caller found it by its name, and an edit of its
+    /// parameters rebinds it ([`Self::rebind`]).
     #[must_use]
     pub(crate) fn sits_as(&self, request: &WatchRequest) -> bool {
         // Whole, so a field a request gains is sorted before it compiles.
         let WatchRequest { name: _, target, scan, events, parameters: _ } = request;
+        // Each is spelled once, by `AttachPath`, so the bytes compare.
+        if self.path.as_os_str() != target.path().as_str() {
+            return false;
+        }
         match (target, &self.reaction) {
             (WatchTarget::Path(_), Reaction::Spawn { origin: WatchOrigin::Declared(_), .. }) => {
                 self.scan_config.subtree() == Some(scan) && self.events == *events
@@ -716,11 +728,11 @@ impl Watch {
     /// keeps what its run failed and, at its rebase's answer, every path its residual holds
     /// ([`PostFireBurst::residual`]), each such path keeping the state the baseline holds there,
     /// and the whole subtree kept leaving the baseline as it is; at any other moment — a pin —
-    /// nothing is kept. `base` is the anchor's path, which those paths are read under.
+    /// nothing is kept. Those paths are read under its path.
     ///
     /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
     /// anchor's return keeps what it is measured against until a burst concludes.
-    pub(crate) fn rebase_baseline(&mut self, base: &Path) {
+    pub(crate) fn rebase_baseline(&mut self) {
         let kept = match &self.state {
             WatchState::Active(ActiveBurst::PostFire(burst)) => burst.kept(),
             WatchState::Active(ActiveBurst::PreFire(_))
@@ -731,7 +743,7 @@ impl Watch {
             debug_assert!(false, "rebase_baseline: no view to move the baseline to");
             return;
         };
-        self.baseline.rebase(view, &kept, base);
+        self.baseline.rebase(view, &kept, &self.path);
     }
 
     /// The anchor was seen to appear, its path seen incomplete before the watch held it: a baseline
@@ -807,6 +819,12 @@ impl Watch {
         if let Some(descent) = self.state.descent_state_mut() {
             descent.witness = DescentWitness::Appeared;
         }
+    }
+
+    /// The path it is on: its request's, a match's terminus's.
+    #[must_use]
+    pub(crate) const fn path(&self) -> &Arc<Path> {
+        &self.path
     }
 
     /// The Tree slot this watch anchors at, where it was founded. Write-once; see the field rustdoc
@@ -1264,9 +1282,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Instant, UNIX_EPOCH};
 
-    /// The fixtures' watch at `resource`, as it is founded: holding no anchor.
+    /// The fixtures' watch on `/anchor`, at `resource`, as it is founded: holding no anchor.
     fn founded(resource: ResourceId) -> Watch {
-        Watch::requested(resource, &anchor_request("w", "/w"))
+        Watch::requested(resource, &anchor_request("w", "/anchor"))
     }
 
     /// What `watch`, one a request declared, keeps as a watch that runs.
@@ -1399,7 +1417,7 @@ mod tests {
         );
         assert!(watch.differs());
 
-        watch.rebase_baseline(Path::new("/anchor"));
+        watch.rebase_baseline();
         assert_eq!(watch.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(second)));
         assert!(!watch.differs());
     }
@@ -1430,13 +1448,12 @@ mod tests {
             ))
         };
         let resource = ResourceId::default();
-        let base = Path::new("/anchor");
         let mut watch = at_rest(resource, ResourceKind::Dir);
         watch.install_view_dir(listing(leaf(1, 10), leaf(1, 11)));
         watch.install_view_dir(listing(leaf(2, 10), leaf(2, 11)));
 
         run_failed(&mut watch, PathScope::Whole);
-        watch.rebase_baseline(base);
+        watch.rebase_baseline();
         assert_eq!(
             watch.baseline_dir().expect("a baseline").entries(),
             listing(leaf(1, 10), leaf(1, 11)).entries(),
@@ -1444,7 +1461,7 @@ mod tests {
         );
 
         run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor/f"])));
-        watch.rebase_baseline(base);
+        watch.rebase_baseline();
         assert_eq!(
             watch.baseline_dir().expect("a baseline").entries(),
             listing(leaf(1, 10), leaf(2, 11)).entries(),
@@ -1459,18 +1476,17 @@ mod tests {
             LeafEntry::synthetic(EntryKind::File, size, UNIX_EPOCH, FsIdentity::synthetic(10, 0))
         };
         let resource = ResourceId::default();
-        let base = Path::new("/anchor");
         let mut watch = at_rest(resource, ResourceKind::File);
         watch.install_view_file(leaf(1));
         watch.install_view_file(leaf(2));
 
         run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor"])));
-        watch.rebase_baseline(base);
+        watch.rebase_baseline();
         let kept = Baseline::Snapshot(TreeSnapshot::File(leaf(1)));
         assert_eq!(watch.baseline(), &kept, "its own path, kept");
 
         run_failed(&mut watch, PathScope::Paths(path_set(&["/elsewhere"])));
-        watch.rebase_baseline(base);
+        watch.rebase_baseline();
         let moved = Baseline::Snapshot(TreeSnapshot::File(leaf(2)));
         assert_eq!(watch.baseline(), &moved, "a path elsewhere keys nothing");
     }
@@ -1482,7 +1498,6 @@ mod tests {
     fn an_appearance_is_measured_against_absence() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let base = Path::new("/anchor");
         let mut watch = at_rest(resource, ResourceKind::Dir);
         watch.note_appeared();
         assert_eq!(watch.baseline(), &Baseline::Absent);
@@ -1493,10 +1508,10 @@ mod tests {
         assert_eq!(created, ["a", "b"]);
 
         run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor"])));
-        watch.rebase_baseline(base);
+        watch.rebase_baseline();
         assert_eq!(watch.baseline(), &Baseline::Absent, "the anchor kept over absence");
         run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor/a"])));
-        watch.rebase_baseline(base);
+        watch.rebase_baseline();
         assert_eq!(watch.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
 
         watch.note_appeared();
@@ -2061,9 +2076,9 @@ mod tests {
         assert!(!watch.is_absorb_window_live(base + SETTLE + SETTLE), "beyond expiry ⇒ inert");
     }
 
-    /// A request's seat is the one it founds, and no seat with one of its axes moved: a declared
-    /// watch's kind, scan and mask, and a dynamic watch's kind, its chain and the scan and mask it
-    /// stamps.
+    /// A watch sits as the request that founded it, and as no request with one of its axes moved: a
+    /// declared watch's path, kind, scan and mask, and a dynamic watch's prefix, kind, chain and
+    /// the scan and mask it stamps.
     #[test]
     fn sits_as_discriminates_every_axis() {
         let hidden = || SubtreeScan::builder().hidden(true).build();
@@ -2073,6 +2088,8 @@ mod tests {
         };
         let watch = Watch::requested(ResourceId::default(), &declared);
         assert!(watch.sits_as(&declared), "the request that founded it");
+        let request = WatchRequest { target: anchor_request("w", "/v").target, ..declared.clone() };
+        assert!(!watch.sits_as(&request), "the path must discriminate");
         let request = WatchRequest { scan: hidden(), ..declared.clone() };
         assert!(!watch.sits_as(&request), "the scan must discriminate");
         let request = WatchRequest { events: ClassSet::CONTENT, ..declared.clone() };
@@ -2083,6 +2100,9 @@ mod tests {
         let dynamic = discovery_request("d", "/srv/*");
         let watch = Watch::requested(ResourceId::default(), &dynamic);
         assert!(watch.sits_as(&dynamic), "the request that founded the dynamic watch");
+        let request =
+            WatchRequest { target: discovery_request("d", "/opt/*").target, ..dynamic.clone() };
+        assert!(!watch.sits_as(&request), "the prefix must discriminate");
         let request =
             WatchRequest { target: discovery_request("d", "/srv/*/log").target, ..dynamic.clone() };
         assert!(!watch.sits_as(&request), "the chain must discriminate");
@@ -2500,7 +2520,7 @@ mod tests {
                     4 => {
                         // Precondition: a live view to settle.
                         if watch.has_view() {
-                            watch.rebase_baseline(Path::new("/anchor"));
+                            watch.rebase_baseline();
                             assert_invariants(&watch, "rebase_baseline");
                         }
                     }

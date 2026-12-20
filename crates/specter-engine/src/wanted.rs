@@ -2,10 +2,9 @@
 //! watch that leaves before any that arrives.
 
 use crate::Engine;
-use crate::model::Watch;
 use crate::output::StepOutput;
 use smallvec::SmallVec;
-use specter_core::{DetachReason, Diagnostic, WatchId, WatchRequest, WatchSet};
+use specter_core::{DetachReason, Diagnostic, WatchId, WatchSet};
 
 impl Engine {
     /// Bring the watches requests made to `wanted`: what is held and is not wanted as it sits leaves,
@@ -24,7 +23,7 @@ impl Engine {
             .requested()
             .filter_map(|(id, watch)| match wanted.get(watch.name()) {
                 None => Some((id, DetachReason::Removed)),
-                Some(request) if self.sits_as(watch, request) => None,
+                Some(request) if watch.sits_as(request) => None,
                 Some(_) => Some((id, DetachReason::Replaced)),
             })
             .collect();
@@ -50,20 +49,5 @@ impl Engine {
         // After the arrivals, which drop no hold: one standing where a leaver stood keeps what
         // drained through it held.
         self.sweep_draining(out);
-    }
-
-    /// Whether `watch`, one a request made, sits where `request` asks: at its path, and on the seat
-    /// an attach of `request` founds ([`Watch::sits_as`]).
-    fn sits_as(&self, watch: &Watch, request: &WatchRequest) -> bool {
-        // A held watch's anchor is live by the attach and detach edges. One in breach sits nowhere:
-        // loud in a debug build, and replaced in a release one, its request attaching on a tree of
-        // its own.
-        let Some(anchor) = self.tree.get(watch.anchor()) else {
-            debug_assert!(false, "a held watch's anchor is live (watch = {})", watch.name());
-            return false;
-        };
-        // A slot's path is spelled as the request's is, so the bytes compare; a pattern's prefix is
-        // its dynamic watch's anchor.
-        anchor.path().as_os_str() == request.target.path().as_str() && watch.sits_as(request)
     }
 }

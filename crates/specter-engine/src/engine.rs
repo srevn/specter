@@ -7,14 +7,12 @@ use crate::graft::release_view;
 use crate::input::Input;
 use crate::model::{ClaimKey, TimerKind, Tree, Watch, Watches};
 use crate::output::StepOutput;
-use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
     ResourceId, ResourceKind, ScanPath, SettleSpec, TimerId, WatchId, WatchRequest, Watcher,
 };
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -138,24 +136,26 @@ impl Engine {
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
         out: &mut StepOutput,
     ) {
-        let path = self.anchor_path(terminus);
         let witness = match entry {
             MintEntry::Enumerated => DescentWitness::Unobserved,
             MintEntry::Appeared => DescentWitness::Appeared,
         };
-        // Taken while the dynamic watch is at hand, as the path is: the pass's line follows the
-        // match's filing, which takes the engine whole.
+        // Taken while the dynamic watch is at hand: the pass's line follows the match's filing, which
+        // takes the engine whole.
         let Some((watch, reference)) = self.watches.get(template).and_then(|dynamic| {
-            Watch::minted(template, dynamic, terminus, &path, witness)
-                .map(|watch| (watch, dynamic.reference(template)))
+            let path = self.tree.path_of(terminus)?;
+            let watch = Watch::minted(template, dynamic, terminus, path, witness)?;
+            Some((watch, dynamic.reference(template)))
         }) else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
             debug_assert!(
                 false,
-                "mint: the pass hands over a live dynamic watch (template = {template:?})",
+                "mint: the pass hands over a live dynamic watch and terminus \
+                 (template = {template:?}, terminus = {terminus:?})",
             );
             return;
         };
+        let path = Arc::clone(watch.path());
         let id = self.register(watch, out);
         self.claim_anchor(id, out);
         out.diagnostics.push(Diagnostic::DiscoveryMinted {
@@ -173,18 +173,6 @@ impl Engine {
         let watch = self.watches.get(id).expect("a watch is held from its filing");
         out.diagnostics.push(Diagnostic::WatchAttached { watch: watch.reference(id) });
         id
-    }
-
-    /// The path of an anchor slot — a live watch's, or the terminus a mint is about to anchor. The
-    /// slot is held — by the watch's back-reference, or by the pass that just resolved the terminus
-    /// — so the path resolves; a miss is a state-machine breach, loud in debug, and degrades to the
-    /// empty path in release rather than dropping an appearance: a Seed's trigger at the empty path
-    /// still opens its window.
-    pub(crate) fn anchor_path(&self, anchor: ResourceId) -> Arc<Path> {
-        self.tree.path_of(anchor).unwrap_or_else(|| {
-            debug_assert!(false, "a held anchor slot resolves a path (resource = {anchor:?})");
-            empty_path()
-        })
     }
 
     /// What `id`'s bursts are timed by ([`Watches::settle_spec`]): a match's is its dynamic watch's.
