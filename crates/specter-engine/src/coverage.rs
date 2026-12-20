@@ -22,7 +22,7 @@
 //! candidate watch against the names below its anchor ([`classify`]), rather than walking from the
 //! target to each candidate's anchor again.
 
-use crate::model::{OrphanRun, Resource, Tree, Watch, Watches};
+use crate::model::{OrphanRun, Tree, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{ResourceId, ResourceKind, ScanConfig, ScanPath, WatchId};
 use std::borrow::BorrowMut;
@@ -96,14 +96,10 @@ fn classify(
     }
 }
 
-/// Walk `target` and its strict ancestors looking for watches whose class of `target` is not
-/// `Outside`, pairing each with its [`CoverageClass`] — the per-watch class feeds the routing guard's
-/// proof-relevance fork (the same slot can be `Interior` for one watch and `Boundary` for a
-/// co-located other). Returns matches in encounter order.
-///
-/// `target` is classified as it is now: its kind, an unprobed slot collapsed to File-shape
-/// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
-/// driving (the probe and the target clamp sort out what the slot really is).
+/// Walk `target`, read as `target_kind`, and its strict ancestors looking for watches whose class
+/// of `target` is not `Outside`, pairing each with its [`CoverageClass`] — the per-watch class feeds
+/// the routing guard's proof-relevance fork (the same slot can be `Interior` for one watch and
+/// `Boundary` for a co-located other). Returns matches in encounter order.
 ///
 /// **A watch that holds no anchor is filtered at the source — load-bearing routing policy, not
 /// belt-and-braces.** It holds no kernel watch on its anchor of its own, but the anchor *slot* can
@@ -115,9 +111,9 @@ fn classify(
 /// watches that hold their anchor.
 #[must_use]
 pub(crate) fn covering_watches(
-    tree: &Tree, watches: &Watches, target: ResourceId, scratch: &mut ScanPath,
+    tree: &Tree, watches: &Watches, target: ResourceId, target_kind: ResourceKind,
+    scratch: &mut ScanPath,
 ) -> SmallVec<[(WatchId, CoverageClass); 2]> {
-    let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
     let mut covering: SmallVec<[(WatchId, CoverageClass); 2]> = SmallVec::new();
 
     // One upward pass: the ascent collects the names once (target first, the order [`classify`]
@@ -292,11 +288,9 @@ mod tests {
         watch_with(resource, ResourceKind::Dir, scan)
     }
 
-    /// The slot `segment` under `parent`, of `kind`, so the scope predicates have a stable answer.
-    fn child(tree: &mut Tree, parent: ResourceId, segment: &str, kind: ResourceKind) -> ResourceId {
-        let resource = tree.ensure_child(parent, segment).expect("test live parent");
-        tree.set_kind(resource, kind);
-        resource
+    /// The slot `segment` under `parent`.
+    fn child(tree: &mut Tree, parent: ResourceId, segment: &str) -> ResourceId {
+        tree.ensure_child(parent, segment).expect("test live parent")
     }
 
     fn glob(source: &str) -> GlobPattern {
@@ -439,28 +433,6 @@ mod tests {
         }
     }
 
-    mod covering_watches {
-        use super::*;
-
-        #[test]
-        fn collapses_unprobed_slot_to_interior() {
-            // An unprobed slot under a scan one level deep: a boundary were it known for a directory,
-            // it routes as a file.
-            let mut tree = Tree::default();
-            let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let watch = watches.insert(
-                &mut tree,
-                watch_at(root, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()),
-            );
-            let unprobed = tree.ensure_child(root, "sub").expect("test live parent");
-            assert!(tree.get(unprobed).unwrap().kind().is_none());
-            let got = covering_watches(&tree, &watches, unprobed, &mut ScanPath::default());
-            assert_eq!(got.as_slice(), &[(watch, CoverageClass::Interior)]);
-        }
-    }
-
     /// The climb's rules over a place and the watches attached above it.
     mod chain_reaches {
         use super::*;
@@ -479,9 +451,9 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let a = child(&mut tree, root, "a", ResourceKind::Dir);
-            let b = child(&mut tree, root, "b", ResourceKind::Dir);
+            let root = child(&mut tree, fs_root, "root");
+            let a = child(&mut tree, root, "a");
+            let b = child(&mut tree, root, "b");
             let [at_root, at_a, at_b] = [root, a, b].map(|resource| {
                 watches.insert(&mut tree, watch_at(resource, SubtreeScan::builder().build()))
             });
@@ -498,9 +470,9 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let a = child(&mut tree, root, "a", ResourceKind::Dir);
-            let b = child(&mut tree, a, "b", ResourceKind::Dir);
+            let root = child(&mut tree, fs_root, "root");
+            let a = child(&mut tree, root, "a");
+            let b = child(&mut tree, a, "b");
             let [unbounded, one_level] = [None, NonZeroU32::new(1)].map(|max_depth| {
                 let scan = SubtreeScan::builder().max_depth(max_depth).build();
                 watches.insert(&mut tree, watch_at(root, scan))
@@ -516,11 +488,11 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let a = child(&mut tree, root, "a", ResourceKind::Dir);
-            let a_b = child(&mut tree, a, "b", ResourceKind::Dir);
-            let b = child(&mut tree, root, "b", ResourceKind::Dir);
-            let b_a = child(&mut tree, b, "a", ResourceKind::Dir);
+            let root = child(&mut tree, fs_root, "root");
+            let a = child(&mut tree, root, "a");
+            let a_b = child(&mut tree, a, "b");
+            let b = child(&mut tree, root, "b");
+            let b_a = child(&mut tree, b, "a");
             let without_b = watches.insert(
                 &mut tree,
                 watch_at(root, SubtreeScan::builder().exclude(glob("b")).build()),
@@ -535,8 +507,8 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
+            let root = child(&mut tree, fs_root, "root");
+            let leaf = child(&mut tree, root, "leaf");
             let first = watches.insert(&mut tree, watch_at(root, SubtreeScan::builder().build()));
             let second = watches.insert(&mut tree, watch_at(root, SubtreeScan::builder().build()));
             for watch in [first, second] {
@@ -566,17 +538,16 @@ mod tests {
             WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None }
         }
 
-        /// A watch at `resource`, holding it as its slot is kinded, driven into a pre-fire burst
-        /// `opened` by what asked it for quiet, if anything did. Phase is `Batching` — the lightest
-        /// `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot Drop tripwire
-        /// at test teardown); the synthetic timer ids are never inspected (these watches are never
-        /// stepped).
+        /// A watch at `resource` under the default scan, holding it as `kind`, driven into a pre-fire
+        /// burst `opened` by what asked it for quiet, if anything did. Phase is `Batching` — the
+        /// lightest `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot
+        /// Drop tripwire at test teardown); the synthetic timer ids are never inspected (these
+        /// watches are never stepped).
         fn attach_active(
-            tree: &mut Tree, watches: &mut Watches, resource: ResourceId,
-            builder: SubtreeScanBuilder, opened: Option<WindowOpening>,
+            tree: &mut Tree, watches: &mut Watches, resource: ResourceId, kind: ResourceKind,
+            opened: Option<WindowOpening>,
         ) -> WatchId {
-            let kind = tree.get(resource).and_then(Resource::kind).expect("a slot `child` made");
-            let mut watch = watch_with(resource, kind, builder.build());
+            let mut watch = watch_with(resource, kind, SubtreeScan::builder().build());
             watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
                 PreFireBurst::new(
                     TimerId::from(1),
@@ -609,9 +580,9 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let a = child(&mut tree, fs_root, "a", ResourceKind::Dir);
-            let mid = child(&mut tree, a, "mid", ResourceKind::Dir);
-            let deep = child(&mut tree, mid, "deep", ResourceKind::Dir);
+            let a = child(&mut tree, fs_root, "a");
+            let mid = child(&mut tree, a, "mid");
+            let deep = child(&mut tree, mid, "deep");
             let watch_a = attach_idle(
                 &mut tree,
                 &mut watches,
@@ -619,13 +590,18 @@ mod tests {
                 SubtreeScan::builder().max_depth(NonZeroU32::new(1)),
             );
             let _ = attach_idle(&mut tree, &mut watches, mid, SubtreeScan::builder());
-            let _ =
-                attach_active(&mut tree, &mut watches, deep, SubtreeScan::builder(), Some(asked()));
+            let _ = attach_active(&mut tree, &mut watches, deep, ResourceKind::Dir, Some(asked()));
 
             assert!(
-                covering_watches(&tree, &watches, deep, &mut ScanPath::default())
-                    .iter()
-                    .all(|&(covering, _)| covering != watch_a),
+                covering_watches(
+                    &tree,
+                    &watches,
+                    deep,
+                    ResourceKind::Dir,
+                    &mut ScanPath::default()
+                )
+                .iter()
+                .all(|&(covering, _)| covering != watch_a),
                 "premise: `a` does not cover `deep` (depth 2 > max_depth 1)",
             );
             assert!(
@@ -636,9 +612,9 @@ mod tests {
             let mut watches_idle = Watches::default();
             let mut tree2 = Tree::default();
             let fs_root2 = tree2.ensure_root();
-            let a2 = child(&mut tree2, fs_root2, "a", ResourceKind::Dir);
-            let mid2 = child(&mut tree2, a2, "mid", ResourceKind::Dir);
-            let deep2 = child(&mut tree2, mid2, "deep", ResourceKind::Dir);
+            let a2 = child(&mut tree2, fs_root2, "a");
+            let mid2 = child(&mut tree2, a2, "mid");
+            let deep2 = child(&mut tree2, mid2, "deep");
             let watch_a2 = attach_idle(
                 &mut tree2,
                 &mut watches_idle,
@@ -658,10 +634,9 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
+            let root = child(&mut tree, fs_root, "root");
             let watch_a = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
-            let _ =
-                attach_active(&mut tree, &mut watches, root, SubtreeScan::builder(), Some(asked()));
+            let _ = attach_active(&mut tree, &mut watches, root, ResourceKind::Dir, Some(asked()));
             assert!(
                 !held(&tree, &watches, watch_a),
                 "a co-anchor watch is not a strict descendant",
@@ -675,16 +650,16 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let c1 = child(&mut tree, root, "c1", ResourceKind::Dir);
-            let c2 = child(&mut tree, root, "c2", ResourceKind::Dir);
-            let c3 = child(&mut tree, root, "c3", ResourceKind::Dir);
+            let root = child(&mut tree, fs_root, "root");
+            let c1 = child(&mut tree, root, "c1");
+            let c2 = child(&mut tree, root, "c2");
+            let c3 = child(&mut tree, root, "c3");
             let root_watch = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
             let _ = attach_idle(&mut tree, &mut watches, c1, SubtreeScan::builder());
             let watch_c2 =
-                attach_active(&mut tree, &mut watches, c2, SubtreeScan::builder(), Some(asked()));
+                attach_active(&mut tree, &mut watches, c2, ResourceKind::Dir, Some(asked()));
             let watch_c3 =
-                attach_active(&mut tree, &mut watches, c3, SubtreeScan::builder(), Some(asked()));
+                attach_active(&mut tree, &mut watches, c3, ResourceKind::Dir, Some(asked()));
             let ancestor = watches.get(root_watch).expect("an attached watch");
             let holders: Vec<WatchId> =
                 holding_descendants(&tree, &watches, ancestor, ScanPath::default())
@@ -702,10 +677,10 @@ mod tests {
                 let mut tree = Tree::default();
                 let mut watches = Watches::default();
                 let fs_root = tree.ensure_root();
-                let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-                let c = child(&mut tree, root, "c", ResourceKind::Dir);
+                let root = child(&mut tree, fs_root, "root");
+                let c = child(&mut tree, root, "c");
                 let root_watch = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
-                let _ = attach_active(&mut tree, &mut watches, c, SubtreeScan::builder(), opened);
+                let _ = attach_active(&mut tree, &mut watches, c, ResourceKind::Dir, opened);
                 held(&tree, &watches, root_watch)
             };
             assert!(!topo(None), "a cold descendant holds no one");
@@ -720,8 +695,8 @@ mod tests {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
             let fs_root = tree.ensure_root();
-            let p = child(&mut tree, fs_root, "p", ResourceKind::Dir);
-            let m = child(&mut tree, p, "m", ResourceKind::Dir);
+            let p = child(&mut tree, fs_root, "p");
+            let m = child(&mut tree, p, "m");
             let rust = attach_idle(
                 &mut tree,
                 &mut watches,
@@ -730,8 +705,8 @@ mod tests {
             );
             let _ = attach_idle(&mut tree, &mut watches, m, SubtreeScan::builder());
             let [_, rs, m_txt] = [(p, "x.txt"), (p, "x.rs"), (m, "x.txt")].map(|(parent, name)| {
-                let file = child(&mut tree, parent, name, ResourceKind::File);
-                attach_active(&mut tree, &mut watches, file, SubtreeScan::builder(), Some(asked()))
+                let file = child(&mut tree, parent, name);
+                attach_active(&mut tree, &mut watches, file, ResourceKind::File, Some(asked()))
             });
             let rust = watches.get(rust).expect("an attached watch");
             let holders: Vec<WatchId> =
