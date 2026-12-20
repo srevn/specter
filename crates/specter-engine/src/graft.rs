@@ -85,9 +85,10 @@ pub(crate) fn release_deleted(
     diff: &Diff, watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
     let key = ClaimKey::Descendant(watch);
-    // Reversed, the chain yields every `renamed.from` and then every `deleted`, each list
-    // reverse-lex, so a child goes before its parent. That spares [`Tree::try_reap`] its cascade,
-    // nothing more: the cascade reaps a parent its last child let go in any order.
+    // Reversed, the chain yields every `renamed.from` and then every `deleted`, each list staged
+    // depth-first with a directory before its entries, so a child goes before its parent. That spares
+    // [`Tree::try_reap`] its cascade, nothing more: the cascade reaps a parent its last child let
+    // go in any order.
     let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in deleted.rev() {
         if let Some(resource) = tree.find_descendant(base, &entry.relative) {
