@@ -146,7 +146,7 @@ impl ArgPart {
 ///
 /// `Parent` semantics for the corner cases:
 ///
-/// | Scope    | Anchor    | Segment    | `target_path`     | `Parent`          |
+/// | Scope    | Anchor    | File       | `target_path`     | `Parent`          |
 /// |----------|-----------|------------|-------------------|-------------------|
 /// | PerFile  | `/anchor` | `foo.rs`   | `/anchor/foo.rs`  | `/anchor`         |
 /// | PerFile  | `/anchor` | `src/lib`  | `/anchor/src/lib` | `/anchor/src`     |

@@ -23,8 +23,9 @@ fn set_relative(relative: &'static str) -> impl FnOnce(&mut Effect) {
 /// The actuator-side resolver derives every `SPECTER_*` env value from the substitution-domain
 /// projection on [`Effect`] — there is no `Effect.env` field to push pairs onto. To assert "the child
 /// sees `name=expected`" the helper takes a `setup` closure that mutates the resolver's *inputs*
-/// (e.g., the per-file segment, to assert on `SPECTER_PATH`, which [`Effect::target_path`] joins to
-/// the anchor); the resolver's render-time output is what the spawned process observes via `getenv`.
+/// (e.g., a per-file Effect's file, to assert on `SPECTER_PATH`, which [`Effect::target_path`] joins
+/// to the anchor); the resolver's render-time output is what the spawned process observes via
+/// `getenv`.
 ///
 /// `expected_for` derives the expected value from the spawn cwd so that `SPECTER_ANCHOR` (which
 /// doubles as cwd) can assert against the tempdir's actual path; cases whose expected value is
@@ -52,7 +53,7 @@ fn assert_env_var_received(
 #[test]
 fn child_receives_specter_path() {
     // `SPECTER_PATH` is the Effect's target path: its anchor, the test's directory, joined to the
-    // per-file segment `set_relative` gives it.
+    // file `set_relative` gives it.
     assert_env_var_received(
         "SPECTER_PATH",
         |dir| dir.join("src/a.c").to_string_lossy().into_owned(),
@@ -154,8 +155,8 @@ fn child_receives_specter_diff_path_when_diff_present() {
     assert_eq!(captured, "created\ta.rs\t7\n");
 }
 
-/// A watched file's command runs in the directory that holds the file, and reads the file's own
-/// entry in its diff file by the file's name.
+/// A watched file's command runs in the directory that holds the file, and reads the file's own entry
+/// in its diff file by the file's name.
 #[test]
 fn child_of_a_watched_file_reads_its_own_entry_by_its_name() {
     let dir = tempfile::tempdir().expect("tempdir");

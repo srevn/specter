@@ -916,8 +916,8 @@ mod tests {
 
     #[test]
     fn resolve_parent_is_target_dir_for_per_file() {
-        // PerFile target = anchor.join(segment); ${specter.parent} = the directory immediately
-        // containing the file that triggered the fire.
+        // A per-file target is its file joined under the anchor; ${specter.parent} = the directory
+        // immediately containing the file that triggered the fire.
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
@@ -1266,9 +1266,9 @@ mod tests {
 
     #[test]
     fn env_specter_created_newline_separated() {
-        // Diff-derived multi-value env var mirrors the argv form: each entry's segment, joined by
-        // `\n`, no trailing newline. Empty list ⇒ empty string (asserted in env_diff_lists_*);
-        // populated list ⇒ the segments.
+        // Diff-derived multi-value env var mirrors the argv form: each entry's path, joined by `\n`,
+        // no trailing newline. Empty list ⇒ empty string (asserted in env_diff_lists_*); populated
+        // list ⇒ the paths.
         let diff = Diff {
             created: smallvec![entry_ref("a.rs", 1), entry_ref("src/b.rs", 2), entry_ref("c", 3),],
             ..Default::default()
@@ -1319,7 +1319,7 @@ mod tests {
 
     #[test]
     fn env_specter_renamed_from_and_to_use_correct_sides() {
-        // Two renames, each with distinct from/to segments. The two env vars must each pull their
+        // Two renames, each with distinct from/to paths. The two env vars must each pull their
         // respective side; cross-contamination would mean the from/to projection in
         // `for_each_multivalue` is broken.
         let diff = Diff {
@@ -1761,9 +1761,9 @@ mod tests {
 
     #[test]
     fn env_specter_path_and_parent_own_for_per_file() {
-        // PerFile `target_path = anchor.join(segment)` is a freshly-joined `PathBuf` living only on
-        // the resolve stack; both fields must own their bytes for the env vec to outlive the resolve
-        // call.
+        // A per-file Effect's `target_path`, its file joined under the anchor, is a freshly-joined
+        // `PathBuf` living only on the resolve stack; both fields must own their bytes for the env
+        // vec to outlive the resolve call.
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
