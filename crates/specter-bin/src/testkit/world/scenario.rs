@@ -508,7 +508,10 @@ impl Which {
         match self {
             Self::All => true,
             Self::For(file) => {
-                matches!(&effect.target, EffectTarget::PerFile { relative, .. } if relative == file)
+                matches!(
+                    &effect.target,
+                    EffectTarget::PerFile { relative, .. } if relative.as_str() == file
+                )
             }
         }
     }

@@ -4,8 +4,8 @@
 use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
-    ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryRef, Failures, FsEvent, LeafEntry,
-    ProofAuthority, ProofObligation, ResourceId, Termination, TimerId, WindowTrigger,
+    ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryPath, EntryRef, Failures, FsEvent,
+    LeafEntry, ProofAuthority, ProofObligation, ResourceId, Termination, TimerId, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -649,14 +649,14 @@ pub(crate) fn reopens(
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.check(diff, prior, answer, proof);
     let (by, relative) = sort.reopening?;
-    let path = sort.at(relative);
+    let path = Arc::from(relative.under(base));
     Some(WindowReopening { by, owed: sort.owed.into_iter().collect(), path: Some(path) })
 }
 
 /// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
 struct Sort<'a> {
     base: &'a Path,
-    /// What was said, each path by the key the diff gives its entry ([`keyed`]).
+    /// What was said, each path spelled as the diff's entry at it is ([`keyed`]).
     listings: BTreeSet<&'a str>,
     files: BTreeSet<&'a str>,
     gone: BTreeSet<&'a str>,
@@ -664,11 +664,11 @@ struct Sort<'a> {
     deleted: BTreeSet<&'a str>,
     created: BTreeSet<&'a str>,
     /// The directories the diff renamed, from their new path to their old.
-    moved: BTreeMap<&'a str, &'a str>,
+    moved: BTreeMap<&'a str, &'a EntryPath>,
     /// What the burst owes every later closing read.
     owes: &'a PathScope,
     /// By what the window reopens, and the entry of the first difference of that kind.
-    reopening: Option<(WindowTrigger, &'a str)>,
+    reopening: Option<(WindowTrigger, &'a EntryPath)>,
     /// What nothing announced, as found: made a set once, where it is returned, for one path inserted
     /// at a time is a search apiece.
     owed: Vec<Arc<Path>>,
@@ -689,7 +689,7 @@ impl<'a> Sort<'a> {
                 .renamed
                 .iter()
                 .filter(|rename| rename.to.kind == EntryKind::Dir)
-                .map(|rename| (rename.to.relative.as_str(), rename.from.relative.as_str()))
+                .map(|rename| (rename.to.relative.as_str(), &rename.from.relative))
                 .collect(),
             owes,
             reopening: None,
@@ -725,112 +725,111 @@ impl<'a> Sort<'a> {
 
     /// A known entry gone, unless it went with its directory: its own departure, or an event at its
     /// directory, announces it.
-    fn check_gone(&mut self, relative: &'a str) -> ControlFlow<()> {
+    fn check_gone(&mut self, relative: &'a EntryPath) -> ControlFlow<()> {
         if !is_under(relative, &self.deleted)
             && !self.heard_gone(relative)
-            && !self.heard_listing(parent(relative))
+            && !self.heard_listing(relative.parent())
         {
-            return self.reopen_by_surprise(relative, parent(relative));
+            return self.reopen_by_surprise(relative, relative.parent_under(self.base));
         }
         ControlFlow::Continue(())
     }
 
     /// An entry for the first time, unless it came with its directory: an event at its directory,
     /// or a departure at its own name whose object another replaced, announces it.
-    fn check_first_seen(&mut self, relative: &'a str) -> ControlFlow<()> {
+    fn check_first_seen(&mut self, relative: &'a EntryPath) -> ControlFlow<()> {
         if is_under(relative, &self.created) {
             return ControlFlow::Continue(());
         }
-        if self.heard_listing(parent(relative)) || self.heard_gone(relative) {
+        if self.heard_listing(relative.parent()) || self.heard_gone(relative) {
             self.reopen_by_event(relative);
             ControlFlow::Continue(())
         } else {
-            self.reopen_by_surprise(relative, parent(relative))
+            self.reopen_by_surprise(relative, relative.parent_under(self.base))
         }
     }
 
     /// A known entry under another name, unless it moved with its directory: its own departure
     /// announces it, and otherwise an event at the directory it left and one at the directory it
     /// joined — where that came with it, nothing could have.
-    fn check_renamed(&mut self, from: &str, to: &'a str) -> ControlFlow<()> {
+    fn check_renamed(&mut self, from: &EntryPath, to: &'a EntryPath) -> ControlFlow<()> {
         if self.is_carried(from, to) || self.heard_gone(from) {
             return ControlFlow::Continue(());
         }
-        if !self.heard_listing(parent(from)) {
-            self.reopen_by_surprise(to, parent(from))?;
+        if !self.heard_listing(from.parent()) {
+            self.reopen_by_surprise(to, from.parent_under(self.base))?;
         }
-        if !is_under(to, &self.created) && !self.heard_listing(parent(to)) {
-            self.reopen_by_surprise(to, parent(to))?;
+        if !is_under(to, &self.created) && !self.heard_listing(to.parent()) {
+            self.reopen_by_surprise(to, to.parent_under(self.base))?;
         }
         ControlFlow::Continue(())
     }
 
     /// A renamed file whose bytes moved too: an event at the file, at either name, announces it.
-    fn check_rewritten(&mut self, from: &str, to: &'a str) -> ControlFlow<()> {
-        if !self.files.contains(from) && !self.files.contains(to) {
-            return self.reopen_by_surprise(to, to);
+    fn check_rewritten(&mut self, from: &EntryPath, to: &'a EntryPath) -> ControlFlow<()> {
+        if !self.files.contains(from.as_str()) && !self.files.contains(to.as_str()) {
+            return self.reopen_by_surprise(to, to.under(self.base));
         }
         ControlFlow::Continue(())
     }
 
     /// A known file whose bytes moved: an event at it announces it; a departure at its name says
     /// another object took the number, seen for the first time.
-    fn check_modified(&mut self, relative: &'a str) -> ControlFlow<()> {
+    fn check_modified(&mut self, relative: &'a EntryPath) -> ControlFlow<()> {
         if self.heard_gone(relative) {
             self.reopen_by_event(relative);
-        } else if !self.files.contains(relative) {
-            return self.reopen_by_surprise(relative, relative);
+        } else if !self.files.contains(relative.as_str()) {
+            return self.reopen_by_surprise(relative, relative.under(self.base));
         }
         ControlFlow::Continue(())
     }
 
     /// Whether the entry renamed `from` → `to` moved with a directory the diff renamed, under its
     /// own name: its new directory is a renamed one whose old path holds `from`.
-    fn is_carried(&self, from: &str, to: &str) -> bool {
-        name(from) == name(to) && self.moved.get(parent(to)).is_some_and(|&old| parent(from) == old)
+    fn is_carried(&self, from: &EntryPath, to: &EntryPath) -> bool {
+        let (from_parent, from_name) = from.split_name();
+        let (to_parent, to_name) = to.split_name();
+        from_name == to_name
+            && self.moved.get(to_parent).is_some_and(|old| old.as_str() == from_parent)
     }
 
     /// Whether an event at the directory `dir` (empty: `base`) was heard, under its path or under
     /// its old one.
     fn heard_listing(&self, dir: &str) -> bool {
         self.listings.contains(dir)
-            || self.moved.get(dir).is_some_and(|old| self.listings.contains(old))
+            || self.moved.get(dir).is_some_and(|old| self.listings.contains(old.as_str()))
     }
 
     /// Whether the entry at `relative` was heard to leave its name, under its path or under the old
     /// path of its directory.
-    fn heard_gone(&self, relative: &str) -> bool {
-        self.gone.contains(relative)
+    fn heard_gone(&self, relative: &EntryPath) -> bool {
+        let (parent, name) = relative.split_name();
+        self.gone.contains(relative.as_str())
             || self
                 .moved
-                .get(parent(relative))
-                .is_some_and(|old| self.gone.contains(format!("{old}/{}", name(relative)).as_str()))
-    }
-
-    /// The path of `relative` under `base`; the empty `relative` is `base` itself (a file anchor's
-    /// own leaf).
-    fn at(&self, relative: &str) -> Arc<Path> {
-        if relative.is_empty() { Arc::from(self.base) } else { Arc::from(self.base.join(relative)) }
+                .get(parent)
+                .is_some_and(|old| self.gone.contains(old.child(name).as_str()))
     }
 
     /// A difference at `relative` something announced, an entry seen for the first time: the window
     /// reopens by an event, there where nothing reopened it before.
-    fn reopen_by_event(&mut self, relative: &'a str) {
+    fn reopen_by_event(&mut self, relative: &'a EntryPath) {
         self.reopening.get_or_insert((WindowTrigger::Event, relative));
     }
 
     /// A difference at `relative` nothing announced: the window reopens by a surprise, there where
-    /// no surprise reopened it before, and `owed` — `relative`, or the directory that held it — is
-    /// owed a read. A burst that owes the whole subtree reads it anyway, so nothing is owed, and
-    /// the sort is settled: no difference after a surprise can move it.
-    fn reopen_by_surprise(&mut self, relative: &'a str, owed: &str) -> ControlFlow<()> {
+    /// no surprise reopened it before, and `owed` — the path of `relative`, or of the directory that
+    /// held it — is owed a read. A burst that owes the whole subtree reads it anyway, so nothing is
+    /// owed, and the sort is settled: no difference after a surprise can move it.
+    fn reopen_by_surprise(
+        &mut self, relative: &'a EntryPath, owed: Cow<'_, Path>,
+    ) -> ControlFlow<()> {
         if !matches!(self.reopening, Some((WindowTrigger::Surprise, _))) {
             self.reopening = Some((WindowTrigger::Surprise, relative));
         }
         match self.owes {
             PathScope::Paths(_) => {
-                let owed = self.at(owed);
-                self.owed.push(owed);
+                self.owed.push(Arc::from(owed));
                 ControlFlow::Continue(())
             }
             PathScope::Whole => ControlFlow::Break(()),
@@ -838,9 +837,9 @@ impl<'a> Sort<'a> {
     }
 }
 
-/// The paths under `base` in the `set` of each of `heard`, each by the key the diff gives its entry:
-/// its path relative to `base`, the empty one `base` itself. A path outside `base` keys no entry,
-/// nor one that is not UTF-8, as every key is.
+/// The paths under `base` in the `set` of each of `heard`, each spelled as a diff's entry at it is
+/// ([`EntryPath::as_str`]): its path under `base`, empty at `base` itself. A path outside `base`
+/// keys no entry, nor one that is not UTF-8, as every key is.
 fn keyed<'a>(
     heard: [&'a EntryNotes; 2], set: fn(&EntryNotes) -> &PathSet, base: &Path,
 ) -> BTreeSet<&'a str> {
@@ -861,24 +860,14 @@ fn dirs(entries: &[EntryRef]) -> BTreeSet<&str> {
 }
 
 /// Whether `relative` lies directly in one of `dirs`.
-fn is_under(relative: &str, dirs: &BTreeSet<&str>) -> bool {
-    dirs.contains(parent(relative))
-}
-
-/// The directory `relative` lies in: the empty path for an entry directly under `base`, the key
-/// [`keyed`] gives `base`. No directory a diff lists has that key: the one entry at the empty path
-/// is a file anchor's own leaf.
-fn parent(relative: &str) -> &str {
-    relative.rsplit_once('/').map_or("", |(dir, _)| dir)
-}
-
-/// The last component of `relative`.
-fn name(relative: &str) -> &str {
-    relative.rsplit_once('/').map_or(relative, |(_, name)| name)
+fn is_under(relative: &EntryPath, dirs: &BTreeSet<&str>) -> bool {
+    dirs.contains(relative.parent())
 }
 
 /// Whether the leaf renamed `from` → `to` moved its size or mtime too, read in the two views.
-fn leaf_differs(prior: &TreeSnapshot, answer: &TreeSnapshot, from: &str, to: &str) -> bool {
+fn leaf_differs(
+    prior: &TreeSnapshot, answer: &TreeSnapshot, from: &EntryPath, to: &EntryPath,
+) -> bool {
     match (leaf_at(prior, from), leaf_at(answer, to)) {
         (Some(old), Some(new)) => old.leaf_hash() != new.leaf_hash(),
         _ => false,
@@ -886,7 +875,7 @@ fn leaf_differs(prior: &TreeSnapshot, answer: &TreeSnapshot, from: &str, to: &st
 }
 
 /// The leaf at `relative` in `view`; a file anchor's view holds no entry beneath it.
-fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &str) -> Option<&'v LeafEntry> {
+fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafEntry> {
     match view {
         TreeSnapshot::Dir(listing) => match listing.entry_at(relative)?.1 {
             ChildEntry::Leaf(leaf) => Some(leaf),

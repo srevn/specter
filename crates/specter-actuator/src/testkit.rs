@@ -11,10 +11,10 @@ use crate::{EffectCompleteSender, SendError};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
-use specter_core::testkit::{effect, key};
+use specter_core::testkit::{effect, entry_path, key};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
-    EffectTarget, EntryKind, EntryRef, ExecAction, FsIdentity, ResourceId,
+    EffectTarget, EntryKind, EntryPath, EntryRef, ExecAction, FsIdentity, ResourceId,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -258,7 +258,8 @@ where
 /// The per-file Effect of the watch `watch`, for the file at slot `resource`, correlated
 /// `correlation`: `program` run in `cwd`.
 ///
-/// Each id is the [`key`] of the slot its argument names, and the file's segment and diff are empty.
+/// Each id is the [`key`] of the slot its argument names, its file is the anchor's own entry and
+/// its diff is empty.
 #[must_use]
 pub fn per_file_effect(
     watch: u64, resource: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
@@ -270,7 +271,7 @@ pub fn per_file_effect(
         anchor_path: Arc::from(cwd),
         target: EffectTarget::PerFile {
             resource: key(resource),
-            relative: CompactString::default(),
+            relative: EntryPath::BASE,
             diff: Arc::default(),
         },
         ..effect()
@@ -286,7 +287,7 @@ pub fn file_effect(
     cwd: &Path,
 ) -> Effect {
     let entries = created.iter().map(|&(path, inode)| EntryRef {
-        relative: path.into(),
+        relative: entry_path(path),
         kind: EntryKind::File,
         fs_id: FsIdentity::synthetic(inode, 0),
     });
@@ -296,7 +297,7 @@ pub fn file_effect(
         anchor_path: Arc::from(cwd),
         target: EffectTarget::PerFile {
             resource: ResourceId::default(),
-            relative: relative.into(),
+            relative: entry_path(relative),
             diff: Arc::new(Diff { created: entries.collect(), ..Diff::default() }),
         },
         ..effect()

@@ -2,8 +2,7 @@
 //! life kept once for all that stop, kill or wait on it.
 
 use crate::spawner::Child;
-use compact_str::CompactString;
-use specter_core::{EffectOutcome, Termination};
+use specter_core::{EffectOutcome, EntryPath, Termination};
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -18,7 +17,7 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
 /// the program.
 pub(crate) struct Step {
     pub(crate) watch: Arc<str>,
-    pub(crate) file: Option<CompactString>,
+    pub(crate) file: Option<EntryPath>,
     pub(crate) index: u32,
     pub(crate) stages: Box<[Stage]>,
 }

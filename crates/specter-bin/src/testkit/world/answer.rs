@@ -4,7 +4,9 @@
 //! a format string.
 
 use compact_str::CompactString;
-use specter_core::{ChildEntry, Diff, DirChild, DirSnapshot, EntryKind, Stamp, StateLabel};
+use specter_core::{
+    ChildEntry, Diff, DirChild, DirSnapshot, EntryKind, EntryPath, Stamp, StateLabel,
+};
 use specter_engine::TreeSnapshot;
 use std::fmt;
 use std::fs;
@@ -76,7 +78,7 @@ pub(super) enum Event {
 #[derive(Debug)]
 pub(super) enum RunTarget {
     Subtree(String),
-    PerFile(Vec<CompactString>),
+    PerFile(Vec<EntryPath>),
 }
 
 /// A watch at the end: where it rests, whether a walk of its is out, and its view and reference
@@ -126,7 +128,10 @@ pub(super) fn render(events: &[(u64, Event)], ends: &[End], named: bool) -> Vec<
                 let view = view.as_ref().map_or_default(|view| format!(" view {view}"));
                 let target = match target {
                     RunTarget::Subtree(diff) => format!(" diff {diff}"),
-                    RunTarget::PerFile(files) => format!(" per-file[{}]", files.join(",")),
+                    RunTarget::PerFile(files) => {
+                        let files: Vec<&str> = files.iter().map(EntryPath::as_str).collect();
+                        format!(" per-file[{}]", files.join(","))
+                    }
                 };
                 format!("{elapsed}{} #{nth}{forced} held {held}{view}{target}", who(name))
             }
@@ -286,7 +291,8 @@ pub(super) fn diff(diff: Option<&Diff>) -> String {
         return "∅".to_owned();
     }
     // A file anchor's own entry has no path below it.
-    let show = |relative: &str| if relative.is_empty() { "." } else { relative }.to_owned();
+    let show =
+        |relative: &EntryPath| if relative.is_base() { "." } else { relative.as_str() }.to_owned();
     let names = |refs: &[specter_core::EntryRef]| {
         counted(refs.iter().map(|r| (show(&r.relative), String::new()))).join(",")
     };

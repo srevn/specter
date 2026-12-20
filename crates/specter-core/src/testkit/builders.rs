@@ -4,8 +4,8 @@
 //! fixtures across the test suites, so a fixture's layout cannot silently drift between files.
 
 use crate::{
-    ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, LeafEntry, ProbeOutcome,
-    ProofAuthority,
+    ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryPath, FsIdentity, LeafEntry,
+    ProbeOutcome, ProofAuthority,
 };
 use compact_str::CompactString;
 use slotmap::KeyData;
@@ -130,6 +130,13 @@ pub fn dir_snapshot_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Ar
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
         entries,
     ))
+}
+
+/// The entry's path `path` writes out, each of its names a listing's: the base's own entry where it
+/// names none.
+#[must_use]
+pub fn entry_path(path: &str) -> EntryPath {
+    path.split_terminator('/').fold(EntryPath::BASE, |parent, name| parent.child(name))
 }
 
 /// A `Subtree` outcome whose walk discharged its obligation.

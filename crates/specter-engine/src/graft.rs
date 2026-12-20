@@ -138,8 +138,7 @@ fn claim_created(
     let mut frames: SmallVec<[(&str, ResourceId, &DirSnapshot); 8]> = SmallVec::new();
     let created = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
     'entries: for entry in created {
-        let relative = entry.relative.as_str();
-        let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+        let (parent, name) = entry.relative.split_name();
         while frames.last().is_some_and(|&(path, ..)| path != parent) {
             frames.pop();
         }
@@ -150,7 +149,7 @@ fn claim_created(
             // its directory's own makes that directory's slot first; kept for the entries after it.
             None => {
                 let (mut dir, mut listing) = (base, answer);
-                let mut above = relative.split('/');
+                let mut above = entry.relative.segments();
                 above.next_back();
                 for segment in above {
                     let Some(below) = listing.find_covered_dir(segment) else {
@@ -171,7 +170,7 @@ fn claim_created(
             claim_watch(tree, resource, key, mask, out);
         }
         if let ChildEntry::Dir(DirChild::Covered(below)) = read {
-            frames.push((relative, resource, below));
+            frames.push((entry.relative.as_str(), resource, below));
         }
     }
 }
@@ -251,9 +250,8 @@ mod tests {
     use crate::model::{Tree, Watch, Watches};
     use crate::output::StepOutput;
     use crate::testkit::{anchor_request, asks};
-    use compact_str::CompactString;
     use smallvec::smallvec;
-    use specter_core::testkit::{covered_at, dir_snapshot_nested_at, leaf};
+    use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf};
     use specter_core::{
         ClassSet, Diff, EntryKind, EntryRef, FsIdentity, ResourceId, ResourceKind, WatchId,
         WatchRequest,
@@ -410,12 +408,12 @@ mod tests {
 
             let diff = Diff {
                 deleted: smallvec![EntryRef {
-                    relative: CompactString::new("foo"),
+                    relative: entry_path("foo"),
                     kind: EntryKind::Dir,
                     fs_id: FsIdentity::synthetic(1, 0),
                 }],
                 created: smallvec![EntryRef {
-                    relative: CompactString::new("foo"),
+                    relative: entry_path("foo"),
                     kind: EntryKind::Dir,
                     fs_id: FsIdentity::synthetic(2, 0),
                 }],
@@ -490,7 +488,9 @@ mod tests {
             );
             let slots: Vec<ResourceId> = entries
                 .iter()
-                .map(|relative| tree.find_descendant(root, relative).expect("the entry's slot"))
+                .map(|relative| {
+                    tree.find_descendant(root, &entry_path(relative)).expect("the entry's slot")
+                })
                 .collect();
             assert_eq!(tree.len(), 2 + slots.len(), "`/` and `/root`, and no other beside them");
             let claim = ClaimKey::Descendant(watch);
@@ -523,7 +523,7 @@ mod tests {
 
             let diff = Diff {
                 deleted: smallvec![EntryRef {
-                    relative: CompactString::new("sub"),
+                    relative: entry_path("sub"),
                     kind: EntryKind::Dir,
                     fs_id: FsIdentity::synthetic(2, 0),
                 }],
@@ -551,7 +551,7 @@ mod tests {
 
             let diff = Diff {
                 deleted: smallvec![EntryRef {
-                    relative: CompactString::new("a.rs"),
+                    relative: entry_path("a.rs"),
                     kind: EntryKind::File,
                     fs_id: FsIdentity::synthetic(1, 0),
                 }],
@@ -596,7 +596,7 @@ mod tests {
 
             let diff = Diff {
                 deleted: smallvec![EntryRef {
-                    relative: CompactString::new("current"),
+                    relative: entry_path("current"),
                     kind: EntryKind::File,
                     fs_id: FsIdentity::synthetic(1, 0),
                 }],
@@ -783,7 +783,9 @@ mod tests {
             graft_held(&[]);
 
             let out = graft_held(&[("mount", unlisted(3, 2)), ("rim", unlisted(4, 1))]);
-            let mount = tree.find_descendant(root, "held/mount").expect("the mount point's slot");
+            let mount = tree
+                .find_descendant(root, &entry_path("held/mount"))
+                .expect("the mount point's slot");
             assert_eq!(asks(&tree, &out), [(mount, Some(ClassSet::EMPTY))], "its watch alone");
         }
 
@@ -814,8 +816,9 @@ mod tests {
             let mut seeded = StepOutput::default();
             graft(watch, root, &view, &mut tree, &mut watches, &mut seeded)
                 .expect("the splice reaches the root");
-            let slot =
-                |relative| tree.find_descendant(root, relative).expect("a slot the view holds");
+            let slot = |relative| {
+                tree.find_descendant(root, &entry_path(relative)).expect("a slot the view holds")
+            };
             let [target, below, refused, theirs, elsewhere] =
                 ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
                     .map(slot);

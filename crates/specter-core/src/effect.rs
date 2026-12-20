@@ -10,10 +10,10 @@
 
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, ResourceId, WatchId};
+use crate::path::EntryPath;
 use crate::program::ActionProgram;
 use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
-use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -56,21 +56,20 @@ pub enum EffectTarget {
     /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff the program needs a
     /// diff-derived placeholder and a baseline existed.
     Subtree { diff: Option<Arc<Diff>> },
-    /// Per-stable-file fire. `target_path == anchor_path.join(segment)`. `diff` is mandatory: the
-    /// type guarantees the `PerStableFile ⇒ needs_diff` invariant.
-    PerFile { resource: ResourceId, relative: CompactString, diff: Arc<Diff> },
+    /// Per-stable-file fire, on the file at `relative` under the anchor: `target_path` is its path
+    /// there. `diff` is mandatory: the type guarantees the `PerStableFile ⇒ needs_diff` invariant.
+    PerFile { resource: ResourceId, relative: EntryPath, diff: Arc<Diff> },
 }
 
 impl Effect {
-    /// Spawn `target_path`. Subtree borrows `anchor_path` (no alloc); `PerFile` joins the segment
-    /// at call time, keeping the `PathBuf` allocation at the resolve boundary.
+    /// Spawn `target_path`. Subtree borrows `anchor_path` (no alloc); `PerFile` joins its file's
+    /// path at call time ([`EntryPath::under`]), keeping the `PathBuf` allocation at the resolve
+    /// boundary.
     #[must_use]
     pub fn target_path(&self) -> Cow<'_, Path> {
         match &self.target {
             EffectTarget::Subtree { .. } => Cow::Borrowed(&*self.anchor_path),
-            EffectTarget::PerFile { relative, .. } => {
-                Cow::Owned(self.anchor_path.join(relative.as_str()))
-            }
+            EffectTarget::PerFile { relative, .. } => relative.under(&self.anchor_path),
         }
     }
 
@@ -86,7 +85,7 @@ impl Effect {
 
     /// A per-file Effect's file, its path under the anchor; `None` for a subtree Effect.
     #[must_use]
-    pub const fn file(&self) -> Option<&CompactString> {
+    pub const fn file(&self) -> Option<&EntryPath> {
         match &self.target {
             EffectTarget::Subtree { .. } => None,
             EffectTarget::PerFile { relative, .. } => Some(relative),
@@ -97,7 +96,7 @@ impl Effect {
     /// Effect.
     #[must_use]
     pub fn relative(&self) -> &str {
-        self.file().map_or("", CompactString::as_str)
+        self.file().map_or("", EntryPath::as_str)
     }
 
     /// Uniform diff access: `PerFile` always `Some`, Subtree conditional.

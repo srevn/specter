@@ -56,6 +56,7 @@
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::hash::{hasher_128, put_systemtime_into};
 use crate::inode::{FsIdentity, encode_into};
+use crate::path::EntryPath;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -682,13 +683,12 @@ impl DirSnapshot {
     /// The entry at `relative`, a path below this listing, and the listing that holds it. `None`
     /// where `relative` names nothing, or crosses an entry this snapshot holds no listing of.
     #[must_use]
-    pub fn entry_at(&self, relative: &str) -> Option<(&Self, &ChildEntry)> {
-        let mut segments = relative.split('/').filter(|segment| !segment.is_empty());
-        let mut name = segments.next()?;
+    pub fn entry_at(&self, relative: &EntryPath) -> Option<(&Self, &ChildEntry)> {
+        let mut above = relative.segments();
+        let name = above.next_back()?;
         let mut listing = self;
-        for next in segments {
-            listing = listing.find_covered_dir(name)?;
-            name = next;
+        for segment in above {
+            listing = listing.find_covered_dir(segment)?;
         }
         Some((listing, listing.entries.get(name)?))
     }
@@ -1017,8 +1017,8 @@ fn names(relative: &Path) -> Option<Vec<&str>> {
 /// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at the same anchor / target: what `new`
 /// shows over `old`.
 ///
-/// Each entry it lists lies below their root, by one name or more: the root's own entry, the empty
-/// path, is a file anchor's alone ([`diff_leaf`]).
+/// Each entry it lists lies below their root, by one name or more: the root's own entry,
+/// [`EntryPath::BASE`], is a file anchor's alone ([`diff_leaf`]).
 ///
 /// Walks in lock-step, pruning equal-`dir_hash` subtrees. Each output list is in **stable depth-first
 /// pre-order**: `BTreeMap` iteration (lexicographic within a directory) then fixed recursion, so a
@@ -1038,7 +1038,14 @@ pub fn diff_dir_pair(old: &DirSnapshot, new: &DirSnapshot) -> Diff {
     }
     let mut staged_created: Vec<StagedEntry> = Vec::new();
     let mut staged_deleted: Vec<StagedEntry> = Vec::new();
-    collect_dir_pair(old, new, "", &mut out.modified, &mut staged_created, &mut staged_deleted);
+    collect_dir_pair(
+        old,
+        new,
+        &EntryPath::BASE,
+        &mut out.modified,
+        &mut staged_created,
+        &mut staged_deleted,
+    );
     pair_renames(staged_created, staged_deleted, &mut out);
     out
 }
@@ -1046,8 +1053,8 @@ pub fn diff_dir_pair(old: &DirSnapshot, new: &DirSnapshot) -> Diff {
 /// [`Diff`] of a file anchor's leaf `new` over `old`, the leaf it replaces: the leaf twin of
 /// [`diff_dir_pair`], and with no `old` of [`Diff::all_created`].
 ///
-/// Each entry is at the anchor's own empty segment: `new` modified where it is the same object and
-/// moved, and `old` deleted and `new` created where the name holds another.
+/// Each entry is the anchor's own, [`EntryPath::BASE`]: `new` modified where it is the same object
+/// and moved, and `old` deleted and `new` created where the name holds another.
 #[must_use]
 pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
     let mut out = Diff::default();
@@ -1069,10 +1076,10 @@ pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
 }
 
 impl EntryRef {
-    /// A file anchor's own leaf as a diff entry: at the anchor's empty segment.
+    /// A file anchor's own leaf as a diff entry, at [`EntryPath::BASE`].
     #[must_use]
-    pub fn at_anchor(leaf: &LeafEntry) -> Self {
-        Self { relative: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
+    pub const fn at_anchor(leaf: &LeafEntry) -> Self {
+        Self { relative: EntryPath::BASE, kind: leaf.kind(), fs_id: leaf.fs_id }
     }
 }
 
@@ -1090,17 +1097,18 @@ struct StagedEntry {
 }
 
 impl StagedEntry {
-    fn new(relative: CompactString, child: &ChildEntry, pair_eligible: bool) -> Self {
+    fn new(relative: EntryPath, child: &ChildEntry, pair_eligible: bool) -> Self {
         let entry = EntryRef { relative, kind: child.kind(), fs_id: child.fs_id() };
         Self { entry, pair_eligible }
     }
 }
 
-/// Stage what `new` shows over `old`, one directory's two listings under `prefix`, whose hashes
+/// Stage what `new` shows over `old`, the two listings of the directory at `parent`, whose hashes
 /// differ: each caller compares them first.
 fn collect_dir_pair(
-    old: &DirSnapshot, new: &DirSnapshot, prefix: &str, modified: &mut SmallVec<[EntryRef; 4]>,
-    staged_created: &mut Vec<StagedEntry>, staged_deleted: &mut Vec<StagedEntry>,
+    old: &DirSnapshot, new: &DirSnapshot, parent: &EntryPath,
+    modified: &mut SmallVec<[EntryRef; 4]>, staged_created: &mut Vec<StagedEntry>,
+    staged_deleted: &mut Vec<StagedEntry>,
 ) {
     let mut old_entries = old.entries.iter().peekable();
     let mut new_entries = new.entries.iter().peekable();
@@ -1108,21 +1116,21 @@ fn collect_dir_pair(
         match (old_entries.peek(), new_entries.peek()) {
             (None, None) => break,
             (Some((name, child)), None) => {
-                stage(prefix, name, child, true, staged_deleted);
+                stage(parent, name, child, true, staged_deleted);
                 old_entries.next();
             }
             (None, Some((name, child))) => {
-                stage(prefix, name, child, true, staged_created);
+                stage(parent, name, child, true, staged_created);
                 new_entries.next();
             }
             (Some((old_name, old_child)), Some((new_name, new_child))) => {
                 match old_name.as_str().cmp(new_name.as_str()) {
                     std::cmp::Ordering::Less => {
-                        stage(prefix, old_name, old_child, true, staged_deleted);
+                        stage(parent, old_name, old_child, true, staged_deleted);
                         old_entries.next();
                     }
                     std::cmp::Ordering::Greater => {
-                        stage(prefix, new_name, new_child, true, staged_created);
+                        stage(parent, new_name, new_child, true, staged_created);
                         new_entries.next();
                     }
                     std::cmp::Ordering::Equal => {
@@ -1130,7 +1138,7 @@ fn collect_dir_pair(
                             old_name,
                             old_child,
                             new_child,
-                            prefix,
+                            parent,
                             modified,
                             staged_created,
                             staged_deleted,
@@ -1145,7 +1153,7 @@ fn collect_dir_pair(
 }
 
 fn diff_same_name(
-    name: &CompactString, old: &ChildEntry, new: &ChildEntry, prefix: &str,
+    name: &CompactString, old: &ChildEntry, new: &ChildEntry, parent: &EntryPath,
     modified: &mut SmallVec<[EntryRef; 4]>, staged_created: &mut Vec<StagedEntry>,
     staged_deleted: &mut Vec<StagedEntry>,
 ) {
@@ -1157,14 +1165,14 @@ fn diff_same_name(
                 // Same name, different kernel identity ⇒ delete-then-create. Stage as pair_eligible:
                 // each side may legitimately pair with a cross-level entry sharing its `fs_id` (the
                 // user moved the prior file out and a different one in).
-                stage(prefix, name, old, true, staged_deleted);
-                stage(prefix, name, new, true, staged_created);
+                stage(parent, name, old, true, staged_deleted);
+                stage(parent, name, new, true, staged_created);
             } else if old_leaf.kind() != new_leaf.kind() {
                 // An inode never changes kind, so the kernel gave a freed number to a new entry.
-                stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
+                stage_replaced(parent, name, old, new, staged_created, staged_deleted);
             } else if old_leaf.leaf_hash() != new_leaf.leaf_hash() {
                 modified.push(EntryRef {
-                    relative: compose_relative(prefix, name),
+                    relative: parent.child(name),
                     kind: new_leaf.kind(),
                     fs_id: new_leaf.fs_id,
                 });
@@ -1176,7 +1184,7 @@ fn diff_same_name(
             match (old_dir, new_dir) {
                 (DirChild::Covered(old_listing), DirChild::Covered(new_listing)) => {
                     if old_listing.dir_hash() != new_listing.dir_hash() {
-                        let relative = compose_relative(prefix, name);
+                        let relative = parent.child(name);
                         collect_dir_pair(
                             old_listing,
                             new_listing,
@@ -1196,7 +1204,7 @@ fn diff_same_name(
                     // The branch opened — the one same-fs_id flip that occurs. It stages as replaced,
                     // and the denied side contributes nothing, so the directory and its listing
                     // surface as created, which installs its watch through the ordinary path.
-                    stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
+                    stage_replaced(parent, name, old, new, staged_created, staged_deleted);
                 }
                 _ => {
                     // Every other same-fs_id flip is unreachable. Between a listed variant and
@@ -1215,13 +1223,13 @@ fn diff_same_name(
                          are config-frozen, and a listing stands in for its own \
                          denied directory",
                     );
-                    stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
+                    stage_replaced(parent, name, old, new, staged_created, staged_deleted);
                 }
             }
         }
         // The name changed entity: a Dir replaced at another kernel identity, or a kind change
         // (Leaf↔Dir).
-        _ => stage_replaced(prefix, name, old, new, staged_created, staged_deleted),
+        _ => stage_replaced(parent, name, old, new, staged_created, staged_deleted),
     }
 }
 
@@ -1230,32 +1238,32 @@ fn diff_same_name(
 /// reused the inode across the change — and its descendants stage eligible, so a genuine move into
 /// or out of the slot still pairs as a cross-level Rename against the rest of the walk.
 fn stage_replaced(
-    prefix: &str, name: &CompactString, old: &ChildEntry, new: &ChildEntry,
+    parent: &EntryPath, name: &CompactString, old: &ChildEntry, new: &ChildEntry,
     staged_created: &mut Vec<StagedEntry>, staged_deleted: &mut Vec<StagedEntry>,
 ) {
-    stage(prefix, name, old, false, staged_deleted);
-    stage(prefix, name, new, false, staged_created);
+    stage(parent, name, old, false, staged_deleted);
+    stage(parent, name, new, false, staged_created);
 }
 
-/// Stage `entry`, `name` under `prefix`, on one side of a diff, then every entry of the listing
-/// beneath it, eligible — the one primitive every staged entry passes through, and so the one gate
-/// that keeps a denied directory out of every diff. Depth-first pre-order: an entry precedes its
-/// subtree, and each level is lex-ordered by its `BTreeMap`. The output is a flat Diff for the Effect
-/// API, which does not care about reap order.
+/// Stage `entry`, the entry `name` of the directory at `parent`, on one side of a diff, then every
+/// entry of the listing beneath it, eligible — the one primitive every staged entry passes through,
+/// and so the one gate that keeps a denied directory out of every diff. Depth-first pre-order: an
+/// entry precedes its subtree, and each level is lex-ordered by its `BTreeMap`. The output is a flat
+/// Diff for the Effect API, which does not care about reap order.
 fn stage(
-    prefix: &str, name: &CompactString, entry: &ChildEntry, pair_eligible: bool,
+    parent: &EntryPath, name: &CompactString, entry: &ChildEntry, pair_eligible: bool,
     staged: &mut Vec<StagedEntry>,
 ) {
     match entry {
         ChildEntry::Dir(DirChild::Covered(listing)) => {
-            let relative = compose_relative(prefix, name);
+            let relative = parent.child(name);
             staged.push(StagedEntry::new(relative.clone(), entry, pair_eligible));
             for (name, child) in &listing.entries {
                 stage(&relative, name, child, true, staged);
             }
         }
         ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {
-            staged.push(StagedEntry::new(compose_relative(prefix, name), entry, pair_eligible));
+            staged.push(StagedEntry::new(parent.child(name), entry, pair_eligible));
         }
         // A denied directory stages nothing: a diff entry is a slot and, for an interior directory,
         // a watch — on a directory the process may not read, a watch the kernel refuses. It enters
@@ -1299,7 +1307,7 @@ impl Diff {
     pub fn all_created(snapshot: &DirSnapshot) -> Self {
         let mut staged: Vec<StagedEntry> = Vec::new();
         for (name, child) in &snapshot.entries {
-            stage("", name, child, true, &mut staged);
+            stage(&EntryPath::BASE, name, child, true, &mut staged);
         }
         Self {
             created: staged.into_iter().map(|created| created.entry).collect(),
@@ -1315,7 +1323,7 @@ impl Diff {
     pub fn all_deleted(snapshot: &DirSnapshot) -> Self {
         let mut staged: Vec<StagedEntry> = Vec::new();
         for (name, child) in &snapshot.entries {
-            stage("", name, child, true, &mut staged);
+            stage(&EntryPath::BASE, name, child, true, &mut staged);
         }
         Self {
             deleted: staged.into_iter().map(|deleted| deleted.entry).collect(),
@@ -1377,20 +1385,6 @@ fn pair_renames(
     out.created.extend(unpaired.into_iter().flatten().map(|created| created.entry));
 }
 
-fn compose_relative(prefix: &str, name: &CompactString) -> CompactString {
-    if prefix.is_empty() {
-        name.clone()
-    } else {
-        // Sized once: appended to a prefix that is itself past the inline bytes, the separator
-        // reallocates the string and the name may again (`compact_str` `repr/mod.rs Repr::reserve`).
-        let mut relative = CompactString::with_capacity(prefix.len() + 1 + name.len());
-        relative.push_str(prefix);
-        relative.push('/');
-        relative.push_str(name);
-        relative
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1399,6 +1393,8 @@ mod tests {
     };
     use crate::diff::{Diff, EntryRef, Rename};
     use crate::inode::FsIdentity;
+    use crate::path::EntryPath;
+    use crate::testkit::entry_path;
     use compact_str::CompactString;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
@@ -1845,15 +1841,18 @@ mod tests {
         entries.insert(name("u"), dir(300, 1, None));
         let root = make_dir(metadata(1, 100, 1), entries);
 
-        let (listing, entry) = root.entry_at("d/f").expect("f, below d");
+        let (listing, entry) = root.entry_at(&entry_path("d/f")).expect("f, below d");
         assert!(std::ptr::eq(listing, Arc::as_ptr(&inner)));
         assert_eq!(entry.fs_id(), FsIdentity::synthetic(7, 1));
-        let (listing, _) = root.entry_at("d").expect("d itself");
+        let (listing, _) = root.entry_at(&entry_path("d")).expect("d itself");
         assert!(std::ptr::eq(listing, Arc::as_ptr(&root)));
-        assert!(root.entry_at("d/missing").is_none());
-        assert!(root.entry_at("u/f").is_none(), "through a directory the snapshot does not list");
-        assert!(root.entry_at("d/f/g").is_none(), "through a leaf");
-        assert!(root.entry_at("").is_none());
+        assert!(root.entry_at(&entry_path("d/missing")).is_none());
+        assert!(
+            root.entry_at(&entry_path("u/f")).is_none(),
+            "through a directory the snapshot does not list"
+        );
+        assert!(root.entry_at(&entry_path("d/f/g")).is_none(), "through a leaf");
+        assert!(root.entry_at(&EntryPath::BASE).is_none());
     }
 
     // ---------------------------------------------------------------------------

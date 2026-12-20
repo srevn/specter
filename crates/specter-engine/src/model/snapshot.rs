@@ -34,7 +34,7 @@ impl TreeSnapshot {
 ///
 /// Where the anchor's name holds an object of the other kind, the old object is deleted and the new
 /// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
-/// the anchor's own leaf at its empty segment.
+/// the anchor's own leaf at [`specter_core::EntryPath::BASE`].
 #[must_use]
 pub(super) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
     match (old, new) {

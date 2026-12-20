@@ -1,21 +1,20 @@
 //! Integration: env vars + argv substitution + tmp diff file.
 
 use super::{Harness, next_correlation};
-use compact_str::CompactString;
 use specter_actuator::testkit::{file_effect, per_file_effect, steps_program, subtree_effect};
-use specter_core::testkit::non_zero;
+use specter_core::testkit::{entry_path, non_zero};
 use specter_core::{CorrelationId, Effect, EffectOutcome, EffectTarget};
 use std::path::Path;
 use std::time::Duration;
 
-/// Build a `setup` closure that writes `relative` over a `PerFile` [`Effect`]'s segment, so the
+/// Build a `setup` closure that hands a `PerFile` [`Effect`] the file at `relative`, so the
 /// resolver-derived `relative()` / `target_path()` reflect it.
 fn set_relative(relative: &'static str) -> impl FnOnce(&mut Effect) {
     move |effect: &mut Effect| {
-        let EffectTarget::PerFile { relative: segment, .. } = &mut effect.target else {
+        let EffectTarget::PerFile { relative: file, .. } = &mut effect.target else {
             unreachable!("per_file_effect builds a per-file Effect");
         };
-        *segment = CompactString::from(relative);
+        *file = entry_path(relative);
     }
 }
 

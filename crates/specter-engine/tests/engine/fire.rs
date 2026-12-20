@@ -67,7 +67,9 @@ fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
 fn per_file_effect<'o>(fired: &'o StepOutput, relative: &str) -> Option<&'o Effect> {
     match fired.effects() {
         [effect] => match &effect.target {
-            EffectTarget::PerFile { relative: file, .. } if file == relative => Some(effect),
+            EffectTarget::PerFile { relative: file, .. } if file.as_str() == relative => {
+                Some(effect)
+            }
             EffectTarget::PerFile { .. } | EffectTarget::Subtree { .. } => None,
         },
         _ => None,

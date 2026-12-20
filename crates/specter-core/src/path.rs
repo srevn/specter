@@ -1,5 +1,9 @@
-//! The path a request attaches at: absolute, its segments alone, spelled once.
+//! Where a request attaches, and where an entry lies under a base: each path its segments alone,
+//! spelled once.
 
+use compact_str::CompactString;
+use std::borrow::Cow;
+use std::fmt;
 use std::path::Path;
 
 /// Where a request attaches, an anchor's own path or a pattern's prefix: absolute, its segments
@@ -59,9 +63,99 @@ impl AttachPath {
     }
 }
 
+/// The path of an entry under a base, a watch's anchor or a walk's root below it: its segments alone,
+/// spelled `a/b`, and none at the base's own entry.
+///
+/// Below the base its one door is [`Self::child`], handed a name as a listing holds it, so a reader
+/// takes each segment as a listing's name: not empty, holding no `/`. Nothing here checks one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryPath(CompactString);
+
+impl EntryPath {
+    /// The base's own entry, which no segment names.
+    pub const BASE: Self = Self(CompactString::const_new(""));
+
+    #[must_use]
+    pub fn is_base(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The entry `name` of the directory this path names.
+    #[must_use]
+    pub fn child(&self, name: &str) -> Self {
+        match self.as_str() {
+            "" => Self(CompactString::new(name)),
+            parent => {
+                // Sized once: appended to a path that is itself past the inline bytes, the separator
+                // reallocates the string and the name may again (`compact_str` `repr/mod.rs
+                // Repr::reserve`).
+                let mut path = CompactString::with_capacity(parent.len() + 1 + name.len());
+                path.push_str(parent);
+                path.push('/');
+                path.push_str(name);
+                Self(path)
+            }
+        }
+    }
+
+    /// Its segments, the base down: none at the base's own entry.
+    pub fn segments(&self) -> impl DoubleEndedIterator<Item = &str> {
+        // The base's own entry is one empty piece to `split`, a trailing one, which
+        // `split_terminator` drops.
+        self.0.split_terminator('/')
+    }
+
+    /// The path of the directory it lies in, spelled as its own is, and its name there: both empty
+    /// at the base's own entry.
+    #[must_use]
+    pub fn split_name(&self) -> (&str, &str) {
+        let path = self.as_str();
+        path.rsplit_once('/').unwrap_or(("", path))
+    }
+
+    /// The path of the directory it lies in, spelled as its own is ([`Self::split_name`]): empty
+    /// where that is the base. The base's own entry is its own parent.
+    #[must_use]
+    pub fn parent(&self) -> &str {
+        self.split_name().0
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its path under `base`: `base` itself at the base's own entry.
+    #[must_use]
+    pub fn under<'a>(&self, base: &'a Path) -> Cow<'a, Path> {
+        match self.as_str() {
+            // std's join of the empty path ends in a separator, and names no file.
+            "" => Cow::Borrowed(base),
+            relative => Cow::Owned(base.join(relative)),
+        }
+    }
+
+    /// The path of the directory it lies in, under `base` ([`Self::parent`]): `base` itself where
+    /// that is the base, and at the base's own entry.
+    #[must_use]
+    pub fn parent_under<'a>(&self, base: &'a Path) -> Cow<'a, Path> {
+        match self.parent() {
+            "" => Cow::Borrowed(base),
+            parent => Cow::Owned(base.join(parent)),
+        }
+    }
+}
+
+impl fmt::Display for EntryPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AttachPath, AttachPathError};
+    use super::{AttachPath, AttachPathError, EntryPath};
+    use std::path::Path;
 
     /// Each empty segment and each `.` is dropped, so a path written two ways is held one way; `/`
     /// holds no segment.
@@ -90,5 +184,38 @@ mod tests {
     #[test]
     fn a_parent_dir_is_non_canonical() {
         assert_eq!(AttachPath::parse("/a/../b"), Err(AttachPathError::NonCanonical));
+    }
+
+    /// An entry's path is its names joined, read back as segments from either end and as its
+    /// directory's path and its name; the base's own entry has none of either, and its child is the
+    /// name alone.
+    #[test]
+    fn an_entrys_path_is_its_names_joined() {
+        let path = EntryPath::BASE.child("d").child("e").child("f");
+        assert_eq!(path.as_str(), "d/e/f");
+        assert_eq!(path.segments().collect::<Vec<_>>(), ["d", "e", "f"]);
+        assert_eq!(path.segments().rev().collect::<Vec<_>>(), ["f", "e", "d"]);
+        assert_eq!((path.split_name(), path.parent()), (("d/e", "f"), "d/e"));
+
+        let base = EntryPath::BASE;
+        assert_eq!((base.segments().next(), base.segments().next_back()), (None, None));
+        assert_eq!((base.split_name(), base.parent()), (("", ""), ""));
+        assert_eq!(base.child("f").as_str(), "f");
+    }
+
+    /// A path under a base, and its directory's, is never std's join of nothing, which ends in a
+    /// separator: compared by bytes, since `Path` compares by components and holds `/w/f/` equal to
+    /// `/w/f`.
+    #[test]
+    fn an_entrys_path_under_a_base_ends_in_no_separator() {
+        let base = Path::new("/w/f");
+        let name = EntryPath::BASE.child("n");
+        let deep = name.child("g");
+        assert_eq!(EntryPath::BASE.under(base).as_os_str(), "/w/f");
+        assert_eq!(EntryPath::BASE.parent_under(base).as_os_str(), "/w/f");
+        assert_eq!(name.under(base).as_os_str(), "/w/f/n");
+        assert_eq!(name.parent_under(base).as_os_str(), "/w/f");
+        assert_eq!(deep.under(base).as_os_str(), "/w/f/n/g");
+        assert_eq!(deep.parent_under(base).as_os_str(), "/w/f/n");
     }
 }

@@ -901,7 +901,7 @@ mod tests {
     };
     use crate::transitions::NoteOrigin;
     use specter_core::testkit::{
-        anchor_ok, covered, dir_snapshot, dir_snapshot_nested, file_leaf, proven,
+        anchor_ok, covered, dir_snapshot, dir_snapshot_nested, entry_path, file_leaf, proven,
     };
     use specter_core::{
         ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
@@ -973,7 +973,10 @@ mod tests {
         let slots = slots
             .iter()
             .map(|relative| {
-                engine.tree.find_descendant(root, relative).expect("its view's commit claimed it")
+                engine
+                    .tree
+                    .find_descendant(root, &entry_path(relative))
+                    .expect("its view's commit claimed it")
             })
             .collect();
         (engine, watch, root, slots)

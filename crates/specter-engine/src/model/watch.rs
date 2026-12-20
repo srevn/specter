@@ -1504,7 +1504,8 @@ mod tests {
         watch.install_view_dir(listing([("a", file(1, 10)), ("b", file(1, 11))]));
         assert_eq!(watch.baseline(), &Baseline::Absent, "a view over absence is no first read");
         assert!(watch.differs());
-        let created: Vec<_> = watch.net_diff().created.iter().map(|e| e.relative.clone()).collect();
+        let diff = watch.net_diff();
+        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(created, ["a", "b"]);
 
         run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor"])));
@@ -2268,13 +2269,9 @@ mod tests {
         assert_eq!(watch.baseline(), &kept, "the return is no first read");
         assert!(watch.differs());
         let diff = watch.net_diff();
-        let relative_paths = |entries: &[specter_core::EntryRef]| -> Vec<CompactString> {
-            entries.iter().map(|e| e.relative.clone()).collect()
-        };
-        assert_eq!(
-            (relative_paths(&diff.deleted), relative_paths(&diff.created)),
-            (vec!["a".into()], vec!["".into()])
-        );
+        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+        assert_eq!((deleted, created), (vec!["a"], vec![""]));
     }
 
     /// Holding the anchor ends the wait: the watch rests classified by the kind it is handed, a

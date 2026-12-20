@@ -2,7 +2,7 @@
 //! so an in-place rewrite, which moves no directory's `lstat`, is in its answer.
 
 use crossbeam::channel::unbounded;
-use specter_core::testkit::{key, non_zero};
+use specter_core::testkit::{entry_path, key, non_zero};
 use specter_core::{
     Diff, DirSnapshot, EntryKind, EntryRef, FsIdentity, ProbeCorrelation, ProbeOutcome,
     ProbeRequest, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, diff_dir_pair,
@@ -46,7 +46,7 @@ fn whole_subtree_reads_find_an_in_place_write() {
     };
     // The file at `relative` as a diff of two answers names it, the disk's own identity.
     let file = |relative: &str| EntryRef {
-        relative: relative.into(),
+        relative: entry_path(relative),
         kind: EntryKind::File,
         fs_id: FsIdentity::from_metadata(&std::fs::symlink_metadata(root.join(relative)).unwrap()),
     };

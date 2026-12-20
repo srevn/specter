@@ -165,13 +165,13 @@ mod tests {
     //! Sibling unit tests for [`crate::temp`].
 
     use super::*;
-    use compact_str::CompactString;
     use smallvec::smallvec;
+    use specter_core::testkit::entry_path;
     use specter_core::{CorrelationId, Diff, EntryKind, EntryRef, FsIdentity, Rename};
 
     fn entry(relative: &str, inode: u64) -> EntryRef {
         EntryRef {
-            relative: CompactString::from(relative),
+            relative: entry_path(relative),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(inode, 0),
         }

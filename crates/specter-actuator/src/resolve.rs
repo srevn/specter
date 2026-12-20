@@ -591,7 +591,7 @@ mod tests {
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::program::SpawnBody;
-    use specter_core::testkit::{effect, single_exec_program};
+    use specter_core::testkit::{effect, entry_path, single_exec_program};
     use specter_core::{
         ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind,
         EntryRef, ExecAction, FsIdentity, GlobPattern, Placeholder, Rename, ResourceId,
@@ -644,7 +644,7 @@ mod tests {
             EffectScope::SubtreeRoot => EffectTarget::Subtree { diff },
             EffectScope::PerStableFile => EffectTarget::PerFile {
                 resource: ResourceId::default(),
-                relative: CompactString::from(relative),
+                relative: entry_path(relative),
                 // PerFile diff is mandatory. Callers that passed `None` did not reference a
                 // diff-derived placeholder, which an empty `Diff::default()` renders as no diff
                 // would.
@@ -674,7 +674,7 @@ mod tests {
 
     fn entry_ref(relative: &str, inode: u64) -> EntryRef {
         EntryRef {
-            relative: CompactString::from(relative),
+            relative: entry_path(relative),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(inode, 0),
         }

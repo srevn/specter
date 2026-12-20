@@ -14,8 +14,8 @@
 //! a stated limit whose degradation the `hardlink_no_panic` property test pins as graceful.
 
 use crate::inode::FsIdentity;
+use crate::path::EntryPath;
 use crate::snapshot::EntryKind;
-use compact_str::CompactString;
 use smallvec::SmallVec;
 
 /// Classification of entry-level differences between two snapshots.
@@ -40,11 +40,11 @@ impl Diff {
     }
 }
 
-/// An entry a diff lists: its path under the diff's root, empty at a file anchor's own leaf
-/// ([`EntryRef::at_anchor`]), its kind and its identity.
+/// An entry a diff lists: its path under the diff's root, the root's own entry at a file anchor's
+/// leaf ([`EntryRef::at_anchor`]), its kind and its identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EntryRef {
-    pub relative: CompactString,
+    pub relative: EntryPath,
     pub kind: EntryKind,
     pub fs_id: FsIdentity,
 }

@@ -4,10 +4,9 @@
 use crate::Engine;
 use crate::model::{Reaction, Run, RunEnd, StableReason, Tree};
 use crate::output::StepOutput;
-use compact_str::CompactString;
 use specter_core::{
-    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
-    ResourceId, ResourceKind, WatchId,
+    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, ForcedWindow,
+    LossyPath, ResourceId, ResourceKind, WatchId,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -213,13 +212,13 @@ impl Engine {
 /// on its files — and the entry came back under its own number before this watch read it as created.
 fn stable_file_targets<'a>(
     tree: &'a mut Tree, anchor: ResourceId, diff: &'a Diff,
-) -> impl Iterator<Item = (ResourceId, &'a CompactString)> {
+) -> impl Iterator<Item = (ResourceId, &'a EntryPath)> {
     diff.created
         .iter()
         .chain(&diff.modified)
         .chain(diff.renamed.iter().map(|r| &r.to))
         // The anchor's own entry is handed to no run.
-        .filter(|entry| !entry.relative.is_empty())
+        .filter(|entry| !entry.relative.is_base())
         .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
         .map(move |entry| (tree.ensure_descendant(anchor, &entry.relative), &entry.relative))
 }

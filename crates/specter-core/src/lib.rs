@@ -36,7 +36,7 @@ pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};
 pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, TimerId, WatchId};
 pub use inode::FsIdentity;
-pub use path::{AttachPath, AttachPathError};
+pub use path::{AttachPath, AttachPathError, EntryPath};
 pub use pattern::{MatchChain, PatternError, PatternSpec};
 pub use prober::{
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,

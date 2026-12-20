@@ -462,6 +462,7 @@ mod tests {
         read_level,
     };
     use compact_str::CompactString;
+    use specter_core::testkit::entry_path;
     use specter_core::{
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern,
         LeafEntry, NonEmptyPathSet, PatternSpec, PriorDir, ProbeFailure, ProbeOutcome,
@@ -713,7 +714,8 @@ mod tests {
     /// holds it: its leaf moves and its directory's stamp does not, so a read of that directory shows
     /// the rewrite and a skip of it misses it. The leaf as it stands now.
     fn rewrite_in_place(root: &Path, relative: &str, listing: &DirSnapshot) -> ChildEntry {
-        let (holder, held) = listing.entry_at(relative).expect("the listing holds the file");
+        let (holder, held) =
+            listing.entry_at(&entry_path(relative)).expect("the listing holds the file");
         let path = root.join(relative);
         std::fs::write(&path, b"rewritten in place").unwrap();
         let rewritten =
@@ -727,7 +729,7 @@ mod tests {
 
     /// The entry at `relative`, a path below `listing`.
     fn entry<'a>(listing: &'a DirSnapshot, relative: &str) -> Option<&'a ChildEntry> {
-        listing.entry_at(relative).map(|(_, entry)| entry)
+        listing.entry_at(&entry_path(relative)).map(|(_, entry)| entry)
     }
 
     // ---------------------------------------------------------------- probe_anchor_file
