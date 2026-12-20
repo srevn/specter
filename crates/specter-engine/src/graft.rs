@@ -155,7 +155,9 @@ pub(crate) fn release_view(
 
 /// Ensure a slot under `base` for each entry `diff` created or renamed to, and claim its kernel watch
 /// for `watch` where the entry, as `answer` lists it, holds one ([`watched_as`]). `answer` is the
-/// walk's answer at `base`, which is live (graft's target): [`ensure_descendant`]'s walk rests on it.
+/// walk's answer at `base`, which is live (graft's target): every slot made lies below it. Each
+/// listing on an entry's way is asked before its slot is made, so an entry `answer` does not list
+/// makes none; a diff made over `answer` lists no such entry.
 ///
 /// The slots are made in the diff's order, the created entries before those renamed to. No order is
 /// promised by it: a slot's number is its place in the Tree's allocation history, a reaped number
@@ -166,39 +168,49 @@ fn claim_created(
     tree: &mut Tree, out: &mut StepOutput,
 ) {
     let key = ClaimKey::Descendant(id);
-    // The frames the entry in hand lies under, outermost first: each a listed directory an earlier
-    // entry made, by its path under `base`, its slot, and the answer's listing of it. `diff.created`
-    // is depth-first pre-order, so an entry lies in the directory last pushed or in one above it,
-    // and resolves from there in one step. An entry out of that order — `renamed.to` follows the
-    // prior's, and a created entry may lie under a directory the view already held — resolves from
-    // the deepest frame it lies under, `base` where it lies under none, and [`ensure_descendant`]
-    // makes its parents' slots on the way.
+    // The chain of directories the entry in hand may lie in, outermost first: each by its path under
+    // `base`, its slot, and the answer's listing of it. `diff.created` is depth-first pre-order, so
+    // an entry lies in the directory last pushed or in one pushed before it, and the frames past
+    // that one are done with. An entry whose directory the chain does not hold — the root's, one
+    // the view already held, or one `renamed.to` reaches out of that order, following the prior's —
+    // finds it from `base`.
     let mut frames: SmallVec<[(&str, ResourceId, &DirSnapshot); 8]> = SmallVec::new();
     let created = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
-    for entry in created {
+    'entries: for entry in created {
         let relative = entry.relative.as_str();
-        let (below, dir, listing) = loop {
-            let Some(&(path, dir, listing)) = frames.last() else {
-                break (relative, base, answer);
-            };
-            // Under the frame only past a separator: `d2` does not lie under `d`.
-            if let Some(below) = relative.strip_prefix(path).and_then(|rest| rest.strip_prefix('/'))
-            {
-                break (below, dir, listing);
-            }
+        let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+        while frames.last().is_some_and(|&(path, ..)| path != parent) {
             frames.pop();
+        }
+        let (dir, listing) = match frames.last() {
+            Some(&(_, dir, listing)) => (dir, listing),
+            // The answer's listings and the Tree's slots descended together by the names above the
+            // entry's own, each slot made where the Tree holds none, so an entry that comes before
+            // its directory's own makes that directory's slot first; kept for the entries after it.
+            None => {
+                let (mut dir, mut listing) = (base, answer);
+                let mut above = relative.split('/');
+                above.next_back();
+                for segment in above {
+                    let Some(below) = listing.find_covered_dir(segment) else {
+                        continue 'entries;
+                    };
+                    dir = tree.ensure_child(dir, segment).expect("the commit's root is live");
+                    listing = below;
+                }
+                frames.push((parent, dir, listing));
+                (dir, listing)
+            }
         };
-        let Some(resource) = ensure_descendant(tree, dir, below) else {
+        let Some(read) = listing.entries().get(name) else {
             continue;
         };
-        let Some((holder, read)) = listing.entry_at(below) else {
-            continue;
-        };
-        if let Some(mask) = watched_as(watch, holder, read) {
+        let resource = tree.ensure_child(dir, name).expect("the commit's root is live");
+        if let Some(mask) = watched_as(watch, listing, read) {
             claim_watch(tree, resource, key, mask, out);
         }
-        if let ChildEntry::Dir(DirChild::Covered(entry_listing)) = read {
-            frames.push((relative, resource, entry_listing));
+        if let ChildEntry::Dir(DirChild::Covered(below)) = read {
+            frames.push((relative, resource, below));
         }
     }
 }
@@ -304,6 +316,8 @@ mod tests {
     mod claim_created {
         use super::*;
         use crate::graft::claim_created;
+        use crate::model::ClaimKey;
+        use specter_core::diff_dir_pair;
 
         #[test]
         fn a_subtree_only_watch_claims_dir_creates_only() {
@@ -462,6 +476,67 @@ mod tests {
             );
             let created = tree.find(root, "foo").expect("a slot for the created Dir");
             assert_eq!(asks(&tree, &out), [(foo, None), (created, Some(ClassSet::STRUCTURE))]);
+        }
+
+        /// A directory the view held, moved into a created one and given a new entry, puts that entry
+        /// before its directory's own, a rename's: each entry created or renamed to takes a slot
+        /// and its ask, once, in the listing that holds it, and the Tree holds no other slot.
+        #[test]
+        fn a_move_into_a_created_directory_claims_each_entry_once() {
+            let (mut tree, watches, root, watch) = anchor(ClassSet::CONTENT);
+            let view = dir_snapshot_nested_at(
+                100,
+                &[("held", covered_at(2, &[("x", leaf(EntryKind::File, 3))]))],
+            );
+            let held = covered_at(
+                2,
+                &[("new", leaf(EntryKind::File, 4)), ("x", leaf(EntryKind::File, 3))],
+            );
+            let answer = dir_snapshot_nested_at(
+                100,
+                &[(
+                    "c",
+                    covered_at(
+                        5,
+                        &[
+                            ("a", leaf(EntryKind::File, 6)),
+                            ("held", held),
+                            ("z", leaf(EntryKind::File, 7)),
+                        ],
+                    ),
+                )],
+            );
+            let diff = diff_dir_pair(&view, &answer);
+            let entries: Vec<&str> = diff
+                .created
+                .iter()
+                .chain(diff.renamed.iter().map(|rename| &rename.to))
+                .map(|entry| entry.relative.as_str())
+                .collect();
+            assert_eq!(
+                entries,
+                ["c", "c/a", "c/held/new", "c/z", "c/held", "c/held/x"],
+                "premise: the new entry comes before its directory's own, a rename's"
+            );
+
+            let mut out = StepOutput::default();
+            claim_created(
+                &diff,
+                watches.get(watch).unwrap(),
+                watch,
+                root,
+                &answer,
+                &mut tree,
+                &mut out,
+            );
+            let slots: Vec<ResourceId> = entries
+                .iter()
+                .map(|relative| find_descendant(&tree, root, relative).expect("the entry's slot"))
+                .collect();
+            assert_eq!(tree.len(), 2 + slots.len(), "`/` and `/root`, and no other beside them");
+            let claim = ClaimKey::Descendant(watch);
+            let asked = slots.into_iter().map(|slot| (slot, smallvec![claim])).collect();
+            assert_eq!(out.asks, asked);
         }
     }
 
