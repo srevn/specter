@@ -274,7 +274,7 @@ mod tests {
     use super::release_deleted;
     use crate::model::{Tree, Watch, Watches};
     use crate::output::StepOutput;
-    use crate::testkit::{anchor_request, asks};
+    use crate::testkit::{PRESSURE, anchor_request, asks};
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf};
     use specter_core::{
@@ -612,7 +612,7 @@ mod tests {
             );
 
             // Placed anew: another claim's bind found a directory under the name.
-            tree.set_kind(leaf, ResourceKind::Dir);
+            tree.bind(leaf, ResourceKind::Dir);
 
             let diff = Diff {
                 deleted: smallvec![EntryRef {
@@ -881,7 +881,7 @@ mod tests {
             for departed in [sub, below, theirs, elsewhere] {
                 tree.depart(departed);
             }
-            tree.refuse(refused);
+            let _ = tree.refuse(refused, PRESSURE);
 
             let mut out = StepOutput::default();
             graft(watch, &entry_path("sub"), &listing(), &mut tree, &mut watches, &mut out)

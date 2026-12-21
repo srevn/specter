@@ -6,7 +6,7 @@
 use super::{lifted, path, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome,
-    StateAccount, StateLabel, WatchFailure, WatchRequest,
+    StateAccount, StateLabel, WatchFailure, WatchRefusal, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
@@ -114,22 +114,36 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
 
 /// A watch parked on its read's denial, whose kernel watch is refused at the next change beside it,
 /// is told so: a denied read is no refusal of the watch, so the refusal is news, and so is the
-/// watch's rest on it.
+/// watch's rest on it. The denial is said by the line before its park, the refusal on its park's own.
 #[test]
 fn a_kernel_watch_refused_after_a_denied_read_is_said() {
     let mut harness = Harness::new(["/var/log/"]);
     harness.attach(request("P", "/var/log"));
-    harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
-    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
-    assert_eq!(harness.watch("P").state(harness.now()), parked);
-    harness.watcher_mut().refuse("/var/log", WatchFailure::Unwatchable { errno: 13 });
+    let (watch, prefix) = (harness.watch("P").reference(), Some(path("/var")));
+    let denial = ProbeFailure::Denied { errno: 13 };
+
+    let denied = harness.answer("P", ProbeOutcome::Failed(denial));
+
+    let lines = [
+        Diagnostic::ProbeFailed { watch: watch.clone(), failure: denial },
+        Diagnostic::WatchParked { watch: watch.clone(), prefix: prefix.clone(), refusal: None },
+    ];
+    assert_eq!(denied.diagnostics[..], lines);
+    let failure = WatchFailure::Unwatchable { errno: 13 };
+    harness.watcher_mut().refuse("/var/log", failure);
     harness.disk_mut().create("/var/other");
     let asked = harness.watcher().asks().len();
 
     let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/var/log"], "asked for, and refused");
-    assert_eq!(said(&beside), ["kernel_watch_refused", "watch_parked"], "{:?}", beside.diagnostics);
+    let refusal = WatchRefusal { path: path("/var/log"), failure };
+    let lines = [
+        Diagnostic::KernelWatchRefused { path: path("/var/log"), failure },
+        Diagnostic::WatchParked { watch, prefix, refusal: Some(refusal) },
+    ];
+    assert_eq!(beside.diagnostics[..], lines);
+    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked, "it stands where it stood");
 }
 

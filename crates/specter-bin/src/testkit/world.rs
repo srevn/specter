@@ -60,8 +60,8 @@ use specter_core::{
     EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
     ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
     ProofAuthority, ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk,
-    Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRequest, WatchSet,
-    WatchTarget,
+    Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest,
+    WatchSet, WatchTarget,
 };
 use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutputParts, TreeSnapshot};
@@ -698,6 +698,10 @@ impl World {
                     "a watch wanted a resource ({failure:?}): the world ran short",
                 );
                 notes.push(format!("{} refused {failure:?}", self.root.show(path)));
+            }
+            Diagnostic::WatchParked { refusal: Some(WatchRefusal { path, failure }), .. } => {
+                let path = self.root.show(path);
+                notes.push(format!("{} on {path} refused {failure:?}", variant(diagnostic)));
             }
             Diagnostic::BoundNotAsRead { path, .. } => {
                 notes.push(format!("{} bound not as read", self.root.show(path)));

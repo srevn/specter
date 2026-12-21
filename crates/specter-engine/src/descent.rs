@@ -25,7 +25,7 @@ use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, DescentWitness, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure,
-    ResourceId, ResourceKind, WatchId, Watcher,
+    ResourceId, ResourceKind, WatchId, WatchRefusal, Watcher,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -332,11 +332,29 @@ impl Engine {
                 out.diagnostics.push(Diagnostic::WatchParked {
                     watch: watch.reference(id),
                     prefix: Some(prefix),
+                    refusal: None,
                 });
             }
-            (DescentFinding::Refused(_) | DescentFinding::Denied(_), prefix, _) => {
-                out.diagnostics
-                    .push(Diagnostic::WatchParked { watch: watch.reference(id), prefix });
+            // The slot's own line may be long past, so the park says the refusal, as the Tree holds
+            // it: a copy in the watch's rest would go stale at another watch's ask.
+            (DescentFinding::Refused(slot), prefix, _) => {
+                let refusal =
+                    self.tree.path_of(slot).zip(self.tree.refusal(slot)).map(|(path, failure)| {
+                        WatchRefusal { path: LossyPath::from(path), failure }
+                    });
+                out.diagnostics.push(Diagnostic::WatchParked {
+                    watch: watch.reference(id),
+                    prefix,
+                    refusal,
+                });
+            }
+            // The line before said the denial.
+            (DescentFinding::Denied(_), prefix, _) => {
+                out.diagnostics.push(Diagnostic::WatchParked {
+                    watch: watch.reference(id),
+                    prefix,
+                    refusal: None,
+                });
             }
             // A look's finding is met below a directory the watch stands on, at a slot its anchor
             // holds live: a miss says nothing rather than a line with no place.

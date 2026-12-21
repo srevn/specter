@@ -194,6 +194,13 @@ pub struct ForcedWindow {
     pub path: Option<LossyPath>,
 }
 
+/// A kernel watch the sensor refused: where, and what it said.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WatchRefusal {
+    pub path: LossyPath,
+    pub failure: WatchFailure,
+}
+
 /// A path a line or an answer says. The operator is told its text, a U+FFFD where its bytes are not
 /// UTF-8, and a value read back holds the path of that text.
 ///
@@ -270,7 +277,7 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// completion's or event's, a key that matched nothing.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
-/// a [`WatchRef`]'s and a [`Failures`]' flat beside the line's own.
+/// a [`WatchRef`]'s, a [`WatchRefusal`]'s and a [`Failures`]' flat beside the line's own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
@@ -349,8 +356,9 @@ pub enum Diagnostic {
     /// its directory: normal operation, not a race or a bug.
     EventNoConsumer { path: LossyPath },
     /// The sensor could not put a watch on `path`, as `failure` says
-    /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a
-    /// slot it already rests on the refusal of says nothing.
+    /// ([`crate::WatchOutcome::Failed`]). Said where that is news to the slot: an ask refused as
+    /// the slot's last one was says nothing, whichever watch asked, and each watch that comes to
+    /// rest on the refusal says it on its own line ([`Self::WatchParked`]).
     KernelWatchRefused { path: LossyPath, failure: WatchFailure },
     /// The kernel watch bound at `path` found the entry not as the watch's view holds it — moved
     /// since its read, another object under its name, or nothing there — and names it for the watch's
@@ -404,11 +412,15 @@ pub enum Diagnostic {
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `prefix` is the directory
     /// it stands on, where a change resumes it; with none, an overflow, its anchor's watch placed
-    /// anew, or a reload that replaces it does.
+    /// anew, or a reload that replaces it does. `refusal` is there where it rests on a refused kernel
+    /// watch, whose own line ([`Self::KernelWatchRefused`]) may have been said long before; a failed
+    /// lookup and a denied read are each said by the line before this one.
     WatchParked {
         #[serde(flatten)]
         watch: WatchRef,
         prefix: Option<LossyPath>,
+        #[serde(flatten)]
+        refusal: Option<WatchRefusal>,
     },
     /// The watch's claim on `path`, which `claim` names, went because the sensor refused the slot's
     /// watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which the watch

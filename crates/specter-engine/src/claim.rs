@@ -3,17 +3,18 @@
 //!
 //! A claim's arrival or release, an overflow, and a hold in doubt found whole owe the sensor a word
 //! of the slot where the Tree's edge says so ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]),
-//! and a departure or a refusal unbinds the slot ([`Tree::depart`], [`Tree::refuse`]). A step's asks
-//! are the slots it owes a word on, each beside the claims that asked: the step's round puts each
-//! to the watcher the engine is lent once, as the Tree holds the slot at its turn, and handles its
-//! answer where it is put; where no ask is left, the watches the step sent down their paths look, a
-//! batch at a time ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a
-//! failure; a failure routes one way, whatever the install met; and a watch that binds answers with
-//! the stat taken once its registration stood, which the engine compares with the views the
-//! registration cannot vouch for. A watch that stood vouches for every change after it was
-//! registered, so what it cannot vouch for is a read taken before: the view of a claim that read
-//! its entry first and has just asked, and — where the registration is new — every view on the slot,
-//! and every read in flight there, which may have read the object the registration left.
+//! and what the kernel says of it moves it: an answer binds it ([`Tree::bind`]), and a departure or
+//! a refusal unbinds it ([`Tree::depart`], [`Tree::refuse`]). A step's asks are the slots it owes a
+//! word on, each beside the claims that asked: the step's round puts each to the watcher the engine
+//! is lent once, as the Tree holds the slot at its turn, and handles its answer where it is put;
+//! where no ask is left, the watches the step sent down their paths look, a batch at a time
+//! ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a failure; a
+//! failure routes one way, whatever the install met; and a watch that binds answers with the stat
+//! taken once its registration stood, which the engine compares with the views the registration
+//! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
+//! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
+//! has just asked, and — where the registration is new — every view on the slot, and every read in
+//! flight there, which may have read the object the registration left.
 //!
 //! A claim a watch without its anchor makes stands by an answer: the anchor's by its own, which it
 //! asks whoever else's watch stands there ([`Engine::claim_anchor`]), and the one above the anchor
@@ -295,8 +296,9 @@ impl Engine {
         }
     }
 
-    /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, tells the claims
-    /// at the slot.
+    /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, says of the slot
+    /// and tells the claims there. Each route tells the Tree before it tells a claim, so a claim
+    /// that goes reads the slot as the answer left it.
     fn on_watch_outcome(
         &mut self, resource: ResourceId, askers: &[ClaimKey], outcome: WatchOutcome, now: Instant,
         out: &mut StepOutput,
@@ -309,16 +311,17 @@ impl Engine {
         }
     }
 
-    /// The watch stood on the object it was on, as `bound` — news to a claim that awaited it alone,
-    /// the registration being new for what that claim added: an anchor is held
-    /// ([`Self::hold_anchor`]), and a prefix moves there ([`Self::move_prefix`]), its watch looking
-    /// down again where it holds no anchor. Of the views, only a claim that read its entry before
-    /// it asked holds a read the watch did not cover; one let go since its ask took its entry out
-    /// of the view with it.
+    /// The watch stood on the object it was on, as `bound`: the slot is bound ([`Tree::bind`]), news
+    /// to a claim that awaited it alone, the registration being new for what that claim added: an
+    /// anchor is held ([`Self::hold_anchor`]), and a prefix moves there ([`Self::move_prefix`]),
+    /// its watch looking down again where it holds no anchor. Of the views, only a claim that read
+    /// its entry before it asked holds a read the watch did not cover; one let go since its ask took
+    /// its entry out of the view with it.
     fn keep(
         &mut self, resource: ResourceId, askers: &[ClaimKey], bound: &EntryStat, now: Instant,
         out: &mut StepOutput,
     ) {
+        self.tree.bind(resource, bound.kind());
         for claim in self.claims(resource) {
             match claim {
                 ClaimKey::Anchor(id) => {
@@ -350,12 +353,12 @@ impl Engine {
     }
 
     /// The watch was placed anew on the object the name holds, as `bound`, by a registration that
-    /// vouches for no look and no read before it. The slot takes that object's kind
-    /// ([`Tree::set_kind`]). Beside the claims that awaited it, told as [`Self::keep`] tells them,
-    /// each watch anchored there with no claim looks down its path again, as each that rests there
-    /// on an absence does; each that stands there holding its anchor looks to say whether it still
-    /// does; and every view of the slot is compared. A watch that rests there on a refusal is told
-    /// nothing: a registration puts no absence in doubt.
+    /// vouches for no look and no read before it: the slot is bound ([`Tree::bind`]). Beside the
+    /// claims that awaited it, told as [`Self::keep`] tells them, each watch anchored there with no
+    /// claim looks down its path again, as each that rests there on an absence does; each that stands
+    /// there holding its anchor looks to say whether it still does; and every view of the slot is
+    /// compared. A watch that rests there on a refusal is told nothing: a registration puts no
+    /// absence in doubt.
     ///
     /// Each anchor's holder is read at its own claim's turn: a hold this answer makes follows the
     /// registration, and is not compared; one made before it was made over the object the
@@ -364,7 +367,7 @@ impl Engine {
         &mut self, resource: ResourceId, askers: &[ClaimKey], bound: &EntryStat, now: Instant,
         out: &mut StepOutput,
     ) {
-        self.tree.set_kind(resource, bound.kind());
+        self.tree.bind(resource, bound.kind());
         out.descents.extend(self.anchored_without_claim(resource));
         for claim in self.claims(resource) {
             match claim {
@@ -460,12 +463,12 @@ impl Engine {
     /// stays on the unbound slot, its entry in the view, and the next claim that arrives there asks
     /// again.
     ///
-    /// The slot's line is said where the refusal is news: to a view's claim, and to a watch that
-    /// does not rest on this slot's refusal already, as one that stood on the slot never does. A
-    /// watch that rests on it asks again at each change of the directory it stands on, which is how
-    /// a replaced directory or a repaired file is found, and a refusal that only repeats says
-    /// nothing. [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on: one that
-    /// awaited the refused answer never stood.
+    /// The slot's line is said where the refusal is news to the slot, as the Tree answers, and each
+    /// watch that comes to rest on it says so on its own ([`Self::wait`]). One that rests there asks
+    /// again at each change of the directory it stands on, which is how a replaced directory or a
+    /// repaired file is found, and a refusal that only repeats says nothing.
+    /// [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on: one that awaited the
+    /// refused answer never stood.
     fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         // Its one caller asked for a claimed slot's watch: a slot the Tree lacks holds no claim to
         // tell.
@@ -474,18 +477,11 @@ impl Engine {
         };
         let claims = self.claims(resource);
         let refusal = DescentFinding::Refused(resource);
-        let news = claims.iter().any(|claim| match *claim {
-            ClaimKey::Anchor(id) | ClaimKey::Prefix(id) => {
-                self.watches.get(id).is_none_or(|holder| holder.state().finding() != Some(refusal))
-            }
-            ClaimKey::Descendant(_) => true,
-        });
-        if news {
-            out.diagnostics.push(Diagnostic::KernelWatchRefused { path: path.clone(), failure });
-        }
         // Unbound before any claim goes: a release then asks no narrowed union of the watch the
         // sensor refused, and the last one lets it go.
-        self.tree.refuse(resource);
+        if self.tree.refuse(resource, failure) {
+            out.diagnostics.push(Diagnostic::KernelWatchRefused { path: path.clone(), failure });
+        }
         for claim in claims {
             match claim {
                 ClaimKey::Anchor(id) => {

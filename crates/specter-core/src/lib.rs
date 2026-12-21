@@ -30,7 +30,8 @@ pub use account::{
 };
 pub use diagnostic::{
     AbsorbMode, BurstHelper, ClaimKind, DescentWitness, DetachReason, Diagnostic, DiagnosticTag,
-    ForcedWindow, LossyPath, MintEntry, WatchRef, WatchStateDiscriminant, WindowTrigger,
+    ForcedWindow, LossyPath, MintEntry, WatchRef, WatchRefusal, WatchStateDiscriminant,
+    WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};

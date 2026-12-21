@@ -204,11 +204,11 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
     assert_eq!(chains(&harness, "build"), [Path::new("/src")], "the read after the run");
 }
 
-/// Entries a look's answer claims, in the step its reached deadline sends the closing read, are left
-/// out of that read, their asks answered after it is sent: one claimed again, whose object left its
-/// name and came back, and one claimed anew.
+/// Of the entries a look's answer claims, in the step its reached deadline sends the closing read,
+/// that read takes the one claimed again, whose object left its name and came back: its watch is
+/// unbound until its ask is answered. One claimed anew is left out of it.
 #[test]
-fn entries_claimed_in_the_step_that_sends_the_closing_read_are_left_out_of_it() {
+fn an_entry_claimed_again_in_the_step_that_sends_the_closing_read_is_in_it() {
     let mut harness = Harness::new(["/w/a", "/w/b"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
@@ -229,5 +229,5 @@ fn entries_claimed_in_the_step_that_sends_the_closing_read_are_left_out_of_it() 
     harness.read("w");
 
     assert_eq!(harness.watcher().asks()[asked..], ["/w/a", "/w/c"], "each claim asks");
-    assert_eq!(chains(&harness, "w"), [Path::new("/w")], "the closing read");
+    assert_eq!(chains(&harness, "w"), [Path::new("/w"), Path::new("/w/a")], "the closing read");
 }

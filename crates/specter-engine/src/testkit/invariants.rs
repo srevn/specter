@@ -2,7 +2,7 @@
 
 use crate::Engine;
 use crate::coverage::is_held;
-use crate::model::ClaimKey;
+use crate::model::{ClaimKey, Resource};
 use specter_core::{ChildEntry, DirChild, ResourceId, ScanPath, listing_at};
 use std::collections::BTreeSet;
 use std::iter;
@@ -24,15 +24,16 @@ use std::iter;
 ///   state says (`WatchState::due`): the edges that write a burst file its watch by it, and a watch
 ///   or a burst assigned whole through `Watches::get_mut` files nothing;
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
-///   or run kept past one, and no slot below it that one of them holds. No reader lists such a slot,
-///   so the slots held are counted against the Tree's, and the breach names none.
+///   or run kept past one, and no slot below it that one of them holds; a refusal that stands on it
+///   holds nothing. No reader lists such a slot, so the slots held are counted against the Tree's,
+///   and the breach names none.
 ///
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
 pub fn assert_invariants(engine: &Engine) {
     let Engine { tree, watches, .. } = engine;
     for id in tree.bound().chain(tree.unbound()) {
-        let resource = tree.get(id).expect("a claimed slot is live");
+        let resource = tree.get(id).expect("a marked slot is live");
         for &key in resource.claims().keys() {
             let (ClaimKey::Anchor(watch) | ClaimKey::Prefix(watch) | ClaimKey::Descendant(watch)) =
                 key;
@@ -121,6 +122,7 @@ pub fn assert_invariants(engine: &Engine) {
     let held: BTreeSet<ResourceId> = tree
         .bound()
         .chain(tree.unbound())
+        .filter(|&id| tree.get(id).is_some_and(Resource::is_claimed))
         .chain(watches.iter().map(|(_, watch)| watch.anchor()))
         .chain(watches.orphan_runs().map(|run| run.anchor))
         .filter(|&id| tree.get(id).is_some())
@@ -140,7 +142,7 @@ mod tests {
 
     use super::assert_invariants;
     use crate::model::{ClaimKey, EntryNote, Reach, Watch};
-    use crate::testkit::{NO_EVENTS, anchor_request};
+    use crate::testkit::{NO_EVENTS, PRESSURE, anchor_request};
     use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
     use specter_core::{ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
@@ -302,6 +304,20 @@ mod tests {
     fn a_slot_held_by_nothing() {
         let (mut engine, _, d, _) = watch_at_d_w();
         let _ = engine.tree.ensure_child(d, "v").expect("a live /d");
+        assert_invariants(&engine);
+    }
+
+    /// A slot below `/d` whose one claim, refused, was released, and which no reap took: the refusal
+    /// that stands on it holds nothing.
+    #[test]
+    #[should_panic(expected = "a slot stands, held by nothing: 3 of the Tree's 4 slots are held")]
+    fn a_refused_slot_held_by_nothing() {
+        let (mut engine, watch, d, _) = watch_at_d_w();
+        let v = engine.tree.ensure_child(d, "v").expect("a live /d");
+        let key = ClaimKey::Descendant(watch);
+        let _ = engine.tree.claim(v, key, NO_EVENTS);
+        let _ = engine.tree.refuse(v, PRESSURE);
+        let _ = engine.tree.release(v, key);
         assert_invariants(&engine);
     }
 }

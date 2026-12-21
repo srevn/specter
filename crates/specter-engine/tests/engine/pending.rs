@@ -119,8 +119,9 @@ fn a_prefix_gone_unheard_is_found_by_the_next_look_and_its_return_runs() {
 }
 
 /// A lookup the path refuses, under a directory the daemon may not search, stops the watch there:
-/// it says so once, with the failure, reads `parked`, resuming at the directory the lookup stopped
-/// in, and a change there looks again and says nothing.
+/// it says so once, with the failure, on the line before its park, which names no refused watch. It
+/// reads `parked`, resuming at the directory the lookup stopped in, and a change there looks again
+/// and says nothing.
 #[test]
 fn a_refused_lookup_parks_and_is_said_once() {
     let denied = ProbeFailure::Denied { errno: 13 };
@@ -129,16 +130,16 @@ fn a_refused_lookup_parks_and_is_said_once() {
 
     let attached = harness.attach(request("watch", "/var/private/x", NO_EVENTS));
 
-    assert_eq!(said(&attached), ["pending_path_look_failed", "watch_parked"]);
-    assert!(
-        attached.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::PendingPathLookFailed { prefix, failure, .. }
-                if *prefix == path("/var/private") && *failure == denied
-        )),
-        "{:?}",
-        attached.diagnostics,
-    );
+    let (watch, prefix) = (harness.watch("watch").reference(), path("/var/private"));
+    let lines = [
+        Diagnostic::PendingPathLookFailed {
+            watch: watch.clone(),
+            prefix: prefix.clone(),
+            failure: denied,
+        },
+        Diagnostic::WatchParked { watch, prefix: Some(prefix), refusal: None },
+    ];
+    assert!(attached.diagnostics.ends_with(&lines), "{:?}", attached.diagnostics);
     let parked = StateAccount::Parked { resumes_at: Some(path("/var/private")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
 

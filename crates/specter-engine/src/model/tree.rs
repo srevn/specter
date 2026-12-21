@@ -1,5 +1,5 @@
-//! `Tree` — the slots of watched paths, the claims on each slot's watch, and whether that watch is
-//! bound: on the object under the slot's name.
+//! `Tree` — the slots of watched paths, the claims on each slot's watch, and what the kernel last
+//! said of that watch.
 //!
 //! `Tree` is a **single-arena** structure: a generational `SlotMap` of `Resource`s, every one under
 //! the slot of `/`. Each `Resource` owns its `segment` string outright, so there is no second store
@@ -20,7 +20,9 @@ pub(crate) use resource::{ClaimKey, Resource};
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
-use specter_core::{AttachPath, ClassSet, EntryPath, ResourceId, ResourceKind, WatchId};
+use specter_core::{
+    AttachPath, ClassSet, EntryPath, ResourceId, ResourceKind, WatchFailure, WatchId,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,15 +31,19 @@ use std::sync::Arc;
 /// so every slot's path is absolute ([`Tree::path_of`]).
 const FS_ROOT_SEGMENT: &str = "/";
 
-/// Why a claimed slot's watch is not taken to be on the object under its name.
+/// Why a slot's watch is not taken to be on the object under its name: what the kernel last said of
+/// it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum UnboundReason {
     /// The watched object left its name — a departure note, an ask that found nothing there, a look
     /// that found a held anchor's path stopped short of it — or word of it is in doubt
-    /// ([`Tree::reask`]): the commit that still shows the entry asks again.
+    /// ([`Tree::reask`]): the commit that still shows the entry asks again. It is said of the watch
+    /// the slot's claims lean on, and goes with the last of them.
     Departed,
-    /// The sensor could not put the watch on the name's object.
-    Refused,
+    /// The sensor could not put the watch on the name's object, as its failure says: no commit asks
+    /// again, and a claim that arrives does. It is said of what the name holds, whoever asked, and
+    /// stands past the slot's claims: the next ask's refusal is news against it ([`Tree::refuse`]).
+    Refused(WatchFailure),
 }
 
 #[derive(Debug, Default)]
@@ -46,8 +52,11 @@ pub(crate) struct Tree {
     /// The slot of `/`, every other slot's ancestor: `None` until a walk first makes it, which then
     /// stands ([`Self::try_reap`]).
     root: Option<ResourceId>,
-    /// The claimed slots whose watch is not taken to be on the object under their name, by why. A
-    /// claimed slot absent from it is bound; a slot no claim holds is never in it.
+    /// The slots held unbound, by what the kernel last said of each. Only its word moves a mark —
+    /// an answer, a note, a look ([`Self::bind`], [`Self::depart`], [`Self::refuse`]) — or that word
+    /// in doubt ([`Self::reask`]): a claim asks, and leaves the mark to its answer. A claimed slot
+    /// absent from it is taken for bound, from its first claim on. A departed slot holds a claim; a
+    /// refused one may hold none, and its mark goes with the slot.
     unbound: BTreeMap<ResourceId, UnboundReason>,
 }
 
@@ -72,16 +81,6 @@ impl Tree {
             current = self.find(current, segment)?;
         }
         Some(current)
-    }
-
-    /// `id`'s watch was placed anew, on an object of `kind`: the slot holds that kind until its watch
-    /// is placed again. A kept watch writes none: it already stood on the name's object
-    /// ([`specter_core::WatchOutcome::Kept`]), whose kind its placement wrote. No-op for a stale
-    /// `id`.
-    pub(crate) fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
-        if let Some(resource) = self.resources.get_mut(id) {
-            resource.kind = kind;
-        }
     }
 
     /// Path of a freshly-created child: the parent's materialised path with `segment` pushed. The
@@ -137,19 +136,17 @@ impl Tree {
     }
 
     /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns
-    /// whether the sensor is owed a word of the slot — it held no claim or is unbound, the union
-    /// moved, or `key` has just arrived and its holder reads the slot's entry ([`ClaimKey::reads`])
-    /// — and the slot is then bound, until its object leaves its name, the sensor refuses its watch,
-    /// or an overflow loses word of it ([`Self::depart`], [`Self::refuse`], [`Self::reask`]). A stale
-    /// `id` owes nothing.
+    /// whether the sensor is owed a word of the slot: it held no claim or is unbound, the union
+    /// moved, or `key` has just arrived and its holder reads the slot's entry ([`ClaimKey::reads`]).
+    /// An unbound slot stays so until the answer moves its mark. A stale `id` owes nothing.
     #[must_use]
     pub(crate) fn claim(&mut self, id: ResourceId, key: ClaimKey, mask: ClassSet) -> bool {
         let Some(resource) = self.resources.get_mut(id) else {
             return false;
         };
-        // The union a bound watch was registered for: none where the slot held no claim or was
-        // unbound, its mark going with this claim, which then asks.
-        let held = (self.unbound.remove(&id).is_none() && resource.is_claimed())
+        // The union a bound watch was registered for: none where the slot held no claim or is
+        // unbound, which this claim then asks for.
+        let held = (resource.is_claimed() && !self.unbound.contains_key(&id))
             .then(|| resource.events_union());
         let arrived = resource.claims.insert(key, mask).is_none();
         // Another claim's watch may be on an object the name no longer holds, its departure still
@@ -171,7 +168,10 @@ impl Tree {
             return false;
         }
         if !resource.is_claimed() {
-            self.unbound.remove(&id);
+            // A departure was said of the watch this lets go; a refusal, of what the name holds.
+            if self.unbound.get(&id) == Some(&UnboundReason::Departed) {
+                self.unbound.remove(&id);
+            }
             return true;
         }
         // An unbound slot is asked again by a claim that arrives, never by a narrowing: a refused
@@ -179,20 +179,31 @@ impl Tree {
         resource.events_union() != held && !self.unbound.contains_key(&id)
     }
 
-    /// The object at `id` left its name: a bound slot is unbound by it. A refused slot stays refused:
-    /// its kept watch reporting the old object's departure says nothing of the object the sensor
-    /// would not watch.
-    pub(crate) fn depart(&mut self, id: ResourceId) {
-        if self.resources.get(id).is_some_and(Resource::is_claimed) {
-            self.unbound.entry(id).or_insert(UnboundReason::Departed);
+    /// An answer put `id`'s watch on the object under its name, of `kind`: the slot is bound, and
+    /// holds that kind until an answer binds it again. No-op for a stale `id`.
+    pub(crate) fn bind(&mut self, id: ResourceId, kind: ResourceKind) {
+        if let Some(resource) = self.resources.get_mut(id) {
+            resource.kind = kind;
+            self.unbound.remove(&id);
         }
     }
 
-    /// The sensor refused `id`'s watch: the slot is unbound by it, a departed one included.
-    pub(crate) fn refuse(&mut self, id: ResourceId) {
+    /// The object at `id` left its name, or nothing is there, as a note, a look or an answer says:
+    /// a claimed slot is departed, a refused one included, whose refusal was of what the name held.
+    pub(crate) fn depart(&mut self, id: ResourceId) {
         if self.resources.get(id).is_some_and(Resource::is_claimed) {
-            self.unbound.insert(id, UnboundReason::Refused);
+            self.unbound.insert(id, UnboundReason::Departed);
         }
+    }
+
+    /// The sensor refused `id`'s watch, as `failure` says: a claimed slot is refused, a departed
+    /// one included. Returns whether that is news to the slot: `false` where its last word was this
+    /// refusal, and for a slot no claim holds or a stale `id`.
+    #[must_use]
+    pub(crate) fn refuse(&mut self, id: ResourceId, failure: WatchFailure) -> bool {
+        let refused = UnboundReason::Refused(failure);
+        self.resources.get(id).is_some_and(Resource::is_claimed)
+            && self.unbound.insert(id, refused) != Some(refused)
     }
 
     /// What `id`'s watch said is in doubt, its object's departure maybe among it: an overflow lost
@@ -217,14 +228,23 @@ impl Tree {
         true
     }
 
+    /// What the sensor refused `id`'s last ask with; `None` where the slot is not held refused.
+    #[must_use]
+    pub(crate) fn refusal(&self, id: ResourceId) -> Option<WatchFailure> {
+        match *self.unbound.get(&id)? {
+            UnboundReason::Refused(failure) => Some(failure),
+            UnboundReason::Departed => None,
+        }
+    }
+
     /// The claimed slots whose object left its name, or an overflow lost word of it
-    /// ([`Self::reask`]), and that no ask has bound since.
+    /// ([`Self::reask`]), and that no answer has bound or refused since.
     pub(crate) fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.unbound.iter().filter_map(|(&id, &why)| (why == UnboundReason::Departed).then_some(id))
     }
 
-    /// The claimed slots whose watch is not taken to be on the object under their name, whatever
-    /// the reason: no watch speaks for what such a slot's entry does.
+    /// The slots whose watch is not taken to be on the object under their name, whatever the reason:
+    /// no watch speaks for what such a slot's entry does. A refused one may hold no claim.
     pub(crate) fn unbound(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.unbound.keys().copied()
     }
@@ -249,6 +269,8 @@ impl Tree {
             && let Some(parent) = resource.parent
         {
             let removed = self.resources.remove(current).expect("the gate read it live");
+            // A refusal may stand on it still; a departure went with its last claim.
+            self.unbound.remove(&current);
             self.resources
                 .get_mut(parent)
                 .expect("a slot with a child is never reaped")
@@ -343,9 +365,12 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::{ClaimKey, Resource, Tree};
+    use crate::testkit::PRESSURE;
     use proptest::prelude::*;
     use specter_core::testkit::entry_path;
-    use specter_core::{AttachPath, ClassSet, EntryPath, ResourceId, WatchId};
+    use specter_core::{
+        AttachPath, ClassSet, EntryPath, ResourceId, ResourceKind, WatchFailure, WatchId,
+    };
     use std::path::PathBuf;
 
     #[test]
@@ -391,7 +416,7 @@ mod tests {
     }
 
     /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
-    /// on a departed or a refused one — and its ask binds the slot.
+    /// on a departed or a refused one, however often, until an answer binds it.
     #[test]
     fn a_claim_asks_where_no_bound_watch_stands() {
         let mut tree = Tree::default();
@@ -403,8 +428,10 @@ mod tests {
         assert!(!tree.claim(resource, prefix, none), "a bound watch, its union standing");
         tree.depart(resource);
         assert!(tree.claim(resource, prefix, none), "a departed slot");
-        assert!(!tree.claim(resource, prefix, none), "bound by the ask");
-        tree.refuse(resource);
+        assert!(tree.claim(resource, prefix, none), "its answer awaited");
+        tree.bind(resource, ResourceKind::Dir);
+        assert!(!tree.claim(resource, prefix, none), "bound by the answer");
+        let _ = tree.refuse(resource, PRESSURE);
         assert!(tree.claim(resource, prefix, none), "a refused slot");
     }
 
@@ -472,10 +499,10 @@ mod tests {
         assert!(tree.release(resource, key), "a departed slot");
     }
 
-    /// A claimed slot is departed from its departure to the ask that binds it, or the release that
-    /// leaves it unclaimed; a slot no claim holds never is.
+    /// A claimed slot is departed from its departure to the answer that binds it, or the release
+    /// that leaves it unclaimed; a slot no claim holds never is.
     #[test]
-    fn a_slot_is_departed_until_an_ask_or_its_last_release() {
+    fn a_slot_is_departed_until_an_answer_or_its_last_release() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let key = ClaimKey::Descendant(WatchId::default());
@@ -486,14 +513,16 @@ mod tests {
         tree.depart(resource);
         assert_eq!(departed(&tree), [resource]);
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
-        assert_eq!(departed(&tree), [], "an ask binds it");
+        assert_eq!(departed(&tree), [resource], "a claim asks, and binds nothing");
+        tree.bind(resource, ResourceKind::Dir);
+        assert_eq!(departed(&tree), [], "an answer binds it");
         tree.depart(resource);
         let _ = tree.release(resource, key);
         assert_eq!(departed(&tree), [], "the last release");
     }
 
-    /// A claimed slot is bound until its object departs or its watch is refused, and again once a
-    /// claim's ask binds it; a slot no claim holds never is.
+    /// A claimed slot is bound until its object departs or its watch is refused, and again once an
+    /// answer binds it; a slot no claim holds never is.
     #[test]
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
         let mut tree = Tree::default();
@@ -505,9 +534,9 @@ mod tests {
         assert_eq!(bound(&tree), [resource]);
         tree.depart(resource);
         assert_eq!(bound(&tree), [], "departed");
-        let _ = tree.claim(resource, key, ClassSet::CONTENT);
-        assert_eq!(bound(&tree), [resource], "an ask binds it");
-        tree.refuse(resource);
+        tree.bind(resource, ResourceKind::Dir);
+        assert_eq!(bound(&tree), [resource], "an answer binds it");
+        let _ = tree.refuse(resource, PRESSURE);
         assert_eq!(bound(&tree), [], "refused");
     }
 
@@ -533,23 +562,60 @@ mod tests {
             [anchored],
             "an ask by no claim binds nothing"
         );
-        tree.refuse(anchored);
+        let _ = tree.refuse(anchored, PRESSURE);
         assert!(!tree.reask(anchored), "an unbound slot owes nothing");
     }
 
-    /// A refusal overwrites a departure, and a departure no refusal: the refused slot's kept watch
-    /// reporting its old object gone says nothing of the object the sensor would not watch.
+    /// The kernel's last word of a slot is the one held: a refusal over a departure, and a departure
+    /// over a refusal, which was of what the name held.
     #[test]
-    fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
+    fn a_refusal_and_a_departure_each_overwrite_the_other() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let _ = tree.claim(resource, ClaimKey::Descendant(WatchId::default()), ClassSet::CONTENT);
+        let held = |tree: &Tree| (tree.departed().count(), tree.refusal(resource));
         tree.depart(resource);
-        assert_eq!(tree.departed().count(), 1);
-        tree.refuse(resource);
-        assert_eq!(tree.departed().count(), 0, "refused over departed");
+        assert_eq!(held(&tree), (1, None));
+        let _ = tree.refuse(resource, PRESSURE);
+        assert_eq!(held(&tree), (0, Some(PRESSURE)));
         tree.depart(resource);
-        assert_eq!(tree.departed().count(), 0, "still refused");
+        assert_eq!(held(&tree), (1, None));
+    }
+
+    /// A refusal is news to a claimed slot whose last word was another: its first, one for another
+    /// failure, and one after a bind or a departure. The same again is none.
+    #[test]
+    fn a_refusal_is_news_where_the_slots_last_word_was_another() {
+        let mut tree = Tree::default();
+        let resource = tree.ensure_root();
+        let unwatchable = WatchFailure::Unwatchable { errno: 13 };
+        assert!(!tree.refuse(resource, PRESSURE), "a slot no claim holds");
+        let _ = tree.claim(resource, ClaimKey::Descendant(WatchId::default()), ClassSet::CONTENT);
+        assert!(tree.refuse(resource, PRESSURE), "the first");
+        assert!(!tree.refuse(resource, PRESSURE), "the same again");
+        assert!(tree.refuse(resource, unwatchable), "another failure");
+        tree.bind(resource, ResourceKind::Dir);
+        assert!(tree.refuse(resource, unwatchable), "after a bind");
+        tree.depart(resource);
+        assert!(tree.refuse(resource, unwatchable), "after a departure");
+    }
+
+    /// A refusal stands past its slot's last claim, so that the next ask's is told from it, and goes
+    /// with its slot.
+    #[test]
+    fn a_refusal_outlives_its_slots_claims_and_goes_with_its_slot() {
+        let mut tree = Tree::default();
+        let resource = tree.ensure_path(&tree_path("/a"));
+        let key = ClaimKey::Anchor(WatchId::default());
+        let _ = tree.claim(resource, key, ClassSet::CONTENT);
+        let _ = tree.refuse(resource, PRESSURE);
+        assert!(tree.release(resource, key), "the last release lets the watch go");
+        assert_eq!(tree.refusal(resource), Some(PRESSURE));
+        assert!(tree.claim(resource, key, ClassSet::CONTENT), "a claim that arrives asks");
+        assert!(!tree.refuse(resource, PRESSURE), "and is refused as the last one was");
+        let _ = tree.release(resource, key);
+        assert!(tree.try_reap(resource), "a refusal holds no slot");
+        assert_eq!(tree.refusal(resource), None);
     }
 
     #[test]
@@ -558,8 +624,10 @@ mod tests {
         let resource = tree.ensure_path(&tree_path("/a"));
         assert!(tree.try_reap(resource));
         let key = ClaimKey::Anchor(WatchId::default());
+        tree.bind(resource, ResourceKind::Dir);
         tree.depart(resource);
-        tree.refuse(resource);
+        assert!(!tree.refuse(resource, PRESSURE));
+        assert_eq!(tree.unbound().count(), 0, "a stale number takes no mark");
         assert!(!tree.reask(resource));
         assert!(!tree.claim(resource, key, ClassSet::CONTENT));
         assert!(!tree.release(resource, key));

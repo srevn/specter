@@ -86,7 +86,7 @@ pub(crate) struct Resource {
     /// ([`crate::model::Tree::attach_watch`], [`crate::model::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
-    /// Read through [`Resource::kind`], and written by [`crate::model::Tree::set_kind`] alone.
+    /// Read through [`Resource::kind`], and written by [`crate::model::Tree::bind`] alone.
     pub(super) kind: ResourceKind,
     /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
@@ -126,7 +126,7 @@ impl Resource {
     }
 
     /// Whether a claim leans on this slot's watch — not whether the watch is on the object under
-    /// the slot's name, which the Tree marks ([`crate::model::Tree::claim`]).
+    /// the slot's name, which is the Tree's to say ([`crate::model::Tree::bound`]).
     #[must_use]
     pub(crate) fn is_claimed(&self) -> bool {
         !self.claims.is_empty()

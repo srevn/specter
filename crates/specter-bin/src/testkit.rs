@@ -15,7 +15,8 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
     LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination,
-    UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchStateDiscriminant, WindowTrigger,
+    UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchRefusal, WatchStateDiscriminant,
+    WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -396,6 +397,25 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::WatchParked {
                 watch: reference("watch@/srv/a", 62, Some(162)),
                 prefix: Some(path(b"/srv/a\xe9")),
+                refusal: Some(WatchRefusal {
+                    path: path(b"/srv/a/private\xe9"),
+                    failure: WatchFailure::Unwatchable { errno: 13 },
+                }),
+            },
+            json!({
+                "diag": "watch_parked", "level": "warn",
+                "watch": "watch@/srv/a", "id": id(62), "minted_by": id(162),
+                "prefix": "/srv/a\u{fffd}", "path": "/srv/a/private\u{fffd}",
+                "failure": {"kind": "unwatchable", "errno": 13},
+            }),
+            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  path=/srv/a/private\u{fffd}  \
+             failure=unwatchable(errno=13)",
+        ),
+        (
+            Diagnostic::WatchParked {
+                watch: reference("watch@/srv/a", 62, Some(162)),
+                prefix: Some(path(b"/srv/a\xe9")),
+                refusal: None,
             },
             json!({
                 "diag": "watch_parked", "level": "warn",
@@ -408,6 +428,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::WatchParked {
                 watch: reference("watch@/srv/a", 62, Some(162)),
                 prefix: None,
+                refusal: None,
             },
             json!({
                 "diag": "watch_parked", "level": "warn",

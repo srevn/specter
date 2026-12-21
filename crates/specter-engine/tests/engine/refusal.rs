@@ -6,7 +6,7 @@ use super::{detached, lifted, path, request, said};
 use compact_str::CompactString;
 use specter_core::{
     ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
-    StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome,
+    StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, watches};
 use specter_engine::{Input, StepOutput, TreeSnapshot};
@@ -103,7 +103,8 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
 
 /// A watch whose anchor's directory refuses its watch holds its anchor all the same, and stands on
 /// the directory above: no claim it stood on is purged, and it rests on nothing. At its anchor's
-/// loss it asks for that directory again, and rests on its refusal where it stands.
+/// loss it asks for that directory again and rests on its refusal where it stands, which its own
+/// line says: the slot's, said at the attach, is not said again.
 #[test]
 fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     let mut harness = Harness::new(["/var/log/"]);
@@ -119,16 +120,23 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     harness.disk_mut().remove("/var/log");
     let lost = harness.inject("/var/log", FsEvent::Gone(Departure::Removed));
 
-    assert_eq!(said(&lost), ["kernel_watch_refused", "watch_parked"]);
+    assert_eq!(said(&lost), ["watch_parked"]);
+    let line = Diagnostic::WatchParked {
+        watch: harness.watch("watch").reference(),
+        prefix: Some(path("/")),
+        refusal: Some(WatchRefusal { path: path("/var"), failure: PRESSURE }),
+    };
+    assert!(lost.diagnostics.contains(&line), "{:?}", lost.diagnostics);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
 /// A file held under a directory that refuses its watch, replaced by a save, is found again in the
-/// step its departure is heard, which asks for the directory again and says its refusal again.
+/// step its departure is heard, which asks for the directory again and says nothing of its refusal,
+/// said at the attach.
 #[test]
-fn a_held_file_under_a_refusing_directory_is_told_its_refusal_at_each_save() {
+fn a_held_file_under_a_refusing_directory_is_told_its_refusal_once() {
     let mut harness = Harness::new(["/var/log/app.log"]);
     harness.watcher_mut().refuse("/var/log", PRESSURE);
     let attached = harness.attach(request("app", "/var/log/app.log", ClassSet::CONTENT));
@@ -136,9 +144,11 @@ fn a_held_file_under_a_refusing_directory_is_told_its_refusal_at_each_save() {
     harness.read("app");
 
     harness.disk_mut().replace("/var/log/app.log");
+    let asked = harness.watcher().asks().len();
     let saved = harness.inject("/var/log/app.log", FsEvent::Gone(Departure::Removed));
 
-    assert_eq!(refusals(&saved), [path("/var/log")], "said again at the save");
+    assert_eq!(harness.watcher().asks()[asked..], ["/var/log/app.log", "/var/log"], "asked for");
+    assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
     assert_eq!(harness.watch("app").label(), StateLabel::Verifying, "the new file held, and read");
 }
 
@@ -157,10 +167,7 @@ fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() 
     harness.watcher_mut().refuse("/foo", PRESSURE);
     let overflow = harness.step(Input::SensorOverflow);
 
-    assert_eq!(
-        said(&overflow),
-        ["kernel_watch_refused", "watch_claim_purged", "kernel_watch_refused", "watch_parked"]
-    );
+    assert_eq!(said(&overflow), ["kernel_watch_refused", "watch_claim_purged", "watch_parked"]);
     assert_eq!(purges(&overflow, ClaimKind::Prefix, "/foo"), [watch]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
@@ -177,8 +184,8 @@ fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() 
 }
 
 /// Watches that come to wait in one directory in one step are told its one refusal: the directory
-/// is asked for once, the one above bound, and the looks that follow that bind ask once more, so
-/// the slot's refusal is said twice and each watch's rest once. No claim is purged: none stood.
+/// is asked for once, the one above bound, and the looks that follow that bind ask once more, the
+/// slot's refusal said once and each watch's rest once. No claim is purged: none stood.
 #[test]
 fn watches_refused_one_directory_in_one_step_are_told_one_refusal() {
     let mut harness = Harness::new(["/w/"]);
@@ -188,8 +195,10 @@ fn watches_refused_one_directory_in_one_step_are_told_one_refusal() {
     let attached = harness.step(watches(wanted));
 
     assert_eq!(harness.watcher().asks(), ["/w", "/", "/w"]);
-    let rests = ["watch_parked"; 3];
-    assert_eq!(said(&attached), [&["kernel_watch_refused"; 2][..], &rests[..]].concat());
+    assert_eq!(
+        said(&attached),
+        ["kernel_watch_refused", "watch_parked", "watch_parked", "watch_parked"]
+    );
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     for name in ["a", "b", "c"] {
         assert_eq!(harness.watch(name).state(harness.now()), parked, "{name}");
@@ -197,10 +206,10 @@ fn watches_refused_one_directory_in_one_step_are_told_one_refusal() {
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
-/// A watch that comes to rest on a refusal another watch rests on already is told the refusal, at
-/// its directory, beside its rest.
+/// A watch that comes to rest on a refusal another watch rests on already says it on its own line,
+/// where and why: the slot's is not said again.
 #[test]
-fn a_watch_that_comes_to_rest_on_a_refusal_already_said_is_told_it() {
+fn a_watch_that_comes_to_rest_on_a_refusal_already_said_parks_with_its_reason() {
     let mut harness = Harness::new(["/p/d/"]);
     harness.watcher_mut().refuse("/p/d", PRESSURE);
     harness.attach(anchor_request("a", "/p/d/a"));
@@ -209,8 +218,13 @@ fn a_watch_that_comes_to_rest_on_a_refusal_already_said_is_told_it() {
 
     let attached = harness.attach(anchor_request("b", "/p/d/b"));
 
-    assert_eq!(said(&attached), ["kernel_watch_refused", "watch_parked"]);
-    assert_eq!(refusals(&attached), [path("/p/d")]);
+    assert_eq!(said(&attached), ["watch_parked"]);
+    let line = Diagnostic::WatchParked {
+        watch: harness.watch("b").reference(),
+        prefix: Some(path("/p")),
+        refusal: Some(WatchRefusal { path: path("/p/d"), failure: PRESSURE }),
+    };
+    assert!(attached.diagnostics.contains(&line), "{:?}", attached.diagnostics);
     assert_eq!(harness.watch("b").state(harness.now()), parked, "b rests beside a");
 }
 
@@ -252,29 +266,31 @@ fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
 }
 
 /// A watch waiting under two directories of its path that both refuse rests where the upper one stops
-/// it, and each change there asks for both again: the lower one's refusal is said again, the upper
-/// one's, which the watch rests on, is not.
+/// it, told each refusal once: each change there asks for both again, and says nothing.
 #[test]
-fn a_watch_waiting_under_two_directories_that_refuse_is_told_the_lower_one_at_each_change() {
+fn a_watch_waiting_under_two_directories_that_refuse_is_told_each_once() {
     let mut harness = Harness::new(["/home/user/private/"]);
     harness.watcher_mut().refuse("/home/user", PRESSURE);
     harness.watcher_mut().refuse("/home/user/private", PRESSURE);
     let attached = harness.attach(request("notes", "/home/user/private/notes", ClassSet::CONTENT));
-    assert!(refusals(&attached).contains(&path("/home/user")), "{:?}", attached.diagnostics);
+    let both = ["/home/user/private", "/home/user"];
+    assert_eq!(refusals(&attached), both.map(path));
     let parked = StateAccount::Parked { resumes_at: Some(path("/home")) };
     assert_eq!(harness.watch("notes").state(harness.now()), parked);
 
     harness.disk_mut().create("/home/other");
+    let asked = harness.watcher().asks().len();
     let made = harness.inject("/home", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    assert_eq!(refusals(&made), [path("/home/user/private")]);
+    assert_eq!(harness.watcher().asks()[asked..], both, "asked for again");
+    assert_eq!(said(&made), [""; 0], "{:?}", made.diagnostics);
     assert_eq!(harness.watch("notes").state(harness.now()), parked, "it rests as it was");
 }
 
 /// An anchor that is there and refuses its watch is never held: no Seed is born for the refusal to
 /// cancel, and the watch rests on it standing on the directory above. The slot's line is said as
-/// the watch first meets the refusal and once more where the look that follows its stand's bind asks
-/// again; each change beside the anchor then asks once and says nothing.
+/// the watch first meets the refusal, and neither where the look that follows its stand's bind asks
+/// again nor at any change beside the anchor, each of which asks once.
 #[test]
 fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     let mut harness = Harness::new(["/p/d/"]);
@@ -283,7 +299,7 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     let attached = harness.attach(request("d", "/p/d", ClassSet::CONTENT));
 
     assert_eq!(harness.watcher().asks(), ["/p/d", "/p", "/p/d"]);
-    assert_eq!(said(&attached), ["kernel_watch_refused", "kernel_watch_refused", "watch_parked"]);
+    assert_eq!(said(&attached), ["kernel_watch_refused", "watch_parked"]);
     assert!(attached.probe_ops().is_empty(), "no read sent or cancelled");
     let parked = StateAccount::Parked { resumes_at: Some(path("/p")) };
     assert_eq!(harness.watch("d").state(harness.now()), parked);
@@ -297,10 +313,10 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     }
 }
 
-/// A refusal at the slot a watch rests on says nothing where it refuses for another failure: the
-/// watch rests on the slot's refusal, whatever the sensor said of it.
+/// A refusal at the slot a watch rests on is said where it is for another failure, news to the slot
+/// and none to the watch, which rests on the slot's refusal, whatever the sensor said of it.
 #[test]
-fn a_refusal_of_another_failure_where_a_watch_rests_says_nothing() {
+fn a_refusal_of_another_failure_where_a_watch_rests_is_said() {
     let mut harness = Harness::new(["/p/d/"]);
     harness.watcher_mut().refuse("/p/d", WatchFailure::Unwatchable { errno: 13 });
     harness.attach(request("d", "/p/d", ClassSet::CONTENT));
@@ -313,7 +329,9 @@ fn a_refusal_of_another_failure_where_a_watch_rests_says_nothing() {
     let beside = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/d"], "asked for again");
-    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert_eq!(said(&beside), ["kernel_watch_refused"]);
+    let line = Diagnostic::KernelWatchRefused { path: path("/p/d"), failure: PRESSURE };
+    assert!(beside.diagnostics.contains(&line), "{:?}", beside.diagnostics);
     assert_eq!(harness.watch("d").state(harness.now()), parked, "it rests as it was");
 }
 
@@ -369,23 +387,25 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the next claim asks");
 }
 
-/// A view's claim on a slot whose refusal a watch rests on is told the refusal at each ask: at the
-/// read that makes the claim, and at each change beside the slot that asks again.
+/// A view's claim on a slot refused before it is no news to the slot: the read that makes the claim
+/// asks and says nothing, and so does each change beside the slot that asks again.
 #[test]
-fn a_views_claim_on_a_refused_slot_is_told_its_refusal_at_each_ask() {
+fn a_views_claim_on_a_slot_refused_before_it_is_told_nothing() {
     let mut harness = Harness::new(["/p/f"]);
     harness.watcher_mut().refuse("/p/f", PRESSURE);
     harness.attach(request("inner", "/p/f", ClassSet::CONTENT));
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "inner rests on the refusal");
     harness.attach(request("outer", "/p", DEFAULT_EVENTS));
+    let asked = harness.watcher().asks().len();
 
     let read = harness.read("outer");
     harness.disk_mut().create("/p/g");
-    let asked = harness.watcher().asks().len();
     let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/p/f"], "asked for again");
-    assert_eq!((refusals(&read), refusals(&made)), (vec![path("/p/f")], vec![path("/p/f")]));
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/f", "/p/f"], "asked for by each");
+    for out in [read, made] {
+        assert_eq!(said(&out), [""; 0], "{:?}", out.diagnostics);
+    }
 }
 
 /// A view a refused widening left on its slot is not compared where another claim's ask binds the
@@ -448,9 +468,9 @@ fn a_refusal_of_a_name_whose_object_left_and_came_back_is_told_again() {
 
 /// An entry whose widened watch was refused leaves its name, heard through the registration the
 /// refusal left standing, and is back as the object it was at the read that follows: the commit that
-/// still shows it asks for no watch, and the entry stays on that registration.
+/// still shows it asks for its watch, once, and the entry is bound for what its claim hears.
 #[test]
-fn a_refused_entry_that_leaves_and_returns_as_itself_is_not_asked_for_again() {
+fn a_refused_entry_that_leaves_and_returns_as_itself_is_asked_for_again() {
     let mut harness = Harness::new(["/p/w/"]);
     harness.attach(request("inner", "/p/w", ClassSet::CONTENT));
     harness.read("inner");
@@ -465,9 +485,9 @@ fn a_refused_entry_that_leaves_and_returns_as_itself_is_not_asked_for_again() {
 
     harness.conclude("outer");
 
-    assert_eq!(harness.watcher().asks()[asked..], [""; 0]);
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w"]);
     let watched = harness.watcher().watched("/p/w");
-    assert_eq!(watched, Some(ClassSet::CONTENT), "inner's registration, which the refusal left");
+    assert_eq!(watched, Some(ClassSet::STRUCTURE), "outer's, where the refusal left inner's");
 }
 
 /// An outer watch's first read widens what an inner watch's anchor and one of its files are watched

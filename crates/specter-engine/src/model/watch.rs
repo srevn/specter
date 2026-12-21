@@ -317,7 +317,7 @@ pub(crate) enum DescentFinding {
     Unwatchable(ResourceId, UnwatchableKind),
     /// The lookup of the name failed.
     Failed(ResourceId, ProbeFailure),
-    /// The slot refused its watch.
+    /// The slot refused its watch, as the Tree holds ([`crate::model::Tree::refusal`]).
     Refused(ResourceId),
     /// The anchor refused its read.
     Denied(ResourceId),

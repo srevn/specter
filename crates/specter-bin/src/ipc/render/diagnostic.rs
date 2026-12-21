@@ -29,7 +29,7 @@
 
 use specter_core::{
     Diagnostic, EffectOutcome, Failures, ForcedWindow, ProbeFailure, Termination, WatchFailure,
-    WatchRef,
+    WatchRef, WatchRefusal,
 };
 use std::fmt::{self, Display, Write as _};
 
@@ -184,8 +184,13 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "witness", witness)
         }
         Diagnostic::AbsorbArmed { mode, .. } => field(out, styler, "mode", mode),
-        Diagnostic::WatchParked { prefix, .. } => {
-            optional_field(out, styler, "prefix", prefix.as_ref())
+        Diagnostic::WatchParked { prefix, refusal, .. } => {
+            optional_field(out, styler, "prefix", prefix.as_ref())?;
+            let Some(WatchRefusal { path, failure }) = refusal else {
+                return Ok(());
+            };
+            field(out, styler, "path", path)?;
+            field(out, styler, "failure", watch_failure_token(*failure))
         }
         Diagnostic::WatchClaimPurged { claim, path, failure, .. } => {
             field(out, styler, "claim", claim)?;
