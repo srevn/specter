@@ -412,9 +412,9 @@ impl Engine {
 
     /// Each burst due at `now` takes what fell, in the order it fell: its deadline, or the read it
     /// rests for. Bursts due at one instant go in their watches' order, and a burst whose deadline
-    /// and rest fall together takes its deadline first. Each take moves its burst's due instant
-    /// later, or away, and writes no other watch, so the loop ends; a debug build asserts it of each
-    /// take.
+    /// and rest fall together takes its deadline first, as it must: its rest taken first would leave
+    /// it due where it fell, at its deadline. Each take moves its burst's due instant later, or away,
+    /// and writes no other watch, so the loop ends; a debug build asserts it of each take.
     pub(crate) fn on_due(&mut self, now: Instant, out: &mut StepOutput) {
         while let Some(due @ (at, id)) =
             self.watches.due().first().copied().filter(|&(at, _)| at <= now)
