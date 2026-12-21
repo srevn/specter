@@ -20,8 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The engine over one stated disk, driven through its edge and read through its door.
 ///
 /// Each step's watch asks and looks are answered by a [`DiskWatcher`] over the disk, its reads are
-/// held in flight until a test answers them, and its timers are stepped as [`Self::advance`] moves
-/// the clock past them: it is the sensor's and the prober's doubles over one disk. A bind and a look
+/// held in flight until a test answers them, and what falls due is stepped as [`Self::advance`] moves
+/// the clock past it: it is the sensor's and the prober's doubles over one disk. A bind and a look
 /// are answered inside the step's round, as the sensor's are; a read is answered, and a command ends,
 /// only where a test says so. It holds no scheduler: a test steps what it means to step.
 ///
@@ -212,10 +212,10 @@ impl Harness {
         panic!("{watch}'s burst did not conclude in three reads of a disk that stands still");
     }
 
-    /// The clock moved on to the deadline the watch's burst rests for, where it sends its next read,
-    /// each timer that falls due on the way stepped ([`Self::advance`]); not at all where its read
-    /// is in flight. The clock is every watch's: another's timer stepped on the way leaves its read
-    /// in flight. Panics on a watch that holds no burst, naming its label.
+    /// The clock moved on to the instant the watch's burst sends its next read at, what falls due
+    /// on the way stepped ([`Self::advance`]); not at all where its read is in flight. The clock is
+    /// every watch's: another's burst taken on the way leaves its read in flight. Panics on a watch
+    /// that holds no burst, naming its label.
     pub fn advance_to_read(&mut self, watch: &str) {
         let label = self.watch(watch).label();
         assert!(
@@ -223,19 +223,19 @@ impl Harness {
             "{watch} holds no burst: {label:?}"
         );
         while !self.watch(watch).is_probing() {
-            let deadline = self.engine.next_deadline().expect("a resting burst holds a timer");
-            self.advance(deadline.saturating_duration_since(self.now));
+            let due = self.engine.next_due().expect("a resting burst is due");
+            self.advance(due.saturating_duration_since(self.now));
         }
     }
 
-    /// The clock moved on by `by`, each timer that falls due on the way stepped as a driver that
-    /// wakes on time steps it: at its deadline, or at the clock where that has passed, armed at an
-    /// instant already past or left behind by a [`Self::delay`].
+    /// The clock moved on by `by`, what falls due on the way stepped as a driver that wakes on time
+    /// steps it: one [`Input::Due`] at each instant something falls due at, or at the clock where
+    /// that has passed, an instant already past or left behind by a [`Self::delay`].
     pub fn advance(&mut self, by: Duration) {
         let until = self.now + by;
-        while let Some(due) = self.engine.pop_expired(until) {
-            self.now = self.now.max(due.deadline);
-            self.step(Input::TimerExpired { watch: due.watch, kind: due.kind, id: due.id });
+        while let Some(at) = self.engine.next_due().filter(|&at| at <= until) {
+            self.now = self.now.max(at);
+            self.step(Input::Due);
         }
         self.now = until;
     }

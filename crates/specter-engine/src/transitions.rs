@@ -1,11 +1,10 @@
-//! What a step does with an event, an overflow, a walk's answer, a timer, a run's end or an `absorb`,
-//! at each watch it reaches: through its burst, or to its anchor's loss.
+//! What a step does with an event, an overflow, a walk's answer, what is due, a run's end or an
+//! `absorb`, at each watch it reaches: through its burst, or to its anchor's loss.
 
 use crate::Engine;
 use crate::claim::{reask_watch, release_watch};
 use crate::coverage::CoverageClass;
 use crate::discovery::narrate_denied;
-use crate::engine::is_timer_referenced;
 use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
     ActiveBurst, AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
@@ -14,11 +13,12 @@ use crate::model::{
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
+use crate::timer::TimerEntry;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EntryPath, FsEvent,
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
-    ResourceKind, SettleSpec, TimerId, WatchId, diff_leaf,
+    ResourceKind, SettleSpec, WatchId, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -411,23 +411,17 @@ impl Engine {
         }
     }
 
-    /// Dispatch a [`crate::Input::TimerExpired`].
-    ///
-    /// `kind` tells us which transition this timer drives — a resting pre-fire burst's next read,
-    /// or burst-deadline expiry. The `id` epoch survives the validation re-check that
-    /// [`is_timer_referenced`] performs against the live burst slot for that `kind`; `pop_expired`
-    /// already ran the same check before the input was stepped, so the production path runs it twice
-    /// (cheap), and a timer a test or a fuzzer steps by hand falls through the same gate.
-    pub(crate) fn on_timer_expired(
-        &mut self, watch: WatchId, kind: TimerKind, id: TimerId, now: Instant, out: &mut StepOutput,
-    ) {
-        if !is_timer_referenced(&self.watches, watch, kind, id) {
-            out.diagnostics.push(Diagnostic::StaleTimer { timer: id });
-            return;
-        }
-        match kind {
-            TimerKind::Settle => self.on_settle_expired(watch, now, out),
-            TimerKind::BurstDeadline => self.on_burst_deadline_expired(watch, now, out),
+    /// Each burst due at `now` takes what fell, in the order it fell: its deadline, or the read it
+    /// rests for. Bursts due at one instant go in their watches' order, and a burst whose deadline
+    /// and rest fall together takes its deadline first.
+    pub(crate) fn on_due(&mut self, now: Instant, out: &mut StepOutput) {
+        // The heap's order: instant, then watch, then the order each timer was armed in, a burst's
+        // deadline at its birth before any rest. A take arms no timer due at `now`, so the loop ends.
+        while let Some(TimerEntry { watch, kind, .. }) = self.pop_expired(now) {
+            match kind {
+                TimerKind::Settle => self.on_settle_expired(watch, now, out),
+                TimerKind::BurstDeadline => self.on_burst_deadline_expired(watch, now, out),
+            }
         }
     }
 
@@ -435,10 +429,10 @@ impl Engine {
     /// ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again where
     /// a note moved it later ([`Engine::transition_to_batching`]).
     ///
-    /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Watch.state ==
-    /// Active(PreFire(_))` and `burst.phase() == PreFirePhase::Batching { timer == popped_id }`.
-    /// The defensive early returns below cover a timer stepped by hand, past `pop_expired`.
-    pub(crate) fn on_settle_expired(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
+    /// **Preconditions**, kept by the heap's read (`is_timer_referenced`): `Watch.state ==
+    /// Active(PreFire(_))` and `burst.phase() == PreFirePhase::Batching { timer == popped_id }`, so
+    /// the early returns below, structurally unreachable, take nothing.
+    fn on_settle_expired(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         let (Some(burst), Some(SettleSpec { settle, .. })) =
             (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
         else {
@@ -1288,24 +1282,6 @@ mod tests {
         assert_eq!(harness.watch("w").label(), StateLabel::Parked, "and moves nothing");
     }
 
-    // ---- TimerExpired dispatch ----
-
-    #[test]
-    fn timer_expired_stale_id_emits_diagnostic() {
-        let mut engine = Engine::new();
-        let bogus = specter_core::TimerId::from(99_999);
-        let out = engine.dispatch(
-            Input::TimerExpired {
-                watch: specter_core::WatchId::default(),
-                kind: crate::model::TimerKind::Settle,
-                id: bogus,
-            },
-            Instant::now(),
-        );
-        let stale = out.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleTimer { .. }));
-        assert!(stale);
-    }
-
     // ---------- An anchor's loss, at each origin ----------
     //
     // Per-origin assertions that every dispatch path that says an anchor lost or refused reaches
@@ -1459,67 +1435,45 @@ mod tests {
             effect: Option<Effect>,
         }
 
-        /// Apply `action` to a freshly-attached single-watch engine; collect the `StepOutput` of
-        /// each step it takes, and note in `last` what they emitted for the next action to answer.
+        /// Apply `action` to a freshly-attached single-watch engine, in one step, and note in `last`
+        /// what it emitted for the next action to answer.
         fn run_action(
             engine: &mut Engine, watch: specter_core::WatchId, resource: ResourceId,
             action: Action, t: &mut Instant, last: &mut Last,
-        ) -> Vec<StepOutput> {
-            let outs = match action {
-                Action::FsEvent(event) => {
-                    vec![engine.dispatch(Input::FsEvent { resource, event }, *t)]
-                }
+        ) -> StepOutput {
+            let input = match action {
+                Action::FsEvent(event) => Input::FsEvent { resource, event },
                 Action::AdvanceTime(millis) => {
                     *t += Duration::from_millis(u64::from(millis));
-                    let mut timers = Vec::new();
-                    while let Some(entry) = engine.pop_expired(*t) {
-                        timers.push(engine.dispatch(
-                            Input::TimerExpired {
-                                watch: entry.watch,
-                                kind: entry.kind,
-                                id: entry.id,
-                            },
-                            *t,
-                        ));
-                    }
-                    timers
+                    Input::Due
                 }
                 Action::Probe => {
                     let snapshot = dir_snapshot(&[]);
                     let correlation = last.probe.unwrap_or_default();
-                    vec![engine.dispatch(
-                        Input::ProbeResponse(ProbeResponse {
-                            owner: watch,
-                            correlation,
-                            outcome: ProbeOutcome::SubtreeProven {
-                                snapshot,
-                                authority: ProofAuthority::Authoritative,
-                            },
-                        }),
-                        *t,
-                    )]
+                    Input::ProbeResponse(ProbeResponse {
+                        owner: watch,
+                        correlation,
+                        outcome: ProbeOutcome::SubtreeProven {
+                            snapshot,
+                            authority: ProofAuthority::Authoritative,
+                        },
+                    })
                 }
                 Action::ProbeVanished => {
                     let correlation = last.probe.unwrap_or_default();
-                    vec![engine.dispatch(
-                        Input::ProbeResponse(ProbeResponse {
-                            owner: watch,
-                            correlation,
-                            outcome: ProbeOutcome::Vanished,
-                        }),
-                        *t,
-                    )]
+                    Input::ProbeResponse(ProbeResponse {
+                        owner: watch,
+                        correlation,
+                        outcome: ProbeOutcome::Vanished,
+                    })
                 }
                 Action::ProbeFailed(errno) => {
                     let correlation = last.probe.unwrap_or_default();
-                    vec![engine.dispatch(
-                        Input::ProbeResponse(ProbeResponse {
-                            owner: watch,
-                            correlation,
-                            outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno }),
-                        }),
-                        *t,
-                    )]
+                    Input::ProbeResponse(ProbeResponse {
+                        owner: watch,
+                        correlation,
+                        outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno }),
+                    })
                 }
                 Action::EffectComplete => {
                     let completion = match &last.effect {
@@ -1531,18 +1485,16 @@ mod tests {
                             outcome: EffectOutcome::Ok,
                         },
                     };
-                    vec![engine.dispatch(Input::EffectComplete(completion), *t)]
+                    Input::EffectComplete(completion)
                 }
             };
 
-            for out in &outs {
-                last.probe = first_probe_correlation(out).or(last.probe);
-                if let Some(effect) = out.effects().last() {
-                    last.effect = Some(effect.clone());
-                }
+            let out = engine.dispatch(input, *t);
+            last.probe = first_probe_correlation(&out).or(last.probe);
+            if let Some(effect) = out.effects().last() {
+                last.effect = Some(effect.clone());
             }
-
-            outs
+            out
         }
 
         /// [`engine_with_root_watch`], and what its attach left to answer: its Seed's read. Every
@@ -1577,39 +1529,38 @@ mod tests {
                         action,
                         Action::Probe | Action::ProbeVanished | Action::ProbeFailed(_)
                     );
-                    for out in run_action(&mut engine, watch, resource, action, &mut t, &mut last) {
-                        // Each Probe op increments; each Cancel and each accepted ProbeResponse
-                        // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
-                        // as -1; the test doesn't care about the difference, only that the running
-                        // count stays ≤ 1.)
-                        let probes_emitted = probe_requests(&out).count();
-                        let cancels_emitted = out
-                            .probe_ops()
-                            .values()
-                            .filter(|op| matches!(op, ProbeOp::Cancel { .. }))
-                            .count();
+                    let out = run_action(&mut engine, watch, resource, action, &mut t, &mut last);
+                    // Each Probe op increments; each Cancel and each accepted ProbeResponse
+                    // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
+                    // as -1; the test doesn't care about the difference, only that the running count
+                    // stays ≤ 1.)
+                    let probes_emitted = probe_requests(&out).count();
+                    let cancels_emitted = out
+                        .probe_ops()
+                        .values()
+                        .filter(|op| matches!(op, ProbeOp::Cancel { .. }))
+                        .count();
 
-                        outstanding = outstanding
-                            .saturating_add(u32::try_from(probes_emitted).unwrap_or(0))
-                            .saturating_sub(u32::try_from(cancels_emitted).unwrap_or(0));
+                    outstanding = outstanding
+                        .saturating_add(u32::try_from(probes_emitted).unwrap_or(0))
+                        .saturating_sub(u32::try_from(cancels_emitted).unwrap_or(0));
 
-                        // If a ProbeResponse action was injected and didn't cause a stale-diagnostic,
-                        // the outstanding probe is consumed.
-                        if was_probe {
-                            let stale = out.diagnostics.iter().any(|diagnostic| {
-                                matches!(diagnostic, Diagnostic::StaleProbeResponse { .. })
-                            });
-                            if !stale {
-                                outstanding = outstanding.saturating_sub(1);
-                            }
+                    // If a ProbeResponse action was injected and didn't cause a stale-diagnostic,
+                    // the outstanding probe is consumed.
+                    if was_probe {
+                        let stale = out.diagnostics.iter().any(|diagnostic| {
+                            matches!(diagnostic, Diagnostic::StaleProbeResponse { .. })
+                        });
+                        if !stale {
+                            outstanding = outstanding.saturating_sub(1);
                         }
-
-                        prop_assert!(
-                            outstanding <= 1,
-                            "outstanding probes per watch = {} > 1",
-                            outstanding,
-                        );
                     }
+
+                    prop_assert!(
+                        outstanding <= 1,
+                        "outstanding probes per watch = {} > 1",
+                        outstanding,
+                    );
                 }
                 let _ = engine.cancel_all_probes();
             }

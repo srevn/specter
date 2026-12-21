@@ -453,7 +453,6 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
-| `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |
 | `watch_attached` | info, debug for a match | A watch was attached: its name and its number (`id`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
 | `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`anchor`), or the directory above it, where it hears its path come and go (`prefix`). |
 | `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |

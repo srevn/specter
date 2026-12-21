@@ -1424,10 +1424,10 @@ impl ActiveBurst {
     }
 }
 
-/// Which of a pre-fire burst's two timers a heap entry is, carried beside its [`TimerId`] onto its
-/// expiry: the kind routes the expiry, and the id says whether the burst still holds the timer.
+/// Which of a pre-fire burst's two timers a heap entry is, carried beside its [`TimerId`]: the kind
+/// routes the entry where it falls due, and the id says whether the burst still holds the timer.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum TimerKind {
+pub(crate) enum TimerKind {
     /// The read a resting burst waits for is due.
     Settle,
     /// The burst's bound: the next answer that read is its last.

@@ -2,7 +2,7 @@
 
 use crate::account::StateLabel;
 use crate::effect::{EffectOutcome, Failures};
-use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId, TimerId, WatchId};
+use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
 use crate::prober::ProbeFailure;
 use crate::snapshot::{ResourceKind, UnwatchableKind};
 use crate::watcher::{FsEvent, WatchFailure};
@@ -266,8 +266,8 @@ impl<'de> Deserialize<'de> for LossyPath {
 ///
 /// A line names what the engine holds: a watch by its [`WatchRef`], its first field
 /// ([`Self::watch`]), and a place by its path, read off the slot where the step holds it. A line
-/// about what the engine no longer holds carries the number its input came under: a stale timer's,
-/// answer's, completion's or event's, a key that matched nothing.
+/// about what the engine no longer holds carries the number its input came under: a stale answer's,
+/// completion's or event's, a key that matched nothing.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
 /// a [`WatchRef`]'s and a [`Failures`]' flat beside the line's own.
@@ -277,8 +277,6 @@ pub enum Diagnostic {
     /// A `ProbeResponse` whose `(owner, correlation)` is not the read `owner` has in flight: an
     /// answer that arrives after its read was cancelled or its watch detached, or out of order.
     StaleProbeResponse { owner: WatchId, correlation: ProbeCorrelation },
-    /// A timer's expiry whose `TimerId` no watch's burst references.
-    StaleTimer { timer: TimerId },
     /// An `EffectComplete` no run awaits, and how its command ended: the watch awaits no run, or
     /// the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
     /// command ran — its anchor's kernel watch was refused, and the watch parked — perhaps to fire
@@ -643,7 +641,6 @@ impl Diagnostic {
             | Self::DiscoveryDenied { watch, .. }
             | Self::InvalidBurstTransition { watch, .. } => Some(watch),
             Self::StaleProbeResponse { .. }
-            | Self::StaleTimer { .. }
             | Self::EffectCompleteForUnknownWatch { .. }
             | Self::EventOnUnwatchedResource { .. }
             | Self::EventNoConsumer { .. }
@@ -685,7 +682,6 @@ tags!(
     /// The tag a [`Diagnostic`] is told under, apart from any line: what a subscription names.
     Diagnostic => DiagnosticTag {
         StaleProbeResponse: "stale_probe_response",
-        StaleTimer: "stale_timer",
         EffectCompleteUnawaited: "effect_complete_unawaited",
         EffectCompleteForUnknownWatch: "effect_complete_for_unknown_watch",
         ProbeVanished: "probe_vanished",

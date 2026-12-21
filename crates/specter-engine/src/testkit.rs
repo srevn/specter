@@ -20,8 +20,8 @@ pub mod invariants;
 pub(crate) use burst::{awaiting, batching_burst, held, path_set, rebasing, run, timer};
 #[cfg(test)]
 pub(crate) use dispatch::{
-    answer_probe, asks, deadline_timer, drain_due, first_probe_correlation, probe_requests, probes,
-    seed_to_idle, seed_to_idle_with, settle_timer,
+    answer_probe, asks, first_probe_correlation, probe_requests, probes, seed_to_idle,
+    seed_to_idle_with,
 };
 pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 pub use invariants::assert_invariants;

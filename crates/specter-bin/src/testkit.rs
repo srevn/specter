@@ -15,8 +15,7 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
     LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination,
-    TimerId, UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchStateDiscriminant,
-    WindowTrigger,
+    UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchStateDiscriminant, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -180,11 +179,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({"diag": "stale_probe_response", "level": "debug", "owner": id(1), "correlation": 7}),
             "owner=4294967297  correlation=7",
-        ),
-        (
-            Diagnostic::StaleTimer { timer: TimerId::from(9) },
-            json!({"diag": "stale_timer", "level": "warn", "timer": 9}),
-            "timer=9",
         ),
         (
             Diagnostic::EffectCompleteUnawaited {

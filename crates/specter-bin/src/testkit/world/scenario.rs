@@ -220,16 +220,16 @@ impl Watch {
         self
     }
 
-    /// Attach at `at`, where the driver's reload would: after the instant's timers. A watch attaches
-    /// at the origin otherwise.
+    /// Attach at `at`, where the driver's reload would: after what falls due at the instant. A watch
+    /// attaches at the origin otherwise.
     #[must_use]
     pub fn attached(mut self, at: impl Into<At>) -> Self {
         self.attached = Some(at.into());
         self
     }
 
-    /// Detach at `at`, as the driver's reload of a config that no longer holds the watch: after the
-    /// instant's timers, before its attaches.
+    /// Detach at `at`, as the driver's reload of a config that no longer holds the watch: after what
+    /// falls due at the instant, before its attaches.
     #[must_use]
     pub fn detached(mut self, at: impl Into<At>) -> Self {
         self.detached = Some(at.into());

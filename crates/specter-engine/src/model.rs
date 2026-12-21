@@ -13,12 +13,12 @@ mod tree;
 mod watch;
 mod watches;
 
+pub use burst::RunEnd;
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason, WindowOpening,
-    WindowReopening, quiescence_verdict, reopens,
+    PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason, TimerKind,
+    WindowOpening, WindowReopening, quiescence_verdict, reopens,
 };
-pub use burst::{RunEnd, TimerKind};
 pub(crate) use probe::ProbeSlot;
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(crate) use reaction::{MintNarration, Reaction};

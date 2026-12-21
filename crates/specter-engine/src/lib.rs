@@ -24,10 +24,9 @@ mod wanted;
 pub use account::{ReactionAccount, WatchAccount};
 pub use engine::Engine;
 pub use input::Input;
-pub use model::{AbsorbWindow, Baseline, FireHistory, RunEnd, TimerKind, TreeSnapshot};
+pub use model::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub use output::{StepOutput, StepOutputParts};
 pub use probe::ProbeOp;
-pub use timer::TimerEntry;
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

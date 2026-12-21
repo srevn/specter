@@ -271,8 +271,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 
         // An edge met and handled: a read or a watch refused, a watch parked, a run in which a
         // command failed, an overflow, a race the daemon recovered from.
-        Diagnostic::StaleTimer { .. }
-        | Diagnostic::EffectCompleteUnawaited { .. }
+        Diagnostic::EffectCompleteUnawaited { .. }
         | Diagnostic::EffectCompleteForUnknownWatch { .. }
         | Diagnostic::ProbeVanished { .. }
         | Diagnostic::ProbeFailed { .. }

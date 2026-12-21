@@ -3,37 +3,15 @@
 //! looks down its path, and its watches and slots are named by their numbers.
 
 use super::SETTLE;
-use crate::model::{Deadline, PreFireBurst, PreFirePhase, Resource, Tree, WatchState};
+use crate::model::{Resource, Tree, WatchState};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
-    ClassSet, Diagnostic, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ResourceId, TimerId, WatchId,
+    ClassSet, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId,
+    WatchId,
 };
 use std::sync::Arc;
 use std::time::Instant;
-
-/// Blanket-drain every timer due at `at`, stepping each.
-///
-/// Returns every [`Diagnostic`] the drained steps emit, in step order: most callers drive the engine
-/// for its side effects and drop the return, but a pin that must observe a diagnostic raised while
-/// a timer fires — a breach surfacing only on the timer-driven transition, say — binds it (and can
-/// assert its absence too). Not `#[must_use]`: the drain is the point, the diagnostics are a
-/// byproduct.
-///
-/// This is the *parked-siblings* drain discipline: correct when any co-watch in flight holds no timer
-/// expirable at `at` (a Verifying watch has no settle timer; a Draining one holds only its
-/// `MAX_SETTLE` deadline, far past a `start + SETTLE*2` confirm window). A Seed is driven by its
-/// own id ([`seed_to_idle`]) instead, precisely so a blanket drain here cannot disturb it.
-pub(crate) fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    while let Some(due) = engine.pop_expired(at) {
-        let out = engine
-            .dispatch(Input::TimerExpired { watch: due.watch, kind: due.kind, id: due.id }, at);
-        diagnostics.extend(out.diagnostics);
-    }
-    diagnostics
-}
 
 /// Answer the probe `watch` has in flight with `outcome`, at `at`: a walk's or a file anchor's,
 /// whatever the outcome says it read.
@@ -74,33 +52,6 @@ pub(crate) fn asks(tree: &Tree, out: &StepOutput) -> Vec<(ResourceId, Option<Cla
 #[must_use]
 pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelation> {
     probe_requests(out).next().map(|request| request.correlation)
-}
-
-/// Read `id`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
-///
-/// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-watch
-/// setup's sibling watches untouched.
-#[must_use]
-pub(crate) fn settle_timer(engine: &Engine, id: WatchId) -> TimerId {
-    let watch = engine.watches.get(id).unwrap();
-    match watch.pre_fire_burst().map(PreFireBurst::phase) {
-        Some(PreFirePhase::Batching { timer, .. }) => *timer,
-        _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", watch.state()),
-    }
-}
-
-/// Read `id`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it fires
-/// the burst's bound deterministically.
-#[must_use]
-pub(crate) fn deadline_timer(engine: &Engine, id: WatchId) -> TimerId {
-    let watch = engine.watches.get(id).unwrap();
-    match watch.pre_fire_burst().map(|burst| burst.deadline) {
-        Some(Deadline::Armed(timer)) => timer,
-        _ => panic!(
-            "expected {id:?} in Active(PreFire) with its deadline armed, got {:?}",
-            watch.state()
-        ),
-    }
 }
 
 /// Drive a fresh cold Seed burst for `watch` through its quiescence verdict to pinned `Idle`,

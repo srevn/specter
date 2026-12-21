@@ -133,7 +133,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "owner", owner)?;
             field(out, styler, "correlation", correlation)
         }
-        Diagnostic::StaleTimer { timer } => field(out, styler, "timer", timer),
         Diagnostic::EffectCompleteUnawaited { correlation, outcome, .. } => {
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))

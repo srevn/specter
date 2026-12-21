@@ -17,11 +17,11 @@ use std::time::Instant;
 /// identity — a manual `Ord` impl makes that explicit and prevents a future field reorder from
 /// silently changing tie-break semantics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimerEntry {
-    pub deadline: Instant,
-    pub watch: WatchId,
-    pub id: TimerId,
-    pub kind: TimerKind,
+pub(crate) struct TimerEntry {
+    pub(crate) deadline: Instant,
+    pub(crate) watch: WatchId,
+    pub(crate) id: TimerId,
+    pub(crate) kind: TimerKind,
 }
 
 impl Ord for TimerEntry {
@@ -53,10 +53,6 @@ impl PartialOrd for TimerEntry {
 /// once a read, and a popped `Settle` re-arms only where the window's close moved later. What goes
 /// stale is a timer a phase change overtakes: that re-armed rest, the resting `Settle` a closing
 /// read sent at once leaves (the deadline's, a cold Seed's), and `BurstDeadline` at `Awaiting` entry.
-///
-/// **Visibility.** `pub(crate)` — the heap itself is engine-internal; the bin layer only ever holds
-/// the [`TimerEntry`] returned by [`crate::Engine::pop_expired`]. Demoting the type keeps the engine
-/// crate's public surface scoped to the dispatcher view of the timer subsystem.
 #[derive(Debug, Default)]
 pub(crate) struct TimerHeap {
     inner: BinaryHeap<Reverse<TimerEntry>>,

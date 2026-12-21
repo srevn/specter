@@ -1,10 +1,11 @@
 //! What falls due with nothing said to it — a resting burst's next read, a burst's deadline — taken
 //! in the order it fell: an instant at a time, by a tick that wakes past several too; the bursts
-//! due at one instant in their watches' order; and a burst's deadline before the rest that falls
-//! with it.
+//! due at one instant by one step, in their watches' order; and a burst's deadline before the rest
+//! that falls with it.
 
 use super::{chains, reads_in_ms, request};
 use specter_core::{ClassSet, FsEvent};
+use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -30,6 +31,30 @@ fn bursts_due_at_one_instant_are_taken_in_their_watches_order() {
 
     // A correlation is minted as its read is sent.
     assert!(harness.request("b").correlation < harness.request("a").correlation, "b's read first");
+}
+
+/// Two bursts that rest until one instant are taken by one step there, where a step a millisecond
+/// before takes nothing and says nothing.
+#[test]
+fn bursts_due_at_one_instant_are_taken_by_one_step() {
+    let mut harness = Harness::new(["/a/f", "/b/f"]);
+    for name in ["a", "b"] {
+        harness.attach(request(name, &format!("/{name}"), ClassSet::CONTENT));
+        harness.read(name);
+        let file = format!("/{name}/f");
+        harness.disk_mut().write(&file, 1);
+        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+    }
+    let rest = reads_in_ms(&harness, "a");
+    assert_eq!(reads_in_ms(&harness, "b"), rest, "due at one instant");
+
+    harness.delay(Duration::from_millis(rest - 1));
+    let early = harness.step(Input::Due);
+    assert!(early.probe_ops().is_empty() && early.diagnostics.is_empty(), "{early:?}");
+    harness.delay(Duration::from_millis(1));
+    harness.step(Input::Due);
+
+    assert!(harness.watch("a").is_probing() && harness.watch("b").is_probing(), "both reads sent");
 }
 
 /// `w` on `/w`, which holds the directory `d`, at rest and bounded at `max_settle`: a listing's event

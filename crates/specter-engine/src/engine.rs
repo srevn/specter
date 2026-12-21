@@ -87,8 +87,8 @@ impl Engine {
             Input::ProbeResponse(probe_response) => {
                 self.on_probe_response(probe_response, now, &mut out);
             }
-            Input::TimerExpired { watch, kind, id } => {
-                self.on_timer_expired(watch, kind, id, now, &mut out);
+            Input::Due => {
+                self.on_due(now, &mut out);
             }
             Input::EffectComplete(completion) => {
                 self.on_effect_complete(completion, now, &mut out);
@@ -229,17 +229,17 @@ impl Engine {
         self.watches.remove(&mut self.tree, id);
     }
 
-    /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's
-    /// next wake. A timer no burst holds is no reason to wake, and is dropped on the way.
+    /// When the engine is next due: the earliest instant a burst acts at with nothing said to it,
+    /// where [`Input::Due`] takes what fell. A timer no burst holds is no reason to wake, and the
+    /// read drops it on the way.
     #[must_use]
-    pub fn next_deadline(&mut self) -> Option<Instant> {
+    pub fn next_due(&mut self) -> Option<Instant> {
         self.live_top().map(|top| top.deadline)
     }
 
     /// Pop the earliest timer a burst holds, where it is due at `now`, the timers no burst holds
-    /// dropped on the way. The returned [`TimerEntry`] carries the owning watch, kind, and id
-    /// together — the bin forwards it to [`Input::TimerExpired`] without any rediscovery.
-    pub fn pop_expired(&mut self, now: Instant) -> Option<TimerEntry> {
+    /// dropped on the way: its watch, and the kind that routes it ([`Self::on_due`]).
+    pub(crate) fn pop_expired(&mut self, now: Instant) -> Option<TimerEntry> {
         self.live_top().filter(|top| top.deadline <= now)?;
         self.timers.pop_top()
     }
@@ -258,8 +258,7 @@ impl Engine {
 }
 
 /// Whether `id` is the live timer for `watch`'s `kind` slot — the heap's reads use this to drop stale
-/// heads ([`Engine::live_top`]), and `on_timer_expired` re-runs it as defense-in-depth for a timer
-/// stepped by hand (a test's, a fuzzer's).
+/// heads ([`Engine::live_top`]).
 ///
 /// Implemented as a thin lookup-and-compare against [`crate::model::WatchState::timer_token`]: every
 /// `(state, kind)` pair routes to whichever burst-side type carries the field, with the
@@ -270,9 +269,7 @@ impl Engine {
 /// Free function rather than a method on [`Engine`]: the projection is purely a query over
 /// [`Watches`] and doesn't reach into the engine's other fields, so a free function keeps the
 /// call-site shape (`is_timer_referenced(&self.watches, …)`) honest about the dependency.
-pub(crate) fn is_timer_referenced(
-    watches: &Watches, watch: WatchId, kind: TimerKind, id: TimerId,
-) -> bool {
+fn is_timer_referenced(watches: &Watches, watch: WatchId, kind: TimerKind, id: TimerId) -> bool {
     watches.get(watch).and_then(|w| w.state().timer_token(kind)).is_some_and(|live| live == id)
 }
 
@@ -280,7 +277,6 @@ pub(crate) fn is_timer_referenced(
 mod tests {
     use super::*;
     use crate::input::Input;
-    use crate::model::TimerKind;
     use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, watches};
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ResourceId, WatchId,
@@ -341,15 +337,15 @@ mod tests {
         assert!(out.diagnostics.is_empty());
     }
 
-    /// A timer no burst holds is no deadline and never pops, early or due: the heap's reads drop it
-    /// and stop at the first timer a burst holds, which pops once it is due. Here the Seed's timers,
-    /// no burst's once its first read concludes it, lie before the deadline of the burst a write
-    /// opens a settle later, whose closing read is in flight.
+    /// A burst that ended is due at nothing: a step at the instant its deadline was to fall takes
+    /// nothing, and the engine is next due at the deadline of the burst after it, which a step there
+    /// reaches. Here the Seed, ended by its first read, before the burst a write opens a settle
+    /// later, whose closing read is in flight.
     #[test]
-    fn the_heap_is_read_past_the_timers_no_burst_holds() {
+    fn a_burst_that_ended_is_due_at_nothing() {
         let mut harness = Harness::new(["/w/a"]);
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
-        let stale = harness.now() + MAX_SETTLE;
+        let ended = harness.now() + MAX_SETTLE;
         harness.read("w");
         harness.advance(SETTLE);
         harness.disk_mut().write("/w/a", 1);
@@ -359,10 +355,11 @@ mod tests {
         let watch = harness.watch("w").id();
         let mut engine = harness.into_engine();
 
-        assert_eq!(engine.pop_expired(stale), None, "the Seed's deadline, due, never pops");
-        assert_eq!(engine.next_deadline(), Some(held));
-        let due = engine.pop_expired(held).expect("the deadline pops once due");
-        assert_eq!((due.watch, due.kind), (watch, TimerKind::BurstDeadline));
+        let _ = engine.dispatch(Input::Due, ended);
+        assert!(!engine.is_deadline_reached(watch), "the Seed's deadline takes nothing");
+        assert_eq!(engine.next_due(), Some(held));
+        let _ = engine.dispatch(Input::Due, held);
+        assert!(engine.is_deadline_reached(watch), "the write's, a step there");
         let _ = engine.cancel_all_probes();
     }
 }

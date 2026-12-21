@@ -803,8 +803,8 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::model::{
-        Deadline, EntryNote, PathScope, PreFireBurst, PreFirePhase, Reach, TimerKind, Watch,
-        WatchState, WindowOpening, WindowReopening,
+        Deadline, EntryNote, PathScope, PreFireBurst, PreFirePhase, Reach, Watch, WatchState,
+        WindowOpening, WindowReopening,
     };
     use crate::output::StepOutput;
     use crate::testkit::{
@@ -909,17 +909,6 @@ mod tests {
         Arc::clone(engine.tree.get(resource).expect("live resource").path())
     }
 
-    /// The kind of every timer a burst holds, earliest first, each taken off the heap as a driver
-    /// takes it: one no burst holds, the prologue's Seed's among them, dropped on the way.
-    fn take_timers(engine: &mut Engine) -> Vec<TimerKind> {
-        std::iter::from_fn(|| {
-            let due = engine.next_deadline()?;
-            engine.pop_expired(due)
-        })
-        .map(|timer| timer.kind)
-        .collect()
-    }
-
     #[test]
     fn start_seed_burst_cold_reads_at_birth_and_emits_probe() {
         let (mut engine, watch) = engine_with_watch();
@@ -935,33 +924,32 @@ mod tests {
         assert!(matches!(burst.owed, PathScope::Whole), "a Seed owes the whole subtree");
         assert_eq!(burst.opened, None, "nothing asked a cold Seed for quiet");
 
-        // Its deadline is the one timer it holds: the rest it was born to drops unread.
-        assert_eq!(engine.next_deadline(), Some(now + MAX_SETTLE));
+        // It is next due at its deadline: its read went over the rest it was born to.
+        assert_eq!(engine.next_due(), Some(now + MAX_SETTLE));
 
         // Probe emitted at construction.
         assert_eq!(out.probe_ops().len(), 1);
         let _ = engine.cancel_all_probes();
     }
 
+    /// A Standard burst a listing's event starts rests for a look due at its birth, and sends no
+    /// walk: the step that takes what is due sends it, after the drain that named it.
     #[test]
-    fn start_standard_burst_schedules_two_timers_no_probe() {
+    fn start_standard_burst_rests_for_its_look_and_emits_no_probe() {
         let (mut engine, watch) = engine_with_watch();
-        let mut out = StepOutput::default();
+        let (now, mut out) = (Instant::now(), StepOutput::default());
         let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
         engine.start_standard_burst(
             watch,
             EntryNote::Listing(Arc::clone(&resource_path)),
-            Instant::now(),
+            now,
             &mut out,
         );
 
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase(), PreFirePhase::Batching { reach: Reach::Look, .. }));
-
-        assert_eq!(take_timers(&mut engine), [TimerKind::Settle, TimerKind::BurstDeadline]);
-
-        // No probe yet: the look starts by its timer, after the drain that named it.
+        assert_eq!(engine.next_due(), Some(now), "its look is due at its birth");
         assert!(out.probe_ops().is_empty());
     }
 
@@ -994,8 +982,8 @@ mod tests {
     }
 
     /// One look takes the listings and the departures its drain named, leaving the files to the
-    /// closing read: what is noted while the burst rests for it arms nothing more. Its answer rests
-    /// the burst [`LOOK_REST`] times what the look cost, counted from the answer.
+    /// closing read. Its answer rests the burst [`LOOK_REST`] times what the look cost, counted from
+    /// the answer.
     #[test]
     fn a_look_takes_its_drains_listings_and_rests_twenty_times_its_cost() {
         let (mut engine, watch, root, a, b) = engine_with_two_children();
@@ -1017,11 +1005,8 @@ mod tests {
             t0,
             &mut out,
         );
-        assert_eq!(take_timers(&mut engine), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
-        let look = crate::testkit::settle_timer(&engine, watch);
-        let out =
-            engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
+        let out = engine.dispatch(Input::Due, t0);
         match &probe_requests(&out).next().expect("a probe emitted").read {
             ProbeRead::Subtree(SubtreeWalk {
                 obligation: ProofObligation::Chains(chains), ..
@@ -1050,11 +1035,7 @@ mod tests {
             t0 + cost,
             &mut out,
         );
-        assert_eq!(
-            engine.next_deadline(),
-            Some(t0 + cost + cost * LOOK_REST),
-            "its rest, then a look"
-        );
+        assert_eq!(engine.next_due(), Some(t0 + cost + cost * LOOK_REST), "its rest, then a look");
         let _ = engine.cancel_all_probes();
     }
 
@@ -1092,12 +1073,10 @@ mod tests {
             t0,
             &mut out,
         );
-        let look = crate::testkit::settle_timer(&engine, watch);
-        let _ =
-            engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
+        let _ = engine.dispatch(Input::Due, t0);
         let _ = crate::testkit::answer_probe(&mut engine, watch, proven(dir_snapshot(&[])), t0);
 
-        crate::testkit::drain_due(&mut engine, t0 + SETTLE);
+        let _ = engine.dispatch(Input::Due, t0 + SETTLE);
         let out = crate::testkit::answer_probe(&mut engine, watch, proven(view(5)), t0 + SETTLE);
 
         assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
@@ -1111,15 +1090,9 @@ mod tests {
         let (mut engine, watch, _root, a, _b) = engine_with_two_children();
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         engine.start_standard_burst(watch, EntryNote::Listing(rpath(&engine, a)), t0, &mut out);
-        let look = crate::testkit::settle_timer(&engine, watch);
-        let _ =
-            engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
+        let _ = engine.dispatch(Input::Due, t0);
         let reached = t0 + MAX_SETTLE;
-        let deadline = crate::testkit::deadline_timer(&engine, watch);
-        let _ = engine.dispatch(
-            Input::TimerExpired { watch, kind: TimerKind::BurstDeadline, id: deadline },
-            reached,
-        );
+        let _ = engine.dispatch(Input::Due, reached);
 
         let shown = dir_snapshot(&[("new", EntryKind::File, 1)]);
         let out = crate::testkit::answer_probe(&mut engine, watch, proven(shown), reached);
@@ -1149,15 +1122,9 @@ mod tests {
             let (mut engine, watch, _root, a, _b) = engine_with_two_children();
             let (t0, mut out) = (Instant::now(), StepOutput::default());
             engine.start_standard_burst(watch, EntryNote::Listing(rpath(&engine, a)), t0, &mut out);
-            let look = crate::testkit::settle_timer(&engine, watch);
-            let _ = engine
-                .dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
-            let deadline = crate::testkit::deadline_timer(&engine, watch);
+            let _ = engine.dispatch(Input::Due, t0);
             let reached = t0 + MAX_SETTLE;
-            let _ = engine.dispatch(
-                Input::TimerExpired { watch, kind: TimerKind::BurstDeadline, id: deadline },
-                reached,
-            );
+            let _ = engine.dispatch(Input::Due, reached);
 
             let _ = crate::testkit::answer_probe(&mut engine, watch, answer, reached);
 
@@ -1275,11 +1242,11 @@ mod tests {
         );
     }
 
+    /// A storm of a file's notes on a resting burst moves no instant it is due at: each note moves
+    /// the window alone, and the rest's due step rests the burst again at the window's close, where
+    /// it reads.
     #[test]
     fn event_storm_during_batching_does_not_amplify_settle() {
-        // A storm of a file's notes during Batching inserts no timer: each moves the window alone,
-        // and the timer's pop re-arms where the window's close moved, otherwise reads. The heap's
-        // inserts are bounded by reads, not by events.
         let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
         let resource = engine.watches.get(watch).unwrap().anchor();
@@ -1287,10 +1254,10 @@ mod tests {
         let t0 = Instant::now();
         engine.start_standard_burst(watch, EntryNote::File(Arc::clone(&file)), t0, &mut out);
 
-        // Ten notes at 50 ms intervals during the Standard burst.
+        // Ten notes at 5 ms intervals, inside the window the burst opened on.
         let mut last_event = t0;
         for index in 1..=10 {
-            last_event = t0 + Duration::from_millis(50 * index);
+            last_event = t0 + Duration::from_millis(5 * index);
             let mut out = StepOutput::default();
             engine.note(
                 watch,
@@ -1301,7 +1268,6 @@ mod tests {
             );
         }
 
-        // ── Invariant 1: the window opened at the latest note, at its entry.
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert_eq!(
             burst.opened,
@@ -1312,50 +1278,17 @@ mod tests {
             }),
             "the window opened at the most recent note",
         );
-        let initial_settle_timer = crate::testkit::settle_timer(&engine, watch);
+        assert_eq!(engine.next_due(), Some(t0 + SETTLE), "the storm moved no instant");
 
-        // ── Invariant 2: the storm inserted no timer. The heap holds what `start_standard_burst`
-        // armed, one settle timer and the deadline, taken off it here so that what the reschedule
-        // below arms is all it holds.
-        assert_eq!(
-            take_timers(&mut engine),
-            [TimerKind::Settle, TimerKind::BurstDeadline],
-            "exactly one settle timer per burst (no per-event reinsert)",
-        );
+        let _ = engine.dispatch(Input::Due, t0 + SETTLE);
+        assert_eq!(engine.next_due(), Some(last_event + SETTLE), "it rests until the close");
 
-        // ── Invariant 3: the initial timer pops before the window's close moved to `last_event +
-        // settle`: `on_settle_expired` re-arms a fresh timer there, and the phase stays Batching.
-        let expiry_now = t0 + SETTLE; // initial timer's deadline
-        let _ = engine.dispatch(
-            Input::TimerExpired { watch, kind: TimerKind::Settle, id: initial_settle_timer },
-            expiry_now,
-        );
-
-        let rescheduled_timer = crate::testkit::settle_timer(&engine, watch);
-        assert_ne!(
-            rescheduled_timer, initial_settle_timer,
-            "the re-arm mints a fresh TimerId; the initial id is no longer referenced",
-        );
-
-        // ── Invariant 4: the re-armed timer is at the window's close, `last_event + settle`.
-        assert_eq!(
-            engine.next_deadline(),
-            Some(last_event + SETTLE),
-            "the re-armed timer is at last_event + settle",
-        );
-
-        // ── Invariant 5: when the re-armed timer expires and no further notes have come in, the
-        // window has closed and on_settle_expired reads.
-        let final_expiry = last_event + SETTLE;
-        let _ = engine.dispatch(
-            Input::TimerExpired { watch, kind: TimerKind::Settle, id: rescheduled_timer },
-            final_expiry,
-        );
+        let _ = engine.dispatch(Input::Due, last_event + SETTLE);
         let final_phase =
             engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst").phase();
         assert!(
             matches!(final_phase, PreFirePhase::Verifying { .. }),
-            "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
+            "after quiet ≥ settle, it reads; got {final_phase:?}",
         );
         let _ = engine.cancel_all_probes();
     }

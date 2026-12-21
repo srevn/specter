@@ -3,16 +3,16 @@
 //!
 //! [`EngineDriver::tick`] consults the [`super::Reactor`] for the multi-source mio poll, then drains
 //! the partitioned [`super::reactor::DrainedTick`] in canonical order: listener accept → sensor
-//! inputs → expired timers → signals → effect completions → actuator-gone gate → operator-IPC verbs
-//! → WRITABLE drain / interest rearm. `reload` itself lives in [`super::reload`]; downstream
-//! dispatch, and the config file's own watch's run, in [`super::forward`]; IPC dispatch in
-//! [`super::ipc`]; per-conn state machinery on [`super::Hub`].
+//! inputs → what is due → signals → effect completions → actuator-gone gate → operator-IPC verbs →
+//! WRITABLE drain / interest rearm. `reload` itself lives in [`super::reload`]; downstream dispatch,
+//! and the config file's own watch's run, in [`super::forward`]; IPC dispatch in [`super::ipc`];
+//! per-conn state machinery on [`super::Hub`].
 //!
 //! # IPC drain placement
 //!
 //! IPC verb dispatch sits LAST in the engine-input drain order (immediately before the writable
-//! drain). Every read verb projects engine state, so draining IPC after sensor / timers / signals /
-//! effects guarantees each projection observes the freshest engine state for this tick —
+//! drain). Every read verb projects engine state, so draining IPC after sensor / what is due /
+//! signals / effects guarantees each projection observes the freshest engine state for this tick —
 //! `status.watch_active` reflects every in-flight burst, including those that transitioned to/from
 //! Idle in this same tick's drains.
 //!
@@ -27,10 +27,12 @@
 //!   another program's change between the command's exit and the driver taking its completion,
 //!   stepped before the completion and so folded as the run's; on inotify, a close-after-write raised
 //!   at the last close, by whoever holds the descriptor; and a writer the command left behind.
-//! - **Signal dispatch AFTER timers.** A SIGHUP arriving during a timer-driven burst should reload
-//!   after the burst's timer takes effect — the reload's apply runs on the same tick but *after*
-//!   the timer's emission. Timer drains are bounded (the heap has finitely many expired entries); a
-//!   SIGHUP behind them costs at most "next tick" in operator-visible latency.
+//! - **What is due AFTER the sensor's inputs.** A walk's answer meets its burst's deadline armed
+//!   though the deadline fell before the tick: the walk read before it fell, so an answer that finds
+//!   its window open rests the burst, and the deadline's own closing read is the last.
+//! - **Signal dispatch AFTER what is due.** A SIGHUP arriving as a burst falls due reloads after
+//!   what fell takes effect: the reload's apply runs on the same tick, *after* the due step's
+//!   emission, and waits on that one step alone.
 //! - **WRITABLE drain LAST.** Every engine-input drain above can push bytes into per-conn write
 //!   queues (via `forward()`'s diagnostic fan-out or the IPC handler's response enqueue). The
 //!   per-tick WRITABLE pass then flushes both pre-existing residue (conns whose WRITABLE fired this
@@ -59,7 +61,7 @@
 
 use super::ipc::hub;
 use super::{EngineDriver, Stop};
-use specter_engine::{Input, TimerEntry};
+use specter_engine::Input;
 use specter_sensor::{FsWatcher, WatcherEvent};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -91,8 +93,8 @@ impl<W: FsWatcher> EngineDriver<W> {
                 return ControlFlow::Break(Stop::Unasked);
             }
         };
-        // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and
-        // downstream `engine.step` / timer pops compare against this value.
+        // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and every
+        // step downstream is taken at this value.
         let now = Instant::now();
 
         // 0. Listener accept — runs BEFORE every engine-input drain so a freshly accepted conn
@@ -108,11 +110,9 @@ impl<W: FsWatcher> EngineDriver<W> {
         // 1. Sensor inputs — fs events + overflows + probe responses.
         self.drain_sensor_inputs(&mut drained, now);
 
-        // 2. Expired timers — the engine hands back a `TimerEntry` pre-validated against the owning
-        //    watch's burst slot; forward (watch, kind, id) verbatim so the engine's dispatch routes
-        //    directly without re-deriving owner/role.
-        while let Some(TimerEntry { watch, kind, id, .. }) = self.engine.pop_expired(now) {
-            self.step(Input::TimerExpired { watch, kind, id }, now);
+        // 2. What is due — one step takes every burst due at `now`, in the order it fell.
+        if self.engine.next_due().is_some_and(|at| at <= now) {
+            self.step(Input::Due, now);
         }
 
         // 3. Signals, in arrival order.
@@ -172,12 +172,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Two cases:
     /// - **No deadline armed**: `None` — mio blocks until any Source readies.
-    /// - **Deadline armed (an engine timer a burst holds, the listener's pause, a drain the watcher
+    /// - **Deadline armed (what the engine is next due at, the listener's pause, a drain the watcher
     ///   is due)**: the `min` of the active deadlines, clamped to a non-negative duration from `now`.
     ///   `saturating_duration_since` returns `ZERO` if the deadline already elapsed — the next poll
     ///   is non-blocking, and the body's drain pass acts on it immediately.
     pub(super) fn block_timeout(&mut self, now: Instant) -> Option<Duration> {
-        [self.engine.next_deadline(), self.ipc.paused_until(), self.reactor.watcher_due(now)]
+        [self.engine.next_due(), self.ipc.paused_until(), self.reactor.watcher_due(now)]
             .into_iter()
             .flatten()
             .min()

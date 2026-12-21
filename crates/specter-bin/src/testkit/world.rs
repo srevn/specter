@@ -327,7 +327,7 @@ impl World {
     /// The next instant something is due at, while it is within the scenario.
     fn next(&mut self, ahead: &Schedule, until: u64) -> Option<u64> {
         let earliest = self.clock.now + 1;
-        let deadline = self.engine.next_deadline();
+        let next_due = self.engine.next_due();
         let placed = ahead
             .changes
             .iter()
@@ -342,7 +342,7 @@ impl World {
             .into_iter()
             .chain(self.unread.iter().map(|walk| walk.emitted + 1))
             .chain(self.unanswered.iter().map(|read| read.emitted + 2))
-            .chain(deadline.map(|deadline| self.clock.millis(deadline).max(earliest)))
+            .chain(next_due.map(|at| self.clock.millis(at).max(earliest)))
             .chain(self.completions.iter().map(|completion| completion.at))
             .chain(placed)
             .min()?;
@@ -350,9 +350,9 @@ impl World {
     }
 
     /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
-    /// its inputs: the watcher's notes; the walks' answers; the timers; a reload's detach and attach;
-    /// the completions. A change is made before the drain or after it, and the walker reads between
-    /// the drain and the answers.
+    /// its inputs: the watcher's notes; the walks' answers; what is due; a reload's detach and
+    /// attach; the completions. A change is made before the drain or after it, and the walker reads
+    /// between the drain and the answers.
     fn instant(&mut self, now: u64, ahead: &mut Schedule) {
         self.clock.now = now;
         self.make_due(ahead, Placed::BeforeDrain);
@@ -364,9 +364,8 @@ impl World {
         for read in answers {
             self.step_answer(read);
         }
-        while let Some(timer) = self.engine.pop_expired(self.clock.at(now)) {
-            let input = Input::TimerExpired { watch: timer.watch, kind: timer.kind, id: timer.id };
-            self.step(&format!("timer {:?}", timer.kind), input);
+        if self.engine.next_due().is_some_and(|at| at <= self.clock.at(now)) {
+            self.step("due", Input::Due);
         }
         let detaches: Vec<CompactString> = ahead
             .detaches
@@ -704,7 +703,6 @@ impl World {
                 notes.push(format!("{} bound not as read", self.root.show(path)));
             }
             Diagnostic::WatchFired { .. }
-            | Diagnostic::StaleTimer { .. }
             | Diagnostic::EventClassDropped { .. }
             | Diagnostic::EventNoConsumer { .. } => {}
             other => notes.push(variant(other)),

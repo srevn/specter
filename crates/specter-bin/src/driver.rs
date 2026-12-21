@@ -3100,10 +3100,10 @@ actions = [{ exec = ["true"] }]
         assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
     }
 
-    /// A watch that fired waits on its run alone, which no timer bounds: the deadline its burst held
-    /// up to the fire, which no burst holds after it, is no reason to wake.
+    /// A watch past its fire waits on its run alone, which bounds no poll: the deadline its burst
+    /// held up to the fire is due at nothing past it.
     #[test]
-    fn a_timer_no_burst_holds_bounds_no_poll() {
+    fn a_watch_past_its_fire_bounds_no_poll() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));

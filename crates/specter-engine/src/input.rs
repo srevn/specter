@@ -1,13 +1,9 @@
 //! The input a step consumes.
 
-use crate::model::TimerKind;
-use specter_core::{
-    EffectCompletion, FsEvent, ProbeResponse, ResourceId, TimerId, WatchId, WatchSet,
-};
+use specter_core::{EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet};
 use std::time::Duration;
 
-/// What one step is handed: what a watch or an actor says, a timer's expiry, or an operator's
-/// command.
+/// What one step is handed: what a watch or an actor says, what is due, or an operator's command.
 #[derive(Debug)]
 pub enum Input {
     FsEvent {
@@ -15,14 +11,8 @@ pub enum Input {
         event: FsEvent,
     },
     ProbeResponse(ProbeResponse),
-    /// Engine timer fired. `watch` and `kind` are stamped at schedule time and routed back unchanged;
-    /// `id` is the lazy-invalidation epoch that disambiguates a live timer from a superseded one
-    /// for the same `(watch, kind)` slot.
-    TimerExpired {
-        watch: WatchId,
-        kind: TimerKind,
-        id: TimerId,
-    },
+    /// What is due is taken: each burst due at the step's `now` ([`crate::Engine::next_due`]).
+    Due,
     /// One Effect's completion, as the actuator answers it.
     EffectComplete(EffectCompletion),
     /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no

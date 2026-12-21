@@ -92,9 +92,8 @@ impl WatchState {
     /// actually carries the field. Each layer only enumerates the kinds its data shape can carry,
     /// so type-impossible pairs fold to `None` at the leaf without an explicit wildcard arm.
     ///
-    /// Consumed by the engine's `pop_expired` and `on_timer_expired` gates to distinguish a live
-    /// timer from a stale one (cancelled because the watch's burst was reset between `schedule` and
-    /// pop).
+    /// Consumed by the engine's read of its heap to distinguish a live timer from a stale one
+    /// (cancelled because the watch's burst was reset between `schedule` and pop).
     #[must_use]
     pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
