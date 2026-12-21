@@ -41,8 +41,9 @@ enum UnboundReason {
     /// the slot's claims lean on, and goes with the last of them.
     Departed,
     /// The sensor could not put the watch on the name's object, as its failure says: no commit asks
-    /// again, and a claim that arrives does. It is said of what the name holds, whoever asked, and
-    /// stands past the slot's claims: the next ask's refusal is news against it ([`Tree::refuse`]).
+    /// again, and a claim that arrives does. It is the slot's last answer, whoever asked, and stands
+    /// past the slot's claims, and past a waiting watch's look that finds the name empty: the next
+    /// ask's refusal is news against it ([`Tree::refuse`]).
     Refused(WatchFailure),
 }
 
@@ -53,10 +54,11 @@ pub(crate) struct Tree {
     /// stands ([`Self::try_reap`]).
     root: Option<ResourceId>,
     /// The slots held unbound, by what the kernel last said of each. Only its word moves a mark —
-    /// an answer, a note, a look ([`Self::bind`], [`Self::depart`], [`Self::refuse`]) — or that word
-    /// in doubt ([`Self::reask`]): a claim asks, and leaves the mark to its answer. A claimed slot
-    /// absent from it is taken for bound, from its first claim on. A departed slot holds a claim; a
-    /// refused one may hold none, and its mark goes with the slot.
+    /// an answer, a note, the look that finds a held anchor gone ([`Self::bind`], [`Self::depart`],
+    /// [`Self::refuse`]) — or that word in doubt ([`Self::reask`]): a claim asks, and leaves the
+    /// mark to its answer. A claimed slot absent from it is taken for bound, from its first claim
+    /// on. A departed slot holds a claim; a refused one may hold none, and its mark goes with the
+    /// slot.
     unbound: BTreeMap<ResourceId, UnboundReason>,
 }
 
@@ -168,7 +170,8 @@ impl Tree {
             return false;
         }
         if !resource.is_claimed() {
-            // A departure was said of the watch this lets go; a refusal, of what the name holds.
+            // A departure was said of the watch this lets go; a refusal, the slot's last answer,
+            // stands.
             if self.unbound.get(&id) == Some(&UnboundReason::Departed) {
                 self.unbound.remove(&id);
             }

@@ -362,6 +362,24 @@ fn a_refusal_after_another_answer_at_its_slot_is_told_again() {
     assert_eq!(said(&overflow), purged, "after the bind");
 }
 
+/// A refusal of a name a look found empty since, for the failure the slot was last refused with, is
+/// no news to the slot, which no answer reached in between: the watch that waited for the name parks
+/// on it and says why.
+#[test]
+fn a_refusal_of_a_name_a_look_found_empty_is_said_by_the_park_alone() {
+    let mut harness = Harness::new(["/p/d/"]);
+    harness.watcher_mut().refuse("/p/d", PRESSURE);
+    harness.attach(request("d", "/p/d", ClassSet::CONTENT));
+    harness.disk_mut().remove("/p/d");
+    let gone = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    assert_eq!(said(&gone), ["pending_path_awaiting_segment"]);
+    harness.disk_mut().create("/p/d/");
+
+    let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(said(&made), ["watch_parked"]);
+}
+
 /// A refusal unbinds its slot and keeps a view's claim on it: the anchor's purge asks no narrowed
 /// union of the refused watch, the outer watch's entry stays claimed, so no let-go reaches the
 /// kernel, and the next claim to arrive asks. Its bind lifts the refusal, which sends the watch the
