@@ -792,14 +792,19 @@ impl Watch {
 
     /// Hold the anchor no longer: `Idle → Pending`, unclassified, having seen `witness` of its path
     /// and come to rest on nothing. The baseline stands, for the anchor's return to be measured
-    /// against, and so does the prefix: the watch stands where it stood. The view goes with the kind,
-    /// so its claims are let go first ([`Self::take_view`]). Inverse of [`Self::materialize_anchor`].
+    /// against, and so does the prefix: the watch stands where it stood. A burst is ended first, by
+    /// the edge that ends one, and the view, which goes with the kind, is taken first, its claims
+    /// let go ([`Self::take_view`]): a watch not at rest, or holding its view, is left as it is, a
+    /// breach, loud in a debug build. Inverse of [`Self::materialize_anchor`].
     pub(crate) fn discard_anchor(&mut self, witness: DescentWitness) {
-        debug_assert!(
-            matches!(self.state, WatchState::Idle) && !self.has_view(),
-            "discard_anchor: its burst ended and its view taken first ({:?})",
-            self.state.discriminant(),
-        );
+        if !matches!(self.state, WatchState::Idle) || self.has_view() {
+            debug_assert!(
+                false,
+                "discard_anchor: its burst ended and its view taken first ({:?})",
+                self.state.discriminant(),
+            );
+            return;
+        }
         self.classification = AnchorClassification::Unclassified;
         self.state = WatchState::Pending(DescentState::new(witness));
     }
@@ -2312,6 +2317,21 @@ mod tests {
         let resource = ResourceId::default();
         let mut watch = founded(resource);
         let _ = watch.materialize_anchor(ResourceKind::Unknown);
+    }
+
+    /// A burst is ended by its own edge, never by the anchor's discard: a watch in one is a breach,
+    /// loud in a debug build, and in a release one it keeps its burst and the kind it holds.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        should_panic(expected = "discard_anchor: its burst ended and its view taken first")
+    )]
+    fn discard_anchor_on_a_watch_in_a_burst_is_loud_in_debug_and_leaves_it() {
+        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
+        watch.transition_state(active_pre_fire());
+        watch.discard_anchor(DescentWitness::Appeared);
+        assert!(matches!(watch.state(), WatchState::Active(_)), "the burst stands");
+        assert_eq!(watch.kind(), Some(ResourceKind::Dir), "and the kind it holds");
     }
 
     #[test]
