@@ -1,6 +1,6 @@
 //! What a watch says of itself, read through the door, over a stated disk.
 
-use super::path;
+use super::{path, reads_in_ms};
 use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
@@ -92,14 +92,6 @@ fn woken() -> Harness {
     harness
 }
 
-/// What `w`, resting, says of its next read at the clock.
-fn reads_in_ms(harness: &Harness) -> u64 {
-    match harness.watch("w").state(harness.now()) {
-        StateAccount::Batching { reads_in_ms, .. } => reads_in_ms,
-        other => panic!("expected w batching, got {other:?}"),
-    }
-}
-
 /// A resting burst says its next read is due when the read is sent: after a second event, at its
 /// rest's instant, past its armed timer's; after its settle is shortened, at the armed timer's, past
 /// its rest's.
@@ -111,7 +103,7 @@ fn a_resting_burst_says_when_its_read_is_sent() {
     harness.advance(ms(50));
     harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance(ms(10));
-    assert_eq!(reads_in_ms(&harness), 90, "a second event");
+    assert_eq!(reads_in_ms(&harness, "w"), 90, "a second event");
     harness.advance(ms(89));
     assert!(!harness.watch("w").is_probing(), "a second event: rests again");
     harness.advance(ms(1));
@@ -121,11 +113,26 @@ fn a_resting_burst_says_when_its_read_is_sent() {
     harness.advance(ms(50));
     harness.step(watches([request(ms(25))]));
     harness.advance(ms(10));
-    assert_eq!(reads_in_ms(&harness), 40, "a settle shortened");
+    assert_eq!(reads_in_ms(&harness, "w"), 40, "a settle shortened");
     harness.advance(ms(39));
     assert!(!harness.watch("w").is_probing(), "a settle shortened: rests on");
     harness.advance(ms(1));
     assert!(harness.watch("w").is_probing(), "a settle shortened: its read sent");
+}
+
+/// A burst whose deadline falls while its read is in flight says the deadline is reached: none of
+/// it is left.
+#[test]
+fn a_burst_past_its_deadline_says_it_reached() {
+    let mut harness = woken();
+    harness.advance_to_read("w");
+
+    harness.advance(Duration::from_hours(1));
+
+    match harness.watch("w").state(harness.now()) {
+        StateAccount::Verifying { burst, .. } => assert_eq!(burst.deadline_in_ms, 0),
+        other => panic!("expected w reading, got {other:?}"),
+    }
 }
 
 /// A watch whose path is not there yet waits for its next name under the deepest directory that is,

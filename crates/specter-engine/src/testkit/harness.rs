@@ -20,10 +20,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The engine over one stated disk, driven through its edge and read through its door.
 ///
 /// Each step's watch asks and looks are answered by a [`DiskWatcher`] over the disk, its reads are
-/// held in flight until a test answers them, and its timers are stepped as the clock passes them:
-/// it is the sensor's and the prober's doubles over one disk. A bind and a look are answered inside
-/// the step's round, as the sensor's are; a read is answered, and a command ends, only where a test
-/// says so. It holds no scheduler: a test steps what it means to step.
+/// held in flight until a test answers them, and its timers are stepped as [`Self::advance`] moves
+/// the clock past them: it is the sensor's and the prober's doubles over one disk. A bind and a look
+/// are answered inside the step's round, as the sensor's are; a read is answered, and a command ends,
+/// only where a test says so. It holds no scheduler: a test steps what it means to step.
 ///
 /// An edit of the disk is no event: a test says a change as the disk takes it ([`Self::disk_mut`])
 /// and as a kernel reports it ([`Self::inject`]), and an event with no change as the second alone.
@@ -229,8 +229,8 @@ impl Harness {
     }
 
     /// The clock moved on by `by`, each timer that falls due on the way stepped as a driver that
-    /// wakes on time steps it: at its deadline, or at the clock where it was armed at an instant
-    /// already past.
+    /// wakes on time steps it: at its deadline, or at the clock where that has passed, armed at an
+    /// instant already past or left behind by a [`Self::delay`].
     pub fn advance(&mut self, by: Duration) {
         let until = self.now + by;
         while let Some(due) = self.engine.pop_expired(until) {
@@ -238,6 +238,13 @@ impl Harness {
             self.step(Input::TimerExpired { watch: due.watch, kind: due.kind, id: due.id });
         }
         self.now = until;
+    }
+
+    /// The clock moved on by `by`, and nothing stepped: a driver that wakes late. What fell due on
+    /// the way is stepped by the next [`Self::advance`], at the clock, after whatever the test steps
+    /// first.
+    pub fn delay(&mut self, by: Duration) {
+        self.now += by;
     }
 
     /// The next ask at `path` fails with `failure` ([`DiskWatcher::answer_next`]). It answers nothing

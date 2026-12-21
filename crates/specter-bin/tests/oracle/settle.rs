@@ -346,19 +346,19 @@ fn a_writer_past_max_settle_three_times_structure_only() {
         );
 }
 
-/// `log.txt` appended to 3999: the settle's walk is emitted at 4999, and the deadline (5000) falls
-/// while it is read.
-fn deadline() -> Scenario {
+/// `log.txt` appended to `last`: the settle's walk is emitted a second after it and answered two
+/// milliseconds on, and the deadline falls at 5000.
+fn deadline(last: u64) -> Scenario {
     on(Watch::at("w").max_settle(4000))
         .with(Op::write("w/log.txt", 1))
         .each(1000, 500, (0..6).map(|_| Op::append("w/log.txt", 1)))
-        .at(3999, Op::append("w/log.txt", 1))
+        .at(last, Op::append("w/log.txt", 1))
 }
 
 /// The walk the deadline falls inside is the burst's last, and met its window closed.
 #[test]
 fn the_deadline_inside_a_walk() {
-    deadline().run().pins(
+    deadline(3999).run().pins(
         "
         2 idle
         5001 #1 held {log.txt=8} diff m:[log.txt]
@@ -372,7 +372,7 @@ fn the_deadline_inside_a_walk() {
 /// is unforced.
 #[test]
 fn the_deadline_inside_a_walk_then_an_append_every_400_ms() {
-    deadline().every(5001, 11_801, 400, &Op::append("w/log.txt", 1)).run().pins(
+    deadline(3999).every(5001, 11_801, 400, &Op::append("w/log.txt", 1)).run().pins(
         "
         2 idle
         5001 #1 forced held {log.txt=9} view {log.txt=8} diff m:[log.txt]
@@ -380,6 +380,21 @@ fn the_deadline_inside_a_walk_then_an_append_every_400_ms() {
         9605 idle
         12803 #3 held {log.txt=26} diff m:[log.txt]
         13103 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A walk answered at the deadline is stepped before what is due: emitted at 4998 and answered at
+/// 5000, it meets the deadline armed and the window an append at 4999 opened, so the burst rests,
+/// and the deadline's closing read, sent at 5000, is its last.
+#[test]
+fn a_walk_answered_at_the_deadline_is_stepped_before_it() {
+    deadline(3998).at(4999, Op::append("w/log.txt", 1)).run().pins(
+        "
+        2 idle
+        5002 #1 forced held {log.txt=9} diff m:[log.txt]
+        5302 idle
         end: idle; view = disk; reference = disk
         ",
     );

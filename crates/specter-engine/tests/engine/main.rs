@@ -6,6 +6,7 @@ mod absorb;
 mod account;
 mod anchor;
 mod discovery;
+mod due;
 mod filtering;
 mod fire;
 mod lifecycle;
@@ -59,6 +60,14 @@ fn reads_whole(harness: &Harness, name: &str) -> bool {
         harness.request(name).read,
         ProbeRead::Subtree(SubtreeWalk { obligation: ProofObligation::WholeSubtree, .. })
     )
+}
+
+/// How long until `name`'s resting burst sends its next read. Panics where it rests for none.
+fn reads_in_ms(harness: &Harness, name: &str) -> u64 {
+    match harness.watch(name).state(harness.now()) {
+        StateAccount::Batching { reads_in_ms, .. } => reads_in_ms,
+        other => panic!("expected {name} batching, got {other:?}"),
+    }
 }
 
 /// How long `name`'s read before its run has been in flight. Panics where none is.
