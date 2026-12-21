@@ -364,8 +364,9 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "from rest");
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the refused ask, and no narrowing");
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
+    let asked = harness.watcher().asks().len();
     harness.attach(request("late", "/p/w", ClassSet::STRUCTURE));
-    assert_eq!(harness.watcher().asks().last(), Some(&Path::new("/p/w")), "the next claim asks");
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the next claim asks");
 }
 
 /// A view's claim on a slot whose refusal a watch rests on is told the refusal at each ask: at the
@@ -443,6 +444,30 @@ fn a_refusal_of_a_name_whose_object_left_and_came_back_is_told_again() {
     let made = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(said(&made), ["kernel_watch_refused", "watch_parked"]);
+}
+
+/// An entry whose widened watch was refused leaves its name, heard through the registration the
+/// refusal left standing, and is back as the object it was at the read that follows: the commit that
+/// still shows it asks for no watch, and the entry stays on that registration.
+#[test]
+fn a_refused_entry_that_leaves_and_returns_as_itself_is_not_asked_for_again() {
+    let mut harness = Harness::new(["/p/w/"]);
+    harness.attach(request("inner", "/p/w", ClassSet::CONTENT));
+    harness.read("inner");
+    harness.attach(request("outer", "/p", ClassSet::STRUCTURE));
+    harness.refuse_next("/p/w", PRESSURE);
+    harness.read("outer");
+    harness.detach("inner");
+    harness.disk_mut().rename("/p/w", "/p/away");
+    harness.inject("/p/w", FsEvent::Gone(Departure::Renamed));
+    harness.disk_mut().rename("/p/away", "/p/w");
+    let asked = harness.watcher().asks().len();
+
+    harness.conclude("outer");
+
+    assert_eq!(harness.watcher().asks()[asked..], [""; 0]);
+    let watched = harness.watcher().watched("/p/w");
+    assert_eq!(watched, Some(ClassSet::CONTENT), "inner's registration, which the refusal left");
 }
 
 /// An outer watch's first read widens what an inner watch's anchor and one of its files are watched

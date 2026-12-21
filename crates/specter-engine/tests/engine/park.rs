@@ -6,7 +6,7 @@
 use super::{lifted, path, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome,
-    StateAccount, StateLabel, WatchRequest,
+    StateAccount, StateLabel, WatchFailure, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
@@ -110,6 +110,26 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
     assert_eq!(harness.watcher().asks()[asked..], ["/", "/watch"]);
     assert_eq!(said(&overflowed), [""; 0], "{:?}", overflowed.diagnostics);
     assert_eq!(harness.watch("A").state(harness.now()), parked);
+}
+
+/// A watch parked on its read's denial, whose kernel watch is refused at the next change beside it,
+/// is told nothing of the refusal: its anchor is asked for, and no line is said.
+#[test]
+fn a_kernel_watch_refused_after_a_denied_read_is_not_said() {
+    let mut harness = Harness::new(["/var/log/"]);
+    harness.attach(request("P", "/var/log"));
+    harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
+    assert_eq!(harness.watch("P").state(harness.now()), parked);
+    harness.watcher_mut().refuse("/var/log", WatchFailure::Unwatchable { errno: 13 });
+    harness.disk_mut().create("/var/other");
+    let asked = harness.watcher().asks().len();
+
+    let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/var/log"], "asked for, and refused");
+    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert_eq!(harness.watch("P").state(harness.now()), parked, "it rests as it was");
 }
 
 /// A Seed whose reads fail for want of a resource until its deadline rests unread, holding its
