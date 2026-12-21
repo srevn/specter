@@ -317,8 +317,10 @@ pub(crate) enum DescentFinding {
     Unwatchable(ResourceId, UnwatchableKind),
     /// The lookup of the name failed.
     Failed(ResourceId, ProbeFailure),
-    /// The slot refused its watch, or, the anchor's, its read.
+    /// The slot refused its watch.
     Refused(ResourceId),
+    /// The anchor refused its read.
+    Denied(ResourceId),
 }
 
 impl DescentFinding {
@@ -329,7 +331,8 @@ impl DescentFinding {
             Self::Absent(resource)
             | Self::Unwatchable(resource, _)
             | Self::Failed(resource, _)
-            | Self::Refused(resource) => resource,
+            | Self::Refused(resource)
+            | Self::Denied(resource) => resource,
         }
     }
 
@@ -338,7 +341,7 @@ impl DescentFinding {
     #[must_use]
     pub(crate) const fn is_refusal(self) -> bool {
         match self {
-            Self::Failed(..) | Self::Refused(_) => true,
+            Self::Failed(..) | Self::Refused(_) | Self::Denied(_) => true,
             Self::Absent(_) | Self::Unwatchable(..) => false,
         }
     }
@@ -1710,8 +1713,8 @@ mod tests {
         assert_eq!(watch.state().finding(), None);
     }
 
-    /// A watch without its anchor reads `parked` where it rests on a refusal, a lookup's or a
-    /// watch's, and `pending` where it waits for a name, or has not come to rest.
+    /// A watch without its anchor reads `parked` where it rests on a refusal, a lookup's, a watch's
+    /// or a read's, and `pending` where it waits for a name, or has not come to rest.
     #[test]
     fn a_watch_without_its_anchor_reads_by_what_it_rests_on() {
         let resource = ResourceId::default();
@@ -1723,6 +1726,7 @@ mod tests {
             (DescentFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
             (DescentFinding::Failed(resource, denied), StateLabel::Parked),
             (DescentFinding::Refused(resource), StateLabel::Parked),
+            (DescentFinding::Denied(resource), StateLabel::Parked),
         ] {
             let _ = watch.wait_on(finding);
             assert_eq!(watch.state().label(), label, "{finding:?}");

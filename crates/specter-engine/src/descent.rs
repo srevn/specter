@@ -334,7 +334,7 @@ impl Engine {
                     prefix: Some(prefix),
                 });
             }
-            (DescentFinding::Refused(_), prefix, _) => {
+            (DescentFinding::Refused(_) | DescentFinding::Denied(_), prefix, _) => {
                 out.diagnostics
                     .push(Diagnostic::WatchParked { watch: watch.reference(id), prefix });
             }

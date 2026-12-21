@@ -97,9 +97,11 @@ impl<'e> WatchAccount<'e> {
             WatchState::Pending(descent) => match descent.finding() {
                 Some(DescentFinding::Absent(name)) => awaiting(name, None),
                 Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
-                Some(DescentFinding::Failed(..) | DescentFinding::Refused(_)) => {
-                    StateAccount::Parked { resumes_at: self.watch.prefix().map(path) }
-                }
+                Some(
+                    DescentFinding::Failed(..)
+                    | DescentFinding::Refused(_)
+                    | DescentFinding::Denied(_),
+                ) => StateAccount::Parked { resumes_at: self.watch.prefix().map(path) },
                 // It has taken no look yet, which a step's round always takes: it waits for its
                 // anchor.
                 None => awaiting(self.watch.anchor(), None),

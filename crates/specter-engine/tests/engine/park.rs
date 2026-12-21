@@ -113,9 +113,10 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
 }
 
 /// A watch parked on its read's denial, whose kernel watch is refused at the next change beside it,
-/// is told nothing of the refusal: its anchor is asked for, and no line is said.
+/// is told so: a denied read is no refusal of the watch, so the refusal is news, and so is the
+/// watch's rest on it.
 #[test]
-fn a_kernel_watch_refused_after_a_denied_read_is_not_said() {
+fn a_kernel_watch_refused_after_a_denied_read_is_said() {
     let mut harness = Harness::new(["/var/log/"]);
     harness.attach(request("P", "/var/log"));
     harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
@@ -128,8 +129,8 @@ fn a_kernel_watch_refused_after_a_denied_read_is_not_said() {
     let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/var/log"], "asked for, and refused");
-    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
-    assert_eq!(harness.watch("P").state(harness.now()), parked, "it rests as it was");
+    assert_eq!(said(&beside), ["kernel_watch_refused", "watch_parked"], "{:?}", beside.diagnostics);
+    assert_eq!(harness.watch("P").state(harness.now()), parked, "it stands where it stood");
 }
 
 /// A Seed whose reads fail for want of a resource until its deadline rests unread, holding its

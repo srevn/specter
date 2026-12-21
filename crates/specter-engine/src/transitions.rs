@@ -745,9 +745,9 @@ impl Engine {
     /// directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
     /// directory above the slot it was met at, whose next change has it look again. It does not look
     /// now: a look would meet the refusal again, the anchor's watch inside this step, its read a
-    /// walk's round trip on, and a lookup at once. `refusal` is a refusal, never an absence
-    /// ([`DescentFinding::is_refusal`]): an anchor found absent is lost, and looks at once
-    /// ([`Self::lose_anchor`]).
+    /// walk's round trip on, and a lookup at once. `refusal` is the one of the three it was
+    /// ([`DescentFinding::Refused`], [`DescentFinding::Denied`], [`DescentFinding::Failed`]), never
+    /// an absence: an anchor found absent is lost, and looks at once ([`Self::lose_anchor`]).
     ///
     /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
     /// so nothing it rests on says the denial is the same.
@@ -906,7 +906,7 @@ impl Engine {
             ProbeFailure::Denied { .. } if root.is_base() => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.refuse_anchor(id, DescentFinding::Refused(watch.anchor()), out);
+                self.refuse_anchor(id, DescentFinding::Denied(watch.anchor()), out);
             }
             ProbeFailure::Denied { .. } => {
                 let unread = Arc::from(root.under(watch.path()));
@@ -1009,7 +1009,7 @@ impl Engine {
             ProbeFailure::Denied { .. } if root.is_base() => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.refuse_anchor(id, DescentFinding::Refused(watch.anchor()), out);
+                self.refuse_anchor(id, DescentFinding::Denied(watch.anchor()), out);
             }
             ProbeFailure::Denied { .. } => {
                 let unread = Arc::from(root.under(watch.path()));
@@ -1094,7 +1094,7 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{Baseline, Resource, TreeSnapshot, WatchState};
+    use crate::model::{Baseline, DescentFinding, Resource, TreeSnapshot, WatchState};
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
@@ -1343,6 +1343,18 @@ mod tests {
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "kind cached pre-rebase");
         harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
         assert_eq!(kind(&harness), None, "Rebase-Failed must clear the cached anchor kind");
+    }
+
+    /// A read denied at its anchor, a burst's before its fire or a rebase, rests the watch on that
+    /// denial, never on a refusal of the anchor's watch.
+    #[test]
+    fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
+        for mut harness in [seeding(), rebasing()] {
+            harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+            let watch = harness.watch("w").id();
+            let parked = harness.engine().watches.get(watch).expect("parked");
+            assert_eq!(parked.state().finding(), Some(DescentFinding::Denied(parked.anchor())));
+        }
     }
 
     #[test]
