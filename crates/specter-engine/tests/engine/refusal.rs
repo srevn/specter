@@ -249,8 +249,8 @@ fn a_watch_whose_next_directory_refuses_keeps_where_it_stood() {
 }
 
 /// A watch refused every directory up to `/` stands nowhere: each refusal is said, and it rests on
-/// the last, deaf to its path until an overflow, its anchor's watch placed anew, or a reload that
-/// replaces it.
+/// the last, deaf to its path until an overflow, its anchor bound anew for another watch, or a reload
+/// that replaces it.
 #[test]
 fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
     let mut harness = Harness::new(["/w/"]);
@@ -364,7 +364,8 @@ fn a_refusal_after_another_answer_at_its_slot_is_told_again() {
 
 /// A refusal unbinds its slot and keeps a view's claim on it: the anchor's purge asks no narrowed
 /// union of the refused watch, the outer watch's entry stays claimed, so no let-go reaches the
-/// kernel, and the next claim to arrive asks.
+/// kernel, and the next claim to arrive asks. Its bind lifts the refusal, which sends the watch the
+/// refusal stopped down its path, to hold its anchor by an ask of its own.
 #[test]
 fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     let mut harness = Harness::new(["/p/w/"]);
@@ -384,7 +385,8 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
     let asked = harness.watcher().asks().len();
     harness.attach(request("late", "/p/w", ClassSet::STRUCTURE));
-    assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the next claim asks");
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w", "/p/w"], "late's claim, then inner's");
+    assert_eq!(harness.watch("inner").label(), StateLabel::Verifying, "its Seed reads the anchor");
 }
 
 /// A view's claim on a slot refused before it is no news to the slot: the read that makes the claim
@@ -408,11 +410,11 @@ fn a_views_claim_on_a_slot_refused_before_it_is_told_nothing() {
     }
 }
 
-/// A view a refused widening left on its slot is not compared where another claim's ask binds the
-/// slot: read before that bind, it is told nothing of an entry made since, and the watch that rests
-/// on the refusal rests on. A read of the listing then shows the entry.
+/// A view a refused widening left on its slot is compared where another claim's ask binds the slot,
+/// its registration kept: read before that bind, it is told of the entry made since, which no watch
+/// heard, and its next read shows it. The watch that rested on the refusal holds its anchor again.
 #[test]
-fn a_view_a_refused_widening_strands_is_not_compared_where_another_claim_binds_its_slot() {
+fn a_view_a_refused_widening_strands_is_compared_where_another_claim_binds_its_slot() {
     let mut harness = Harness::new(["/watch/src/"]);
     harness.attach(request("P", "/watch/src", ClassSet::CONTENT));
     harness.read("P");
@@ -430,18 +432,16 @@ fn a_view_a_refused_widening_strands_is_not_compared_where_another_claim_binds_i
 
     let attached = harness.attach(request("B", "/watch/src", ClassSet::CONTENT));
 
-    let both = ClassSet::STRUCTURE | ClassSet::CONTENT;
-    assert_eq!(harness.watcher().watched("/watch/src"), Some(both), "bound for both claims");
-    let compared =
-        attached.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }));
-    assert!(!compared, "{:?}", attached.diagnostics);
-    assert_eq!(harness.watch("outer").label(), StateLabel::Idle);
+    let line = Diagnostic::BoundNotAsRead {
+        watch: harness.watch("outer").reference(),
+        path: path("/watch/src"),
+    };
+    assert!(attached.diagnostics.contains(&line), "{:?}", attached.diagnostics);
     assert!(!shows_x(&harness), "outer's view of src, read before x");
-    assert_eq!(harness.watch("P").label(), StateLabel::Parked, "P rests on the refusal");
-
-    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.conclude("outer");
-    assert!(shows_x(&harness), "a read of the listing shows x");
+    assert!(shows_x(&harness), "its next read shows x");
+    assert_eq!(lifted(&attached), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "P's Seed reads its anchor");
 }
 
 /// A refusal of a name whose object left, heard through the registration the refusal left standing,

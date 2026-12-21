@@ -13,8 +13,9 @@
 //! taken once its registration stood, which the engine compares with the views the registration
 //! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
 //! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
-//! has just asked, and — where the registration is new — every view on the slot, and every read in
-//! flight there, which may have read the object the registration left.
+//! has just asked, and — where the registration is new, or stood through a refusal of the slot's
+//! last ask — every view on the slot, and every read in flight there, which may have read the object
+//! the registration left.
 //!
 //! A claim a watch without its anchor makes stands by an answer: the anchor's by its own, which it
 //! asks whoever else's watch stands there ([`Engine::claim_anchor`]), and the one above the anchor
@@ -257,16 +258,17 @@ impl Engine {
     /// go, which removes one of the claims that exist, or by a climb, a directory toward `/`. No
     /// answer that finds nothing or refuses sends a watch without its anchor down its path: it rests
     /// on the answer ([`Self::vanish`], [`Self::refuse`]). So over a disk that stands still a watch
-    /// takes one descent, one more after the bind of the directory it comes to wait in, and one more
-    /// for each directory a climb binds above an absence or a refusal an ask met; a further one needs
-    /// the disk to move between a bind and the look after it. A hold is put in doubt inside a round
-    /// by a claim its watch stood on going, once a claim, or by a watch placed anew on the directory
-    /// it stands on, once a slot on a disk that stands still, and its look then owes two asks at
-    /// most, its anchor's and its stand's. No answer commits a view or fires. The loop asserts, in
-    /// debug builds, a bound a spin reaches: the slots owed as the round starts, whatever the step
-    /// reaped, and two asks of every slot for every watch, between two batches; and as many batches.
-    /// A writer that moves a watched path under its looks that many times inside one step reaches
-    /// it too.
+    /// takes one descent, one more after the bind of the directory it comes to wait in, one more
+    /// for each directory a climb binds above an absence or a refusal an ask met, and one more where
+    /// another claim's ask binds its anchor's slot anew ([`Self::place`]); a further one needs the
+    /// disk to move between a bind and the look after it, or the sensor to refuse what it bound and
+    /// bind it again. A hold is put in doubt inside a round by a claim its watch stood on going,
+    /// once a claim, or by a watch placed anew on the directory it stands on, once a slot on a disk
+    /// that stands still, and its look then owes two asks at most, its anchor's and its stand's. No
+    /// answer commits a view or fires. The loop asserts, in debug builds, a bound a spin reaches:
+    /// the slots owed as the round starts, whatever the step reaped, and two asks of every slot for
+    /// every watch, between two batches; and as many batches. A writer that moves a watched path
+    /// under its looks that many times inside one step reaches it too.
     pub(crate) fn answer_watches(
         &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
     ) {
@@ -297,26 +299,31 @@ impl Engine {
     }
 
     /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, says of the slot
-    /// and tells the claims there. Each route tells the Tree before it tells a claim, so a claim
-    /// that goes reads the slot as the answer left it.
+    /// and tells the claims there. A watch kept at a slot held refused is told as one placed anew
+    /// is ([`Self::place`]). Each route tells the Tree before it tells a claim, so a claim that goes
+    /// reads the slot as the answer left it.
     fn on_watch_outcome(
         &mut self, resource: ResourceId, askers: &[ClaimKey], outcome: WatchOutcome, now: Instant,
         out: &mut StepOutput,
     ) {
         match outcome {
-            WatchOutcome::Kept(bound) => self.keep(resource, askers, &bound, now, out),
-            WatchOutcome::Placed(bound) => self.place(resource, askers, &bound, now, out),
+            WatchOutcome::Kept(bound) if self.tree.refusal(resource).is_none() => {
+                self.keep(resource, askers, &bound, now, out);
+            }
+            WatchOutcome::Kept(bound) | WatchOutcome::Placed(bound) => {
+                self.place(resource, askers, &bound, now, out);
+            }
             WatchOutcome::Vanished => self.vanish(resource, askers, now, out),
             WatchOutcome::Failed(failure) => self.refuse(resource, failure, out),
         }
     }
 
-    /// The watch stood on the object it was on, as `bound`: the slot is bound ([`Tree::bind`]), news
-    /// to a claim that awaited it alone, the registration being new for what that claim added: an
-    /// anchor is held ([`Self::hold_anchor`]), and a prefix moves there ([`Self::move_prefix`]),
-    /// its watch looking down again where it holds no anchor. Of the views, only a claim that read
-    /// its entry before it asked holds a read the watch did not cover; one let go since its ask took
-    /// its entry out of the view with it.
+    /// The watch stood on the object it was on, as `bound`, at a slot not held refused, which is
+    /// bound ([`Tree::bind`]): news to a claim that awaited it alone, the registration being new
+    /// for what that claim added. An anchor is held ([`Self::hold_anchor`]), and a prefix moves there
+    /// ([`Self::move_prefix`]), its watch looking down again where it holds no anchor. Of the views,
+    /// only a claim that read its entry before it asked holds a read the watch did not cover; one
+    /// let go since its ask took its entry out of the view with it.
     fn keep(
         &mut self, resource: ResourceId, askers: &[ClaimKey], bound: &EntryStat, now: Instant,
         out: &mut StepOutput,
@@ -352,13 +359,14 @@ impl Engine {
         }
     }
 
-    /// The watch was placed anew on the object the name holds, as `bound`, by a registration that
-    /// vouches for no look and no read before it: the slot is bound ([`Tree::bind`]). Beside the
-    /// claims that awaited it, told as [`Self::keep`] tells them, each watch anchored there with no
-    /// claim looks down its path again, as each that rests there on an absence does; each that stands
-    /// there holding its anchor looks to say whether it still does; and every view of the slot is
-    /// compared. A watch that rests there on a refusal is told nothing: a registration puts no
-    /// absence in doubt.
+    /// The watch is on the object the name holds, as `bound`, by a registration that vouches for no
+    /// look and no read before it: one placed anew, or one kept at a slot held refused, which heard
+    /// until now what the claims before that refusal asked for. The slot is bound ([`Tree::bind`]).
+    /// Beside the claims that awaited it, told as [`Self::keep`] tells them, each watch anchored
+    /// there with no claim looks down its path again, as each that rests there on an absence does;
+    /// each that stands there holding its anchor looks to say whether it still does; and every view
+    /// of the slot is compared. A watch that rests there on a refusal is told nothing: a registration
+    /// puts no absence in doubt.
     ///
     /// Each anchor's holder is read at its own claim's turn: a hold this answer makes follows the
     /// registration, and is not compared; one made before it was made over the object the

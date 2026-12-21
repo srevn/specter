@@ -364,7 +364,8 @@ it `show` says what the watch waits for.
   (`resumes at a change in <directory>`), and in none where every
   directory up to `/` refuses. An entry made or removed in that directory
   resumes it, as do `disable` and `enable`, a reload that replaces the
-  watch, and the kernel dropping change notices; a repair of the path's
+  watch, a kernel watch newly taken on the same path for another watch,
+  and the kernel dropping change notices; a repair of the path's
   permissions alone is not heard.
 - **`batching`** — a change woke the watch, and it rests before its next
   read. While the quiet window governs, `show` says `quiet 37s of 2m`: the

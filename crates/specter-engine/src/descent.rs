@@ -221,15 +221,16 @@ impl Engine {
         self.start_seed_burst(id, trigger, now, out);
     }
 
-    /// `id` is stopped at `finding`: a look down its path met it, or an ask at the slot of its stand
-    /// or of its anchor was refused there or found nothing ([`Self::refuse`], [`Self::vanish`]). An
-    /// absence marks its path seen incomplete, believed or not; then the watch comes to stand on
-    /// the directory above the finding's slot, and waits there ([`Self::wait`]) — now where it stands
-    /// there, and by the answer where its claim there awaits one ([`Self::on_watch_outcome`]). So
-    /// an ask's finding climbs: a watch refused the directory it would stand on, or told nothing is
-    /// there, stands on the one above, and where it ends does not turn on where it stood. Where no
-    /// directory is above, `/` having refused its watch, it waits standing where it stood, deaf to
-    /// its path until an overflow, its anchor's watch placed anew, or a reload that replaces it.
+    /// `id` is stopped at `finding`: a look down its path met it, a read of its anchor was denied
+    /// ([`Self::refuse_anchor`]), or an ask at the slot of its stand or of its anchor was refused
+    /// there or found nothing ([`Self::refuse`], [`Self::vanish`]). An absence marks its path seen
+    /// incomplete, believed or not; then the watch comes to stand on the directory above the
+    /// finding's slot, and waits there ([`Self::wait`]) — now where it stands there, and by the
+    /// answer where its claim there awaits one ([`Self::on_watch_outcome`]). So an ask's finding
+    /// climbs: a watch refused the directory it would stand on, or told nothing is there, stands on
+    /// the one above, and where it ends does not turn on where it stood. Where no directory is above,
+    /// `/` having refused its watch, it waits standing where it stood, deaf to its path until an
+    /// overflow, its anchor's slot bound anew ([`Self::place`]), or a reload that replaces it.
     pub(crate) fn stop(&mut self, id: WatchId, finding: DescentFinding, out: &mut StepOutput) {
         if !finding.is_refusal()
             && let Some(watch) = self.watches.get_mut(id)

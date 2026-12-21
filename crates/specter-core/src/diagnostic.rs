@@ -411,10 +411,10 @@ pub enum Diagnostic {
     },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `prefix` is the directory
-    /// it stands on, where a change resumes it; with none, an overflow, its anchor's watch placed
-    /// anew, or a reload that replaces it does. `refusal` is there where it rests on a refused kernel
-    /// watch, whose own line ([`Self::KernelWatchRefused`]) may have been said long before; a failed
-    /// lookup and a denied read are each said by the line before this one.
+    /// it stands on, where a change resumes it; with none, an overflow, its anchor bound anew for
+    /// another watch, or a reload that replaces it does. `refusal` is there where it rests on a
+    /// refused kernel watch, whose own line ([`Self::KernelWatchRefused`]) may have been said long
+    /// before; a failed lookup and a denied read are each said by the line before this one.
     WatchParked {
         #[serde(flatten)]
         watch: WatchRef,
