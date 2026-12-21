@@ -321,8 +321,8 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
         EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRead, ProbeRequest,
-        ProbeResponse, ResourceId, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome,
-        WatchParameters, WatchRequest,
+        ProbeResponse, ResourceId, SettleSpec, SpawnSpec, StateLabel, WatchFailure, WatchId,
+        WatchOutcome, WatchParameters, WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -2960,7 +2960,7 @@ actions = [{ exec = ["true"] }]
     }
 
     // ============================================================
-    // Drain order: sensor inputs precede effect completions
+    // Drain order: sensor inputs precede what is due and effect completions
     // ============================================================
 
     /// Sensor inputs drain BEFORE effect completions: pre-arm the fs-event queue + the
@@ -3000,6 +3000,50 @@ actions = [{ exec = ["true"] }]
         // Continue.
         wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+    }
+
+    /// A walk's answer is stepped before what is due in its tick, so it meets its burst's deadline
+    /// armed though the deadline fell before the tick: a write heard under the walk keeps the answer
+    /// from being the burst's last, the burst rests, and the deadline sends its closing read. Taken
+    /// after what is due, the answer would be the burst's last, and would run.
+    #[test]
+    fn the_tick_steps_a_walks_answer_before_what_is_due() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let mut rig =
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
+        let request = request("w", "/w");
+        let ms = Duration::from_millis;
+        let settle = SettleSpec { settle: ms(1), max_settle: ms(5) };
+        let mut harness = Harness::new(["/w/a"]);
+        harness.attach(WatchRequest {
+            parameters: WatchParameters { settle, ..request.parameters },
+            ..request
+        });
+        harness.read("w");
+        harness.disk_mut().write("/w/a", 1);
+        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.advance_to_read("w");
+        harness.disk_mut().write("/w/a", 2);
+        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        let read = harness.request("w");
+        let (watch, correlation) = (read.owner, read.correlation);
+        let outcome = harness.disk().probe(read);
+        // The harness's clock starts at the wall's, and is a millisecond on: the deadline falls
+        // inside the sleep.
+        std::thread::sleep(ms(10));
+        rig.driver.engine = harness.into_engine();
+        rig.prober_sink
+            .send(ProbeResponse { owner: watch, correlation, outcome })
+            .expect("send into wake'd channel");
+
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+
+        assert!(take_effects(&rig).is_empty(), "nothing runs");
+        let reads = rig.prober.take_submitted();
+        assert!(
+            matches!(reads.as_slice(), [ProbeRequest { owner, .. }] if *owner == watch),
+            "w reads again: {reads:?}",
+        );
     }
 
     /// An overflow the watcher reads reaches the engine in the tick that drains it: the watch it

@@ -120,6 +120,25 @@ fn a_resting_burst_says_when_its_read_is_sent() {
     assert!(harness.watch("w").is_probing(), "a settle shortened: its read sent");
 }
 
+/// A write heard after a settle shortened under a rest does not hurry the read the burst rests for:
+/// it is sent where it was due before the write.
+#[test]
+fn a_write_after_a_settle_shortened_under_a_rest_does_not_hurry_its_read() {
+    let ms = Duration::from_millis;
+    let mut harness = woken();
+    harness.advance(ms(50));
+    harness.step(watches([request(ms(25))]));
+    harness.advance(ms(10));
+
+    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+
+    assert_eq!(reads_in_ms(&harness, "w"), 40);
+    harness.advance(ms(39));
+    assert!(!harness.watch("w").is_probing(), "it rests on");
+    harness.advance(ms(1));
+    assert!(harness.watch("w").is_probing(), "its read sent");
+}
+
 /// A burst whose deadline falls while its read is in flight says the deadline is reached: none of
 /// it is left.
 #[test]
