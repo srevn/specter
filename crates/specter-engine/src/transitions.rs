@@ -29,8 +29,8 @@ impl Engine {
     /// Dispatch an [`FsEvent`] for `id`.
     ///
     /// Routing:
-    /// 1. Idempotence guard — `watch_demand == 0` ⇒ `EventOnUnwatchedResource` + drop (race between
-    ///    `Unwatch` and the Sensor's drain).
+    /// 1. Idempotence guard — a slot no claim leans on ⇒ `EventOnUnwatchedResource` + drop: the
+    ///    kernel queued the note before the slot's watch was let go.
     /// 2. The watches that stand or wait at the slot: a departure is the slot's object leaving its
     ///    name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads
     ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
@@ -50,20 +50,16 @@ impl Engine {
         &mut self, id: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
     ) {
         // Idempotence + the single pre-dispatch resource resolution. One `tree.get`: a stale id or
-        // `watch_demand == 0` is a race between Unwatch and the Sensor's drain (drop with
-        // `EventOnUnwatchedResource`). A live, watched slot yields what the event says, noted here
-        // — pre-dispatch, off the proven-live `&Resource`. Its path is the staleness-immune
-        // historical fact the burst accumulators and the lines need: a later covering dispatch can
-        // reap the slot, so a post-dispatch `path_of` would be fallible exactly where the obligation
-        // must not lose an entry, nor a line its place.
-        let Some(resource) = self.tree.get(id) else {
+        // a slot no claim leans on is a note the kernel queued before the slot's watch was let go
+        // (drop with `EventOnUnwatchedResource`). A live, watched slot yields what the event says,
+        // noted here — pre-dispatch, off the proven-live `&Resource`. Its path is the
+        // staleness-immune historical fact the burst accumulators and the lines need: a later
+        // covering dispatch can reap the slot, so a post-dispatch `path_of` would be fallible exactly
+        // where the obligation must not lose an entry, nor a line its place.
+        let Some(resource) = self.tree.get(id).filter(|resource| resource.is_claimed()) else {
             out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
         };
-        if resource.watch_demand() == 0 {
-            out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
-            return;
-        }
         // Noted once, the same to every watch the event reaches, off an `Arc::clone` of the slot's
         // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
         // kind, which gives a departure its class and each covering watch its class of the slot, is
@@ -95,8 +91,8 @@ impl Engine {
             // No consumer: no watch covers the slot, and the note sent no watch down its path, to
             // find its anchor or to say whether it still holds it — a claim that does nothing with
             // a note is no consumer of it, as a held watch's on its anchor's directory is of an entry
-            // made beside its anchor. Distinct from `EventOnUnwatchedResource` (the `watch_demand ==
-            // 0` race earlier) so log levels can diverge.
+            // made beside its anchor. Distinct from `EventOnUnwatchedResource` (a slot no claim leans
+            // on, earlier) so log levels can diverge.
             out.diagnostics
                 .push(Diagnostic::EventNoConsumer { path: Arc::clone(note.path()).into() });
             return;
@@ -1239,8 +1235,8 @@ mod tests {
             "baseline kept across the loss",
         );
         assert!(live.view().is_none());
-        // watch_demand on anchor → 0; its watch let go.
-        assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 0);
+        // No claim leans on the anchor: its watch let go.
+        assert!(!engine.tree.get(root).unwrap().is_claimed());
         assert!(asks(&engine.tree, &out).contains(&(root, None)), "{:?}", out.asks);
     }
 
@@ -1252,7 +1248,7 @@ mod tests {
     fn fs_event_removed_at_anchor_idle_releases_watch_and_keeps_baseline() {
         let (mut engine, watch, root, now) = engine_with_root_watch();
         let now = seed_to_idle(&mut engine, watch, &dir_snapshot(&[]), now);
-        assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
+        assert!(engine.tree.get(root).unwrap().is_claimed());
         assert!(engine.watches.get(watch).unwrap().view().is_some());
 
         let _ = engine.dispatch(
@@ -1260,7 +1256,7 @@ mod tests {
             now,
         );
 
-        assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 0);
+        assert!(!engine.tree.get(root).unwrap().is_claimed());
         let live = engine.watches.get(watch).unwrap();
         assert!(!live.state().holds_anchor());
         assert_eq!(
@@ -1408,7 +1404,7 @@ mod tests {
         let live = engine.watches.get(watch).expect("the watch lives");
         assert!(matches!(live.state(), WatchState::Pending(_)), "{:?}", live.state());
         assert!(live.kind().is_none(), "its kind goes with its anchor");
-        assert_eq!(engine.tree.get(live.anchor()).map(Resource::watch_demand), Some(0));
+        assert_eq!(engine.tree.get(live.anchor()).map(Resource::is_claimed), Some(false));
         assert!(out.descents.contains(&watch));
 
         let mut again = StepOutput::default();

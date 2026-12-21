@@ -343,13 +343,12 @@ pub enum Diagnostic {
         path: LossyPath,
         event: FsEvent,
     },
-    /// `FsEvent` arrived for a Resource whose `watch_demand == 0` — race between `Unwatch` op and
-    /// the Sensor's kqueue drain. True "stale FD" race; the engine cannot route this event anywhere.
+    /// An event at a slot no claim leans on: one the kernel queued before the slot's watch was let
+    /// go, which the engine cannot route anywhere.
     EventOnUnwatchedResource { resource: ResourceId },
-    /// `FsEvent` arrived for a Resource that is genuinely Watched (`watch_demand > 0`), which no
-    /// watch covers and where it sent no waiting watch down its path — typically an entry made beside
-    /// a held anchor, heard by the watch's claim on its directory: normal operation, not a race or
-    /// a bug.
+    /// An event at a slot a claim leans on, which no watch covers and where it sent no waiting watch
+    /// down its path — typically an entry made beside a held anchor, heard by the watch's claim on
+    /// its directory: normal operation, not a race or a bug.
     EventNoConsumer { path: LossyPath },
     /// The sensor could not put a watch on `path`, as `failure` says
     /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a

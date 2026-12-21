@@ -997,8 +997,8 @@ fn disable_suppresses_fires_enable_restores_them() {
         ResponseSnapshot::Ok,
     ));
 
-    // Touch while disabled. The watch is gone from the engine, and reaped; the kqueue / inotify watch
-    // FD is closed by the dispatched `Unwatch` op. No fire path can reach the broker.
+    // Touch while disabled. The watch is gone from the engine, and reaped, and its kernel watch let
+    // go in the step that detached it. No fire path can reach the broker.
     touch_unique(&anchor, "while-disabled");
     // Settle window is 50ms; a fire — were one to occur — would surface well inside one second. The
     // deadline is the upper bound on "we waited long enough for a real fire to land", not a tight

@@ -784,7 +784,7 @@ mod tests {
 
         release_watch(&mut tree, resource, prefix, &mut out);
         assert_eq!(asks(&tree, &out), [(resource, None)]);
-        assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
+        assert_eq!(tree.get(resource).map(Resource::is_claimed), Some(false), "the slot stays");
     }
 
     /// The round where no test of the edge reads it: under a watcher of its own whose disk moves as

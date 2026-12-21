@@ -125,18 +125,6 @@ impl Resource {
         !self.children.is_empty() || !self.anchored.is_empty() || !self.claims.is_empty()
     }
 
-    /// Number of distinct claims holding watch-demand at this Resource. Derived from
-    /// [`Self::claims`]; `0` ⇔ no claim leans on the slot.
-    ///
-    /// Callers comparing `> 0` should prefer [`Self::is_claimed`] for clarity; the numeric accessor
-    /// exists for tests and diagnostic logs that quote the count.
-    #[must_use]
-    pub(crate) fn watch_demand(&self) -> u32 {
-        // Typical fan-out is single-digit; cast is safe well below `u32::MAX`. Saturating cast as
-        // defence-in-depth.
-        u32::try_from(self.claims.len()).unwrap_or(u32::MAX)
-    }
-
     /// Whether a claim leans on this slot's watch — not whether the watch is on the object under
     /// the slot's name, which the Tree marks ([`crate::model::Tree::claim`]).
     #[must_use]
@@ -213,26 +201,24 @@ mod tests {
         assert!(resource.is_held());
     }
 
-    /// Fresh `Resource` carries an empty claims map ⇒ `events_union()` returns `EMPTY` and
-    /// `watch_demand()` returns `0`.
+    /// Fresh `Resource` carries an empty claims map ⇒ `events_union()` returns `EMPTY`, and no claim
+    /// leans on it.
     #[test]
     fn fresh_resource_events_union_is_empty() {
         let resource = Resource::new(None, dummy_segment(), dummy_path());
         assert_eq!(resource.events_union(), ClassSet::EMPTY);
-        assert_eq!(resource.watch_demand(), 0);
         assert!(!resource.is_claimed());
     }
 
-    /// `watch_demand()` counts distinct claims; `events_union()` OR-folds their masks. Two claims
-    /// with disjoint masks produce a union containing both.
+    /// `events_union()` OR-folds the claims' masks: two claims with disjoint masks produce a union
+    /// containing both.
     #[test]
-    fn claims_map_yields_count_and_union() {
+    fn claims_map_yields_union() {
         let mut resource = Resource::new(None, dummy_segment(), dummy_path());
         resource.claims.insert(ClaimKey::Anchor(WatchId::default()), ClassSet::CONTENT);
         // A second `Anchor` from a different watch would normally collide on the slotmap key; use a
         // distinct [`ClaimKey`] variant to keep the test free of slotmap setup boilerplate.
         resource.claims.insert(ClaimKey::Prefix(WatchId::default()), ClassSet::STRUCTURE);
-        assert_eq!(resource.watch_demand(), 2);
         assert_eq!(resource.events_union(), ClassSet::CONTENT | ClassSet::STRUCTURE);
         assert!(resource.is_claimed());
     }
