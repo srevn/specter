@@ -4,8 +4,8 @@
 
 use super::{chains, path, request, undischarged, unreadable};
 use specter_core::{
-    ClassSet, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, WindowTrigger,
+    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent,
+    LossyPath, ProbeFailure, ProbeOutcome, ProofAuthority, StateAccount, StateLabel, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Input, TreeSnapshot};
@@ -202,4 +202,32 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
     assert_eq!(cut_short, Some(&Some(window)), "the entry the surprise showed");
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     assert_eq!(chains(&harness, "build"), [Path::new("/src")], "the read after the run");
+}
+
+/// Entries a look's answer claims, in the step its reached deadline sends the closing read, are left
+/// out of that read, their asks answered after it is sent: one claimed again, whose object left its
+/// name and came back, and one claimed anew.
+#[test]
+fn entries_claimed_in_the_step_that_sends_the_closing_read_are_left_out_of_it() {
+    let mut harness = Harness::new(["/w/a", "/w/b"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().rename("/w/a", "/w/away");
+    harness.disk_mut().rename("/w/away", "/w/a");
+    harness.disk_mut().create("/w/c");
+    harness.inject("/w/a", FsEvent::Gone(Departure::Renamed));
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance(Duration::ZERO);
+    let deadline = match harness.watch("w").state(harness.now()) {
+        StateAccount::Verifying { burst, .. } => Duration::from_millis(burst.deadline_in_ms),
+        other => panic!("expected w reading its look, got {other:?}"),
+    };
+    harness.advance(deadline);
+    assert_eq!(chains(&harness, "w"), [Path::new("/w")], "the look, out at the deadline");
+    let asked = harness.watcher().asks().len();
+
+    harness.read("w");
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/a", "/w/c"], "each claim asks");
+    assert_eq!(chains(&harness, "w"), [Path::new("/w")], "the closing read");
 }
