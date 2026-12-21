@@ -896,9 +896,7 @@ impl Watch {
 
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_))` — a read of the state's
     /// structural shape, *not* a variant transition (the variant-level move is
-    /// [`Self::transition_state`]'s). Sole production caller surface: `burst.rs` named helpers —
-    /// the single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
-    /// [`Self::post_fire_burst_mut`].
+    /// [`Self::transition_state`]'s).
     pub(crate) const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
         match &mut self.state {
             WatchState::Active(ActiveBurst::PreFire(burst)) => Some(burst),
@@ -1575,9 +1573,7 @@ mod tests {
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
         PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, WindowOpening,
     };
-    use crate::testkit::{
-        awaiting, batching_burst, held, path_set, rebasing, run, timer, unit_pre,
-    };
+    use crate::testkit::{awaiting, batching_burst, held, path_set, rebasing, run, timer};
     use specter_core::{
         CorrelationId, EffectOutcome, ProbeCorrelation, ProofObligation, WindowTrigger,
     };
@@ -1617,18 +1613,18 @@ mod tests {
     #[test]
     fn is_draining_is_true_only_on_active_pre_fire_draining() {
         // Active PreFire Draining — true.
-        let draining = WatchState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
-            PreFirePhase::Draining,
-            timer(1),
-        ))));
+        let draining = WatchState::Active(ActiveBurst::PreFire(Box::new(PreFireBurst {
+            phase: PreFirePhase::Draining,
+            ..batching_burst(timer(1), timer(1))
+        })));
         assert!(draining.is_draining());
 
         // Every other shape — false.
         for state in [
             WatchState::Idle,
             pending(),
-            WatchState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
-                PreFirePhase::Verifying {
+            WatchState::Active(ActiveBurst::PreFire(Box::new(PreFireBurst {
+                phase: PreFirePhase::Verifying {
                     reach: Reach::Close,
                     slot: ProbeSlot::default(),
                     root: EntryPath::BASE,
@@ -1636,8 +1632,8 @@ mod tests {
                     obligation: ProofObligation::WholeSubtree,
                     sent: Instant::now(),
                 },
-                timer(1),
-            )))),
+                ..batching_burst(timer(1), timer(1))
+            }))),
             WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2))))),
             WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 PostFirePhase::Awaiting(run(1, 1)),
@@ -1701,8 +1697,8 @@ mod tests {
     #[test]
     fn probe_correlation_and_take_probe_track_the_slot_of_the_phase_that_reads() {
         let correlation = ProbeCorrelation::from(42);
-        let mut reading = WatchState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
-            PreFirePhase::Verifying {
+        let mut reading = WatchState::Active(ActiveBurst::PreFire(Box::new(PreFireBurst {
+            phase: PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::armed(correlation),
                 root: EntryPath::BASE,
@@ -1710,8 +1706,8 @@ mod tests {
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
             },
-            timer(1),
-        ))));
+            ..batching_burst(timer(1), timer(1))
+        })));
         assert_eq!(reading.probe_correlation(), Some(correlation));
 
         // take_probe consumes exactly once and idles the slot.
@@ -1850,8 +1846,8 @@ mod tests {
         // Pre-fire: a departure is owed at the listing that held it.
         let mut covers = EntryNotes::default();
         covers.note(EntryNote::File(at("/w/c3")));
-        let mut burst = unit_pre(
-            PreFirePhase::Verifying {
+        let mut burst = PreFireBurst {
+            phase: PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::default(),
                 root: EntryPath::BASE,
@@ -1859,8 +1855,8 @@ mod tests {
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
             },
-            timer(2),
-        );
+            ..batching_burst(timer(2), timer(2))
+        };
         burst.named.note(EntryNote::Gone(at("/w/d/x")));
         burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
         watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(burst))));

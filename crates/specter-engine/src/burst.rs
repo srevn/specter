@@ -1,4 +1,5 @@
-//! The writers of a burst's phase and variant, and the rule a walk's root is chosen by.
+//! A burst's transitions, each gated, read and emitted here, its phase written by the burst's own
+//! edge and its variant here; and the rule a walk's root is chosen by.
 
 use crate::Engine;
 use crate::model::{
@@ -49,7 +50,7 @@ impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
 const LOOK_REST: u32 = 20;
 
 impl Engine {
-    /// Precondition gate for the phase writers. Returns `true` iff `id` is live and in a state
+    /// Precondition gate for a burst's transitions. Returns `true` iff `id` is live and in a state
     /// `helper` may be called in ([`admits`]); on a state mismatch emits
     /// [`Diagnostic::InvalidBurstTransition`] and returns `false`. A stale `WatchId` (no live slot)
     /// is a benign post-detach race and returns `false` silently — the diagnostic is reserved for
@@ -242,7 +243,7 @@ impl Engine {
             return DriveOutcome::Dropped;
         }
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) {
-            return match (origin, &burst.phase) {
+            return match (origin, burst.phase()) {
                 (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
                     burst.absorb(note);
                     DriveOutcome::Absorbed
@@ -274,7 +275,7 @@ impl Engine {
             by: WindowTrigger::Event,
             path: Some(Arc::clone(note.path())),
         });
-        let rests_again = match burst.phase {
+        let rests_again = match burst.phase() {
             PreFirePhase::Batching { reach: Reach::Close, .. } => {
                 burst.rest(settle).0 == Reach::Look
             }
@@ -289,15 +290,9 @@ impl Engine {
         DriveOutcome::Joined
     }
 
-    /// The burst holds no walk: it rests for the read it takes next, on a `Settle` timer armed where
-    /// that read is due ([`PreFireBurst::rest`]) — a look, its pace allowing, where one is owed
-    /// before the window's close; the closing read at the close otherwise. The one writer of
-    /// `Batching` after a burst's birth, which rests by the same rule ([`PreFireBurst::new`]), so a
-    /// resting burst's timer is always armed at an instant the burst holds; one armed at an instant
-    /// already past pops in the tick that armed it or the next, and nothing here reads the clock.
-    ///
-    /// No walk is in flight when it is called: a `Verifying` slot reaching the phase overwrite armed
-    /// would strand its correlation.
+    /// The burst holds no walk, and rests for the read it takes next ([`PreFireBurst::rest_again`])
+    /// on a `Settle` timer armed at the instant that read is due: one already past pops in the tick
+    /// that armed it or the next, and nothing here reads the clock.
     pub(crate) fn transition_to_batching(&mut self, watch: WatchId, out: &mut StepOutput) {
         if !self.require(watch, BurstHelper::TransitionToBatching, out) {
             return;
@@ -312,9 +307,7 @@ impl Engine {
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
             return;
         };
-        let (reach, at) = burst.rest(settle);
-        let timer = self.timers.schedule(at, watch, TimerKind::Settle);
-        burst.phase = PreFirePhase::Batching { reach, timer };
+        burst.rest_again(settle, |at| self.timers.schedule(at, watch, TimerKind::Settle));
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
@@ -328,14 +321,14 @@ impl Engine {
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
             return;
         };
-        if let PreFirePhase::Verifying { reach, covers, sent, .. } = &mut burst.phase {
-            burst.owed.extend(std::mem::take(covers).chains());
+        burst.owe_covers();
+        if let PreFirePhase::Verifying { reach, sent, .. } = *burst.phase() {
             match reach {
                 // The engine's own measure of what the look cost, emission to answer: under a busy
                 // pool it counts the wait for a worker too.
                 Reach::Look => {
                     burst.next_read =
-                        now + now.saturating_duration_since(*sent).saturating_mul(LOOK_REST);
+                        now + now.saturating_duration_since(sent).saturating_mul(LOOK_REST);
                 }
                 // A closing read was sent for every directory the burst could not read: they are
                 // its own chains, which an unread walk gave back to `named`.
@@ -367,9 +360,7 @@ impl Engine {
         let Some(burst) = watch.pre_fire_burst_mut() else {
             return;
         };
-        if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
-            burst.named.union(std::mem::take(covers));
-        }
+        burst.name_covers();
         for dir in unread {
             if burst.unread.insert(Arc::clone(dir)) {
                 out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
@@ -401,7 +392,7 @@ impl Engine {
         if let Some(burst) = watch.pre_fire_burst_mut() {
             burst.owed = PathScope::Whole;
         } else if let Some(burst) = watch.post_fire_burst_mut() {
-            match burst.phase {
+            match burst.phase() {
                 PostFirePhase::Awaiting(_) => burst.absorbed = PathScope::Whole,
                 PostFirePhase::Rebasing { .. } => burst.residual.owed = PathScope::Whole,
             }
@@ -420,9 +411,7 @@ impl Engine {
         }
         let _ = self.take_owner_probe(watch);
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
-            if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
-                burst.named.union(std::mem::take(covers));
-            }
+            burst.name_covers();
             burst.owed = PathScope::Whole;
         }
         self.transition_to_verifying(watch, Reach::Close, now, out);
@@ -437,8 +426,8 @@ impl Engine {
         }
     }
 
-    /// Phase: `Batching` (or `Draining`) → `Verifying`, a walk of `reach` sent at `now`. Mints a
-    /// fresh correlation; emits `ProbeOp::Probe`.
+    /// Phase: `Batching` (or `Draining`) → `Verifying`, a walk of `reach` sent at `now`
+    /// ([`PreFireBurst::send_read`]). Mints a fresh correlation; emits `ProbeOp::Probe`.
     ///
     /// **The resting timer.** The `Batching → Verifying` arm runs once its timer popped where the
     /// read is due, consumed by `pop_expired` upstream. A closing read sent at once — the deadline's
@@ -504,16 +493,7 @@ impl Engine {
                  Active(PreFire) after require proved it"
             );
         };
-        // One write: the read it is, the armed slot, what the walk covers and reads, and its send
-        // instant ship as a single variant payload, so a half-written `Verifying` is unconstructable.
-        burst.phase = PreFirePhase::Verifying {
-            reach,
-            slot: ProbeSlot::armed(self.correlations.next()),
-            root,
-            covers: burst.named.take(reach),
-            obligation,
-            sent: now,
-        };
+        burst.send_read(reach, ProbeSlot::armed(self.correlations.next()), root, obligation, now);
 
         self.emit_owner_probe(id, out);
     }
@@ -553,27 +533,15 @@ impl Engine {
         walk(watch, burst.rebase(|| self.unwatched_entries(id).into_scope()))
     }
 
-    /// Phase: `Verifying` → `Draining`. Phase swap only — a sweep rests the burst once nothing holds
-    /// it ([`Self::sweep_draining`]), and its timer, already due, takes the reconfirm read.
-    ///
-    /// `Draining` is a unit variant: the stable snapshot lives on `Watch::view`, where the concluding
-    /// answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on the phase
-    /// variant.
-    ///
-    /// The sole caller (`Engine::conclude`, on the deferred fire branch) is reached only from the
-    /// Verifying probe response (slot disarmed before dispatch), so the prior phase is always
-    /// `Verifying`. The unit `Draining` has no `ProbeSlot::Drop` tripwire like its slot-bearing
-    /// peers; the `debug_assert!` is the symmetric backstop.
+    /// Phase: `Verifying` → `Draining`, the burst's run held back ([`PreFireBurst::drain`]). A sweep
+    /// rests it once nothing holds it ([`Self::sweep_draining`]), and its timer, already due, takes
+    /// the reconfirm read.
     pub(crate) fn transition_to_draining(&mut self, watch: WatchId, out: &mut StepOutput) {
         if !self.require(watch, BurstHelper::TransitionToDraining, out) {
             return;
         }
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
-            debug_assert!(
-                matches!(burst.phase, PreFirePhase::Verifying { .. }),
-                "transition_to_draining off a non-Verifying phase (watch = {watch:?})",
-            );
-            burst.phase = PreFirePhase::Draining;
+            burst.drain();
         }
     }
 
@@ -617,9 +585,10 @@ impl Engine {
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
     /// sent at `now`: the walk rooted at `root`, to read `obligation` ([`Self::rebase_walk`]). A
-    /// fresh correlation is minted and the `Rebasing` phase is written armed with it, in one move:
-    /// the slot *is* the phase, so one probe per watch holds by representability (`Awaiting` holds
-    /// no slot). [`Self::emit_owner_probe`] reads the walk back off the phase.
+    /// fresh correlation is minted and the `Rebasing` phase is written armed with it
+    /// (`PostFireBurst::send_rebase`), in one move: the slot *is* the phase, so one probe per watch
+    /// holds by representability (`Awaiting` holds no slot). [`Self::emit_owner_probe`] reads the
+    /// walk back off the phase.
     ///
     /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
     /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
@@ -649,14 +618,7 @@ impl Engine {
                  Active(PostFire) after require proved it"
             );
         };
-        // One write: the armed slot, the walk's root, what it reads and when it was sent ship as a
-        // single variant payload, as `Verifying`'s do.
-        burst.phase = PostFirePhase::Rebasing {
-            slot: ProbeSlot::armed(self.correlations.next()),
-            root,
-            obligation,
-            sent: now,
-        };
+        burst.send_rebase(ProbeSlot::armed(self.correlations.next()), root, obligation, now);
 
         // The choke reads the correlation, the root and the obligation back off the `Rebasing` phase.
         self.emit_owner_probe(watch, out);
@@ -877,8 +839,8 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::model::{
-        Deadline, EntryNote, PathScope, PreFirePhase, Reach, TimerKind, Watch, WatchState,
-        WindowOpening, WindowReopening,
+        Deadline, EntryNote, PathScope, PreFireBurst, PreFirePhase, Reach, TimerKind, Watch,
+        WatchState, WindowOpening, WindowReopening,
     };
     use crate::output::StepOutput;
     use crate::testkit::{
@@ -1004,7 +966,7 @@ mod tests {
         // A Seed reads at its birth: Verifying at construction, ProbeSlot armed. Told nothing, owing
         // the whole subtree, and no window: nothing asked the burst for quiet.
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
-        assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
+        assert!(matches!(burst.phase(), PreFirePhase::Verifying { .. }));
         assert!(burst.named.is_empty(), "nothing was said to a cold Seed");
         assert!(matches!(burst.owed, PathScope::Whole), "a Seed owes the whole subtree");
         assert_eq!(burst.opened, None, "nothing asked a cold Seed for quiet");
@@ -1031,7 +993,7 @@ mod tests {
         );
 
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
-        assert!(matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }));
+        assert!(matches!(burst.phase(), PreFirePhase::Batching { reach: Reach::Look, .. }));
 
         assert_eq!(take_timers(&mut engine), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
@@ -1056,7 +1018,7 @@ mod tests {
         engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
 
         assert!(matches!(
-            engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(|burst| &burst.phase),
+            engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(PreFireBurst::phase),
             Some(PreFirePhase::Verifying { .. })
         ));
         let correlation =
@@ -1201,7 +1163,7 @@ mod tests {
         assert!(out.effects().is_empty(), "a look's answer concludes nothing");
         assert!(
             matches!(
-                engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(|burst| &burst.phase),
+                engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(PreFireBurst::phase),
                 Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
             ),
             "the deadline's closing read follows at once",
@@ -1241,7 +1203,7 @@ mod tests {
                         .watches
                         .get(watch)
                         .and_then(Watch::pre_fire_burst)
-                        .map(|burst| &burst.phase),
+                        .map(PreFireBurst::phase),
                     Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
                 ),
                 "the deadline's closing read follows at once",
@@ -1426,7 +1388,7 @@ mod tests {
             final_expiry,
         );
         let final_phase =
-            &engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst").phase;
+            engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst").phase();
         assert!(
             matches!(final_phase, PreFirePhase::Verifying { .. }),
             "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
@@ -1481,7 +1443,7 @@ mod tests {
         engine.transition_to_draining(watch, &mut out);
 
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
-        assert!(matches!(burst.phase, PreFirePhase::Draining));
+        assert!(matches!(burst.phase(), PreFirePhase::Draining));
         assert!(matches!(burst.owed, PathScope::Whole), "the rest of the burst stands");
     }
 

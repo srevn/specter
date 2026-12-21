@@ -1,5 +1,5 @@
-//! One fire cycle of a watch: its two sides across the fire, their phases and timers, and the verdict
-//! a walk's answer folds to.
+//! One fire cycle of a watch: its two sides across the fire, the edges that write their phases, their
+//! timers, and the verdict a walk's answer folds to.
 
 use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
@@ -326,7 +326,10 @@ impl FoldLatch {
 pub(crate) struct PreFireBurst {
     /// The burst's bound. Reached, the next answer of a closing read that read is the burst's last.
     pub(crate) deadline: Deadline,
-    pub(crate) phase: PreFirePhase,
+    /// Which phase the burst is in: written at its birth and by its own edges ([`Self::rest_again`],
+    /// [`Self::send_read`], [`Self::drain`]), none of them over a walk in flight, whose slot would
+    /// drop armed ([`ProbeSlot`]).
+    pub(super) phase: PreFirePhase,
     /// What events and findings said that no walk has taken ([`EntryNotes::take`]): its trigger,
     /// each later note, and what a walk that could not read gave back. Paths, not slots, so a reaped
     /// trigger leaves its chain.
@@ -422,7 +425,8 @@ pub(crate) enum Reach {
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
 #[derive(Debug)]
 pub(crate) struct PostFireBurst {
-    pub(crate) phase: PostFirePhase,
+    /// Which phase the burst is in: written at its birth and by [`Self::send_rebase`].
+    pub(super) phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
     /// it ([`crate::model::Watch::rebase_baseline`]).
@@ -1021,6 +1025,11 @@ impl PreFireBurst {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn phase(&self) -> &PreFirePhase {
+        &self.phase
+    }
+
     /// The read the burst rests for, and the instant it is due: a look at [`Self::next_read`], where
     /// one is owed ([`EntryNotes::owes_look`]) and comes before the window's close; the closing read
     /// at the close otherwise — a `settle` after the window last opened, and never before
@@ -1029,6 +1038,14 @@ impl PreFireBurst {
     #[must_use]
     pub(crate) fn rest(&self, settle: Duration) -> (Reach, Instant) {
         rest(&self.named, self.opened.as_ref(), self.next_read, settle)
+    }
+
+    /// The burst rests again for the read it takes next ([`Self::rest`], under `settle`), on the
+    /// timer `arm` schedules at the instant that read is due: the rule it was born resting by
+    /// ([`Self::new`]).
+    pub(crate) fn rest_again(&mut self, settle: Duration, arm: impl FnOnce(Instant) -> TimerId) {
+        let (reach, at) = self.rest(settle);
+        self.phase = PreFirePhase::Batching { reach, timer: arm(at) };
     }
 
     /// The window an answer to the walk `sent` then meets: open, by what last opened it, where that
@@ -1066,6 +1083,50 @@ impl PreFireBurst {
         read.union(owed.clone());
         read.union(self.named.chains());
         PathScope::Paths(read)
+    }
+
+    /// A read of `reach` is sent at `sent`, under `slot`: the walk rooted at `root`, to read
+    /// `obligation`, which covers what it takes of what the burst was told ([`EntryNotes::take`]).
+    pub(crate) fn send_read(
+        &mut self, reach: Reach, slot: ProbeSlot, root: EntryPath, obligation: ProofObligation,
+        sent: Instant,
+    ) {
+        self.phase = PreFirePhase::Verifying {
+            reach,
+            slot,
+            root,
+            covers: self.named.take(reach),
+            obligation,
+            sent,
+        };
+    }
+
+    /// What the walk in flight covered is owed every later closing read: its answer read it. Nothing
+    /// where no walk is out.
+    pub(crate) fn owe_covers(&mut self) {
+        if let PreFirePhase::Verifying { covers, .. } = &mut self.phase {
+            self.owed.extend(std::mem::take(covers).chains());
+        }
+    }
+
+    /// What the walk in flight covered is named again: it read none of it. Nothing where no walk is
+    /// out.
+    pub(crate) fn name_covers(&mut self) {
+        if let PreFirePhase::Verifying { covers, .. } = &mut self.phase {
+            self.named.union(std::mem::take(covers));
+        }
+    }
+
+    /// The burst concluded on its walk's answer, and its run is held back.
+    pub(crate) fn drain(&mut self) {
+        // A conclusion is a walk's answer's, so the phase it leaves is `Verifying`. `Draining` holds
+        // no slot whose drop would catch a write from another phase, so the assert does.
+        debug_assert!(
+            matches!(self.phase, PreFirePhase::Verifying { .. }),
+            "drain off a phase that answered no walk: {:?}",
+            self.phase,
+        );
+        self.phase = PreFirePhase::Draining;
     }
 
     /// Set the fold latch — the retro-latch leaf of the [`ActiveBurst::latch_fold`] cascade. Set-only
@@ -1159,6 +1220,11 @@ impl PostFireBurst {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn phase(&self) -> &PostFirePhase {
+        &self.phase
+    }
+
     /// The run absorbs what `note` says; the whole subtree holds it already.
     pub(crate) fn absorb(&mut self, note: &EntryNote) {
         if let PathScope::Paths(absorbed) = &mut self.absorbed {
@@ -1184,6 +1250,14 @@ impl PostFireBurst {
         read.union(absorbed.clone());
         read.union(owed.clone());
         PathScope::Paths(read)
+    }
+
+    /// The run is over, and its one read is sent at `sent` under `slot`: the walk rooted at `root`,
+    /// to read `obligation`. The run it awaited, counted out, drops here.
+    pub(crate) fn send_rebase(
+        &mut self, slot: ProbeSlot, root: EntryPath, obligation: ProofObligation, sent: Instant,
+    ) {
+        self.phase = PostFirePhase::Rebasing { slot, root, obligation, sent };
     }
 
     /// What the baseline keeps where it moves now ([`crate::model::Watch::rebase_baseline`]): at
@@ -1370,7 +1444,7 @@ mod tests {
         StableReason, TimerKind, Window, WindowOpening, WindowTrigger, quiescence_verdict,
     };
     use crate::model::probe::ProbeSlot;
-    use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
+    use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer};
     use specter_core::testkit::entry_path;
     use specter_core::{
         CorrelationId, EffectOutcome, EntryPath, ProofAuthority, ProofObligation, Termination,
@@ -1410,7 +1484,7 @@ mod tests {
             },
             PreFirePhase::Draining,
         ] {
-            let mut burst = unit_pre(phase, timer(42));
+            let mut burst = PreFireBurst { phase, ..batching_burst(timer(42), timer(42)) };
             assert_eq!(burst.timer_token(TimerKind::BurstDeadline), Some(timer(42)));
             burst.deadline = Deadline::Reached;
             assert_eq!(burst.timer_token(TimerKind::BurstDeadline), None);
@@ -1431,7 +1505,7 @@ mod tests {
             },
             PreFirePhase::Draining,
         ] {
-            let burst = unit_pre(phase, timer(42));
+            let burst = PreFireBurst { phase, ..batching_burst(timer(42), timer(42)) };
             assert!(burst.timer_token(TimerKind::Settle).is_none());
         }
     }

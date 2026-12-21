@@ -3,7 +3,7 @@
 //! looks down its path, and its watches and slots are named by their numbers.
 
 use super::SETTLE;
-use crate::model::{Deadline, PreFirePhase, Resource, Tree, WatchState};
+use crate::model::{Deadline, PreFireBurst, PreFirePhase, Resource, Tree, WatchState};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
@@ -83,7 +83,7 @@ pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelati
 #[must_use]
 pub(crate) fn settle_timer(engine: &Engine, id: WatchId) -> TimerId {
     let watch = engine.watches.get(id).unwrap();
-    match watch.pre_fire_burst().map(|burst| &burst.phase) {
+    match watch.pre_fire_burst().map(PreFireBurst::phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
         _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", watch.state()),
     }

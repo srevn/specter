@@ -109,7 +109,7 @@ impl<'e> WatchAccount<'e> {
                 // settle.
                 let settle = self.settle_spec().settle;
                 let account = self.burst_account(burst, settle, now);
-                match &burst.phase {
+                match burst.phase() {
                     PreFirePhase::Batching { timer, .. } => {
                         // A note that moves the window's close past the armed timer leaves it, and
                         // its pop rests the burst again; a settle edited under it leaves it too,
@@ -130,7 +130,7 @@ impl<'e> WatchAccount<'e> {
                     }
                 }
             }
-            WatchState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
+            WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase() {
                 PostFirePhase::Awaiting(run) => StateAccount::Awaiting {
                     commands: run.len(),
                     ended: run.len().get().saturating_sub(run.outstanding()),

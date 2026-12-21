@@ -137,13 +137,13 @@ impl Engine {
             .get(id)
             .filter(|watch| watch.state().probe_correlation() == Some(received))?;
         match watch.state() {
-            WatchState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
+            WatchState::Active(ActiveBurst::PreFire(burst)) => match burst.phase() {
                 PreFirePhase::Verifying { reach, root, sent, .. } => {
                     Some(ProbeRoute::Verifying { reach: *reach, root: root.clone(), sent: *sent })
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
-            WatchState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
+            WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase() {
                 PostFirePhase::Rebasing { root, .. } => {
                     Some(ProbeRoute::Rebasing { root: root.clone() })
                 }
@@ -254,11 +254,11 @@ impl Engine {
         // succeeded, and folds to `None` as the response gate's twin arm does.
         let correlation = watch.state().probe_correlation()?;
         let (root, obligation) = match watch.state() {
-            WatchState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
+            WatchState::Active(ActiveBurst::PreFire(burst)) => match burst.phase() {
                 PreFirePhase::Verifying { root, obligation, .. } => (root, obligation),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
-            WatchState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
+            WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase() {
                 PostFirePhase::Rebasing { root, obligation, .. } => (root, obligation),
                 PostFirePhase::Awaiting(_) => return None,
             },

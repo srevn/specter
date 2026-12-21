@@ -305,7 +305,7 @@ impl Engine {
     ) -> Option<WindowReopening> {
         let watch = self.watches.get(id)?;
         let burst = watch.pre_fire_burst()?;
-        let PreFirePhase::Verifying { covers, .. } = &burst.phase else {
+        let PreFirePhase::Verifying { covers, .. } = burst.phase() else {
             return None;
         };
         let prior = match &commit.prior {
@@ -440,15 +440,15 @@ impl Engine {
     /// a note moved it later ([`Engine::transition_to_batching`]).
     ///
     /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Watch.state ==
-    /// Active(PreFire(_))` and `burst.phase == PreFirePhase::Batching { timer == popped_id }`. The
-    /// defensive early returns below cover a timer stepped by hand, past `pop_expired`.
+    /// Active(PreFire(_))` and `burst.phase() == PreFirePhase::Batching { timer == popped_id }`.
+    /// The defensive early returns below cover a timer stepped by hand, past `pop_expired`.
     pub(crate) fn on_settle_expired(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         let (Some(burst), Some(SettleSpec { settle, .. })) =
             (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
         else {
             return;
         };
-        if !matches!(burst.phase, PreFirePhase::Batching { .. }) {
+        if !matches!(burst.phase(), PreFirePhase::Batching { .. }) {
             return;
         }
         match burst.rest(settle) {
@@ -702,7 +702,7 @@ impl Engine {
     pub(crate) fn depart_anchor(&mut self, watch: WatchId, out: &mut StepOutput) -> DriveOutcome {
         match self.watches.get(watch).map(Watch::state) {
             Some(WatchState::Active(ActiveBurst::PostFire(burst)))
-                if matches!(burst.phase, PostFirePhase::Awaiting(_)) =>
+                if matches!(burst.phase(), PostFirePhase::Awaiting(_)) =>
             {
                 self.owe_whole_subtree(watch);
                 DriveOutcome::Absorbed
@@ -1038,7 +1038,7 @@ impl Engine {
         self.reach_deadline(watch);
         let holds_no_walk =
             self.watches.get(watch).and_then(Watch::pre_fire_burst).is_some_and(|burst| {
-                matches!(burst.phase, PreFirePhase::Batching { .. } | PreFirePhase::Draining)
+                matches!(burst.phase(), PreFirePhase::Batching { .. } | PreFirePhase::Draining)
             });
         if holds_no_walk {
             self.transition_to_verifying(watch, Reach::Close, now, out);

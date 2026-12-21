@@ -119,11 +119,14 @@ mod tests {
     //! Each rule trips on a breach forged on the model, as no step leaves one.
 
     use super::assert_invariants;
-    use crate::Engine;
-    use crate::model::{ActiveBurst, ClaimKey, PreFirePhase, Watch, WatchState};
-    use crate::testkit::{NO_EVENTS, anchor_request, timer, unit_pre};
+    use crate::model::{ClaimKey, EntryNote, Reach, Watch};
+    use crate::testkit::{NO_EVENTS, anchor_request};
+    use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
     use specter_core::{ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Instant;
 
     /// An engine whose one watch, `w`, anchored at `/d/w`, holds no anchor and no claim: the engine,
     /// the watch, and the slots of `/d` and `/d/w`.
@@ -136,6 +139,26 @@ mod tests {
             .watches
             .insert(&mut engine.tree, Watch::requested(w, &anchor_request("w", "/d/w")));
         (engine, id, d, w)
+    }
+
+    /// The engine [`watch_at_d_w`] gives, its watch holding its anchor and draining though nothing
+    /// in its tree holds it: the engine's own transitions take its burst from its birth through a
+    /// closing read, answered, to a conclusion held back.
+    fn draining_at_d_w() -> (Engine, WatchId) {
+        let (mut engine, watch, _, _) = watch_at_d_w();
+        let live = engine.watches.get_mut(watch).expect("an attached watch");
+        let _ = live.materialize_anchor(ResourceKind::Dir);
+        let (now, mut out) = (Instant::now(), StepOutput::default());
+        let trigger = EntryNote::Listing(Arc::from(Path::new("/d/w")));
+        engine.start_standard_burst(watch, trigger, now, &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
+        let _ = engine.take_owner_probe(watch);
+        engine.transition_to_draining(watch, &mut out);
+        assert!(
+            engine.watches.get(watch).is_some_and(|w| w.state().is_draining()),
+            "fixture: the watch drains"
+        );
+        (engine, watch)
     }
 
     /// A watch gone from the registry, its claim on the directory it stood on left behind.
@@ -220,11 +243,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "a watch drains, held by nothing: ")]
     fn a_draining_watch_held_by_nothing() {
-        let (mut engine, watch, _, _) = watch_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.materialize_anchor(ResourceKind::Dir);
-        let draining = unit_pre(PreFirePhase::Draining, timer(1));
-        live.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(draining))));
+        let (engine, _) = draining_at_d_w();
         assert_invariants(&engine);
     }
 

@@ -1,9 +1,9 @@
-//! Bursts built by hand in a chosen phase, with the runs and paths they carry, for tests of the
-//! carriers themselves and of what holds them.
+//! Bursts built by hand, and the runs, paths and phases they carry, for tests of the carriers
+//! themselves and of what holds them.
 
 use crate::model::{
-    ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeSlot, Run, WatchState,
+    ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, ProbeSlot, Run,
+    WatchState,
 };
 use specter_core::{CorrelationId, EntryPath, ProofObligation, TimerId};
 use std::path::Path;
@@ -73,14 +73,6 @@ pub(crate) fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst 
         Duration::ZERO,
         |_| timer,
     )
-}
-
-/// A burst told nothing on `deadline`, in `phase`.
-#[must_use]
-pub(crate) fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-    let mut burst = batching_burst(deadline, deadline);
-    burst.phase = phase;
-    burst
 }
 
 /// A rebase in flight that no test answers: its slot idle, of its anchor's whole tree.
