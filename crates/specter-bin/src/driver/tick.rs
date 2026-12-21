@@ -176,7 +176,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///   is due)**: the `min` of the active deadlines, clamped to a non-negative duration from `now`.
     ///   `saturating_duration_since` returns `ZERO` if the deadline already elapsed — the next poll
     ///   is non-blocking, and the body's drain pass acts on it immediately.
-    pub(super) fn block_timeout(&mut self, now: Instant) -> Option<Duration> {
+    pub(super) fn block_timeout(&self, now: Instant) -> Option<Duration> {
         [self.engine.next_due(), self.ipc.paused_until(), self.reactor.watcher_due(now)]
             .into_iter()
             .flatten()

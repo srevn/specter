@@ -3,9 +3,8 @@
 
 use crate::Engine;
 use crate::model::{
-    ClaimKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeSlot, Reach, Run, StableReason, TimerKind, Watch, WindowOpening,
-    WindowReopening,
+    ClaimKey, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeSlot, Reach, Run, StableReason, Watch, WindowOpening, WindowReopening,
 };
 use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
@@ -67,11 +66,10 @@ impl Engine {
     /// A gate stops at the burst's side of the fire: a phase-level mismatch within it is caught by
     /// the helper's inner phase match. `finish_burst_to_idle` and [`Self::restart_or_finish`] are
     /// intentionally idempotent (a watch with no burst finishes nothing) and bypass the gate, as do
-    /// the single-field writers [`Self::reach_deadline`], [`Self::owe_whole_subtree`],
-    /// [`Self::discharge`], [`Self::note_walk_read`] and [`Self::note_walk_unread`]: their callers
-    /// — a referenced timer's expiry, an overflow's snapshot, a probe response the gate routed, a
-    /// conclusion — already proved the state, so a routing diagnostic there would be spurious; they
-    /// silently no-op instead.
+    /// the single-field writers [`Self::owe_whole_subtree`], [`Self::discharge`],
+    /// [`Self::note_walk_read`] and [`Self::note_walk_unread`]: their callers — an overflow's
+    /// snapshot, a probe response the gate routed, a conclusion — already proved the state, so a
+    /// routing diagnostic there would be spurious; they silently no-op instead.
     fn require(&self, id: WatchId, helper: BurstHelper, out: &mut StepOutput) -> bool {
         let Some(watch) = self.watches.get(id) else {
             return false;
@@ -118,10 +116,8 @@ impl Engine {
         if !self.require(id, BurstHelper::StartSeedBurst, out) {
             return;
         }
-        // `require` proved the watch live and Idle: a settle to rest on.
-        let (Some(SettleSpec { settle, max_settle }), Some(watch)) =
-            (self.settle_spec(id), self.watches.get_mut(id))
-        else {
+        // `require` proved the watch live and Idle: what times its burst.
+        let (Some(spec), Some(watch)) = (self.settle_spec(id), self.watches.get_mut(id)) else {
             return;
         };
         // A watch at rest holds its anchor, and its claim on it with it: the claim is made before
@@ -143,7 +139,6 @@ impl Engine {
         // anchor-loss → recovery chain. The whole subtree it owes holds whatever was parked. A
         // genuinely cold attach has nothing parked (fresh watch).
         let parked = watch.take_standing_obligation();
-        let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let path = trigger.as_ref().map(|trigger| Arc::clone(trigger.path()));
         let opened = (path.is_some() || !parked.is_empty()).then_some(WindowOpening {
             at: now,
@@ -157,26 +152,17 @@ impl Engine {
 
         self.watches.start_burst(
             id,
-            Box::new(PreFireBurst::new(
-                deadline,
-                named,
-                PathScope::Whole,
-                opened,
-                now,
-                fold_latched,
-                settle,
-                |at| self.timers.schedule(at, id, TimerKind::Settle),
-            )),
+            Box::new(PreFireBurst::new(named, PathScope::Whole, opened, now, fold_latched, spec)),
         );
 
-        // Its closing read goes at once, over the rest it was born to, whose timer drops unread.
+        // Its closing read goes at once, over the rest it was born to.
         self.transition_to_verifying(id, Reach::Close, now, out);
     }
 
     /// Start a Standard burst: its window opened at `now` by what `trigger` says, at its entry, which
     /// it is told, its deadline, and its first rest ([`PreFireBurst::new`]): a look at once where
     /// the trigger is a listing's or a departure, its window's close otherwise. No walk is sent here:
-    /// a look starts by its timer, popped after the drain that named it, so it covers every listing
+    /// a look is taken where it falls due, after the drain that named it, so it covers every listing
     /// that drain named. No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh
     /// query ([`crate::coverage::is_held`]) over the live tree, so a burst start contributes nothing
     /// to maintain.
@@ -186,10 +172,8 @@ impl Engine {
         if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
-        // `require` proved the watch live and Idle: a settle to rest on.
-        let (Some(SettleSpec { settle, max_settle }), Some(watch)) =
-            (self.settle_spec(id), self.watches.get_mut(id))
-        else {
+        // `require` proved the watch live and Idle: what times its burst.
+        let (Some(spec), Some(watch)) = (self.settle_spec(id), self.watches.get_mut(id)) else {
             return;
         };
         // Birth consult: a Standard burst born under a live `absorb` window freezes the fold latch,
@@ -199,7 +183,6 @@ impl Engine {
         // terminal that read nothing parked is owed every closing read of this burst, so the region
         // it named cannot mtime-skip against the stale baseline.
         let parked = watch.take_standing_obligation();
-        let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let opened = WindowOpening {
             at: now,
             by: WindowTrigger::Event,
@@ -210,16 +193,7 @@ impl Engine {
 
         self.watches.start_burst(
             id,
-            Box::new(PreFireBurst::new(
-                deadline,
-                named,
-                parked,
-                Some(opened),
-                now,
-                fold_latched,
-                settle,
-                |at| self.timers.schedule(at, id, TimerKind::Settle),
-            )),
+            Box::new(PreFireBurst::new(named, parked, Some(opened), now, fold_latched, spec)),
         );
     }
 
@@ -228,8 +202,8 @@ impl Engine {
     /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
     /// an event, at its entry. A walk in flight is kept, and its answer meets the window open. A
     /// burst resting for its close rests again where a look now comes first, and one in `Draining`
-    /// rests again ([`Self::transition_to_batching`]); otherwise a resting burst keeps its timer,
-    /// which re-arms at its pop where the window's close moved.
+    /// rests again ([`Self::transition_to_batching`]); otherwise a resting burst keeps the instant
+    /// it rests until, where it rests again if the window's close moved later.
     ///
     /// Past its fire what the command may have written is the run's, which absorbs it
     /// (`PostFireBurst::absorb`) for its rebase to read: an event while the command runs, and
@@ -293,8 +267,8 @@ impl Engine {
     }
 
     /// The burst holds no walk, and rests for the read it takes next ([`PreFireBurst::rest_again`])
-    /// on a `Settle` timer armed at the instant that read is due: one already past pops in the tick
-    /// that armed it or the next, and nothing here reads the clock.
+    /// until the instant that read is due: one already past is taken in the tick that rested it or
+    /// the next, and nothing here reads the clock.
     pub(crate) fn transition_to_batching(&mut self, watch: WatchId, out: &mut StepOutput) {
         if !self.require(watch, BurstHelper::TransitionToBatching, out) {
             return;
@@ -303,7 +277,7 @@ impl Engine {
             self.probe_correlation(watch).is_none(),
             "transition_to_batching with a probe in flight (watch = {watch:?})",
         );
-        self.watches.rest_burst(watch, |at| self.timers.schedule(at, watch, TimerKind::Settle));
+        self.watches.rest_burst(watch);
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
@@ -368,14 +342,6 @@ impl Engine {
         burst.next_read = now + settle;
     }
 
-    /// The burst's deadline is reached: its next closing read's answer that read is its last. Field
-    /// write only — the caller decides whether to read now.
-    pub(crate) fn reach_deadline(&mut self, watch: WatchId) {
-        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
-            burst.deadline = Deadline::Reached;
-        }
-    }
-
     /// The burst may no longer stand on what it read: before its fire every later closing read of
     /// it reads the whole subtree ([`PathScope::Whole`]); past it, a run awaited has absorbed the
     /// whole subtree, which its rebase reads, and where the rebase is in flight, a walk that may
@@ -424,11 +390,6 @@ impl Engine {
 
     /// Phase: `Batching` (or `Draining`) → `Verifying`, a walk of `reach` sent at `now`
     /// ([`PreFireBurst::send_read`]). Mints a fresh correlation; emits `ProbeOp::Probe`.
-    ///
-    /// **The resting timer.** The `Batching → Verifying` arm runs once its timer popped where the
-    /// read is due, consumed by `pop_expired` upstream. A closing read sent at once — the deadline's
-    /// from `Batching` or `Draining`, a cold Seed's over its first rest — leaves the resting timer
-    /// in the heap, where it lazy-drops.
     ///
     /// **What it reads.** A look, the listings it takes of what the burst was told and those that
     /// held what left ([`PreFireBurst::look`]); a closing read, everything the burst was told since
@@ -525,8 +486,7 @@ impl Engine {
     }
 
     /// Phase: `Verifying` → `Draining`, the burst's run held back ([`PreFireBurst::drain`]). A sweep
-    /// rests it once nothing holds it ([`Self::sweep_draining`]), and its timer, already due, takes
-    /// the reconfirm read.
+    /// rests it for its reconfirm read once nothing holds it ([`Self::sweep_draining`]).
     pub(crate) fn transition_to_draining(&mut self, watch: WatchId, out: &mut StepOutput) {
         if !self.require(watch, BurstHelper::TransitionToDraining, out) {
             return;
@@ -538,13 +498,9 @@ impl Engine {
     /// ([`crate::model::Watches::fire_burst`]).
     ///
     /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed, and
-    /// the last routes on ([`Self::on_effect_complete`]). The engine arms no timer here: each command
-    /// is bounded by its own deadline, where it runs, and a run ends at its last completion alone.
-    ///
-    /// **The deadline's hand-off.** An armed pre-fire `BurstDeadline` timer stays in the heap, held
-    /// by no post-fire field — `is_timer_referenced` filters it out of the post-fire phases, so a
-    /// late expiry is dropped silently by `pop_expired`. We do not cancel it eagerly: lazy
-    /// invalidation is the cheaper path and `BurstDeadline` carries no payload that would leak.
+    /// the last routes on ([`Self::on_effect_complete`]). The burst past its fire is due at nothing:
+    /// each command is bounded by its own deadline, where it runs, and a run ends at its last
+    /// completion alone.
     pub(crate) fn transition_to_awaiting(&mut self, id: WatchId, run: Run, out: &mut StepOutput) {
         if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
             return;
@@ -594,9 +550,8 @@ impl Engine {
     }
 
     /// Active → Idle: the burst ends, and the draining watches are swept, a hold dropping where its
-    /// burst finishes ([`Self::sweep_draining`]). The active burst's timers are not explicitly
-    /// cancelled — lazy invalidation in `pop_expired` drops them when they fire. Idempotent: a watch
-    /// at rest or without its anchor finishes nothing and sweeps nothing.
+    /// burst finishes ([`Self::sweep_draining`]). Idempotent: a watch at rest or without its anchor
+    /// finishes nothing and sweeps nothing.
     ///
     /// **Cancel-first entry precondition.** No caller may reach here with `watch`'s `ProbeSlot` still
     /// armed — the burst it ends is dropped, and an armed Verifying/Rebasing slot reaching that drop
@@ -632,9 +587,9 @@ impl Engine {
     }
 
     /// Rest each draining watch ([`crate::model::Watches::draining`]) that nothing holds
-    /// ([`crate::coverage::is_held`]): its window has closed, so its timer is due, and its reconfirm
-    /// read is taken where that pops, in this tick or the next. The query is the judge, so a call
-    /// where no hold dropped rests nothing.
+    /// ([`crate::coverage::is_held`]): it rests for its reconfirm read, taken in this tick or the
+    /// next where its window has closed already. The query is the judge, so a call where no hold
+    /// dropped rests nothing.
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
@@ -687,9 +642,7 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         }
-        let (Some(SettleSpec { settle, max_settle }), Some(watch)) =
-            (self.settle_spec(id), self.watches.get_mut(id))
-        else {
+        let (Some(spec), Some(watch)) = (self.settle_spec(id), self.watches.get_mut(id)) else {
             self.finish_burst_to_idle(id, out);
             return;
         };
@@ -697,14 +650,9 @@ impl Engine {
         // folds the burst it restarts.
         let fold_latched = watch.is_absorb_window_live(now);
         let parked = watch.take_standing_obligation();
-        let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         // A residual that holds anything is a burst's, which the restart replaces.
-        self.watches.start_burst(
-            id,
-            Box::new(residual.into_pre_fire(parked, deadline, now, fold_latched, settle, |at| {
-                self.timers.schedule(at, id, TimerKind::Settle)
-            })),
-        );
+        self.watches
+            .start_burst(id, Box::new(residual.into_pre_fire(parked, now, fold_latched, spec)));
         self.sweep_draining(out);
     }
 
@@ -1302,16 +1250,17 @@ mod tests {
         assert!(out.probe_ops().is_empty());
     }
 
+    /// A burst's bound falls a `max_settle` after its birth, and no note and no rest moves it.
     #[test]
     fn burst_deadline_unchanged_across_phase_transitions() {
         let (mut engine, watch) = engine_with_watch();
-        let mut out = StepOutput::default();
-        engine.start_seed_burst(watch, None, Instant::now(), &mut out);
+        let (now, mut out) = (Instant::now(), StepOutput::default());
+        engine.start_seed_burst(watch, None, now, &mut out);
         let deadline = |engine: &Engine| {
-            engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst").deadline
+            engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(PreFireBurst::deadline)
         };
-        let armed = deadline(&engine);
-        assert!(matches!(armed, Deadline::Armed(_)), "a burst arms its deadline at its birth");
+        let armed = Some(Deadline::Armed(now + MAX_SETTLE));
+        assert_eq!(deadline(&engine), armed, "a max_settle after its birth");
         let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
 
@@ -1319,12 +1268,12 @@ mod tests {
             watch,
             &EntryNote::Listing(resource_path),
             NoteOrigin::Event,
-            Instant::now(),
+            now + SETTLE,
             &mut out,
         );
         let _ = engine.take_owner_probe(watch);
         engine.transition_to_batching(watch, &mut out);
-        assert_eq!(armed, deadline(&engine), "no note and no rest arms the deadline again");
+        assert_eq!(deadline(&engine), armed, "no note and no rest moves it");
     }
 
     #[test]
@@ -1383,9 +1332,8 @@ mod tests {
     #[test]
     fn precondition_diagnoses_idle_helper_called_on_active() {
         // `start_seed_burst` requires `Idle`. Calling it on an already-Active watch triggers the
-        // precondition: the helper bails before re-scheduling timers or re-minting a probe, and
-        // surfaces `InvalidBurstTransition` with `observed: ActivePreFire` in both dev/CI and release
-        // builds.
+        // precondition: the helper bails before writing a burst or minting a probe, and surfaces
+        // `InvalidBurstTransition` with `observed: ActivePreFire` in both dev/CI and release builds.
         let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
         engine.start_seed_burst(watch, None, Instant::now(), &mut out);

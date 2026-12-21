@@ -8,12 +8,11 @@ use crate::discovery::narrate_denied;
 use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
     ActiveBurst, AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
-    PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TimerKind, TreeSnapshot, Watch,
-    WatchState, WindowReopening, quiescence_verdict, reopens,
+    PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState,
+    WindowReopening, quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
-use crate::timer::TimerEntry;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EntryPath, FsEvent,
@@ -413,34 +412,52 @@ impl Engine {
 
     /// Each burst due at `now` takes what fell, in the order it fell: its deadline, or the read it
     /// rests for. Bursts due at one instant go in their watches' order, and a burst whose deadline
-    /// and rest fall together takes its deadline first.
+    /// and rest fall together takes its deadline first. Each take moves its burst's due instant
+    /// later, or away, and writes no other watch, so the loop ends; a debug build asserts it of each
+    /// take.
     pub(crate) fn on_due(&mut self, now: Instant, out: &mut StepOutput) {
-        // The heap's order: instant, then watch, then the order each timer was armed in, a burst's
-        // deadline at its birth before any rest. A take arms no timer due at `now`, so the loop ends.
-        while let Some(TimerEntry { watch, kind, .. }) = self.pop_expired(now) {
-            match kind {
-                TimerKind::Settle => self.on_settle_expired(watch, now, out),
-                TimerKind::BurstDeadline => self.on_burst_deadline_expired(watch, now, out),
+        while let Some(due @ (at, id)) =
+            self.watches.due().first().copied().filter(|&(at, _)| at <= now)
+        {
+            let Some(burst) = self.watches.get(id).and_then(Watch::pre_fire_burst) else {
+                unreachable!("what is due is a burst's before its fire (watch = {id:?})");
+            };
+            if burst.deadline() == Deadline::Armed(at) {
+                self.on_deadline_due(id, now, out);
+            } else {
+                self.on_rest_due(id, now, out);
             }
+            debug_assert!(
+                self.watches.due().first().is_none_or(|&next| next > due),
+                "a take left its burst due where it fell, or sooner (watch = {id:?})",
+            );
         }
     }
 
-    /// A resting burst's timer popped: it takes the read it rests for where that read is due
-    /// ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again where
-    /// a note moved it later ([`Engine::transition_to_batching`]).
-    ///
-    /// **Preconditions**, kept by the heap's read (`is_timer_referenced`): `Watch.state ==
-    /// Active(PreFire(_))` and `burst.phase() == PreFirePhase::Batching { timer == popped_id }`, so
-    /// the early returns below, structurally unreachable, take nothing.
-    fn on_settle_expired(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
+    /// The burst's deadline fell: it is reached ([`crate::model::Watches::reach_deadline`]), so its
+    /// next closing read's answer that read is its last. From `Batching` or `Draining` it takes that
+    /// read at once; in `Verifying` the walk in flight is kept — no event cancels it — and is that
+    /// read, or a look the closing read follows at once ([`Self::rest_or_close`]), so the bound holds
+    /// whatever arrives.
+    fn on_deadline_due(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
+        self.watches.reach_deadline(watch);
+        let Some(burst) = self.watches.get(watch).and_then(Watch::pre_fire_burst) else {
+            unreachable!("a deadline that fell is a burst's before its fire (watch = {watch:?})");
+        };
+        if matches!(burst.phase(), PreFirePhase::Batching { .. } | PreFirePhase::Draining) {
+            self.transition_to_verifying(watch, Reach::Close, now, out);
+        }
+    }
+
+    /// The instant a resting burst rests until fell: it takes the read it rests for where that read
+    /// is due ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again
+    /// where a note moved it later ([`Engine::transition_to_batching`]).
+    fn on_rest_due(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         let (Some(burst), Some(SettleSpec { settle, .. })) =
             (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
         else {
-            return;
+            unreachable!("a rest that fell is a burst's before its fire (watch = {watch:?})");
         };
-        if !matches!(burst.phase(), PreFirePhase::Batching { .. }) {
-            return;
-        }
         match burst.rest(settle) {
             (_, at) if now < at => self.transition_to_batching(watch, out),
             (reach, _) => self.transition_to_verifying(watch, reach, now, out),
@@ -817,7 +834,7 @@ impl Engine {
         else {
             return;
         };
-        match quiescence_verdict(authority, &burst.deadline, burst.window(sent, settle)) {
+        match quiescence_verdict(authority, burst.deadline(), burst.window(sent, settle)) {
             QuiescenceVerdict::Stable(reason) => self.conclude(id, reason, now, out),
             QuiescenceVerdict::Retry => self.transition_to_batching(id, out),
             QuiescenceVerdict::Abandon { first_unread } => {
@@ -1012,27 +1029,7 @@ impl Engine {
         self.watches
             .get(watch)
             .and_then(Watch::pre_fire_burst)
-            .is_some_and(|burst| burst.deadline == Deadline::Reached)
-    }
-
-    /// `BurstDeadline` row — the deadline is reached ([`Engine::reach_deadline`]), so the burst's
-    /// next closing read's answer that read is its last: from `Batching` or `Draining` it takes that
-    /// read at once; in `Verifying` the walk in flight is kept — no event cancels it — and is that
-    /// read, or a look the closing read follows at once ([`Self::rest_or_close`]), so the bound holds
-    /// whatever arrives.
-    ///
-    /// The caller is reached only through `is_timer_referenced`, which returns false for
-    /// `BurstDeadline` in `Awaiting` / `Rebasing`, so only pre-fire phases arrive and the
-    /// structurally-unreachable non-pre-fire re-read folds to "no read" — a silent no-op.
-    fn on_burst_deadline_expired(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        self.reach_deadline(watch);
-        let holds_no_walk =
-            self.watches.get(watch).and_then(Watch::pre_fire_burst).is_some_and(|burst| {
-                matches!(burst.phase(), PreFirePhase::Batching { .. } | PreFirePhase::Draining)
-            });
-        if holds_no_walk {
-            self.transition_to_verifying(watch, Reach::Close, now, out);
-        }
+            .is_some_and(|burst| burst.deadline() == Deadline::Reached)
     }
 }
 

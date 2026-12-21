@@ -325,7 +325,7 @@ impl World {
     }
 
     /// The next instant something is due at, while it is within the scenario.
-    fn next(&mut self, ahead: &Schedule, until: u64) -> Option<u64> {
+    fn next(&self, ahead: &Schedule, until: u64) -> Option<u64> {
         let earliest = self.clock.now + 1;
         let next_due = self.engine.next_due();
         let placed = ahead

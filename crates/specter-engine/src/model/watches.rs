@@ -1,6 +1,6 @@
-//! The registry: every watch under its number, found by its name, a match under its dynamic watch
-//! and a draining one among those that drain; the edges that write a burst and file its watch by
-//! it; and the runs kept past their watches.
+//! The registry: every watch under its number, found by its name, a match under its dynamic watch,
+//! a burst by when it is due and a draining one among those that drain; the edges that write a burst
+//! and file its watch by it; and the runs kept past their watches.
 //!
 //! A watch's slot records it ([`Tree::anchored`]) from its filing, and goes on recording its number
 //! for a run kept past it until that run ends ([`OrphanRun`]). The registry alone writes the record
@@ -15,7 +15,7 @@ use crate::model::watch::{Watch, WatchState};
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, EntryPath, ProofObligation, ResourceId, ResourceKind, SettleSpec,
-    StateLabel, TimerId, WatchId, WatchParameters, WatchRef,
+    StateLabel, WatchId, WatchParameters, WatchRef,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,11 +50,12 @@ pub(crate) enum OrphanVerdict {
     Unawaited,
 }
 
-/// Every watch, under the number its filing mints, and three indices: a watch's name and a match's
+/// Every watch, under the number its filing mints, and four indices: a watch's name and a match's
 /// dynamic watch ([`Watch::minted_by`]), each keyed on a field no edge writes after [`Self::insert`],
-/// so `insert` and [`Self::remove`] are the only writers of each; and the watches whose burst drains,
-/// filed by the edges that write a burst ([`Self::write_burst`]) and taken out by `remove`. A watch,
-/// or its burst, assigned whole through [`Self::get_mut`] is the one write no index follows.
+/// so `insert` and [`Self::remove`] are the only writers of each; and the bursts that are due and
+/// the watches whose burst drains, each filed by the edges that write a burst ([`Self::write_burst`])
+/// and taken out by `remove`. A watch, or its burst, assigned whole through [`Self::get_mut`] is
+/// the one write no index follows.
 ///
 /// - `by_name` resolves a name to its number, a match's among them: the config validator reserves
 ///   the `@` byte, so a `[[watch]].name` never carries one and a match's `<template_name>@<path>`
@@ -80,6 +81,9 @@ pub(crate) struct Watches {
     by_number: SlotMap<WatchId, Watch>,
     by_name: BTreeMap<Arc<str>, WatchId>,
     minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
+    /// The bursts that are due, each at its instant ([`WatchState::due`]) and then by its watch's
+    /// number: the order [`crate::Engine::on_due`] takes them in.
+    due: BTreeSet<(Instant, WatchId)>,
     /// The watches whose burst drains ([`WatchState::is_draining`]), in their numbers' order, as
     /// [`Self::iter`] yields them: the sweep rests them in the order a scan of every watch would.
     draining: BTreeSet<WatchId>,
@@ -146,6 +150,9 @@ impl Watches {
         let Some(watch) = self.by_number.remove(id) else {
             return;
         };
+        if let Some(at) = watch.state().due() {
+            self.due.remove(&(at, id));
+        }
         self.draining.remove(&id);
         if self.by_name.get(watch.name()) == Some(&id) {
             self.by_name.remove(watch.name());
@@ -193,16 +200,15 @@ impl Watches {
     }
 
     /// `id`'s burst holds no walk, and rests for the read it takes next ([`PreFireBurst::rest`],
-    /// under the `settle` its bursts are timed by) on the timer `arm` schedules at the instant that
-    /// read is due.
-    pub(crate) fn rest_burst(&mut self, id: WatchId, arm: impl FnOnce(Instant) -> TimerId) {
+    /// under the `settle` its bursts are timed by) until that read is due.
+    pub(crate) fn rest_burst(&mut self, id: WatchId) {
         // Read before the watch is lent: a match's is its dynamic watch's.
         let Some(settle) = self.by_number.get(id).map(|watch| self.settle_spec(watch).settle)
         else {
             return;
         };
         self.write_burst(id, |watch| {
-            watch.pre_fire_burst_mut().map(|burst| burst.rest_again(settle, arm))
+            watch.pre_fire_burst_mut().map(|burst| burst.rest_again(settle))
         });
     }
 
@@ -222,6 +228,11 @@ impl Watches {
     /// `id`'s burst concluded, and its run is held back.
     pub(crate) fn drain_burst(&mut self, id: WatchId) {
         self.write_burst(id, |watch| watch.pre_fire_burst_mut().map(PreFireBurst::drain));
+    }
+
+    /// `id`'s burst's bound is reached.
+    pub(crate) fn reach_deadline(&mut self, id: WatchId) {
+        self.write_burst(id, |watch| watch.pre_fire_burst_mut().map(PreFireBurst::reach_deadline));
     }
 
     /// `id`'s burst crosses its fire, awaiting `run`: a watch that holds no burst before its fire
@@ -266,7 +277,18 @@ impl Watches {
         &mut self, id: WatchId, write: impl FnOnce(&mut Watch) -> Option<()>,
     ) -> Option<()> {
         let watch = self.by_number.get_mut(id)?;
+        // Filed by its instant: what the burst was due at before the write keys what it leaves.
+        let prior = watch.state().due();
         let written = write(watch);
+        let due = watch.state().due();
+        if due != prior {
+            if let Some(at) = prior {
+                self.due.remove(&(at, id));
+            }
+            if let Some(at) = due {
+                self.due.insert((at, id));
+            }
+        }
         if watch.state().is_draining() {
             self.draining.insert(id);
         } else {
@@ -325,6 +347,12 @@ impl Watches {
             .is_some_and(|watch| matches!(watch.reaction(), Reaction::Spawn { .. }))
             .then_some(id);
         own.into_iter().chain(self.minted(id).map(|(_, watch)| watch))
+    }
+
+    /// The bursts that are due, each at its instant and then by its watch's number.
+    #[must_use]
+    pub(crate) const fn due(&self) -> &BTreeSet<(Instant, WatchId)> {
+        &self.due
     }
 
     /// The watches whose burst drains, in their numbers' order.
@@ -426,18 +454,18 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::{OrphanVerdict, Watches};
-    use crate::model::burst::{Reach, RunEnd};
+    use crate::model::burst::{EntryNotes, PathScope, PreFireBurst, Reach, RunEnd, WindowOpening};
     use crate::model::probe::ProbeSlot;
     use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
     use crate::model::tree::Tree;
     use crate::model::watch::{DescentFinding, Watch, WatchState};
     use crate::testkit::{
-        MAX_SETTLE, SETTLE, anchor_request, awaiting, batching_burst, discovery_request, run, timer,
+        MAX_SETTLE, SETTLE, anchor_request, awaiting, batching_burst, discovery_request, run,
     };
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, EntryPath, Failures, MintEntry,
         ProofObligation, ResourceId, ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId,
-        WatchParameters,
+        WatchParameters, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -521,7 +549,7 @@ mod tests {
         let mut held = declared("w", resource);
         let _ = held.materialize_anchor(ResourceKind::File);
         let watch = watches.insert(&mut tree, held);
-        watches.start_burst(watch, Box::new(batching_burst(timer(1), timer(1))));
+        watches.start_burst(watch, Box::new(batching_burst()));
         watches.fire_burst(watch, run(1, 1));
         let reference = watches.get(watch).expect("filed").reference(watch);
 
@@ -548,7 +576,7 @@ mod tests {
         let mut held = declared("w", resource);
         let _ = held.materialize_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, held);
-        watches.start_burst(watch, Box::new(batching_burst(timer(1), timer(1))));
+        watches.start_burst(watch, Box::new(batching_burst()));
         watches.fire_burst(watch, run(5, 2));
         let reference = watches.get(watch).expect("filed").reference(watch);
         watches.remove(&mut tree, watch);
@@ -722,20 +750,32 @@ mod tests {
         assert!(watches.get(disc).is_none(), "the dynamic watch leaves after its matches");
     }
 
-    /// The watches that drain follow the edges that write a burst: a drain files its watch, and a
-    /// rest, a read, a restart, a fire, an end and the watch's removal each take it out. An edge
-    /// that finds no burst it is of writes nothing and files nothing, as does a start over a watch
-    /// that holds no anchor.
+    /// What is due and the watches that drain follow the edges that write a burst, each filing the
+    /// watch by what its burst then holds. A burst before its fire is due at its rest or at its
+    /// bound, whichever falls first, at its rest alone once its bound is reached, and at nothing
+    /// where it then rests for nothing; a drain files it as draining, and a rest, a read, a restart,
+    /// a fire, an end and the watch's removal each take it out. An edge that finds no burst it is
+    /// of writes nothing and files nothing, as does a start over a watch that holds no anchor.
     #[test]
-    fn the_watches_that_drain_follow_the_edges_that_write_a_burst() {
+    fn what_is_due_and_the_watches_that_drain_follow_the_edges_that_write_a_burst() {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
         let mut held = declared("w", resource);
         let _ = held.materialize_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, held);
         let waiting = watches.insert(&mut tree, declared("v", resource));
-        let born = || Box::new(batching_burst(timer(1), timer(2)));
-        let filed = |watches: &Watches| watches.draining().map(|(id, _)| id).collect::<Vec<_>>();
+        // Told nothing and asked for quiet by nothing: it rests until its birth.
+        let t0 = Instant::now();
+        let bound = t0 + MAX_SETTLE;
+        let spec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
+        let born = || {
+            let told = EntryNotes::default();
+            Box::new(PreFireBurst::new(told, PathScope::default(), None, t0, false, spec))
+        };
+        let filed = |watches: &Watches| {
+            let due: Vec<_> = watches.due().iter().copied().collect();
+            (due, watches.draining().map(|(id, _)| id).collect::<Vec<_>>())
+        };
         // A read of the whole tree whose answer no test takes: its slot is idle.
         let read = |watches: &mut Watches| {
             watches.send_read(
@@ -744,47 +784,62 @@ mod tests {
                 ProbeSlot::default(),
                 EntryPath::BASE,
                 ProofObligation::WholeSubtree,
-                Instant::now(),
+                t0,
             );
         };
-        // The way in: a conclusion on a read's answer, its run held back.
-        let drain = |watches: &mut Watches| {
-            read(watches);
-            watches.drain_burst(watch);
-            assert_eq!(filed(watches), [watch], "a drain files it");
-        };
 
-        watches.rest_burst(watch, |_| timer(3));
+        watches.rest_burst(watch);
         read(&mut watches);
         watches.drain_burst(watch);
+        watches.reach_deadline(watch);
         assert!(!watches.finish_burst(watch), "a watch at rest ends no burst");
         watches.start_burst(waiting, born());
         assert!(matches!(watches.get(watch).map(Watch::state), Some(WatchState::Idle)));
         assert!(matches!(watches.get(waiting).map(Watch::state), Some(WatchState::Pending(_))));
-        assert_eq!(filed(&watches), [], "a miss files nothing");
+        assert_eq!(filed(&watches), (vec![], vec![]), "a miss files nothing");
 
         watches.start_burst(watch, born());
-        drain(&mut watches);
-        watches.rest_burst(watch, |_| timer(3));
-        assert_eq!(filed(&watches), [], "a rest takes it out");
-        drain(&mut watches);
+        assert_eq!(filed(&watches), (vec![(t0, watch)], vec![]), "a start: its rest");
         read(&mut watches);
-        assert_eq!(filed(&watches), [], "a read takes it out");
-        drain(&mut watches);
+        assert_eq!(filed(&watches), (vec![(bound, watch)], vec![]), "a read: its bound");
+        watches.drain_burst(watch);
+        assert_eq!(filed(&watches), (vec![(bound, watch)], vec![watch]), "a drain: its bound");
+        read(&mut watches);
+        assert_eq!(filed(&watches), (vec![(bound, watch)], vec![]), "a read takes it out");
+        watches.drain_burst(watch);
+        // Asked for quiet at its bound, through the burst's own borrow as a note asks: no edge.
+        let burst = watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut).expect("a burst");
+        burst.opened = Some(WindowOpening { at: bound, by: WindowTrigger::Event, path: None });
+        watches.rest_burst(watch);
+        assert_eq!(
+            filed(&watches),
+            (vec![(bound, watch)], vec![]),
+            "a rest past its bound: its bound"
+        );
+        watches.reach_deadline(watch);
+        let rest = bound + SETTLE;
+        assert_eq!(filed(&watches), (vec![(rest, watch)], vec![]), "its bound reached: its rest");
+        read(&mut watches);
+        assert_eq!(filed(&watches), (vec![], vec![]), "a read past its bound: nothing");
+        watches.drain_burst(watch);
+        assert_eq!(filed(&watches), (vec![], vec![watch]), "a drain past its bound: nothing");
         watches.start_burst(watch, born());
-        assert_eq!(filed(&watches), [], "a restart takes it out");
-        drain(&mut watches);
+        assert_eq!(filed(&watches), (vec![(t0, watch)], vec![]), "a restart: its rest");
+        read(&mut watches);
+        watches.drain_burst(watch);
         watches.fire_burst(watch, run(1, 1));
-        assert_eq!(filed(&watches), [], "a fire takes it out");
+        assert_eq!(filed(&watches), (vec![], vec![]), "a fire takes it out of both");
         assert!(watches.finish_burst(watch), "a burst ends past its fire");
         watches.start_burst(watch, born());
-        drain(&mut watches);
+        read(&mut watches);
+        watches.drain_burst(watch);
         assert!(watches.finish_burst(watch), "and before it");
-        assert_eq!(filed(&watches), [], "an end takes it out");
+        assert_eq!(filed(&watches), (vec![], vec![]), "an end takes it out of both");
         watches.start_burst(watch, born());
-        drain(&mut watches);
+        read(&mut watches);
+        watches.drain_burst(watch);
         watches.remove(&mut tree, watch);
-        assert_eq!(filed(&watches), [], "a removal takes it out");
+        assert_eq!(filed(&watches), (vec![], vec![]), "a removal takes it out of both");
     }
 
     /// A dynamic watch's rebind writes what it stamps, which each of its matches runs through it,

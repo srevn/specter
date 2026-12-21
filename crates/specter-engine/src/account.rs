@@ -108,17 +108,16 @@ impl<'e> WatchAccount<'e> {
                 // The door finds a watch the registry holds, so its tree's burst opens for its
                 // settle.
                 let settle = self.settle_spec().settle;
-                let account = self.burst_account(burst, settle, now);
+                let account = burst_account(burst, settle, now);
                 match burst.phase() {
-                    PreFirePhase::Batching { timer, .. } => {
-                        // A note that moves the window's close past the armed timer leaves it, and
-                        // its pop rests the burst again; a settle edited under it leaves it too,
-                        // and its pop sends the read: the read is sent at the later of the two.
+                    PreFirePhase::Batching { until, .. } => {
+                        // What moves the read the burst rests for leaves `until`: a note or a longer
+                        // settle that moves it later rests the burst again there, and a shorter
+                        // settle sends the read there. It is sent at the later of the two.
                         let (_, at) = burst.rest(settle);
-                        let read = self.engine.timers.due(*timer).map_or(at, |due| due.max(at));
                         StateAccount::Batching {
                             burst: account,
-                            reads_in_ms: millis(read.saturating_duration_since(now)),
+                            reads_in_ms: millis((*until).max(at).saturating_duration_since(now)),
                         }
                     }
                     PreFirePhase::Verifying { sent, .. } => StateAccount::Verifying {
@@ -229,28 +228,6 @@ impl<'e> WatchAccount<'e> {
         self.watch.state().probe_correlation().is_some()
     }
 
-    /// What `burst`, its tree's burst before its run, holds at `now`: its window, the `settle` it
-    /// opens for, its deadline and the directories it could not read.
-    fn burst_account(self, burst: &PreFireBurst, settle: Duration, now: Instant) -> BurstAccount {
-        BurstAccount {
-            opened: burst.opened.as_ref().map(|opened| WindowAccount {
-                quiet_ms: millis(now.saturating_duration_since(opened.at)),
-                opened_by: opened.by,
-                opened_path: opened.path.as_ref().map(|path| Arc::clone(path).into()),
-            }),
-            window_ms: millis(settle),
-            deadline_in_ms: match burst.deadline {
-                Deadline::Armed(timer) => self
-                    .engine
-                    .timers
-                    .due(timer)
-                    .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
-                Deadline::Reached => 0,
-            },
-            unread: Sample::new(burst.unread.iter(), |path| Arc::clone(path).into()),
-        }
-    }
-
     /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a
     /// watch left while its commands still run, the run's, said removed ([`holding_runs`]).
     fn held_by(self) -> Sample<Holder> {
@@ -295,6 +272,24 @@ pub enum ReactionAccount<'e> {
 /// What [`WatchAccount::state`] says for a slot the Tree holds no path of: the empty path.
 fn empty_path() -> Arc<Path> {
     Arc::from(Path::new(""))
+}
+
+/// What `burst`, a watch's burst before its run, holds at `now`: its window, the `settle` it opens
+/// for, its deadline and the directories it could not read.
+fn burst_account(burst: &PreFireBurst, settle: Duration, now: Instant) -> BurstAccount {
+    BurstAccount {
+        opened: burst.opened.as_ref().map(|opened| WindowAccount {
+            quiet_ms: millis(now.saturating_duration_since(opened.at)),
+            opened_by: opened.by,
+            opened_path: opened.path.as_ref().map(|path| Arc::clone(path).into()),
+        }),
+        window_ms: millis(settle),
+        deadline_in_ms: match burst.deadline() {
+            Deadline::Armed(at) => millis(at.saturating_duration_since(now)),
+            Deadline::Reached => 0,
+        },
+        unread: Sample::new(burst.unread.iter(), |path| Arc::clone(path).into()),
+    }
 }
 
 /// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where

@@ -16,8 +16,8 @@ mod watches;
 pub use burst::RunEnd;
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason, TimerKind,
-    WindowOpening, WindowReopening, quiescence_verdict, reopens,
+    PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason, WindowOpening,
+    WindowReopening, quiescence_verdict, reopens,
 };
 pub(crate) use probe::ProbeSlot;
 pub use reaction::{AbsorbWindow, FireHistory};

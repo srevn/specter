@@ -1,8 +1,7 @@
 //! Monotonic-id counter. Engine-internal abstraction shared by every correlation-token mint site —
-//! probe correlations ([`specter_core::ProbeCorrelation`]), effect correlations
-//! ([`specter_core::CorrelationId`]), and timer ids ([`specter_core::TimerId`]). The three id types
-//! are declared by the `monotonic_id!` macro in `specter_core::ids`; their shared `From<u64>` impl
-//! is what this counter mints through.
+//! probe correlations ([`specter_core::ProbeCorrelation`]) and effect correlations
+//! ([`specter_core::CorrelationId`]). The two id types are declared by the `monotonic_id!` macro in
+//! `specter_core::ids`; their shared `From<u64>` impl is what this counter mints through.
 //!
 //! Counter saturation is treated as fatal. A 64-bit counter advanced one tick per nanosecond
 //! saturates after ~580 years, so the assertion exists to catch programming errors (a counter wired
@@ -16,11 +15,11 @@ use std::marker::PhantomData;
 
 /// Engine-resident monotonic id counter.
 ///
-/// `T` is the typed wrapper the counter produces — [`specter_core::ProbeCorrelation`],
-/// [`specter_core::CorrelationId`], or [`specter_core::TimerId`]. The phantom marker pins the
-/// produced type at compile time: passing a `MonotonicCounter<ProbeCorrelation>` where a
-/// `MonotonicCounter<CorrelationId>` is expected is a type error, closing the cross-space-confusion
-/// hazard the typed wrappers were introduced to forbid.
+/// `T` is the typed wrapper the counter produces — [`specter_core::ProbeCorrelation`] or
+/// [`specter_core::CorrelationId`]. The phantom marker pins the produced type at compile time:
+/// passing a `MonotonicCounter<ProbeCorrelation>` where a `MonotonicCounter<CorrelationId>` is
+/// expected is a type error, closing the cross-space-confusion hazard the typed wrappers were
+/// introduced to forbid.
 ///
 /// `PhantomData<fn() -> T>` is the variance-correct marker for "produces `T`, never owns `T`" —
 /// covariant in `T` and `Send + Sync` regardless of `T`'s thread-safety. The choice keeps
@@ -49,8 +48,8 @@ impl<T: From<u64>> MonotonicCounter<T> {
     /// **Panics** when the counter is already at [`u64::MAX`]. The assertion is unconditional (not
     /// `debug_assert!`) so the check survives release builds — silent saturation (via
     /// `saturating_add`) produces duplicate ids and corrupts every consumer that relies on
-    /// per-counter uniqueness: stale-response detection (probe), lazy invalidation (timer), and a
-    /// run's count of its completions (effect).
+    /// per-counter uniqueness: stale-response detection (probe) and a run's count of its completions
+    /// (effect).
     #[must_use]
     pub(crate) fn next(&mut self) -> T {
         assert!(

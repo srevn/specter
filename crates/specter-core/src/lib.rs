@@ -34,7 +34,7 @@ pub use diagnostic::{
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};
-pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, TimerId, WatchId};
+pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
 pub use inode::FsIdentity;
 pub use path::{AttachPath, AttachPathError, EntryPath};
 pub use pattern::{MatchChain, PatternError, PatternSpec};

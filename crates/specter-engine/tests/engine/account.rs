@@ -93,8 +93,8 @@ fn woken() -> Harness {
 }
 
 /// A resting burst says its next read is due when the read is sent: after a second event, at its
-/// rest's instant, past its armed timer's; after its settle is shortened, at the armed timer's, past
-/// its rest's.
+/// rest's instant, past the instant it rests until; after its settle is shortened, at the instant
+/// it rests until, past its rest's.
 #[test]
 fn a_resting_burst_says_when_its_read_is_sent() {
     let ms = Duration::from_millis;

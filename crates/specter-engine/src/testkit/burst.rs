@@ -1,20 +1,15 @@
 //! Bursts built by hand, and the runs, paths and phases they carry, for tests of the carriers
 //! themselves and of what holds them.
 
+use super::{MAX_SETTLE, SETTLE};
 use crate::model::{
     ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, ProbeSlot, Run,
     WatchState,
 };
-use specter_core::{CorrelationId, EntryPath, ProofObligation, TimerId};
+use specter_core::{CorrelationId, EntryPath, ProofObligation, SettleSpec};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// The timer `number`.
-#[must_use]
-pub(crate) fn timer(number: u64) -> TimerId {
-    TimerId::from(number)
-}
+use std::time::Instant;
 
 /// The per-file run of the `len` Effects whose correlations follow on from `first`, each handed a
 /// file named by its place.
@@ -27,9 +22,7 @@ pub(crate) fn run(first: u64, len: u32) -> Run {
 /// A watch's state past its fire, awaiting `run`.
 #[must_use]
 pub(crate) fn awaiting(run: Run) -> WatchState {
-    WatchState::Active(ActiveBurst::PostFire(Box::new(
-        batching_burst(timer(1), timer(1)).into_post_fire(run),
-    )))
+    WatchState::Active(ActiveBurst::PostFire(Box::new(batching_burst().into_post_fire(run))))
 }
 
 /// What `set` holds, in its order.
@@ -60,18 +53,18 @@ pub(crate) fn path_set(paths: &[&str]) -> PathSet {
         .collect()
 }
 
-/// A Standard burst told nothing, resting for its close on `timer`.
+/// A Standard burst told nothing, born now under the fixtures' [`SETTLE`] and [`MAX_SETTLE`]: it
+/// rests for its close, due at its birth.
 #[must_use]
-pub(crate) fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
+pub(crate) fn batching_burst() -> PreFireBurst {
+    let spec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
     PreFireBurst::new(
-        deadline,
         EntryNotes::default(),
         PathScope::default(),
         None,
         Instant::now(),
         false,
-        Duration::ZERO,
-        |_| timer,
+        spec,
     )
 }
 

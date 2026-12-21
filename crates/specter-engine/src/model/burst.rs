@@ -1,11 +1,11 @@
-//! One fire cycle of a watch: its two sides across the fire, the edges that write their phases, their
-//! timers, and the verdict a walk's answer folds to.
+//! One fire cycle of a watch: its two sides across the fire, the edges that write their phases, the
+//! instants it acts at, and the verdict a walk's answer folds to.
 
 use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
     ChildEntry, ClassSet, CorrelationId, Diff, EffectOutcome, EntryKind, EntryPath, EntryRef,
-    Failures, FsEvent, LeafEntry, ProofAuthority, ProofObligation, TimerId, WindowTrigger,
+    Failures, FsEvent, LeafEntry, ProofAuthority, ProofObligation, SettleSpec, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 ///
 /// A burst lives `Idle → Active(ActiveBurst) → Idle`. The fire transition (`Verifying → Awaiting`)
 /// is a typed move from [`PreFireBurst`] to [`PostFireBurst`]: the two sides have disjoint mutators,
-/// timers, probe responses and accumulators, so a field with no post-fire reader — the window, the
-/// deadline — cannot cross the boundary.
+/// probe responses and accumulators, so a field with no post-fire reader — the window, the deadline
+/// — cannot cross the boundary.
 ///
 /// **Pre-fire** (`Batching | Verifying | Draining`): the burst waits out its window, reads, and folds
 /// each answer by [`quiescence_verdict`] — the answer's certificate, the burst's [`Deadline`] and
@@ -313,10 +313,10 @@ impl FoldLatch {
 /// ([`Self::opened`]). A walk takes what it covers of what was said ([`Self::named`]), and its answer
 /// is judged against that and what was said while it ran ([`reopens`]); what it covered, read, is
 /// owed every later closing read ([`Self::owed`]). A closing read's answer is folded by
-/// [`quiescence_verdict`] over the burst's [`Self::deadline`] and the [`Window`] the walk met between
-/// its send and its answer ([`Self::window`]) — once the engine has written here what the answer
-/// said: a commit that reopened the window, or a directory a walk could not read. A look's answer
-/// is never folded.
+/// [`quiescence_verdict`] over the burst's [`Deadline`] and the [`Window`] the walk met between its
+/// send and its answer ([`Self::window`]) — once the engine has written here what the answer said:
+/// a commit that reopened the window, or a directory a walk could not read. A look's answer is never
+/// folded.
 ///
 /// Every field but `phase` lives the burst's whole pre-fire life. Where it ends, what it leaves the
 /// next is its [`Residual`]: its `named` and `owed`, as its conclusion discharged them
@@ -324,8 +324,8 @@ impl FoldLatch {
 /// the burst it restarts with its window.
 #[derive(Debug)]
 pub(crate) struct PreFireBurst {
-    /// The burst's bound. Reached, the next answer of a closing read that read is the burst's last.
-    pub(crate) deadline: Deadline,
+    /// The burst's bound: written at its birth and by its own edge, [`Self::reach_deadline`].
+    pub(super) deadline: Deadline,
     /// Which phase the burst is in: written at its birth and by its own edges ([`Self::rest_again`],
     /// [`Self::send_read`], [`Self::drain`]), none of them over a walk in flight, whose slot would
     /// drop armed ([`ProbeSlot`]).
@@ -365,15 +365,15 @@ pub(crate) struct PreFireBurst {
 
 /// Pre-fire phase discriminator.
 ///
-/// `Batching` holds the read the burst rests for and the timer it rests on, `Verifying` the walk in
-/// flight — a [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds nothing: its
-/// exit is a fresh query over the live tree ([`crate::model::Watch::holds_ancestors`]), asked where
-/// a hold can drop ([`crate::Engine::sweep_draining`]).
+/// `Batching` holds the read the burst rests for and the instant it rests until, `Verifying` the
+/// walk in flight — a [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds
+/// nothing: its exit is a fresh query over the live tree ([`crate::model::Watch::holds_ancestors`]),
+/// asked where a hold can drop ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {
-    /// No walk in flight: the burst rests for a read of `reach` until `timer`, its
-    /// [`TimerKind::Settle`], armed at the instant [`PreFireBurst::rest`] gave as it began to rest.
-    Batching { reach: Reach, timer: TimerId },
+    /// No walk in flight: the burst rests for a read of `reach` until `until`, the instant
+    /// [`PreFireBurst::rest`] gave as it began to rest.
+    Batching { reach: Reach, until: Instant },
     /// A walk in flight.
     ///
     /// `reach` is which read the walk is. `slot` holds the correlation the response must echo;
@@ -417,9 +417,8 @@ pub(crate) enum Reach {
 ///
 /// The rebase, sent where the run left anything to read ([`Self::rebase`]), is one read: its answer
 /// is a cut, not a proof, and it is not read again. What the pre-fire burst left unproven crosses
-/// the boundary as the [`Residual`] — no window: a read taken before the command ran proves nothing
-/// of the tree after it. The stale pre-fire deadline timer lazy-drops: a post-fire burst holds no
-/// timer ([`ActiveBurst::timer_token`]).
+/// the boundary as the [`Residual`], with no window — a read taken before the command ran proves
+/// nothing of the tree after it — and no deadline: a post-fire burst is due at nothing.
 ///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
@@ -448,8 +447,8 @@ pub(crate) struct PostFireBurst {
 /// Post-fire phase discriminator: each phase holds the one thing it waits on, the run or the read.
 ///
 /// `Awaiting`: the fire's Effects are out, and each completion of one counts its [`Run`] down; the
-/// last sends the rebase, or ends the burst where the run left nothing to read. No timer bounds the
-/// wait: each command is bounded by its own deadline, where it runs.
+/// last sends the rebase, or ends the burst where the run left nothing to read. Each command bounds
+/// the wait by its own deadline, where it runs.
 ///
 /// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
 /// what it was sent for and when. An answer that read all it was sent for moves the baseline to the
@@ -610,11 +609,11 @@ pub(crate) enum Window {
     Open(WindowTrigger),
 }
 
-/// A burst's bound, its [`TimerKind::BurstDeadline`], armed at its birth `max_settle` on. Reached,
-/// the next answer that read is the burst's last, whatever arrives.
+/// A burst's bound: the instant it falls at, its birth `max_settle` on. Reached, the next answer of
+/// a closing read that read is the burst's last, whatever arrives.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Deadline {
-    Armed(TimerId),
+    Armed(Instant),
     Reached,
 }
 
@@ -947,7 +946,7 @@ pub(crate) enum QuiescenceVerdict {
 /// forced by what kept the window open.
 #[must_use]
 pub(crate) fn quiescence_verdict(
-    authority: &ProofAuthority, deadline: &Deadline, window: Window,
+    authority: &ProofAuthority, deadline: Deadline, window: Window,
 ) -> QuiescenceVerdict {
     match (authority, deadline, window) {
         (ProofAuthority::Undischarged { .. }, Deadline::Armed(_), _) => QuiescenceVerdict::Retry,
@@ -967,37 +966,11 @@ pub(crate) fn quiescence_verdict(
 }
 
 impl PreFireBurst {
-    /// The `TimerId` armed on this burst for `kind`, or `None` if the pre-fire shape doesn't carry
-    /// a slot for `kind`.
-    ///
-    /// Pre-fire owns:
-    /// - [`TimerKind::Settle`] — lives on [`PreFirePhase::Batching`] only; the field is absent in
-    ///   `Verifying`/`Draining` and the arm returns `None`.
-    /// - [`TimerKind::BurstDeadline`] — held by [`Deadline::Armed`]; `None` once
-    ///   [`Deadline::Reached`].
-    ///
-    /// Consumed via the [`ActiveBurst`] / [`crate::model::WatchState`] delegation chain by the
-    /// engine's stale-timer filter; each layer only enumerates the kinds its data shape can actually
-    /// carry, so the type-impossible pairs fold to `None` at the leaf without a wildcard fallthrough.
-    #[must_use]
-    const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
-        match kind {
-            TimerKind::Settle => match &self.phase {
-                PreFirePhase::Batching { timer, .. } => Some(*timer),
-                PreFirePhase::Verifying { .. } | PreFirePhase::Draining => None,
-            },
-            TimerKind::BurstDeadline => match self.deadline {
-                Deadline::Armed(timer) => Some(timer),
-                Deadline::Reached => None,
-            },
-        }
-    }
-
-    /// Construct a pre-fire burst — the single construction seam: born at `born`, its deadline armed
-    /// on the `deadline` timer, told `named`, owing `owed`, its window `opened` by what asked it
-    /// for quiet, if anything did. It rests for its first read by the rule every later rest takes
-    /// ([`Self::rest`], under `settle`), on the timer `arm` schedules at the instant that read is
-    /// due; a burst that reads at its birth sends that read over its first rest.
+    /// Construct a pre-fire burst — the single construction seam: born at `born`, timed by `spec`,
+    /// told `named`, owing `owed`, its window `opened` by what asked it for quiet, if anything did.
+    /// Its bound falls `max_settle` on, and it rests for its first read by the rule every later rest
+    /// takes ([`Self::rest`], under `settle`); a burst that reads at its birth sends that read over
+    /// its first rest.
     ///
     /// Born fresh, always: it may read from its birth (`next_read`) and has read nothing unreadable.
     /// Those fields take no parameter precisely because *no* construction path may seed them — the
@@ -1009,13 +982,13 @@ impl PreFireBurst {
     /// [`Self::latch_fold`].
     #[must_use]
     pub(crate) fn new(
-        deadline: TimerId, named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>,
-        born: Instant, fold_latched: bool, settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
+        named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>, born: Instant,
+        fold_latched: bool, spec: SettleSpec,
     ) -> Self {
-        let (reach, at) = rest(&named, opened.as_ref(), born, settle);
+        let (reach, until) = rest(&named, opened.as_ref(), born, spec.settle);
         Self {
-            deadline: Deadline::Armed(deadline),
-            phase: PreFirePhase::Batching { reach, timer: arm(at) },
+            deadline: Deadline::Armed(born + spec.max_settle),
+            phase: PreFirePhase::Batching { reach, until },
             named,
             owed,
             unread: PathSet::new(),
@@ -1030,6 +1003,28 @@ impl PreFireBurst {
         &self.phase
     }
 
+    #[must_use]
+    pub(crate) const fn deadline(&self) -> Deadline {
+        self.deadline
+    }
+
+    /// The instant the burst next acts with nothing said to it: its bound while armed, or the instant
+    /// it rests until, whichever falls first; none where its bound is reached and it rests for
+    /// nothing. It reads the two fields the burst's own edges write, and nothing else: the registry
+    /// files the burst by it at each of them ([`crate::model::Watches::due`]).
+    #[must_use]
+    pub(super) fn due(&self) -> Option<Instant> {
+        let deadline = match self.deadline {
+            Deadline::Armed(at) => Some(at),
+            Deadline::Reached => None,
+        };
+        let rest = match self.phase {
+            PreFirePhase::Batching { until, .. } => Some(until),
+            PreFirePhase::Verifying { .. } | PreFirePhase::Draining => None,
+        };
+        [deadline, rest].into_iter().flatten().min()
+    }
+
     /// The read the burst rests for, and the instant it is due: a look at [`Self::next_read`], where
     /// one is owed ([`EntryNotes::owes_look`]) and comes before the window's close; the closing read
     /// at the close otherwise — a `settle` after the window last opened, and never before
@@ -1040,12 +1035,11 @@ impl PreFireBurst {
         rest(&self.named, self.opened.as_ref(), self.next_read, settle)
     }
 
-    /// The burst rests again for the read it takes next ([`Self::rest`], under `settle`), on the
-    /// timer `arm` schedules at the instant that read is due: the rule it was born resting by
-    /// ([`Self::new`]).
-    pub(super) fn rest_again(&mut self, settle: Duration, arm: impl FnOnce(Instant) -> TimerId) {
-        let (reach, at) = self.rest(settle);
-        self.phase = PreFirePhase::Batching { reach, timer: arm(at) };
+    /// The burst rests again for the read it takes next ([`Self::rest`], under `settle`), until the
+    /// instant that read is due: the rule it was born resting by ([`Self::new`]).
+    pub(super) fn rest_again(&mut self, settle: Duration) {
+        let (reach, until) = self.rest(settle);
+        self.phase = PreFirePhase::Batching { reach, until };
     }
 
     /// The window an answer to the walk `sent` then meets: open, by what last opened it, where that
@@ -1129,6 +1123,11 @@ impl PreFireBurst {
         self.phase = PreFirePhase::Draining;
     }
 
+    /// The burst's bound is reached.
+    pub(super) const fn reach_deadline(&mut self) {
+        self.deadline = Deadline::Reached;
+    }
+
     /// Set the fold latch — the retro-latch leaf of the [`ActiveBurst::latch_fold`] cascade. Set-only
     /// (monotone) and idempotent: an operator arming a window over an already-running pre-fire burst
     /// flips it once and a re-arm is a no-op. The sole in-life writer of `Self::fold_latched`;
@@ -1163,8 +1162,8 @@ impl PreFireBurst {
     /// What the burst leaves crosses as the residual, with no window: a window measures quiet since
     /// a read, and the run stands between this burst's reads and the next. The rest is dropped, by
     /// being left out of the [`PostFireBurst::new`] construction:
-    /// - `deadline` — an armed timer lazy-drops by [`ActiveBurst::timer_token`]'s post-fire arm once
-    ///   it expires post-fire: the rebase is one read, bounded by its walk alone.
+    /// - `deadline` — a burst past its fire is due at nothing: the rebase is one read, bounded by
+    ///   its walk alone.
     /// - The pre-fire walk's root — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase.
     /// - `unread` and `next_read` — the pre-fire reads' own record and pace.
@@ -1320,11 +1319,11 @@ impl Residual {
         self.named.is_empty() && self.owed.is_empty()
     }
 
-    /// The burst that restarts from this residual, born at `now` as every pre-fire burst is
-    /// ([`PreFireBurst::new`]): its deadline armed on `deadline`, resting for its first read on the
-    /// timer `arm` schedules, and the `absorb` window consulted afresh (`fold_latched`). It is told
-    /// what was said, and owes what is owed and `parked` — the caller's drained standing obligation,
-    /// which an unread rebase has just filled with what its run absorbed.
+    /// The burst that restarts from this residual, born at `now` and timed by `spec` as every
+    /// pre-fire burst is ([`PreFireBurst::new`]), the `absorb` window consulted afresh
+    /// (`fold_latched`). It is told what was said, and owes what is owed and `parked` — the caller's
+    /// drained standing obligation, which an unread rebase has just filled with what its run
+    /// absorbed.
     ///
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
@@ -1333,8 +1332,7 @@ impl Residual {
     /// itself was opened by no one entry.
     #[must_use]
     pub(crate) fn into_pre_fire(
-        self, parked: PathScope, deadline: TimerId, now: Instant, fold_latched: bool,
-        settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
+        self, parked: PathScope, now: Instant, fold_latched: bool, spec: SettleSpec,
     ) -> PreFireBurst {
         let Self { named, mut owed, opened } = self;
         owed.union(parked);
@@ -1343,23 +1341,13 @@ impl Residual {
         } else {
             WindowOpening { at: now, by: WindowTrigger::Surprise, path: None }
         };
-        PreFireBurst::new(deadline, named, owed, Some(opened), now, fold_latched, settle, arm)
+        PreFireBurst::new(named, owed, Some(opened), now, fold_latched, spec)
     }
 }
 
 impl ActiveBurst {
-    /// Delegate to the pre-fire burst, which holds every timer a burst arms: [`Self::PostFire`] holds
-    /// none, its run bounded by each command's own deadline and its read by its walk.
-    #[must_use]
-    pub(super) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
-        match self {
-            Self::PreFire(burst) => burst.timer_token(kind),
-            Self::PostFire(_) => None,
-        }
-    }
-
     /// Delegate to the post-fire run; [`Self::PreFire`] carries no fire, folding to
-    /// [`AwaitVerdict::Unawaited`] — same shape-fold as [`Self::timer_token`], no wildcard.
+    /// [`AwaitVerdict::Unawaited`], no wildcard.
     #[must_use]
     pub(super) fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
@@ -1371,8 +1359,7 @@ impl ActiveBurst {
     }
 
     /// What the live burst owes a read where its walk read nothing, as one obligation — the lifecycle
-    /// layer of the park cascade ([`crate::model::Watch::park_burst_evidence`]), wildcard-free as
-    /// [`Self::timer_token`] is:
+    /// layer of the park cascade ([`crate::model::Watch::park_burst_evidence`]), wildcard-free:
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
     ///   burst was told is not the next one's announcement.
@@ -1424,88 +1411,26 @@ impl ActiveBurst {
     }
 }
 
-/// Which of a pre-fire burst's two timers a heap entry is, carried beside its [`TimerId`]: the kind
-/// routes the entry where it falls due, and the id says whether the burst still holds the timer.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum TimerKind {
-    /// The read a resting burst waits for is due.
-    Settle,
-    /// The burst's bound: the next answer that read is its last.
-    BurstDeadline,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet,
-        PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
-        StableReason, TimerKind, Window, WindowOpening, WindowTrigger, quiescence_verdict,
+        AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet, PostFireBurst,
+        PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd, StableReason,
+        Window, WindowOpening, WindowTrigger, quiescence_verdict,
     };
-    use crate::model::probe::ProbeSlot;
-    use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer};
+    use crate::testkit::{MAX_SETTLE, SETTLE, batching_burst, held, path_set, rebasing, run};
     use specter_core::testkit::entry_path;
-    use specter_core::{
-        CorrelationId, EffectOutcome, EntryPath, ProofAuthority, ProofObligation, Termination,
-    };
+    use specter_core::{CorrelationId, EffectOutcome, ProofAuthority, SettleSpec, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
-    const SETTLE: Duration = Duration::from_millis(100);
+    /// What the cells' bursts are timed by.
+    const SPEC: SettleSpec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
 
     fn non_zero(count: u32) -> NonZeroU32 {
         NonZeroU32::new(count).expect("a count of commands is never zero")
-    }
-
-    /// Settle on Batching returns the carried token.
-    #[test]
-    fn timer_token_settle_on_batching_returns_its_timer() {
-        let burst = batching_burst(timer(7), timer(99));
-        assert_eq!(burst.timer_token(TimerKind::Settle), Some(timer(7)));
-    }
-
-    /// `BurstDeadline` on any pre-fire phase returns the burst's deadline while it is armed, and
-    /// nothing once it is reached.
-    #[test]
-    fn timer_token_burst_deadline_lives_on_every_pre_fire_phase_until_reached() {
-        let sent = Instant::now();
-        for phase in [
-            PreFirePhase::Batching { reach: Reach::Close, timer: timer(1) },
-            PreFirePhase::Verifying {
-                reach: Reach::Close,
-                slot: ProbeSlot::default(),
-                root: EntryPath::BASE,
-                covers: EntryNotes::default(),
-                obligation: ProofObligation::WholeSubtree,
-                sent,
-            },
-            PreFirePhase::Draining,
-        ] {
-            let mut burst = PreFireBurst { phase, ..batching_burst(timer(42), timer(42)) };
-            assert_eq!(burst.timer_token(TimerKind::BurstDeadline), Some(timer(42)));
-            burst.deadline = Deadline::Reached;
-            assert_eq!(burst.timer_token(TimerKind::BurstDeadline), None);
-        }
-    }
-
-    /// Settle on non-Batching pre-fire phases returns None — the field is structurally absent.
-    #[test]
-    fn timer_token_settle_is_none_on_verifying_or_draining() {
-        for phase in [
-            PreFirePhase::Verifying {
-                reach: Reach::Close,
-                slot: ProbeSlot::default(),
-                root: EntryPath::BASE,
-                covers: EntryNotes::default(),
-                obligation: ProofObligation::WholeSubtree,
-                sent: Instant::now(),
-            },
-            PreFirePhase::Draining,
-        ] {
-            let burst = PreFireBurst { phase, ..batching_burst(timer(42), timer(42)) };
-            assert!(burst.timer_token(TimerKind::Settle).is_none());
-        }
     }
 
     /// [`quiescence_verdict`]'s five rows: a walk that could not read retries while the deadline is
@@ -1517,41 +1442,27 @@ mod tests {
         let undischarged = ProofAuthority::certify(
             ["b/denied", "a/denied"].into_iter().map(|p| Arc::from(Path::new(p))).collect(),
         );
-        let (armed, reached) = (Deadline::Armed(timer(1)), Deadline::Reached);
+        let (armed, reached) = (Deadline::Armed(Instant::now()), Deadline::Reached);
         let open = Window::Open(WindowTrigger::Surprise);
         for window in [Window::Closed, open] {
-            assert_eq!(quiescence_verdict(&undischarged, &armed, window), QuiescenceVerdict::Retry);
+            assert_eq!(quiescence_verdict(&undischarged, armed, window), QuiescenceVerdict::Retry);
             assert_eq!(
-                quiescence_verdict(&undischarged, &reached, window),
+                quiescence_verdict(&undischarged, reached, window),
                 QuiescenceVerdict::Abandon { first_unread: Arc::from(Path::new("a/denied")) },
             );
         }
         let read = ProofAuthority::Authoritative;
         for deadline in [armed, reached] {
             assert_eq!(
-                quiescence_verdict(&read, &deadline, Window::Closed),
+                quiescence_verdict(&read, deadline, Window::Closed),
                 QuiescenceVerdict::Stable(StableReason::Natural),
             );
         }
-        assert_eq!(quiescence_verdict(&read, &armed, open), QuiescenceVerdict::Retry);
+        assert_eq!(quiescence_verdict(&read, armed, open), QuiescenceVerdict::Retry);
         assert_eq!(
-            quiescence_verdict(&read, &reached, open),
+            quiescence_verdict(&read, reached, open),
             QuiescenceVerdict::Stable(StableReason::Forced(WindowTrigger::Surprise)),
         );
-    }
-
-    /// A pre-fire burst answers for the timers it holds, and a post-fire one holds none.
-    #[test]
-    fn active_burst_timer_token_dispatches_by_lifecycle() {
-        let batching = ActiveBurst::PreFire(Box::new(batching_burst(timer(3), timer(4))));
-        assert_eq!(batching.timer_token(TimerKind::Settle), Some(timer(3)));
-        assert_eq!(batching.timer_token(TimerKind::BurstDeadline), Some(timer(4)));
-
-        let awaiting = ActiveBurst::PostFire(Box::new(
-            batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1)),
-        ));
-        assert!(awaiting.timer_token(TimerKind::Settle).is_none());
-        assert!(awaiting.timer_token(TimerKind::BurstDeadline).is_none());
     }
 
     /// A run counts each completion of an Effect it minted down to its end, which hands over how
@@ -1562,7 +1473,7 @@ mod tests {
     fn a_run_counts_to_its_end() {
         let run = run(5, 3);
         assert_eq!((run.len(), run.outstanding()), (non_zero(3), 3));
-        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run);
+        let mut burst = batching_burst().into_post_fire(run);
         let mut complete = |number, outcome| {
             burst.note_effect_completion(CorrelationId::from(number), outcome, Path::new("/w"))
         };
@@ -1588,7 +1499,7 @@ mod tests {
         let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
         let files = ["", "a", "d/b"].map(entry_path).into();
         let run = Run::with_files(CorrelationId::from(5), files).expect("three files");
-        let mut per_file = batching_burst(timer(1), timer(1)).into_post_fire(run);
+        let mut per_file = batching_burst().into_post_fire(run);
         for (number, outcome) in [(5, failed), (9, failed), (6, EffectOutcome::Ok), (7, failed)] {
             let _ = per_file.note_effect_completion(CorrelationId::from(number), outcome, base);
         }
@@ -1598,7 +1509,7 @@ mod tests {
         assert_eq!(held(paths), [Path::new("/w"), Path::new("/w/d/b")]);
 
         let run = Run::new(CorrelationId::from(1));
-        let mut subtree = batching_burst(timer(1), timer(1)).into_post_fire(run);
+        let mut subtree = batching_burst().into_post_fire(run);
         let _ = subtree.note_effect_completion(CorrelationId::from(1), failed, base);
         assert!(matches!(subtree.failed, PathScope::Whole));
     }
@@ -1622,7 +1533,7 @@ mod tests {
     #[test]
     fn a_run_absorbs_what_is_said_as_the_chain_a_walk_reads_for_it() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
+        let mut burst = batching_burst().into_post_fire(run(1, 1));
         burst.absorb(&EntryNote::Listing(at("/w/d")));
         burst.absorb(&EntryNote::File(at("/w/f")));
         burst.absorb(&EntryNote::Gone(at("/w/g/gone")));
@@ -1639,7 +1550,7 @@ mod tests {
     /// nothing.
     #[test]
     fn the_rebase_reads_what_was_absorbed_what_the_residual_owes_and_what_is_unwatched() {
-        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
+        let mut burst = batching_burst().into_post_fire(run(1, 1));
         burst.residual.named = files_said(&["named"]);
         assert!(burst.rebase(PathScope::default).is_empty(), "what the residual names is not read");
 
@@ -1655,16 +1566,14 @@ mod tests {
     #[test]
     fn the_rebase_reads_the_whole_subtree_where_any_of_its_terms_is_whole() {
         let unasked = || -> PathScope { panic!("the whole subtree is owed already") };
-        let mut absorbed = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
+        let mut absorbed = batching_burst().into_post_fire(run(1, 1));
         absorbed.absorbed = PathScope::Whole;
         assert!(matches!(absorbed.rebase(unasked), PathScope::Whole));
-        let mut owed = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
+        let mut owed = batching_burst().into_post_fire(run(1, 1));
         owed.residual.owed = PathScope::Whole;
         assert!(matches!(owed.rebase(unasked), PathScope::Whole));
         assert!(matches!(
-            batching_burst(timer(1), timer(1))
-                .into_post_fire(run(1, 1))
-                .rebase(|| PathScope::Whole),
+            batching_burst().into_post_fire(run(1, 1)).rebase(|| PathScope::Whole),
             PathScope::Whole
         ));
     }
@@ -1705,7 +1614,7 @@ mod tests {
     #[test]
     fn rest_takes_a_look_where_one_is_owed_before_the_close() {
         let born = Instant::now();
-        let mut burst = batching_burst(timer(1), timer(2));
+        let mut burst = batching_burst();
         burst.next_read = born;
         burst.opened = Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None });
         assert_eq!(burst.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
@@ -1721,33 +1630,22 @@ mod tests {
         );
     }
 
-    /// A burst is born resting by the rule: told a listing's event, for a look at once.
+    /// A burst is born resting by the rule, its bound a `max_settle` on: told a listing's event,
+    /// for a look at once.
     #[test]
     fn a_burst_told_a_listing_is_born_resting_for_a_look_at_once() {
         let born = Instant::now();
         let mut named = EntryNotes::default();
         named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
-        let mut armed = None;
+        let opened = WindowOpening { at: born, by: WindowTrigger::Event, path: None };
 
-        let burst = PreFireBurst::new(
-            timer(1),
-            named,
-            PathScope::default(),
-            Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None }),
-            born,
-            false,
-            SETTLE,
-            |at| {
-                armed = Some(at);
-                timer(2)
-            },
-        );
+        let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), born, false, SPEC);
 
         assert!(matches!(
             burst.phase,
-            PreFirePhase::Batching { reach: Reach::Look, timer: t } if t == timer(2)
+            PreFirePhase::Batching { reach: Reach::Look, until } if until == born
         ));
-        assert_eq!(armed, Some(born));
+        assert_eq!(burst.deadline(), Deadline::Armed(born + MAX_SETTLE));
     }
 
     /// A burst restarted from what was said alone is told it, is Standard, owes nothing, and opens
@@ -1756,18 +1654,16 @@ mod tests {
     #[test]
     fn a_restart_from_what_was_said_opens_at_its_birth() {
         let now = Instant::now();
-        let mut armed = None;
         let burst = Residual { named: files_said(&["c1", "c2"]), ..Residual::default() }
-            .into_pre_fire(PathScope::default(), timer(7), now, false, SETTLE, |at| {
-                armed = Some(at);
-                timer(8)
-            });
-        assert_eq!(burst.deadline, Deadline::Armed(timer(7)));
-        assert!(matches!(
-            burst.phase,
-            PreFirePhase::Batching { reach: Reach::Close, timer: t } if t == timer(8)
-        ));
-        assert_eq!(armed, Some(now + SETTLE), "the close, a settle after its birth");
+            .into_pre_fire(PathScope::default(), now, false, SPEC);
+        assert_eq!(burst.deadline(), Deadline::Armed(now + MAX_SETTLE));
+        assert!(
+            matches!(
+                burst.phase,
+                PreFirePhase::Batching { reach: Reach::Close, until } if until == now + SETTLE
+            ),
+            "the close, a settle after its birth",
+        );
         assert_eq!(held(&burst.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
         assert!(burst.owed.is_empty());
         assert_eq!(
@@ -1787,18 +1683,16 @@ mod tests {
             path: Some(Arc::from(Path::new("/w/c1"))),
         };
         let now = born + SETTLE / 2;
-        let mut armed = None;
         let burst = Residual {
             named: files_said(&["c1"]),
             opened: Some(said.clone()),
             ..Residual::default()
         }
-        .into_pre_fire(PathScope::default(), timer(1), now, false, SETTLE, |at| {
-            armed = Some(at);
-            timer(2)
-        });
+        .into_pre_fire(PathScope::default(), now, false, SPEC);
         assert_eq!(burst.opened, Some(said));
-        assert_eq!(armed, Some(born + SETTLE));
+        assert!(
+            matches!(burst.phase, PreFirePhase::Batching { until, .. } if until == born + SETTLE)
+        );
     }
 
     /// What is owed — the residual's own, or what was parked — no event will announce: the restart
@@ -1818,7 +1712,7 @@ mod tests {
             opened: Some(said.clone()),
             ..Residual::default()
         }
-        .into_pre_fire(PathScope::default(), timer(1), now, false, SETTLE, |_| timer(2));
+        .into_pre_fire(PathScope::default(), now, false, SPEC);
         assert!(
             matches!(&owing.owed, PathScope::Paths(owed) if held(owed) == [Path::new("/w/c1")])
         );
@@ -1829,7 +1723,7 @@ mod tests {
 
         let parked =
             Residual { named: files_said(&["c2"]), opened: Some(said), ..Residual::default() }
-                .into_pre_fire(PathScope::Whole, timer(1), now, false, SETTLE, |_| timer(2));
+                .into_pre_fire(PathScope::Whole, now, false, SPEC);
         assert!(matches!(parked.owed, PathScope::Whole), "it owes what was parked");
         assert_eq!(
             parked.opened,
@@ -1847,7 +1741,7 @@ mod tests {
             (StableReason::Forced(WindowTrigger::Event), false),
             (StableReason::Forced(WindowTrigger::Surprise), true),
         ] {
-            let mut burst = batching_burst(timer(1), timer(2));
+            let mut burst = batching_burst();
             burst.named = files_said(&["c1"]);
             burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
             burst.discharge(reason);
@@ -1859,7 +1753,7 @@ mod tests {
     /// The fire carries what the burst holds as the residual, and no window.
     #[test]
     fn the_fire_carries_what_the_burst_holds_and_no_window() {
-        let mut burst = batching_burst(timer(1), timer(2));
+        let mut burst = batching_burst();
         burst.named = files_said(&["c1"]);
         burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
         burst.opened =
@@ -1878,7 +1772,7 @@ mod tests {
     #[test]
     fn the_rebase_keeps_what_failed_and_every_path_the_residual_holds() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
+        let mut burst = batching_burst().into_post_fire(run(1, 1));
         burst.failed = PathScope::Paths(path_set(&["/w/failed"]));
         burst.residual.named.note(EntryNote::Listing(at("/w/d")));
         burst.residual.named.note(EntryNote::File(at("/w/f")));
@@ -1909,7 +1803,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "fold-latched burst must not fire")]
     fn into_post_fire_panics_on_latched_burst_in_debug() {
-        let mut burst = batching_burst(timer(7), timer(99));
+        let mut burst = batching_burst();
         burst.latch_fold();
         let _ = burst.into_post_fire(run(1, 1));
     }
@@ -1920,11 +1814,9 @@ mod tests {
     fn a_restart_threads_the_fold_latch() {
         let burst = Residual { named: files_said(&["c1"]), ..Residual::default() }.into_pre_fire(
             PathScope::default(),
-            timer(1),
             Instant::now(),
             true,
-            SETTLE,
-            |_| timer(2),
+            SPEC,
         );
         assert!(burst.fold_latched.is_latched());
     }

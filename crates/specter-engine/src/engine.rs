@@ -5,13 +5,12 @@ use crate::claim::release_watch;
 use crate::counter::MonotonicCounter;
 use crate::graft::release_view;
 use crate::input::Input;
-use crate::model::{ClaimKey, TimerKind, Tree, Watch, Watches};
+use crate::model::{ClaimKey, Tree, Watch, Watches};
 use crate::output::StepOutput;
-use crate::timer::{TimerEntry, TimerHeap};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ResourceId, ResourceKind, ScanPath, SettleSpec, TimerId, WatchId, WatchRequest, Watcher,
+    ResourceId, ResourceKind, ScanPath, SettleSpec, WatchId, WatchRequest, Watcher,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,7 +21,6 @@ use std::time::Instant;
 pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) watches: Watches,
-    pub(crate) timers: TimerHeap,
     /// The engine-wide [`ProbeCorrelation`] monotone floor — the one engine-resident probe datum:
     /// every other probe-bearing fact homes on its owner's state slot ([`crate::probe`]). A launch
     /// mints in the expression that arms its slot, so no correlation is held outside one: a
@@ -175,8 +173,8 @@ impl Engine {
     }
 
     /// What `id`'s bursts are timed by ([`Watches::settle_spec`]): a match's is its dynamic watch's.
-    /// Read where a timer or a window is armed, so a rebind moves the next one and leaves an armed
-    /// one as it is. `None` for a number the registry lacks.
+    /// Read where an instant or a window is written, so a rebind moves the next one and leaves one
+    /// written as it is. `None` for a number the registry lacks.
     #[must_use]
     pub(crate) fn settle_spec(&self, id: WatchId) -> Option<SettleSpec> {
         self.watches.get(id).map(|watch| self.watches.settle_spec(watch))
@@ -230,47 +228,11 @@ impl Engine {
     }
 
     /// When the engine is next due: the earliest instant a burst acts at with nothing said to it,
-    /// where [`Input::Due`] takes what fell. A timer no burst holds is no reason to wake, and the
-    /// read drops it on the way.
+    /// where [`Input::Due`] takes what fell.
     #[must_use]
-    pub fn next_due(&mut self) -> Option<Instant> {
-        self.live_top().map(|top| top.deadline)
+    pub fn next_due(&self) -> Option<Instant> {
+        self.watches.due().first().map(|&(at, _)| at)
     }
-
-    /// Pop the earliest timer a burst holds, where it is due at `now`, the timers no burst holds
-    /// dropped on the way: its watch, and the kind that routes it ([`Self::on_due`]).
-    pub(crate) fn pop_expired(&mut self, now: Instant) -> Option<TimerEntry> {
-        self.live_top().filter(|top| top.deadline <= now)?;
-        self.timers.pop_top()
-    }
-
-    /// The heap's earliest timer a burst holds, the stale heads before it dropped, due or not: a
-    /// timer no burst holds stays so, as a burst takes only a timer the step that takes it scheduled.
-    fn live_top(&mut self) -> Option<TimerEntry> {
-        loop {
-            let top = *self.timers.peek_top()?;
-            if is_timer_referenced(&self.watches, top.watch, top.kind, top.id) {
-                return Some(top);
-            }
-            let _ = self.timers.pop_top();
-        }
-    }
-}
-
-/// Whether `id` is the live timer for `watch`'s `kind` slot — the heap's reads use this to drop stale
-/// heads ([`Engine::live_top`]).
-///
-/// Implemented as a thin lookup-and-compare against [`crate::model::WatchState::timer_token`]: every
-/// `(state, kind)` pair routes to whichever burst-side type carries the field, with the
-/// type-impossible pairs (e.g., `Settle` on `PostFire`) folding to `None` at the leaf without an
-/// explicit fallthrough arm. Returns `false` for stale `watch` ids and for any state that doesn't
-/// own a `kind` timer right now.
-///
-/// Free function rather than a method on [`Engine`]: the projection is purely a query over
-/// [`Watches`] and doesn't reach into the engine's other fields, so a free function keeps the
-/// call-site shape (`is_timer_referenced(&self.watches, …)`) honest about the dependency.
-fn is_timer_referenced(watches: &Watches, watch: WatchId, kind: TimerKind, id: TimerId) -> bool {
-    watches.get(watch).and_then(|w| w.state().timer_token(kind)).is_some_and(|live| live == id)
 }
 
 #[cfg(test)]

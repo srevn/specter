@@ -600,7 +600,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 }
 
 /// A watch detached while the read after its run is in flight is gone at its removal, that read
-/// cancelled: nothing of it is at work, and no timer wakes it.
+/// cancelled: nothing of it is at work, and nothing of it is due.
 #[test]
 fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let mut harness = rebasing();

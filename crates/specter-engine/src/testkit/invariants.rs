@@ -20,8 +20,9 @@ use std::iter;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
 ///   drained for it;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
-///   drains: the edges that write a burst file its watch by it, and a watch or a burst assigned whole
-///   through `Watches::get_mut` files nothing;
+///   drains, or whose bursts filed as due (`Watches::due`) are not each at the instant its watch's
+///   state says (`WatchState::due`): the edges that write a burst file its watch by it, and a watch
+///   or a burst assigned whole through `Watches::get_mut` files nothing;
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
 ///   or run kept past one, and no slot below it that one of them holds. No reader lists such a slot,
 ///   so the slots held are counted against the Tree's, and the breach names none.
@@ -107,6 +108,13 @@ pub fn assert_invariants(engine: &Engine) {
         draining.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
         "the watches filed as draining are not those that drain",
     );
+    let due: BTreeSet<_> =
+        watches.iter().filter_map(|(id, watch)| Some((watch.state().due()?, id))).collect();
+    assert_eq!(
+        watches.due(),
+        &due,
+        "the bursts filed as due are not each at the instant it is due"
+    );
     // Each live slot a claim, a watch or a kept run holds, and each slot above one: every slot but
     // `/`, which stands held or not and is among them wherever any is. A number whose slot is gone
     // counts none, or it would hide a slot nothing holds.
@@ -153,17 +161,24 @@ mod tests {
         (engine, id, d, w)
     }
 
-    /// The engine [`watch_at_d_w`] gives, its watch holding its anchor and draining though nothing
-    /// in its tree holds it: the engine's own transitions take its burst from its birth through a
-    /// closing read, answered, to a conclusion held back.
-    fn draining_at_d_w() -> (Engine, WatchId) {
+    /// The engine [`watch_at_d_w`] gives, its watch holding its anchor and resting: the engine's
+    /// own transitions start its burst, which rests for its first read.
+    fn resting_at_d_w() -> (Engine, WatchId) {
         let (mut engine, watch, _, _) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
         let _ = live.materialize_anchor(ResourceKind::Dir);
-        let (now, mut out) = (Instant::now(), StepOutput::default());
         let trigger = EntryNote::Listing(Arc::from(Path::new("/d/w")));
-        engine.start_standard_burst(watch, trigger, now, &mut out);
-        engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
+        engine.start_standard_burst(watch, trigger, Instant::now(), &mut StepOutput::default());
+        (engine, watch)
+    }
+
+    /// The engine [`resting_at_d_w`] gives, its watch draining though nothing in its tree holds it:
+    /// the engine's own transitions take its burst through a closing read, answered, to a conclusion
+    /// held back.
+    fn draining_at_d_w() -> (Engine, WatchId) {
+        let (mut engine, watch) = resting_at_d_w();
+        let mut out = StepOutput::default();
+        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
         let _ = engine.take_owner_probe(watch);
         engine.transition_to_draining(watch, &mut out);
         assert!(
@@ -265,6 +280,17 @@ mod tests {
     #[should_panic(expected = "the watches filed as draining are not those that drain")]
     fn a_watch_filed_as_draining_that_does_not_drain() {
         let (mut engine, watch) = draining_at_d_w();
+        let live = engine.watches.get_mut(watch).expect("an attached watch");
+        *live = Watch::requested(live.anchor(), &anchor_request("w", "/d/w"));
+        assert_invariants(&engine);
+    }
+
+    /// A resting watch replaced whole through the registry's borrow, by the watch its request founds
+    /// at its anchor: the registry files its burst as due still.
+    #[test]
+    #[should_panic(expected = "the bursts filed as due are not each at the instant it is due")]
+    fn a_watch_filed_as_due_that_is_due_at_nothing() {
+        let (mut engine, watch) = resting_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
         *live = Watch::requested(live.anchor(), &anchor_request("w", "/d/w"));
         assert_invariants(&engine);

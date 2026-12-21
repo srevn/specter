@@ -17,7 +17,6 @@ mod input;
 mod model;
 mod output;
 mod probe;
-mod timer;
 mod transitions;
 mod wanted;
 

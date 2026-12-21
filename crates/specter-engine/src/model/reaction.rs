@@ -170,8 +170,8 @@ pub struct FireHistory {
 /// Operator `absorb` window — the per-watch record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
-/// Plain data: a window past its `expiry` is inert, and lent only while live. No timer backs it —
-/// an un-consumed window needs no wake-up to go inert.
+/// Plain data: a window past its `expiry` is inert, and lent only while live. Nothing is due at its
+/// expiry: an un-consumed window needs no wake-up to go inert.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct AbsorbWindow {
     /// The instant at or past which the window is inert.

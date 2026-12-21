@@ -73,9 +73,9 @@ fn draining_through(events: ClassSet) -> Harness {
 /// A watch settled while a watch nested in its tree runs a command drains for as long as the nested
 /// watch's burst runs: through its run, the read after it, which a mask hearing no listing takes
 /// after every run, and the burst that read restarts in place on a write heard while it read, run
-/// and all. That burst's end releases it, once, onto the timer its window armed long before, so its
-/// read goes at once. The parent hears its files' metadata alone and the child their content, so
-/// each change below wakes one of them.
+/// and all. That burst's end releases it, once, to rest for the close its window passed long before,
+/// so its read goes at once. The parent hears its files' metadata alone and the child their content,
+/// so each change below wakes one of them.
 #[test]
 fn parent_stays_gated_across_child_run_restart() {
     let mut harness = Harness::new(["/src/foo/bar"]);

@@ -6,7 +6,7 @@
 
 use crate::model::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    Residual, RunEnd, TimerKind,
+    Residual, RunEnd,
 };
 use crate::model::reaction::{
     AbsorbWindow, MintNarration, MintSpec, MintState, Reaction, SpawnState, WatchOrigin,
@@ -15,8 +15,8 @@ use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, ProbeCorrelation,
-    ProbeFailure, ResourceId, ResourceKind, ScanConfig, StateLabel, TimerId, UnwatchableKind,
-    WatchId, WatchParameters, WatchRef, WatchRequest, WatchStateDiscriminant, WatchTarget,
+    ProbeFailure, ResourceId, ResourceKind, ScanConfig, StateLabel, UnwatchableKind, WatchId,
+    WatchParameters, WatchRef, WatchRequest, WatchStateDiscriminant, WatchTarget,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -83,27 +83,9 @@ impl WatchState {
         }
     }
 
-    /// The live `TimerId` for the requested `kind` slot, or `None` if the state owns no timer of
-    /// that kind right now.
-    ///
-    /// Only [`Self::Active`] watches schedule timers — [`Self::Idle`] and [`Self::Pending`] own none
-    /// and return `None` for every kind. The `Active` arm delegates to [`ActiveBurst::timer_token`],
-    /// which in turn routes to whichever burst-side type ([`PreFireBurst`] or [`PostFireBurst`])
-    /// actually carries the field. Each layer only enumerates the kinds its data shape can carry,
-    /// so type-impossible pairs fold to `None` at the leaf without an explicit wildcard arm.
-    ///
-    /// Consumed by the engine's read of its heap to distinguish a live timer from a stale one
-    /// (cancelled because the watch's burst was reset between `schedule` and pop).
-    #[must_use]
-    pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
-        match self {
-            Self::Active(burst) => burst.timer_token(kind),
-            Self::Idle | Self::Pending(_) => None,
-        }
-    }
-
     /// Delegate to the active burst's post-fire run; `Idle` / `Pending` own none and fold to
-    /// [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as [`Self::timer_token`].
+    /// [`AwaitVerdict::Unawaited`]. Layered and wildcard-free, as the other burst-carrier delegates
+    /// are.
     #[must_use]
     fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
@@ -158,6 +140,16 @@ impl WatchState {
                 matches!(burst.phase, PreFirePhase::Draining)
             }
             Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_)) => false,
+        }
+    }
+
+    /// When the state's burst before its fire is next due ([`PreFireBurst::due`]); never in any other
+    /// state.
+    #[must_use]
+    pub(crate) fn due(&self) -> Option<Instant> {
+        match self {
+            Self::Active(ActiveBurst::PreFire(burst)) => burst.due(),
+            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_)) => None,
         }
     }
 
@@ -1424,7 +1416,7 @@ mod tests {
 
     /// `watch` holding a post-fire burst whose run failed `failed`.
     fn run_failed(watch: &mut Watch, failed: PathScope) {
-        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
+        let mut burst = batching_burst().into_post_fire(run(1, 1));
         burst.failed = failed;
         watch.transition_state(WatchState::Active(ActiveBurst::PostFire(Box::new(burst))));
     }
@@ -1570,49 +1562,20 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // WatchState projections: timer_token / is_draining / the read in flight
+    // WatchState projections: is_draining / the read in flight
     // -----------------------------------------------------------------------
 
     use super::{AbsorbMode, AbsorbWindow};
     use crate::model::burst::{
-        ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, WindowOpening,
+        ActiveBurst, AwaitVerdict, EntryNote, EntryNotes, PathScope, PostFireBurst, PostFirePhase,
+        PreFireBurst, PreFirePhase, Reach, Residual, WindowOpening,
     };
-    use crate::testkit::{awaiting, batching_burst, held, path_set, rebasing, run, timer};
+    use crate::testkit::{awaiting, batching_burst, held, path_set, rebasing, run};
     use specter_core::{
         CorrelationId, EffectOutcome, ProbeCorrelation, ProofObligation, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
-
-    /// `WatchState::Idle` owns no timers.
-    #[test]
-    fn watch_state_timer_token_idle_returns_none_for_every_kind() {
-        let state = WatchState::Idle;
-        for kind in [TimerKind::Settle, TimerKind::BurstDeadline] {
-            assert!(state.timer_token(kind).is_none());
-        }
-    }
-
-    /// `WatchState::Pending` owns no timers: a watch without its anchor waits for news.
-    #[test]
-    fn watch_state_timer_token_pending_returns_none_for_every_kind() {
-        let state = pending();
-        for kind in [TimerKind::Settle, TimerKind::BurstDeadline] {
-            assert!(state.timer_token(kind).is_none());
-        }
-    }
-
-    /// `WatchState::Active` delegates to the held `ActiveBurst`.
-    #[test]
-    fn watch_state_timer_token_active_delegates_to_burst() {
-        let state = WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst(
-            timer(11),
-            timer(12),
-        ))));
-        assert_eq!(state.timer_token(TimerKind::Settle), Some(timer(11)));
-        assert_eq!(state.timer_token(TimerKind::BurstDeadline), Some(timer(12)));
-    }
 
     /// `is_draining` is true exactly on `Active(PreFire(Draining))`.
     #[test]
@@ -1620,7 +1583,7 @@ mod tests {
         // Active PreFire Draining — true.
         let draining = WatchState::Active(ActiveBurst::PreFire(Box::new(PreFireBurst {
             phase: PreFirePhase::Draining,
-            ..batching_burst(timer(1), timer(1))
+            ..batching_burst()
         })));
         assert!(draining.is_draining());
 
@@ -1637,9 +1600,9 @@ mod tests {
                     obligation: ProofObligation::WholeSubtree,
                     sent: Instant::now(),
                 },
-                ..batching_burst(timer(1), timer(1))
+                ..batching_burst()
             }))),
-            WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2))))),
+            WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst()))),
             WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 PostFirePhase::Awaiting(run(1, 1)),
                 Residual::default(),
@@ -1671,7 +1634,7 @@ mod tests {
                 by: WindowTrigger::Event,
                 path: None,
             }),
-            ..batching_burst(timer(1), timer(2))
+            ..batching_burst()
         };
         let folding = || {
             let mut burst = asked();
@@ -1687,10 +1650,7 @@ mod tests {
 
         assert!(holds(subtree(), awaiting(run(1, 1))), "a run in flight holds");
         assert!(holds(subtree(), pre_fire(asked())), "a burst asked for quiet holds");
-        assert!(
-            !holds(subtree(), pre_fire(batching_burst(timer(1), timer(2)))),
-            "a cold one does not"
-        );
+        assert!(!holds(subtree(), pre_fire(batching_burst())), "a cold one does not");
         assert!(!holds(subtree(), pre_fire(folding())), "a burst born to fold runs nothing");
         assert!(!holds(chain(), pre_fire(asked())), "a pattern's burst runs no command");
         assert!(!subtree().holds_ancestors(), "a watch at rest holds no one");
@@ -1711,7 +1671,7 @@ mod tests {
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
             },
-            ..batching_burst(timer(1), timer(1))
+            ..batching_burst()
         })));
         assert_eq!(reading.probe_correlation(), Some(correlation));
 
@@ -1796,7 +1756,7 @@ mod tests {
     }
 
     fn active_pre_fire() -> WatchState {
-        WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))))
+        WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst())))
     }
 
     fn active_post_fire() -> WatchState {
@@ -1860,7 +1820,7 @@ mod tests {
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
             },
-            ..batching_burst(timer(2), timer(2))
+            ..batching_burst()
         };
         burst.named.note(EntryNote::Gone(at("/w/d/x")));
         burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
@@ -1870,7 +1830,7 @@ mod tests {
         assert!(parked.named.is_empty() && parked.owed.is_empty(), "the park empties the burst");
 
         // A second pre-fire park unions onto the first.
-        let mut told = batching_burst(timer(1), timer(2));
+        let mut told = batching_burst();
         told.named.note(EntryNote::File(at("/w/c4")));
         watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(told))));
         watch.park_burst_evidence();
@@ -1887,7 +1847,7 @@ mod tests {
         );
 
         // Post-fire: what the run absorbed, beside what is parked already; the residual stays.
-        let mut owing = batching_burst(timer(1), timer(2));
+        let mut owing = batching_burst();
         owing.owed = PathScope::Paths(path_set(&["/w/c5"]));
         watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(owing))));
         watch.park_burst_evidence();
@@ -1934,8 +1894,7 @@ mod tests {
     #[test]
     fn latch_fold_cascade_reaches_only_active_pre_fire() {
         // Active(PreFire): latch flips the read.
-        let mut pre_fire =
-            WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))));
+        let mut pre_fire = WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst())));
         assert!(!pre_fire.is_fold_latched(), "fresh PreFire reads unlatched");
         pre_fire.latch_fold();
         assert!(pre_fire.is_fold_latched(), "latch flips the PreFire read");
@@ -2347,10 +2306,10 @@ mod tests {
 
         watch.transition_state(active_pre_fire());
         let burst = watch.pre_fire_burst_mut().expect("PreFire carries the payload");
-        burst.deadline = Deadline::Reached;
+        burst.named.note(EntryNote::File(Arc::from(Path::new("/w/anchor"))));
         assert_eq!(
-            watch.pre_fire_burst_mut().expect("still PreFire").deadline,
-            Deadline::Reached,
+            held(&watch.pre_fire_burst_mut().expect("still PreFire").named.files),
+            [Path::new("/w/anchor")],
             "mutation through the projection persists",
         );
     }

@@ -268,7 +268,6 @@ mod tests {
     use specter_core::{GlobPattern, SubtreeScan, SubtreeScanBuilder, WatchRequest};
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::Duration;
 
     /// The subtree `Watch` fixture: `scan`, heard by the fixtures' mask, at rest holding its anchor
     /// as `kind`. These cells read a watch's anchor, the kind it holds it as and its scan, so each
@@ -519,8 +518,9 @@ mod tests {
 
     mod holding_descendants {
         use super::*;
-        use crate::model::{EntryNotes, PathScope, PreFireBurst, WindowOpening};
-        use specter_core::{TimerId, WindowTrigger};
+        use crate::model::WindowOpening;
+        use crate::testkit::batching_burst;
+        use specter_core::WindowTrigger;
         use std::time::Instant;
 
         /// A watch at `resource` with `builder`'s config, left `Idle`.
@@ -539,27 +539,17 @@ mod tests {
         /// A watch at `resource` under the default scan, holding it as `kind`, driven into a pre-fire
         /// burst `opened` by what asked it for quiet, if anything did. Phase is `Batching` — the
         /// lightest `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot
-        /// Drop tripwire at test teardown); the synthetic timer ids are never inspected (these
-        /// watches are never stepped).
+        /// Drop tripwire at test teardown); these watches are never stepped.
         fn attach_active(
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId, kind: ResourceKind,
             opened: Option<WindowOpening>,
         ) -> WatchId {
             let id =
                 watches.insert(tree, watch_with(resource, kind, SubtreeScan::builder().build()));
-            watches.start_burst(
-                id,
-                Box::new(PreFireBurst::new(
-                    TimerId::from(1),
-                    EntryNotes::default(),
-                    PathScope::default(),
-                    opened,
-                    Instant::now(),
-                    false,
-                    Duration::ZERO,
-                    |_| TimerId::from(2),
-                )),
-            );
+            // Asked for quiet after its birth, as a note asks.
+            let mut burst = batching_burst();
+            burst.opened = opened;
+            watches.start_burst(id, Box::new(burst));
             id
         }
 
