@@ -1043,7 +1043,7 @@ impl PreFireBurst {
     /// The burst rests again for the read it takes next ([`Self::rest`], under `settle`), on the
     /// timer `arm` schedules at the instant that read is due: the rule it was born resting by
     /// ([`Self::new`]).
-    pub(crate) fn rest_again(&mut self, settle: Duration, arm: impl FnOnce(Instant) -> TimerId) {
+    pub(super) fn rest_again(&mut self, settle: Duration, arm: impl FnOnce(Instant) -> TimerId) {
         let (reach, at) = self.rest(settle);
         self.phase = PreFirePhase::Batching { reach, timer: arm(at) };
     }
@@ -1087,7 +1087,7 @@ impl PreFireBurst {
 
     /// A read of `reach` is sent at `sent`, under `slot`: the walk rooted at `root`, to read
     /// `obligation`, which covers what it takes of what the burst was told ([`EntryNotes::take`]).
-    pub(crate) fn send_read(
+    pub(super) fn send_read(
         &mut self, reach: Reach, slot: ProbeSlot, root: EntryPath, obligation: ProofObligation,
         sent: Instant,
     ) {
@@ -1118,7 +1118,7 @@ impl PreFireBurst {
     }
 
     /// The burst concluded on its walk's answer, and its run is held back.
-    pub(crate) fn drain(&mut self) {
+    pub(super) fn drain(&mut self) {
         // A conclusion is a walk's answer's, so the phase it leaves is `Verifying`. `Draining` holds
         // no slot whose drop would catch a write from another phase, so the assert does.
         debug_assert!(
@@ -1173,8 +1173,6 @@ impl PreFireBurst {
     ///   fail-stopping a routing bug. Post-fire has no latch.
     ///
     /// `run` holds at least one Effect, so a post-fire burst is born awaiting a completion.
-    ///
-    /// Sole production caller: `transition_to_awaiting` in `burst.rs`.
     #[must_use]
     pub(crate) fn into_post_fire(mut self, run: Run) -> PostFireBurst {
         debug_assert!(

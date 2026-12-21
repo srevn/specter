@@ -519,9 +519,7 @@ mod tests {
 
     mod holding_descendants {
         use super::*;
-        use crate::model::{
-            ActiveBurst, EntryNotes, PathScope, PreFireBurst, WatchState, WindowOpening,
-        };
+        use crate::model::{EntryNotes, PathScope, PreFireBurst, WindowOpening};
         use specter_core::{TimerId, WindowTrigger};
         use std::time::Instant;
 
@@ -547,9 +545,11 @@ mod tests {
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId, kind: ResourceKind,
             opened: Option<WindowOpening>,
         ) -> WatchId {
-            let mut watch = watch_with(resource, kind, SubtreeScan::builder().build());
-            watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
-                PreFireBurst::new(
+            let id =
+                watches.insert(tree, watch_with(resource, kind, SubtreeScan::builder().build()));
+            watches.start_burst(
+                id,
+                Box::new(PreFireBurst::new(
                     TimerId::from(1),
                     EntryNotes::default(),
                     PathScope::default(),
@@ -558,9 +558,9 @@ mod tests {
                     false,
                     Duration::ZERO,
                     |_| TimerId::from(2),
-                ),
-            ))));
-            watches.insert(tree, watch)
+                )),
+            );
+            id
         }
 
         /// Whether a watch below the watch `ancestor` holds its run back.

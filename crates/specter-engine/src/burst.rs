@@ -1,11 +1,11 @@
-//! A burst's transitions, each gated, read and emitted here, its phase written by the burst's own
-//! edge and its variant here; and the rule a walk's root is chosen by.
+//! A burst's transitions, each gated, read and emitted here and written through the model's edge
+//! for it; and the rule a walk's root is chosen by.
 
 use crate::Engine;
 use crate::model::{
-    ActiveBurst, ClaimKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, ProbeSlot, Reach, Run, StableReason, TimerKind, Watch, WatchState,
-    WindowOpening, WindowReopening,
+    ClaimKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst,
+    PreFirePhase, ProbeSlot, Reach, Run, StableReason, TimerKind, Watch, WindowOpening,
+    WindowReopening,
 };
 use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
@@ -155,8 +155,9 @@ impl Engine {
             named.note(trigger);
         }
 
-        watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
-            PreFireBurst::new(
+        self.watches.start_burst(
+            id,
+            Box::new(PreFireBurst::new(
                 deadline,
                 named,
                 PathScope::Whole,
@@ -165,8 +166,8 @@ impl Engine {
                 fold_latched,
                 settle,
                 |at| self.timers.schedule(at, id, TimerKind::Settle),
-            ),
-        ))));
+            )),
+        );
 
         // Its closing read goes at once, over the rest it was born to, whose timer drops unread.
         self.transition_to_verifying(id, Reach::Close, now, out);
@@ -207,8 +208,9 @@ impl Engine {
         let mut named = EntryNotes::default();
         named.note(trigger);
 
-        watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
-            PreFireBurst::new(
+        self.watches.start_burst(
+            id,
+            Box::new(PreFireBurst::new(
                 deadline,
                 named,
                 parked,
@@ -217,8 +219,8 @@ impl Engine {
                 fold_latched,
                 settle,
                 |at| self.timers.schedule(at, id, TimerKind::Settle),
-            ),
-        ))));
+            )),
+        );
     }
 
     /// `note` was said, from `origin`, while `watch`'s burst is in flight.
@@ -301,13 +303,7 @@ impl Engine {
             self.probe_correlation(watch).is_none(),
             "transition_to_batching with a probe in flight (watch = {watch:?})",
         );
-        let Some(SettleSpec { settle, .. }) = self.settle_spec(watch) else {
-            return;
-        };
-        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
-            return;
-        };
-        burst.rest_again(settle, |at| self.timers.schedule(at, watch, TimerKind::Settle));
+        self.watches.rest_burst(watch, |at| self.timers.schedule(at, watch, TimerKind::Settle));
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
@@ -483,17 +479,12 @@ impl Engine {
             );
         };
 
-        // Re-resolve mutably to arm — the same loud contract as the read above and
-        // `transition_to_rebasing`'s single arm. Both loud resolutions and the choke's correlation
-        // read-back are co-required: read-back stops a stranded correlation on the wire, the loud
-        // resolutions stop a silent no-probe wedge — neither subsumes the others.
-        let Some(burst) = self.watches.get_mut(id).and_then(Watch::pre_fire_burst_mut) else {
-            unreachable!(
-                "transition_to_verifying: watch {id:?} not \
-                 Active(PreFire) after require proved it"
-            );
-        };
-        burst.send_read(reach, ProbeSlot::armed(self.correlations.next()), root, obligation, now);
+        // The arm is as loud as the read above: a slot the registry's edge finds no burst to hold
+        // drops armed, and panics in every build. It and the choke's correlation read-back are
+        // co-required: read-back stops a stranded correlation on the wire, the loud arm a silent
+        // no-probe wedge — neither subsumes the other.
+        let slot = ProbeSlot::armed(self.correlations.next());
+        self.watches.send_read(id, reach, slot, root, obligation, now);
 
         self.emit_owner_probe(id, out);
     }
@@ -540,13 +531,11 @@ impl Engine {
         if !self.require(watch, BurstHelper::TransitionToDraining, out) {
             return;
         }
-        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
-            burst.drain();
-        }
+        self.watches.drain_burst(watch);
     }
 
-    /// Phase: `Verifying` → `Awaiting`. The single source of the post-fire transition:
-    /// `Engine::conclude` calls this with the run `Engine::emit` emitted.
+    /// Phase: `Verifying` → `Awaiting`, the burst crossing its fire
+    /// ([`crate::model::Watches::fire_burst`]).
     ///
     /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed, and
     /// the last routes on ([`Self::on_effect_complete`]). The engine arms no timer here: each command
@@ -560,27 +549,7 @@ impl Engine {
         if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
-        let Some(watch) = self.watches.get_mut(id) else {
-            return;
-        };
-        // The fire's typed move: `into_post_fire` consumes the pre-fire burst by value, so
-        // `map_state` extracts the prior and installs the post-fire burst in one move. Any other
-        // state is impossible past the gate: its arm `debug_assert`s and reinstalls the prior, never
-        // panicking a release daemon.
-        watch.map_state(|prior| match prior {
-            WatchState::Active(ActiveBurst::PreFire(burst)) => {
-                (WatchState::Active(ActiveBurst::PostFire(Box::new(burst.into_post_fire(run)))), ())
-            }
-            other => {
-                debug_assert!(
-                    false,
-                    "transition_to_awaiting: entry gate proved \
-                     Active(PreFire(_)); map_state saw {:?}",
-                    other.discriminant(),
-                );
-                (other, ())
-            }
-        });
+        self.watches.fire_burst(id, run);
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
@@ -634,7 +603,7 @@ impl Engine {
     /// trips `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that all callers
     /// satisfy it lives at the assert.
     pub(crate) fn finish_burst_to_idle(&mut self, id: WatchId, out: &mut StepOutput) {
-        // Cancel-first entry precondition (debug). The swap below drops the prior burst; an armed
+        // Cancel-first entry precondition (debug). The edge below drops the prior burst; an armed
         // Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire. Every
         // production caller consumes the slot first by structural category — the categories are
         // mutually exclusive and each call site satisfies exactly one:
@@ -648,29 +617,24 @@ impl Engine {
         //    this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
         //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
         //    The tripwire stays the release fail-stop; this makes the omission fail in unit tests
-        //    on the dev (kqueue) platform too. Borrow-clean: the &self projection ends before the
-        //    &mut get_mut, and a stale id yields None so the assert holds trivially ahead of the
-        //    get_mut early-return.
+        //    on the dev (kqueue) platform too. A stale id yields None, so the assert holds trivially
+        //    and the edge finishes nothing.
         debug_assert!(
             self.probe_correlation(id).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
              must consume it first (cancel_owner_probe on an anchor's loss; \
              take_owner_probe on a response path); watch = {id:?}",
         );
-        let Some(watch) =
-            self.watches.get_mut(id).filter(|watch| matches!(watch.state(), WatchState::Active(_)))
-        else {
-            return;
-        };
-        // At rest before the sweep, whose query it leaves: a watch at rest holds no one. Its burst
-        // drops here, the slot disarmed.
-        watch.transition_state(WatchState::Idle);
-        self.sweep_draining(out);
+        // At rest before the sweep, whose query it leaves: a watch at rest holds no one.
+        if self.watches.finish_burst(id) {
+            self.sweep_draining(out);
+        }
     }
 
-    /// Rest each draining watch that nothing holds ([`crate::coverage::is_held`]): its window has
-    /// closed, so its timer is due, and its reconfirm read is taken where that pops, in this tick
-    /// or the next. The query is the judge, so a call where no hold dropped rests nothing.
+    /// Rest each draining watch ([`crate::model::Watches::draining`]) that nothing holds
+    /// ([`crate::coverage::is_held`]): its window has closed, so its timer is due, and its reconfirm
+    /// read is taken where that pops, in this tick or the next. The query is the judge, so a call
+    /// where no hold dropped rests nothing.
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
@@ -678,17 +642,16 @@ impl Engine {
     pub(crate) fn sweep_draining(&mut self, out: &mut StepOutput) {
         let reconfirm: SmallVec<[WatchId; 4]> = self
             .watches
-            .iter()
-            .filter_map(|(id, watch)| {
-                (watch.state().is_draining()
-                    && !crate::coverage::is_held(
-                        &self.tree,
-                        &self.watches,
-                        watch,
-                        &mut self.coverage_scratch,
-                    ))
-                .then_some(id)
+            .draining()
+            .filter(|(_, watch)| {
+                !crate::coverage::is_held(
+                    &self.tree,
+                    &self.watches,
+                    watch,
+                    &mut self.coverage_scratch,
+                )
             })
+            .map(|(id, _)| id)
             .collect();
         for id in reconfirm {
             self.transition_to_batching(id, out);
@@ -735,12 +698,13 @@ impl Engine {
         let fold_latched = watch.is_absorb_window_live(now);
         let parked = watch.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
-        // A residual that holds anything is a burst's, which drops here.
-        watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
-            residual.into_pre_fire(parked, deadline, now, fold_latched, settle, |at| {
+        // A residual that holds anything is a burst's, which the restart replaces.
+        self.watches.start_burst(
+            id,
+            Box::new(residual.into_pre_fire(parked, deadline, now, fold_latched, settle, |at| {
                 self.timers.schedule(at, id, TimerKind::Settle)
-            }),
-        ))));
+            })),
+        );
         self.sweep_draining(out);
     }
 

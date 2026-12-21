@@ -232,10 +232,11 @@ impl Engine {
     /// This is one half of a co-required pair, not a standalone guarantee. Read-back makes *armed ⇒
     /// the wire carries exactly the slot's correlation* and *not-armed ⇒ no wire*. The launch sites'
     /// arm step makes *arm-guard miss ⇒ crash*: the [`Drop`] tripwire guards the construct-armed
-    /// [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed slot, with the
-    /// launch site's post-gate `unreachable!()` closing the residual hole — a carrier that reaches
-    /// emission having never armed. So a missed arm is a crash, never a silent no-probe wedge; a
-    /// missed read-back would instead strand a threaded correlation. Neither half is redundant.
+    /// [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed slot, and closes
+    /// the residual hole — a carrier that reaches emission having never armed — where a read's slot
+    /// finds no burst to hold it, as the rebase's post-gate `unreachable!()` does where it finds
+    /// none. So a missed arm is a crash, never a silent no-probe wedge; a missed read-back would
+    /// instead strand a threaded correlation. Neither half is redundant.
     pub(crate) fn emit_owner_probe(&self, owner: WatchId, out: &mut StepOutput) {
         if let Some(request) = self.probe_emission_request(owner) {
             out.push_probe_op(ProbeOp::Probe { request });

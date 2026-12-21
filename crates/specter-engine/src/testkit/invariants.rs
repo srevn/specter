@@ -19,6 +19,9 @@ use std::iter;
 ///   on, and the Tree joins the slot's from its segments;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
 ///   drained for it;
+/// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
+///   drains: the edges that write a burst file its watch by it, and a watch or a burst assigned whole
+///   through `Watches::get_mut` files nothing;
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
 ///   or run kept past one, and no slot below it that one of them holds. No reader lists such a slot,
 ///   so the slots held are counted against the Tree's, and the breach names none.
@@ -87,14 +90,23 @@ pub fn assert_invariants(engine: &Engine) {
             watch.path().display(),
         );
     }
+    // Read off every watch's state, never the registry's set: a rule that read the set would pass a
+    // writer that forgot it.
+    let draining: Vec<_> =
+        watches.iter().filter(|(_, watch)| watch.state().is_draining()).collect();
     let mut scratch = ScanPath::default();
-    for (id, watch) in watches.iter().filter(|(_, watch)| watch.state().is_draining()) {
+    for (id, watch) in &draining {
         assert!(
             is_held(tree, watches, watch, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
             watch.path().display(),
         );
     }
+    assert_eq!(
+        watches.draining().map(|(id, _)| id).collect::<Vec<_>>(),
+        draining.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        "the watches filed as draining are not those that drain",
+    );
     // Each live slot a claim, a watch or a kept run holds, and each slot above one: every slot but
     // `/`, which stands held or not and is among them wherever any is. A number whose slot is gone
     // counts none, or it would hide a slot nothing holds.
@@ -244,6 +256,17 @@ mod tests {
     #[should_panic(expected = "a watch drains, held by nothing: ")]
     fn a_draining_watch_held_by_nothing() {
         let (engine, _) = draining_at_d_w();
+        assert_invariants(&engine);
+    }
+
+    /// A draining watch replaced whole through the registry's borrow, by the watch its request founds
+    /// at its anchor: the registry files it as draining still.
+    #[test]
+    #[should_panic(expected = "the watches filed as draining are not those that drain")]
+    fn a_watch_filed_as_draining_that_does_not_drain() {
+        let (mut engine, watch) = draining_at_d_w();
+        let live = engine.watches.get_mut(watch).expect("an attached watch");
+        *live = Watch::requested(live.anchor(), &anchor_request("w", "/d/w"));
         assert_invariants(&engine);
     }
 

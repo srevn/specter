@@ -857,12 +857,13 @@ impl Watch {
     }
 
     /// The **push** `state` writer: installs `new` and returns the prior. Its **transform** dual,
-    /// which computes the new state from the consumed prior, is [`Self::map_state`]. The engine moves
-    /// a watch that holds its anchor between rest and its burst through both:
-    /// [`Self::materialize_anchor`] and [`Self::discard_anchor`] are the two writes that leave and
-    /// enter `Pending`, each with the classification that goes with it. Preconditions live at the
-    /// engine boundary (its `require` gate), not here.
-    pub(crate) const fn transition_state(&mut self, new: WatchState) -> WatchState {
+    /// which computes the new state from the consumed prior, is [`Self::map_state`]. The registry's
+    /// edges to a burst move a watch that holds its anchor between rest and its burst through both,
+    /// each filing it by what it then holds ([`crate::model::Watches::start_burst`] and its
+    /// siblings); [`Self::materialize_anchor`] and [`Self::discard_anchor`] are the two writes that
+    /// leave and enter `Pending`, each with the classification that goes with it. It writes over
+    /// any state: each caller says which it is of.
+    pub(super) const fn transition_state(&mut self, new: WatchState) -> WatchState {
         std::mem::replace(&mut self.state, new)
     }
 
@@ -877,8 +878,8 @@ impl Watch {
     /// dropped; in release the typed moves don't panic, so there is no `catch_unwind`.
     ///
     /// Not `const` — it invokes `transform`, which `const fn` cannot; `transition_state` stays
-    /// `const`. Preconditions live at the engine boundary, not here.
-    pub(crate) fn map_state<R>(
+    /// `const`.
+    pub(super) fn map_state<R>(
         &mut self, transform: impl FnOnce(WatchState) -> (WatchState, R),
     ) -> R {
         let prior = std::mem::replace(&mut self.state, WatchState::Idle);
