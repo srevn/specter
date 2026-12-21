@@ -181,6 +181,23 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     assert!(harness.watch("child").is_probing(), "the child still reads");
 }
 
+/// A draining watch's anchor leaves, and the nested watch's with it: both bursts end in the step
+/// that hears it, the draining watch's first, and each watch waits for its path. The nested watch's
+/// end rests nothing: the watch it held drains no longer.
+#[test]
+fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
+    let mut harness = draining();
+    harness.disk_mut().remove("/src");
+
+    let departed = harness.inject("/src", FsEvent::Gone(Departure::Removed));
+
+    let tags: Vec<_> = departed.diagnostics.iter().map(|line| line.tag().as_str()).collect();
+    assert_eq!(tags, ["pending_path_awaiting_segment"; 2], "each waits, and nothing else is said");
+    for name in ["parent", "child"] {
+        assert_eq!(harness.watch(name).label(), StateLabel::Pending, "{name}");
+    }
+}
+
 /// A watch attached between a draining watch and the nested watch that holds it changes nothing:
 /// its attach releases nothing, its Seed holds nothing back, and the nested watch's end releases
 /// the draining watch at once, its reconfirm reading what it was told.
