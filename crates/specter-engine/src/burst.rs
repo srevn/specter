@@ -201,9 +201,9 @@ impl Engine {
     ///
     /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
     /// an event, at its entry. A walk in flight is kept, and its answer meets the window open. A
-    /// burst resting for its close rests again where a look now comes first, and one in `Draining`
-    /// rests again ([`Self::transition_to_batching`]); otherwise a resting burst keeps the instant
-    /// it rests until, where it rests again if the window's close moved later.
+    /// resting burst rests again where the read it now rests for falls before the instant it rests
+    /// until, and one in `Draining` rests again ([`Self::transition_to_batching`]); a resting burst
+    /// whose read now falls later keeps that instant, where it rests again.
     ///
     /// Past its fire what the command may have written is the run's, which absorbs it
     /// (`PostFireBurst::absorb`) for its rebase to read: an event while the command runs, and
@@ -252,13 +252,9 @@ impl Engine {
             path: Some(Arc::clone(note.path())),
         });
         let rests_again = match burst.phase() {
-            PreFirePhase::Batching { reach: Reach::Close, .. } => {
-                burst.rest(settle).0 == Reach::Look
-            }
+            PreFirePhase::Batching { until } => burst.rest(settle).1 < *until,
             PreFirePhase::Draining => true,
-            PreFirePhase::Batching { reach: Reach::Look, .. } | PreFirePhase::Verifying { .. } => {
-                false
-            }
+            PreFirePhase::Verifying { .. } => false,
         };
         if rests_again {
             self.transition_to_batching(watch, out);
@@ -896,7 +892,7 @@ mod tests {
         );
 
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
-        assert!(matches!(burst.phase(), PreFirePhase::Batching { reach: Reach::Look, .. }));
+        assert_eq!(burst.rest(SETTLE), (Reach::Look, now), "it rests for a look");
         assert_eq!(engine.next_due(), Some(now), "its look is due at its birth");
         assert!(out.probe_ops().is_empty());
     }

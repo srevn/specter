@@ -110,7 +110,7 @@ impl<'e> WatchAccount<'e> {
                 let settle = self.settle_spec().settle;
                 let account = burst_account(burst, settle, now);
                 match burst.phase() {
-                    PreFirePhase::Batching { until, .. } => {
+                    PreFirePhase::Batching { until } => {
                         // What moves the read the burst rests for leaves `until`: a note or a longer
                         // settle that moves it later rests the burst again there, and a shorter
                         // settle sends the read there. It is sent at the later of the two.

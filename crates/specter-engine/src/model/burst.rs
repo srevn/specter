@@ -365,15 +365,15 @@ pub(crate) struct PreFireBurst {
 
 /// Pre-fire phase discriminator.
 ///
-/// `Batching` holds the read the burst rests for and the instant it rests until, `Verifying` the
-/// walk in flight — a [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds
-/// nothing: its exit is a fresh query over the live tree ([`crate::model::Watch::holds_ancestors`]),
-/// asked where a hold can drop ([`crate::Engine::sweep_draining`]).
+/// `Batching` holds the instant the burst rests until, `Verifying` the walk in flight — a
+/// [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds nothing: its exit is a
+/// fresh query over the live tree ([`crate::model::Watch::holds_ancestors`]), asked where a hold
+/// can drop ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {
-    /// No walk in flight: the burst rests for a read of `reach` until `until`, the instant
-    /// [`PreFireBurst::rest`] gave as it began to rest.
-    Batching { reach: Reach, until: Instant },
+    /// No walk in flight: the burst rests until `until`, the instant [`PreFireBurst::rest`] gave as
+    /// it began to rest.
+    Batching { until: Instant },
     /// A walk in flight.
     ///
     /// `reach` is which read the walk is. `slot` holds the correlation the response must echo;
@@ -985,10 +985,10 @@ impl PreFireBurst {
         named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>, born: Instant,
         fold_latched: bool, spec: SettleSpec,
     ) -> Self {
-        let (reach, until) = rest(&named, opened.as_ref(), born, spec.settle);
+        let (_, until) = rest(&named, opened.as_ref(), born, spec.settle);
         Self {
             deadline: Deadline::Armed(born + spec.max_settle),
-            phase: PreFirePhase::Batching { reach, until },
+            phase: PreFirePhase::Batching { until },
             named,
             owed,
             unread: PathSet::new(),
@@ -1019,7 +1019,7 @@ impl PreFireBurst {
             Deadline::Reached => None,
         };
         let rest = match self.phase {
-            PreFirePhase::Batching { until, .. } => Some(until),
+            PreFirePhase::Batching { until } => Some(until),
             PreFirePhase::Verifying { .. } | PreFirePhase::Draining => None,
         };
         [deadline, rest].into_iter().flatten().min()
@@ -1038,8 +1038,8 @@ impl PreFireBurst {
     /// The burst rests again for the read it takes next ([`Self::rest`], under `settle`), until the
     /// instant that read is due: the rule it was born resting by ([`Self::new`]).
     pub(super) fn rest_again(&mut self, settle: Duration) {
-        let (reach, until) = self.rest(settle);
-        self.phase = PreFirePhase::Batching { reach, until };
+        let (_, until) = self.rest(settle);
+        self.phase = PreFirePhase::Batching { until };
     }
 
     /// The window an answer to the walk `sent` then meets: open, by what last opened it, where that
@@ -1641,10 +1641,8 @@ mod tests {
 
         let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), born, false, SPEC);
 
-        assert!(matches!(
-            burst.phase,
-            PreFirePhase::Batching { reach: Reach::Look, until } if until == born
-        ));
+        assert!(matches!(burst.phase, PreFirePhase::Batching { until } if until == born));
+        assert_eq!(burst.rest(SETTLE).0, Reach::Look, "for a look");
         assert_eq!(burst.deadline(), Deadline::Armed(born + MAX_SETTLE));
     }
 
@@ -1658,10 +1656,7 @@ mod tests {
             .into_pre_fire(PathScope::default(), now, false, SPEC);
         assert_eq!(burst.deadline(), Deadline::Armed(now + MAX_SETTLE));
         assert!(
-            matches!(
-                burst.phase,
-                PreFirePhase::Batching { reach: Reach::Close, until } if until == now + SETTLE
-            ),
+            matches!(burst.phase, PreFirePhase::Batching { until } if until == now + SETTLE),
             "the close, a settle after its birth",
         );
         assert_eq!(held(&burst.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
@@ -1690,9 +1685,7 @@ mod tests {
         }
         .into_pre_fire(PathScope::default(), now, false, SPEC);
         assert_eq!(burst.opened, Some(said));
-        assert!(
-            matches!(burst.phase, PreFirePhase::Batching { until, .. } if until == born + SETTLE)
-        );
+        assert!(matches!(burst.phase, PreFirePhase::Batching { until } if until == born + SETTLE));
     }
 
     /// What is owed — the residual's own, or what was parked — no event will announce: the restart
