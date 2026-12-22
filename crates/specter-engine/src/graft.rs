@@ -94,7 +94,8 @@ pub(crate) fn hold_view(
     if let TreeSnapshot::Dir(listing) = &answer {
         claim_listed(listing, watch, id, watch.anchor(), tree, out);
     }
-    // Asked before the install, which takes a first view as a baseline never set.
+    // Asked before the install, which sets a baseline never set: asked after it, a watch's first
+    // read would have it wait for quiet over the tree it attached over.
     let origin = if answer.is_empty() { None } else { watch.appearance() };
     watch.install_view(answer);
     origin
