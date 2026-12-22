@@ -24,6 +24,7 @@ pub(crate) use debt::{EntryNote, PathScope, ViewDebt};
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(crate) use reaction::{MintNarration, Reaction};
 pub use snapshot::TreeSnapshot;
+pub(crate) use snapshot::diff_tree;
 pub(crate) use tree::{ClaimKey, Resource, Tree};
 pub use watch::Baseline;
 pub(crate) use watch::Watch;

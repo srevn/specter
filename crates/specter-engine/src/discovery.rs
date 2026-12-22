@@ -8,12 +8,12 @@
 //! where its anchor appeared ([`crate::model::Watch::hold_anchor`]); its matches leave before it
 //! does ([`Engine::detach`]).
 //!
-//! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
-//! the matches `T`, each at its slot — and holds it against the matches the dynamic watch holds,
-//! `M` ([`crate::model::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
-//! for it, and closes. It reads the whole set, not the graft's diff, which names only what the tree
-//! did, so a cold Seed's first enumeration, a Standard burst, a recovery and a forced ceiling are
-//! one idempotent reconciliation.
+//! A pass reads the view once, beside the Tree and the baseline, into a [`MatchSet`] — the matches
+//! `T`, each at its slot — and holds it against the matches the dynamic watch holds, `M`
+//! ([`crate::model::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers for
+//! it, and closes. It reads the whole set, not a commit's diff, which names only what the tree did,
+//! so a cold Seed's first enumeration, a Standard burst, a recovery and a forced ceiling are one
+//! idempotent reconciliation.
 //!
 //! A miss enters as its dynamic watch's miss (`MintState::miss`) in a [`Branch`] that stood, and as
 //! an enumeration in one that opened. The rule reads the dynamic watch and the baseline, never how
@@ -174,8 +174,8 @@ pub(crate) fn narrate_denied(watch: &WatchRef, denied: &NonEmptyPathSet, out: &m
 }
 
 impl Engine {
-    /// Reconcile the matches the dynamic watch `discovery` holds against its post-graft view — what
-    /// its conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
+    /// Reconcile the matches the dynamic watch `discovery` holds against its view — what its
+    /// conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
     /// then [`Self::mint_missing`] at each match, [`Self::reap_vanished`] and [`Self::close_pass`].
     ///
     /// Matches go in path order, which is the order of their lines in the `StepOutput`, and

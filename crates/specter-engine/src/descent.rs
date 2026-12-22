@@ -22,16 +22,15 @@
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::graft::release_view;
-use crate::model::{Baseline, ClaimKey, DescentFinding, Watch, WatchState};
+use crate::model::{ClaimKey, DescentFinding, Watch, WatchState};
 use crate::output::StepOutput;
 use crate::probe::ProbeOp;
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
-    ResourceKind, WatchId, WatchRefusal, Watcher, WindowOrigin, WindowTrigger,
+    ResourceKind, WatchId, WatchRefusal, Watcher,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
@@ -178,19 +177,15 @@ impl Engine {
 
     /// `id`'s anchor's watch is on an object the watch has not read, of `kind`, as its slot's answer
     /// found it ([`Self::on_watch_outcome`]): the anchor it waited for, or another under the name
-    /// of the one it held. The watch holds it, and reads it whole at once
-    /// ([`Self::read_whole_subtree`]): a burst before its fire stands, its deadline and what woke
-    /// it as they were, for a replaced anchor is a change like another. What else it held of the
-    /// last object goes ([`Watch::hold_anchor`]), the claims under its view let go
-    /// ([`release_view`]). One that waited comes to stand on its anchor's directory, where it has
-    /// one ([`Self::stand`]), and where it had come to rest [`Diagnostic::PendingPathMaterialized`]
-    /// says its wait lifted, with the word it read. While its run is awaited the finding waits for
-    /// the read after it, which is then of the whole subtree
+    /// of the one it held. The watch holds it, and reads it whole at once, asked for quiet where it
+    /// appeared ([`Self::read_whole_subtree`], [`Watch::appearance`]): a burst before its fire
+    /// stands, its deadline and what woke it as they were, for a replaced anchor is a change like
+    /// another. What else it held of the last object goes ([`Watch::hold_anchor`]), the claims under
+    /// its view let go ([`release_view`]). One that waited comes to stand on its anchor's directory,
+    /// where it has one ([`Self::stand`]), and where it had come to rest
+    /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read. While
+    /// its run is awaited the finding waits for the read after it, which is then of the whole subtree
     /// ([`crate::model::HeldAnchor::owe_whole`]), and none of this is done.
-    ///
-    /// What it sees for the first time asks it for quiet, at the anchor, whether that appeared,
-    /// returned or took the last one's name. A baseline never set is a first hold over a path never
-    /// seen incomplete, which asks nothing: what a watch attached over is never run on.
     pub(crate) fn hold_anchor(
         &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
@@ -202,13 +197,7 @@ impl Engine {
             return;
         }
         let ended = watch.hold_anchor(kind);
-        let asked = match watch.baseline() {
-            Baseline::Unset => None,
-            Baseline::Absent | Baseline::Snapshot(_) => Some(WindowOrigin {
-                by: WindowTrigger::Event,
-                path: Some(Arc::clone(watch.path()).into()),
-            }),
-        };
+        let asked = watch.appearance();
         match ended {
             WatchState::Held(last) => {
                 release_view(&last, id, watch.anchor(), &mut self.tree, out);

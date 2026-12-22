@@ -4,7 +4,7 @@
 use crate::Engine;
 use crate::claim::reask_watch;
 use crate::coverage::CoverageClass;
-use crate::graft::{Commit, PriorView, graft};
+use crate::graft::{Commit, graft, hold_view};
 use crate::model::{
     AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
     PreFireBurst, PreFirePhase, Reach, TreeSnapshot, Watch, WatchState,
@@ -14,7 +14,7 @@ use crate::probe::{WalkAnswer, certify_answer};
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Diagnostic, EffectCompletion, EntryPath, FsEvent, ProbeResponse,
-    ResourceId, ResourceKind, SettleSpec, WatchId, WindowOrigin, WindowTrigger, diff_leaf,
+    ResourceId, ResourceKind, SettleSpec, WatchId, WindowOrigin, WindowTrigger,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -187,15 +187,23 @@ impl Engine {
         &mut self, id: WatchId, answer: WalkAnswer, now: Instant, out: &mut StepOutput,
     ) {
         match answer {
-            // What was read is the view before it is judged, so the watch set follows the tree at
-            // the pace of reads.
+            // What was read is taken into the view before it is judged, so the watch set follows
+            // the tree at the pace of reads: a first answer, the anchor's over no view, is the view
+            // whole, and any other is grafted onto it.
             WalkAnswer::Read(root, tree) => {
-                let Some(commit) = self.commit(id, &root, tree, out) else {
+                let origin = if root.is_base()
+                    && self.watches.get(id).and_then(Watch::view).is_none()
+                {
+                    hold_view(id, tree, &mut self.tree, &mut self.watches, out)
+                } else if let Some(Commit { prior, diff }) = self.commit(id, &root, &tree, out) {
+                    // Sorted against what the walk was sent for, which the note then owes.
+                    self.watches
+                        .get_mut(id)
+                        .and_then(|watch| watch.sort_diff(&root, &diff, &prior, &tree))
+                } else {
                     return self.abandon_burst(id, now, out);
                 };
-                // Sorted against what the walk was sent for, which the note then owes; and judged
-                // once noted, since the commit may have reopened the window.
-                let origin = self.sort_commit(id, &root, &commit);
+                // Judged once noted, since what was read may have opened the window again.
                 self.watches.write_burst(id, |held, _| held.note_walk_read(origin, now));
                 if let Some(watch) = self.watches.get(id)
                     && let Some(burst) = watch.pre_fire_burst()
@@ -264,7 +272,7 @@ impl Engine {
             // Never sorted: what the commands wrote unannounced, owed, would restart a burst after
             // each run without end.
             WalkAnswer::Read(root, tree) => {
-                if self.commit(id, &root, tree, out).is_none() {
+                if self.commit(id, &root, &tree, out).is_none() {
                     return self.abandon_burst(id, now, out);
                 }
                 self.rebase_baseline(id);
@@ -295,59 +303,24 @@ impl Engine {
         }
     }
 
-    /// Commit `answer`, a walk's answer at `root` that read all it was sent for, to `id`'s view: a
-    /// directory's through [`graft`], which brings the claims under the root to it; a file anchor's
-    /// leaf in place ([`crate::model::Watch::install_view`]), its diff of the two leaves, or of the
-    /// leaf alone where the view held none. Returns what it committed.
+    /// Commit `answer`, a walk's answer at `root` that read all it was sent for, to the view `id`
+    /// holds ([`graft`]), and hand back what it moved.
     ///
-    /// The answer's kind is the watch's: [`certify_answer`] checked it. `None` where the view holds
-    /// no place for it, which changes nothing: a breach, loud in a debug build, for nothing reaps a
-    /// directory on the way to a walk's root while the walk runs, the watch's own claim holding each.
+    /// `None` where the watch holds no view, or its view no place for the answer, which changes
+    /// nothing: a breach, loud in a debug build. A walk over no view is rooted at its anchor, whose
+    /// answer is held whole ([`hold_view`]), and nothing reaps a directory on the way to a walk's
+    /// root while the walk runs, the watch's own claim holding each.
     #[must_use]
     fn commit(
-        &mut self, id: WatchId, root: &EntryPath, answer: TreeSnapshot, out: &mut StepOutput,
+        &mut self, id: WatchId, root: &EntryPath, answer: &TreeSnapshot, out: &mut StepOutput,
     ) -> Option<Commit> {
-        let commit = match answer {
-            TreeSnapshot::Dir(listing) => {
-                graft(id, root, &listing, &mut self.tree, &mut self.watches, out)
-            }
-            TreeSnapshot::File(leaf) => self.watches.get_mut(id).map(|watch| {
-                let prior = watch.view_file().cloned();
-                let commit = Commit {
-                    diff: diff_leaf(prior.as_ref(), &leaf),
-                    prior: PriorView::new(prior.map(TreeSnapshot::File), watch.baseline()),
-                    answer: TreeSnapshot::File(leaf.clone()),
-                };
-                watch.install_view(TreeSnapshot::File(leaf));
-                commit
-            }),
-        };
+        let commit = graft(id, root, answer, &mut self.tree, &mut self.watches, out);
         debug_assert!(
             commit.is_some(),
             "commit: the view could not take an answer at its walk's root \
              (watch = {id:?}, root = {root:?})",
         );
         commit
-    }
-
-    /// Sort `commit`, the answer of `id`'s walk rooted at `root`, and hand back what reopens the
-    /// burst's window, where anything does. Over a view, what nothing announced is owed
-    /// ([`crate::model::ViewDebt::sort`]). Over none, every entry is seen for the first time and
-    /// none could have been announced: an answer that lists any reopens it as an event's, at the
-    /// anchor, and one that lists none leaves it as it is, open since the anchor's hold. A watch's
-    /// first read is its baseline, and reopens nothing.
-    fn sort_commit(
-        &mut self, id: WatchId, root: &EntryPath, commit: &Commit,
-    ) -> Option<WindowOrigin> {
-        let watch = self.watches.get_mut(id)?;
-        match &commit.prior {
-            PriorView::Nothing => None,
-            PriorView::Absence => (!commit.diff.created.is_empty()).then(|| WindowOrigin {
-                by: WindowTrigger::Event,
-                path: Some(Arc::clone(watch.path()).into()),
-            }),
-            PriorView::View(prior) => watch.sort_diff(root, &commit.diff, prior, &commit.answer),
-        }
     }
 
     /// Each burst due at `now` takes what fell, in the order it fell: its deadline, or the read it

@@ -14,10 +14,11 @@ use crate::model::reaction::{
 };
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
+use smallvec::smallvec;
 use specter_core::{
-    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath,
+    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath, EntryRef,
     ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest,
-    WatchTarget, WindowOrigin,
+    WatchTarget, WindowOrigin, WindowTrigger,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -404,6 +405,21 @@ impl Watch {
         }
     }
 
+    /// What asks for quiet where the watch sees what is at its anchor for the first time: the
+    /// anchor's appearance, an event there, whether it appeared, returned or took the last one's
+    /// name. `None` where the baseline was never set, its path never seen incomplete: what a watch
+    /// attached over is never run on.
+    #[must_use]
+    pub(crate) fn appearance(&self) -> Option<WindowOrigin> {
+        match self.baseline {
+            Baseline::Unset => None,
+            Baseline::Absent | Baseline::Snapshot(_) => Some(WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Arc::clone(&self.path).into()),
+            }),
+        }
+    }
+
     /// Hold the anchor no longer, having seen nothing of its path and come to rest on nothing. Hands
     /// back all it held of it, the burst it was in with it; `None` where it held none, which leaves
     /// it as it is, with what it rests on and has seen of its path. The baseline stands, for the
@@ -577,7 +593,7 @@ impl Watch {
                 Diff::all_created(listing)
             }
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::File(leaf)) => {
-                specter_core::diff_leaf(None, leaf)
+                Diff { created: smallvec![EntryRef::at_anchor(leaf)], ..Diff::default() }
             }
         }
     }
@@ -595,15 +611,6 @@ impl Watch {
         match self.view()? {
             TreeSnapshot::Dir(listing) => Some(listing),
             TreeSnapshot::File(_) => None,
-        }
-    }
-
-    /// The view's leaf, where it is a file's.
-    #[must_use]
-    pub(crate) fn view_file(&self) -> Option<&specter_core::LeafEntry> {
-        match self.view()? {
-            TreeSnapshot::File(leaf) => Some(leaf),
-            TreeSnapshot::Dir(_) => None,
         }
     }
 

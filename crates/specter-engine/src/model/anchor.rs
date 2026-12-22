@@ -368,10 +368,10 @@ impl HeldAnchor {
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it was sent for
-    /// is owed every later closing read, and the window opens at `now` where its commit asked, by
-    /// `origin` ([`crate::Engine::sort_commit`]). A look paces the next read
-    /// ([`PreFireBurst::pace`]). A closing read was sent for every directory no walk could read —
-    /// they are its own chains, which an unread walk named again — so none is unread, and one that
+    /// is owed every later closing read, and the window opens at `now` where what it shows asks for
+    /// quiet, by `origin` ([`ViewDebt::sort`], [`crate::graft::hold_view`]). A look paces the next
+    /// read ([`PreFireBurst::pace`]). A closing read was sent for every directory no walk could read
+    /// — they are its own chains, which an unread walk named again — so none is unread, and one that
     /// closes again is named again.
     pub(crate) fn note_walk_read(&mut self, origin: Option<WindowOrigin>, now: Instant) {
         let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self else {

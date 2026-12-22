@@ -1,8 +1,10 @@
-//! An anchor's tree as a read hands it back whole, its hash, and the diff of two.
+//! An anchor's tree as a read hands it back whole: its hash, an answer spliced into it, and the diff
+//! of two.
 
 use smallvec::smallvec;
 use specter_core::{
-    Diff, DirSnapshot, EntryRef, LeafEntry, ResourceKind, diff_dir_pair, diff_leaf,
+    Diff, DirSnapshot, EntryPath, EntryRef, LeafEntry, ResourceKind, diff_dir_pair, diff_leaf,
+    splice,
 };
 use std::sync::Arc;
 
@@ -35,6 +37,33 @@ impl TreeSnapshot {
             Self::Dir(_) => ResourceKind::Dir,
         }
     }
+
+    /// Whether it shows no entry: a directory that lists none. A file's own leaf is the one entry
+    /// it shows.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::File(_) => false,
+            Self::Dir(listing) => listing.entries().is_empty(),
+        }
+    }
+
+    /// This tree with `answer`, read at `root`, in place of what it holds there ([`splice`]), and
+    /// what that was. `None` where it holds no place for it: a name on the way to `root` is no
+    /// directory it lists, or `answer` is of the other kind.
+    #[must_use]
+    pub(crate) fn splice(&self, root: &EntryPath, answer: &Self) -> Option<(Self, Self)> {
+        match (self, answer) {
+            (Self::Dir(view), Self::Dir(answer)) => {
+                let (view, prior) = splice(view, root.segments(), Arc::clone(answer))?;
+                Some((Self::Dir(view), Self::Dir(Arc::clone(prior))))
+            }
+            (Self::File(_), Self::File(_)) if root.is_base() => {
+                Some((answer.clone(), self.clone()))
+            }
+            (Self::Dir(_), Self::File(_)) | (Self::File(_), Self::File(_) | Self::Dir(_)) => None,
+        }
+    }
 }
 
 /// [`Diff`] over two parallel [`TreeSnapshot`] trees: what `new` shows over `old`.
@@ -47,10 +76,10 @@ impl TreeSnapshot {
 /// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
 /// the anchor's own leaf at [`specter_core::EntryPath::BASE`].
 #[must_use]
-pub(super) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
+pub(crate) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
     match (old, new) {
         (TreeSnapshot::Dir(old), TreeSnapshot::Dir(new)) => diff_dir_pair(old, new),
-        (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(Some(old), new),
+        (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(old, new),
         (TreeSnapshot::Dir(old), TreeSnapshot::File(new)) => {
             Diff { created: smallvec![EntryRef::at_anchor(new)], ..Diff::all_deleted(old) }
         }
@@ -63,9 +92,23 @@ pub(super) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
 #[cfg(test)]
 mod tests {
     use super::{TreeSnapshot, diff_tree};
-    use specter_core::testkit::{dir_snapshot, file_leaf};
-    use specter_core::{EntryKind, EntryRef};
+    use specter_core::testkit::{dir_snapshot, entry_path, file_leaf};
+    use specter_core::{EntryKind, EntryPath, EntryRef};
     use std::sync::Arc;
+
+    /// A file's leaf takes the place of another at the anchor, which is handed back, and nowhere
+    /// below it; neither kind of tree holds a place for an answer of the other.
+    #[test]
+    fn splice_takes_an_answer_of_the_trees_own_kind_alone() {
+        let listed = TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, 7)]));
+        let filed = TreeSnapshot::File(file_leaf(EntryKind::File, 9));
+        let answer = TreeSnapshot::File(file_leaf(EntryKind::File, 10));
+        let base = EntryPath::BASE;
+        assert_eq!(filed.splice(&base, &answer), Some((answer.clone(), filed.clone())));
+        assert_eq!(filed.splice(&entry_path("a"), &answer), None, "below a leaf");
+        assert_eq!(filed.splice(&base, &listed), None, "a listing over a leaf");
+        assert_eq!(listed.splice(&base, &answer), None, "a leaf over a listing");
+    }
 
     #[test]
     fn diff_tree_across_a_kind_change_deletes_the_old_anchor_and_creates_the_new() {

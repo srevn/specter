@@ -13,7 +13,7 @@
 //!   lists it and the walk could not read it. The sum makes the discrimination structural rather
 //!   than `Option`-tagged.
 //! - A `DirSnapshot` carries no engine-side identity: a place in one is the names that lead there
-//!   from its root ([`listing_at`]) or its path under it ([`splice`]), which its caller hands in.
+//!   from its root ([`listing_at`], [`splice`]), which its caller hands in.
 //!
 //! ## Hashing
 //!
@@ -464,8 +464,7 @@ impl TryFrom<EntryKind> for ResourceKind {
 ///   content). A boundary: its identity is all the proof folds.
 /// - `Denied` — the shape lists it, and the walk could not read it and holds no earlier listing of
 ///   it: its identity is all that is known. It never stages into a diff ([`diff_dir_pair`],
-///   [`Diff::all_created`], [`Diff::all_deleted`]), so its watch gives it no Tree slot and never
-///   asks for a watch the kernel would refuse on a directory the process may not read.
+///   [`Diff::all_created`], [`Diff::all_deleted`]).
 ///
 /// Within a watch, whose scan shape is fixed for its life, one directory at one path is `Uncovered`
 /// in every listing or in none, for the gates that refuse a level read its depth and its device. It
@@ -812,48 +811,32 @@ pub fn listing_at<'a, 's>(
 // splice
 // ---------------------------------------------------------------------------
 
-/// `prior` with `replacement` at `relative`, a path under its root, whatever its hash, and the
-/// listing `prior` held there; `None` where a name on the way is no directory `prior` lists.
-///
-/// With no `prior`, `replacement` stands at the root's own entry alone: a view is placed whole at
-/// its root, and nothing is replaced.
+/// `prior` with `replacement` where `names` lead from its root, whatever its hash, and the listing
+/// `prior` held there; `None` where one of them is no directory the listing above it lists.
 ///
 /// The hash leaves a directory's stamp out, and a stamp left behind would have every later walk read
 /// that directory again. Off the way, `prior`'s listings are shared by `Arc`; on it, one listing a
-/// name is rebuilt — none where `replacement` is the listing `prior` holds at `relative`, as a walk
-/// hands back where it stood on that listing or read the directory and found it as held: the view
-/// is then `prior` itself.
-#[must_use]
-pub fn splice<'a>(
-    prior: Option<&'a Arc<DirSnapshot>>, relative: &EntryPath, replacement: Arc<DirSnapshot>,
-) -> Option<(Arc<DirSnapshot>, Option<&'a Arc<DirSnapshot>>)> {
-    match prior {
-        Some(prior) => {
-            let (view, replaced) = splice_dir(prior, relative.segments(), replacement)?;
-            Some((view, Some(replaced)))
-        }
-        None => relative.is_base().then_some((replacement, None)),
-    }
-}
-
-/// [`splice`] below `prior`, a listing the view holds: `prior` rebuilt around `replacement` at
-/// `names`, or `prior` itself where the listing there is `replacement`; and the listing replaced.
+/// name is rebuilt — none where `replacement` is the listing `prior` holds there, as a walk hands
+/// back where it stood on that listing or read the directory and found it as held: the view is then
+/// `prior` itself.
 ///
 /// **Performance.** Each listing on the way clones its `BTreeMap<CompactString, ChildEntry>` to
 /// install one updated entry — `O(Σ fanout)` over the way per splice, plus one `hash_dir` fold per
 /// rebuilt listing. Worst-case for a 1000-entry directory at depth-3 splice: ~3000 `ChildEntry`
 /// clones plus the `BTreeMap`'s interior-node allocs (4-8 entries per node ⇒ ~150 node allocs per
 /// level).
-fn splice_dir<'a, 's>(
-    prior: &'a Arc<DirSnapshot>, mut names: impl Iterator<Item = &'s str>,
+#[must_use]
+pub fn splice<'a, 's>(
+    prior: &'a Arc<DirSnapshot>, names: impl IntoIterator<Item = &'s str>,
     replacement: Arc<DirSnapshot>,
 ) -> Option<(Arc<DirSnapshot>, &'a Arc<DirSnapshot>)> {
+    let mut names = names.into_iter();
     let Some(name) = names.next() else {
         return Some((replacement, prior));
     };
     // No listing is made up for a directory the view does not list: it would lie to `dir_hash`.
     let held = prior.find_covered_dir(name)?;
-    let (child, replaced) = splice_dir(held, names, replacement)?;
+    let (child, replaced) = splice(held, names, replacement)?;
     if Arc::ptr_eq(&child, held) {
         return Some((Arc::clone(prior), replaced));
     }
@@ -1049,26 +1032,20 @@ pub fn diff_dir_pair(old: &DirSnapshot, new: &DirSnapshot) -> Diff {
 }
 
 /// [`Diff`] of a file anchor's leaf `new` over `old`, the leaf it replaces: the leaf twin of
-/// [`diff_dir_pair`], and with no `old` of [`Diff::all_created`].
+/// [`diff_dir_pair`].
 ///
 /// Each entry is the anchor's own, [`EntryPath::BASE`]: `new` modified where it is the same object
 /// and moved, and `old` deleted and `new` created where the name holds another.
 #[must_use]
-pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
+pub fn diff_leaf(old: &LeafEntry, new: &LeafEntry) -> Diff {
     let mut out = Diff::default();
-    match old {
-        Some(old) if old.fs_id == new.fs_id => {
-            if old.leaf_hash() != new.leaf_hash() {
-                out.modified.push(EntryRef::at_anchor(new));
-            }
-        }
+    if old.fs_id != new.fs_id {
         // Kernel-identity change at the file watch's anchor: same-segment kind/identity flip. Emit
         // Deleted + Created (no Rename: a file watch sees its anchor as one fact, not a moved name).
-        Some(old) => {
-            out.deleted.push(EntryRef::at_anchor(old));
-            out.created.push(EntryRef::at_anchor(new));
-        }
-        None => out.created.push(EntryRef::at_anchor(new)),
+        out.deleted.push(EntryRef::at_anchor(old));
+        out.created.push(EntryRef::at_anchor(new));
+    } else if old.leaf_hash() != new.leaf_hash() {
+        out.modified.push(EntryRef::at_anchor(new));
     }
     out
 }
@@ -1842,18 +1819,6 @@ mod tests {
     // splice
     // ---------------------------------------------------------------------------
 
-    /// With no view, an answer is placed whole at the root's own entry, replacing nothing, and below
-    /// it nowhere.
-    #[test]
-    fn splice_with_no_prior_places_the_answer_at_its_root_alone() {
-        let replacement = make_dir(metadata(1, 1, 0), BTreeMap::new());
-        let (view, replaced) =
-            splice(None, &EntryPath::BASE, Arc::clone(&replacement)).expect("the answer is placed");
-        assert!(Arc::ptr_eq(&view, &replacement));
-        assert!(replaced.is_none());
-        assert!(splice(None, &entry_path("a"), replacement).is_none());
-    }
-
     /// At the anchor the answer is the view, whatever its hash: here one equal to the prior's, its
     /// stamp moved.
     #[test]
@@ -1861,10 +1826,10 @@ mod tests {
         let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
         let replacement = make_dir(metadata(2, 1, 0), BTreeMap::new());
         assert_eq!(prior.dir_hash(), replacement.dir_hash());
-        let (view, replaced) = splice(Some(&prior), &EntryPath::BASE, Arc::clone(&replacement))
-            .expect("the answer is placed");
+        let (view, replaced) =
+            splice(&prior, [], Arc::clone(&replacement)).expect("the answer is placed");
         assert!(Arc::ptr_eq(&view, &replacement));
-        assert!(Arc::ptr_eq(replaced.expect("the prior's root"), &prior));
+        assert!(Arc::ptr_eq(replaced, &prior));
     }
 
     #[test]
@@ -1885,11 +1850,10 @@ mod tests {
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
         let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
         assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-        let (new_root, replaced) =
-            splice(Some(&root), &entry_path("a"), replacement).expect("the answer is placed");
+        let (new_root, replaced) = splice(&root, ["a"], replacement).expect("the answer is placed");
         let off_path_after = dir_subtree(new_root.entries().get("off_path").unwrap());
         assert!(Arc::ptr_eq(off_path_after, &off_path), "off-path sibling Arc preserved");
-        assert!(Arc::ptr_eq(replaced.expect("`a`'s listing"), &prior_a));
+        assert!(Arc::ptr_eq(replaced, &prior_a));
     }
 
     #[test]
@@ -1914,13 +1878,13 @@ mod tests {
 
         let replacement_c = make_dir(metadata(40, 4, 0), BTreeMap::new());
         let (new_root, replaced) =
-            splice(Some(&root), &entry_path("a/b/c"), replacement_c).expect("the answer is placed");
+            splice(&root, ["a", "b", "c"], replacement_c).expect("the answer is placed");
         let top_sib_after = dir_subtree(new_root.entries().get("top_sib").unwrap());
         assert!(Arc::ptr_eq(top_sib_after, &top_sib), "top-level sibling Arc preserved");
         let new_a = dir_subtree(new_root.entries().get("a").unwrap());
         let mid_sib_after = dir_subtree(new_a.entries().get("mid_sib").unwrap());
         assert!(Arc::ptr_eq(mid_sib_after, &mid_sib), "mid-level sibling Arc preserved");
-        assert!(Arc::ptr_eq(replaced.expect("`c`'s listing"), &prior_c));
+        assert!(Arc::ptr_eq(replaced, &prior_c));
     }
 
     /// An answer that is the view's own listing at the root, as a walk hands back where nothing
@@ -1935,8 +1899,7 @@ mod tests {
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
-        let (new_root, _) =
-            splice(Some(&root), &entry_path("a/b"), snapshot_b).expect("the answer is placed");
+        let (new_root, _) = splice(&root, ["a", "b"], snapshot_b).expect("the answer is placed");
         assert!(Arc::ptr_eq(&new_root, &root));
     }
 
@@ -1954,8 +1917,7 @@ mod tests {
         replacement_entries
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
         let replacement_a = make_dir(metadata(2, 2, 0), replacement_entries);
-        let (new_root, _) =
-            splice(Some(&root), &entry_path("a"), replacement_a).expect("the answer is placed");
+        let (new_root, _) = splice(&root, ["a"], replacement_a).expect("the answer is placed");
         // The new root must have a fresh dir_hash that differs from prior.
         assert_ne!(new_root.dir_hash(), prior_root_hash);
     }
@@ -1969,7 +1931,7 @@ mod tests {
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
         let replacement_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
-        assert!(splice(Some(&root), &entry_path("a/b"), replacement_b).is_none());
+        assert!(splice(&root, ["a", "b"], replacement_b).is_none());
     }
 
     // ---------------------------------------------------------------------------
@@ -3027,7 +2989,7 @@ mod tests {
             // the leaf's identity changed.
             let old = leaf(EntryKind::File, 10, 1, 7, 0);
             let new = leaf(EntryKind::File, 10, 1, 7, 1);
-            let diff = diff_leaf(Some(&old), &new);
+            let diff = diff_leaf(&old, &new);
             assert_eq!(diff.deleted.len(), 1);
             assert_eq!(diff.created.len(), 1);
             assert_eq!(diff.deleted[0].fs_id.inode(), 7);
@@ -3040,7 +3002,7 @@ mod tests {
         fn stamp_change_is_modified() {
             let old = leaf(EntryKind::File, 10, 1, 7, 0);
             let new = leaf(EntryKind::File, 10, 2, 7, 0); // mtime bumped
-            let diff = diff_leaf(Some(&old), &new);
+            let diff = diff_leaf(&old, &new);
             assert_eq!(diff.modified.len(), 1);
             assert_eq!(diff.modified[0].relative.as_str(), "");
             assert_eq!(diff.modified[0].fs_id.inode(), 7);
@@ -3050,7 +3012,7 @@ mod tests {
         fn inode_change_is_delete_create() {
             let old = leaf(EntryKind::File, 10, 1, 7, 0);
             let new = leaf(EntryKind::File, 10, 1, 8, 0);
-            let diff = diff_leaf(Some(&old), &new);
+            let diff = diff_leaf(&old, &new);
             assert_eq!(diff.deleted.len(), 1);
             assert_eq!(diff.created.len(), 1);
             assert_eq!(diff.deleted[0].fs_id.inode(), 7);
@@ -3456,8 +3418,7 @@ mod tests {
             );
             let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
             prop_assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-            let (new_root, _) =
-                splice(Some(&root), &entry_path("a"), replacement).expect("the answer is placed");
+            let (new_root, _) = splice(&root, ["a"], replacement).expect("the answer is placed");
             for (index, sib) in siblings.iter().enumerate() {
                 let key = format!("sib_{index}");
                 let after = dir_subtree(new_root.entries().get(key.as_str()).unwrap());
@@ -3486,10 +3447,10 @@ mod tests {
                 .into_iter()
                 .collect();
             let replacement = make_dir(metadata(stamp_secs, 3, 0), entries);
-            let relative = entry_path("a/b");
-            let (view, _) = splice(Some(&root), &relative, Arc::clone(&replacement))
-                .expect("the answer is placed");
-            let got = listing_at(&view, relative.segments()).expect("b resolves after splice");
+            let names = ["a", "b"];
+            let (view, _) =
+                splice(&root, names, Arc::clone(&replacement)).expect("the answer is placed");
+            let got = listing_at(&view, names).expect("b resolves after splice");
             prop_assert!(Arc::ptr_eq(got, &replacement));
         }
     }
