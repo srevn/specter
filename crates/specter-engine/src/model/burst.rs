@@ -1998,7 +1998,8 @@ mod tests {
         }
 
         /// What a directory held went, came or moved with it: a directory gone, first seen or renamed
-        /// is sorted as itself alone.
+        /// is sorted as itself alone, and one renamed so where another takes its name, first seen
+        /// there.
         #[test]
         fn a_directory_carries_what_it_held() {
             let held = || dir(3, &[("f", file(2, 1)), ("s", dir(4, &[("g", file(5, 1))]))]);
@@ -2010,6 +2011,11 @@ mod tests {
             assert_eq!(
                 sorted(&[("d", held())], &[("e", held())], [EntryNote::Gone(at("d"))]),
                 None
+            );
+            let swapped = [("d", dir(9, &[])), ("e", held())];
+            assert_eq!(
+                sorted(&[("d", held())], &swapped, [EntryNote::Gone(at("d"))]),
+                Some(by_an_event("d"))
             );
         }
 

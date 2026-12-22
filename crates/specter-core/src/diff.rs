@@ -11,7 +11,7 @@
 //! carries the *new* entry's `EntryRef` payload (downstream consumers read the new state).
 //!
 //! Hardlinks (same inode at several paths) collide in the `fs_id` rename map; later entry wins, a
-//! stated limit whose degradation the `hardlink_no_panic` property test pins as graceful.
+//! stated limit.
 
 use crate::inode::FsIdentity;
 use crate::path::EntryPath;
@@ -49,6 +49,8 @@ pub struct EntryRef {
     pub fs_id: FsIdentity,
 }
 
+/// One object under another name, whatever took the name it left: another object there is an entry
+/// of its own, created or renamed to it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rename {
     pub from: EntryRef,
