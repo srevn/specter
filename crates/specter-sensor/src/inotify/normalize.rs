@@ -15,6 +15,10 @@ use specter_core::Departure;
 /// The departure `mask` says whatever the watch's name holds: an unmount, then a delete-self, which
 /// the kernel raises once the inode's last link and last holder are gone. Never looked at the name
 /// for: a file system may hand the gone inode's number to the next file made there.
+///
+/// So a directory removed while a process has its working directory in it says nothing of that until
+/// the process leaves. A file's unlink raises an attribute record on the file besides; a directory's
+/// removal raises one on its parent alone.
 pub(super) const fn departure(mask: u32) -> Option<Departure> {
     if mask & IN_UNMOUNT != 0 {
         Some(Departure::Revoked)
