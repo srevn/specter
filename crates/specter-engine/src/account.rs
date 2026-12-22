@@ -125,9 +125,9 @@ impl<'e> WatchAccount<'e> {
                                 ),
                             }
                         }
-                        PreFirePhase::Verifying { sent, .. } => StateAccount::Verifying {
+                        PreFirePhase::Verifying { walk, .. } => StateAccount::Verifying {
                             burst: account,
-                            read_ms: millis(now.saturating_duration_since(*sent)),
+                            read_ms: millis(now.saturating_duration_since(walk.sent)),
                         },
                         PreFirePhase::Draining => {
                             StateAccount::Draining { burst: account, held_by: self.held_by() }
@@ -139,8 +139,8 @@ impl<'e> WatchAccount<'e> {
                         commands: run.len(),
                         ended: run.len().get().saturating_sub(run.outstanding()),
                     },
-                    PostFirePhase::Rebasing { sent, .. } => StateAccount::Rebasing {
-                        read_ms: millis(now.saturating_duration_since(*sent)),
+                    PostFirePhase::Rebasing { walk, .. } => StateAccount::Rebasing {
+                        read_ms: millis(now.saturating_duration_since(walk.sent)),
                     },
                 },
             },
@@ -231,7 +231,7 @@ impl<'e> WatchAccount<'e> {
     /// Whether a read of its tree is in flight.
     #[must_use]
     pub const fn is_probing(self) -> bool {
-        self.watch.state().probe_correlation().is_some()
+        matches!(self.watch.held(), Some(held) if held.walk().is_some())
     }
 
     /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a

@@ -223,8 +223,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //
     // The wake'd channels are `unbounded` because the wake edge is the back-pressure surface — a
     // bounded channel would require a `try_send` arm in the sinks, which adds a drop path nothing
-    // recovers: a dropped `ProbeResponse` would leak a probe correlation, and a dropped completion
-    // would leave its run awaited for good.
+    // recovers: a dropped `ProbeResponse` would leave its walk, and a dropped completion its run,
+    // awaited for good.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
     let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
     let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
@@ -294,14 +294,13 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let stop = driver.run();
     tracing::info!("engine driver exited");
 
-    // Shutdown sequence. `drop(driver)` cancels the reads in flight, telling the prober of each,
-    // then drops the driver's fields in order: `actuator_io` → `ipc` (Hub's Drop deregisters
-    // listener + conns from the still-live Poll selector) → `reactor` (deregisters watcher / signal
-    // pipe; closes the Poll). Where the actuator's end stopped the loop, its thread has exited; where
-    // the reactor failed, the close of `effects_tx` starts the actuator's stop, which the join below
-    // waits out. The waker drop decrements the `Arc<Waker>` refcount; the prober's sink still holds
-    // its clone, but it's inert once Poll is gone (mio's `wake()` returns Err on a destroyed Poll,
-    // which the sink ignores).
+    // Shutdown sequence. `drop(driver)` drops the driver's fields in order: `actuator_io` → `ipc`
+    // (Hub's Drop deregisters listener + conns from the still-live Poll selector) → `reactor`
+    // (deregisters watcher / signal pipe; closes the Poll; drops the prober's receiver). Where the
+    // actuator's end stopped the loop, its thread has exited; where the reactor failed, the close
+    // of `effects_tx` starts the actuator's stop, which the join below waits out. The waker drop
+    // decrements the `Arc<Waker>` refcount; the prober's sink still holds its clone, but it's inert
+    // once Poll is gone (mio's `wake()` returns Err on a destroyed Poll, which the sink ignores).
     //
     // The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released, leaving only this
     // scope's `prober` Arc; the `try_unwrap` below succeeds.
@@ -313,11 +312,14 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // `unlink_guard`'s Drop runs and cleans up.
     unlink_guard.unlink_now();
 
-    // Prober: now that the driver is dropped, only `App` holds the Arc. `try_unwrap` succeeds →
-    // explicit `shutdown` returns the per-worker join `Vec` so this site fans out the
-    // operator-narration log at the right teardown phase. The `Drop` impl on `WorkerProber` is the
-    // safety net (boot-fail unwind, panic recovery, leaked-Arc late drop); on the happy path here
-    // it fires against an already-drained pool and is a structural no-op.
+    // Prober, stopped after the driver: its receiver gone, each worker ends at its next answer, where
+    // before it the pool would run every walk still queued.
+    //
+    // Now that the driver is dropped, only `App` holds the Arc. `try_unwrap` succeeds → explicit
+    // `shutdown` returns the per-worker join `Vec` so this site fans out the operator-narration log
+    // at the right teardown phase. The `Drop` impl on `WorkerProber` is the safety net (boot-fail
+    // unwind, panic recovery, leaked-Arc late drop); on the happy path here it fires against an
+    // already-drained pool and is a structural no-op.
     match Arc::try_unwrap(prober) {
         Ok(mut pool) => {
             for (worker, result) in pool.shutdown() {

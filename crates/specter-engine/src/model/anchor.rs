@@ -4,28 +4,19 @@
 
 use crate::model::burst::{
     ActiveBurst, Deadline, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    Reach, Run, StableReason, WindowOpening,
+    Reach, Run, StableReason, Walk, WindowOpening,
 };
 use crate::model::debt::{EntryNote, PathScope, ViewDebt};
-use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
-    DescentWitness, EntryPath, ProbeCorrelation, ProbeFailure, ProofObligation, ResourceId,
-    ResourceKind, SettleSpec, StateLabel, UnwatchableKind, WatchStateDiscriminant, WindowOrigin,
-    WindowTrigger,
+    DescentWitness, ProbeFailure, ResourceId, ResourceKind, SettleSpec, StateLabel,
+    UnwatchableKind, WatchStateDiscriminant, WindowOrigin, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::time::Instant;
 
 /// Watch state machine.
-///
-/// At most one read is in flight a watch, by representation: its correlation lives in the one
-/// [`ProbeSlot`] of the phase that sent it, a burst's `Verifying` before its fire or its `Rebasing`
-/// past it, and a watch is in one phase. The response handler routes by that phase, gates on
-/// [`Self::probe_correlation`], and consumes by disarming that slot once ([`Self::take_probe`]).
-///
-/// [`ProbeSlot`]: crate::model::ProbeSlot
 #[derive(Debug)]
 pub(crate) enum WatchState {
     /// It holds no anchor. Between steps it rests where its path stopped; inside a step's round it
@@ -175,43 +166,6 @@ impl WatchState {
             Some(ActiveBurst::PreFire(_)) | None => false,
         }
     }
-
-    /// The correlation of the watch's read in flight, or `None` where it has none: the two phases
-    /// that send a read, `Verifying` and `Rebasing`, answer from their armed slot; every other (and
-    /// a disarmed slot) yields `None`.
-    #[must_use]
-    pub(crate) const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
-        match self.burst() {
-            Some(ActiveBurst::PreFire(burst)) => match &burst.phase {
-                PreFirePhase::Verifying { slot, .. } => slot.correlation(),
-                PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
-            },
-            Some(ActiveBurst::PostFire(burst)) => match &burst.phase {
-                PostFirePhase::Rebasing { slot, .. } => slot.correlation(),
-                PostFirePhase::Awaiting(_) => None,
-            },
-            None => None,
-        }
-    }
-
-    /// Disarm the slot of the phase that holds the watch's read and return its correlation — the
-    /// single state-level consume. Total: the two phases that send a read disarm their slot; every
-    /// other (and an already-disarmed slot) is a `None` no-op. The disarm leaves the phase intact —
-    /// only the slot empties — so a route computed before this call stays valid after it.
-    #[must_use]
-    pub(super) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
-        match self.burst_mut() {
-            Some(ActiveBurst::PreFire(burst)) => match &mut burst.phase {
-                PreFirePhase::Verifying { slot, .. } => slot.disarm(),
-                PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
-            },
-            Some(ActiveBurst::PostFire(burst)) => match &mut burst.phase {
-                PostFirePhase::Rebasing { slot, .. } => slot.disarm(),
-                PostFirePhase::Awaiting(_) => None,
-            },
-            None => None,
-        }
-    }
 }
 
 /// What a watch holds of its anchor.
@@ -225,8 +179,7 @@ impl WatchState {
 /// [`crate::model::Watches::write_burst`] alone, so a watch is always filed by the burst it holds.
 /// An edge of one side of the fire that finds no burst there writes nothing. The watch's own edges
 /// write here too, reached as the watch is ([`crate::model::Watches::get_mut`]), which files nothing,
-/// and move neither: they install a view, sort a commit, count a completion and consume a read's
-/// slot.
+/// and move neither: they install a view, sort a commit and count a completion.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(super) view: AnchorView,
@@ -287,6 +240,23 @@ impl HeldAnchor {
     #[must_use]
     pub(crate) const fn burst(&self) -> Option<&ActiveBurst> {
         self.burst.as_ref()
+    }
+
+    /// The walk in flight, in the phase that waits for it: `Verifying` before a fire, `Rebasing`
+    /// past one. `None` where the watch waits for none.
+    #[must_use]
+    pub(crate) const fn walk(&self) -> Option<&Walk> {
+        match &self.burst {
+            Some(ActiveBurst::PreFire(burst)) => match &burst.phase {
+                PreFirePhase::Verifying { walk, .. } => Some(walk),
+                PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
+            },
+            Some(ActiveBurst::PostFire(burst)) => match &burst.phase {
+                PostFirePhase::Rebasing { walk, .. } => Some(walk),
+                PostFirePhase::Awaiting(_) => None,
+            },
+            None => None,
+        }
     }
 
     /// `note` is said, from `origin`, at `now`.
@@ -388,16 +358,12 @@ impl HeldAnchor {
         }
     }
 
-    /// The burst sends a read of `reach` at `sent`, under `slot`: the walk rooted at `root`, to read
-    /// `obligation`, sent for what it covers of what was said ([`ViewDebt::cover`]). A slot that
-    /// finds no burst to hold it drops armed, and panics.
-    pub(crate) fn send_read(
-        &mut self, reach: Reach, slot: ProbeSlot, root: EntryPath, obligation: ProofObligation,
-        sent: Instant,
-    ) {
+    /// The burst sends a read of `reach`, `walk`, for what it covers of what was said
+    /// ([`ViewDebt::cover`]), in place of any walk in flight.
+    pub(crate) fn send_read(&mut self, reach: Reach, walk: Walk) {
         if let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self {
             debt.cover(reach);
-            burst.phase = PreFirePhase::Verifying { reach, slot, root, obligation, sent };
+            burst.phase = PreFirePhase::Verifying { reach, walk };
         }
     }
 
@@ -413,7 +379,9 @@ impl HeldAnchor {
         };
         debt.owe_covered();
         match burst.phase {
-            PreFirePhase::Verifying { reach: Reach::Look, sent, .. } => burst.pace(sent, now),
+            PreFirePhase::Verifying { reach: Reach::Look, walk: Walk { sent, .. } } => {
+                burst.pace(sent, now);
+            }
             PreFirePhase::Verifying { reach: Reach::Close, .. } => debt.clear_unread(),
             PreFirePhase::Batching { .. } | PreFirePhase::Draining => {}
         }
@@ -457,14 +425,10 @@ impl HeldAnchor {
         }
     }
 
-    /// The run is over, and its one read is sent at `sent`, under `slot`: the walk rooted at `root`,
-    /// to read `obligation`. The run, counted out, drops here; a slot that finds no run drops armed,
-    /// and panics.
-    pub(crate) fn send_rebase(
-        &mut self, slot: ProbeSlot, root: EntryPath, obligation: ProofObligation, sent: Instant,
-    ) {
+    /// The run is over, and its one read is sent, `walk`. The run, counted out, drops here.
+    pub(crate) fn send_rebase(&mut self, walk: Walk) {
         if let Some(ActiveBurst::PostFire(burst)) = &mut self.burst {
-            burst.phase = PostFirePhase::Rebasing { slot, root, obligation, sent, opened: None };
+            burst.phase = PostFirePhase::Rebasing { walk, opened: None };
         }
     }
 
@@ -683,13 +647,11 @@ mod tests {
     };
     use crate::model::burst::Deadline;
     use crate::model::debt::{EntryNote, PathScope};
-    use crate::model::probe::ProbeSlot;
     use crate::testkit::{
         MAX_SETTLE, SETTLE, SETTLE_SPEC, batching_burst, opened, path_scope, paths, rebasing, run,
+        walk,
     };
-    use specter_core::{
-        DescentWitness, EntryPath, ProbeCorrelation, ProofObligation, ResourceKind, WindowTrigger,
-    };
+    use specter_core::{DescentWitness, ResourceKind, WindowTrigger};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -719,61 +681,20 @@ mod tests {
         ActiveBurst::PostFire(Box::new(PostFireBurst { phase, ..fired }))
     }
 
-    /// A closing read of the whole tree in flight, under `slot`.
-    fn verifying(slot: ProbeSlot) -> PreFirePhase {
-        PreFirePhase::Verifying {
-            reach: Reach::Close,
-            slot,
-            root: EntryPath::BASE,
-            obligation: ProofObligation::WholeSubtree,
-            sent: Instant::now(),
-        }
-    }
-
     /// `is_draining` is true of a burst in `Draining`, and of nothing else.
     #[test]
     fn is_draining_is_true_only_in_draining() {
+        let verifying = PreFirePhase::Verifying { reach: Reach::Close, walk: walk(Instant::now()) };
         assert!(in_burst(pre_fire(PreFirePhase::Draining)).is_draining());
         for state in [
             pending(),
             resting(),
             in_burst(ActiveBurst::PreFire(Box::new(batching_burst()))),
-            in_burst(pre_fire(verifying(ProbeSlot::default()))),
+            in_burst(pre_fire(verifying)),
             in_burst(post_fire(PostFirePhase::Awaiting(run(1, 1)))),
             in_burst(post_fire(rebasing())),
         ] {
             assert!(!state.is_draining(), "expected !is_draining for {state:?}");
-        }
-    }
-
-    /// `probe_correlation` projects the slot of the phase that sent a read, on either side of the
-    /// fire; `take_probe` consumes it once and idles it. Both are total: a watch without its anchor,
-    /// one at rest and a burst in any other phase hold no slot.
-    #[test]
-    fn probe_correlation_and_take_probe_track_the_slot_of_the_phase_that_reads() {
-        let correlation = ProbeCorrelation::from(42);
-        let rebase = PostFirePhase::Rebasing {
-            slot: ProbeSlot::armed(correlation),
-            root: EntryPath::BASE,
-            obligation: ProofObligation::WholeSubtree,
-            sent: Instant::now(),
-            opened: None,
-        };
-        let reads = [pre_fire(verifying(ProbeSlot::armed(correlation))), post_fire(rebase)];
-        for mut reading in reads.map(in_burst) {
-            assert_eq!(reading.probe_correlation(), Some(correlation));
-            assert_eq!(reading.take_probe(), Some(correlation));
-            assert_eq!(reading.probe_correlation(), None, "slot idled after take");
-            assert_eq!(reading.take_probe(), None, "second take is a None no-op");
-        }
-        for mut state in [
-            pending(),
-            resting(),
-            in_burst(ActiveBurst::PreFire(Box::new(batching_burst()))),
-            in_burst(post_fire(PostFirePhase::Awaiting(run(1, 1)))),
-        ] {
-            assert_eq!(state.probe_correlation(), None, "{state:?}");
-            assert_eq!(state.take_probe(), None, "{state:?}");
         }
     }
 
@@ -922,8 +843,7 @@ mod tests {
         let mut held = proving();
         held.debt_mut().owe(path_scope(&["/w/c0"]));
         held.note(&EntryNote::File(at("/w/c3")), NoteOrigin::Event, now, SETTLE_SPEC);
-        let whole = ProofObligation::WholeSubtree;
-        held.send_read(Reach::Close, ProbeSlot::default(), EntryPath::BASE, whole, now);
+        held.send_read(Reach::Close, walk(now));
         held.note(&EntryNote::Gone(at("/w/d/x")), NoteOrigin::Event, now, SETTLE_SPEC);
 
         held.abandon_burst(now, SETTLE_SPEC);
@@ -945,8 +865,7 @@ mod tests {
         for besides in [None, Some(EntryNote::File(at("/w/c2")))] {
             let mut held = awaiting(&StableReason::Natural);
             held.note(&EntryNote::File(at("/w/c6")), NoteOrigin::Event, now, SETTLE_SPEC);
-            let whole = ProofObligation::WholeSubtree;
-            held.send_rebase(ProbeSlot::default(), EntryPath::BASE, whole, now);
+            held.send_rebase(walk(now));
             if let Some(note) = &besides {
                 held.note(note, NoteOrigin::Event, now, SETTLE_SPEC);
             }
@@ -984,13 +903,13 @@ mod tests {
         let fired = PostFireBurst::new(run(1, 1), &StableReason::Natural);
         held.burst = Some(ActiveBurst::PostFire(Box::new(PostFireBurst { failed, ..fired })));
         assert_eq!(paths(&held.kept()), [Path::new("/w/failed")], "the run's last completion");
-        held.send_rebase(ProbeSlot::default(), EntryPath::BASE, ProofObligation::WholeSubtree, now);
+        held.send_rebase(walk(now));
         let at_the_answer = ["/w/d", "/w/d/gone", "/w/f", "/w/failed", "/w/owed"].map(Path::new);
         assert_eq!(paths(&held.kept()), at_the_answer);
 
         let mut held = awaiting(&forced());
         assert!(held.kept().is_empty(), "a forced run's input is folded as any run's is");
-        held.send_rebase(ProbeSlot::default(), EntryPath::BASE, ProofObligation::WholeSubtree, now);
+        held.send_rebase(walk(now));
         assert!(matches!(*held.kept(), PathScope::Whole), "and nothing its read finds");
     }
 }

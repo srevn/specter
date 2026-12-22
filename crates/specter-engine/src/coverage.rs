@@ -535,9 +535,8 @@ mod tests {
         }
 
         /// A watch at `resource` under the default scan, holding it as `kind`, driven into a pre-fire
-        /// burst that `asked` asks for quiet, if anything does. Phase is `Batching` — the lightest
-        /// `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot Drop tripwire
-        /// at test teardown); these watches are never stepped.
+        /// burst that `asked` asks for quiet, if anything does. It rests, in `Batching`: these
+        /// watches are never stepped.
         fn attach_active(
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId, kind: ResourceKind,
             asked: Option<WindowOrigin>,

@@ -2,10 +2,8 @@
 //! themselves and of what holds them.
 
 use super::SETTLE_SPEC;
-use crate::model::{
-    PathScope, PostFirePhase, PreFireBurst, ProbeSlot, Run, ViewDebt, WindowOpening,
-};
-use specter_core::{CorrelationId, EntryPath, ProofObligation, WindowOrigin, WindowTrigger};
+use crate::model::{PathScope, PostFirePhase, PreFireBurst, Run, ViewDebt, Walk, WindowOpening};
+use specter_core::{CorrelationId, EntryPath, ProbeCorrelation, WindowOrigin, WindowTrigger};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -60,14 +58,14 @@ pub(crate) const fn opened(at: Instant, by: WindowTrigger) -> WindowOpening {
     WindowOpening { at, origin: WindowOrigin { by, path: None } }
 }
 
-/// A rebase in flight that no test answers: its slot idle, of its anchor's whole tree.
+/// A walk rooted at the anchor, sent at `sent`, that no test answers.
+#[must_use]
+pub(crate) fn walk(sent: Instant) -> Walk {
+    Walk { correlation: ProbeCorrelation::default(), root: EntryPath::BASE, sent }
+}
+
+/// A rebase in flight that no test answers.
 #[must_use]
 pub(crate) fn rebasing() -> PostFirePhase {
-    PostFirePhase::Rebasing {
-        slot: ProbeSlot::default(),
-        root: EntryPath::BASE,
-        obligation: ProofObligation::WholeSubtree,
-        sent: Instant::now(),
-        opened: None,
-    }
+    PostFirePhase::Rebasing { walk: walk(Instant::now()), opened: None }
 }

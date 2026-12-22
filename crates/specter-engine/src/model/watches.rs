@@ -140,9 +140,8 @@ impl Watches {
     /// ([`Self::parameters`]): one that still holds a match is kept, in every build, a breach of
     /// its one caller's order ([`crate::Engine::detach`]) loud in a debug one.
     ///
-    /// The caller cancels its read and lets go of its claims first: a read in flight panics where
-    /// it is dropped, and a claim under a number the registry lacks is a kernel watch nothing lets
-    /// go.
+    /// The caller cancels its read and lets go of its claims first: a claim under a number the
+    /// registry lacks is a kernel watch nothing lets go.
     pub(crate) fn remove(&mut self, tree: &mut Tree, id: WatchId) {
         if self.minted.contains_key(&id) {
             debug_assert!(false, "a dynamic watch leaves after its matches (watch = {id:?})");
@@ -190,21 +189,22 @@ impl Watches {
     }
 
     /// Lend what `id` holds of its anchor to `write`, with what its bursts are timed by, and file
-    /// the watch by the burst it then holds ([`Self::write_watch`]); hands back what `write` does.
-    /// The one loan of it outside the model, so no edge of a burst leaves its watch filed by the
-    /// burst it was. `None`, `write` dropped, where the watch holds no anchor.
-    pub(crate) fn write_burst<R>(
-        &mut self, id: WatchId, write: impl FnOnce(&mut HeldAnchor, SettleSpec) -> R,
-    ) -> Option<R> {
+    /// the watch by the burst it then holds ([`Self::write_watch`]). The one loan of it outside the
+    /// model, so no edge of a burst leaves its watch filed by the burst it was. A watch that holds
+    /// no anchor lends nothing, and `write` is dropped.
+    pub(crate) fn write_burst(
+        &mut self, id: WatchId, write: impl FnOnce(&mut HeldAnchor, SettleSpec),
+    ) {
         // Read before the watch is lent: a match's is its dynamic watch's.
-        let spec = self.settle_spec(self.by_number.get(id)?);
-        self.write_watch(id, |watch| watch.held_mut().map(|held| write(held, spec)))
+        let Some(spec) = self.by_number.get(id).map(|watch| self.settle_spec(watch)) else {
+            return;
+        };
+        self.write_watch(id, |watch| watch.held_mut().map(|held| write(held, spec)));
     }
 
     /// `id` holds its anchor no longer: hands back all it held of it, a burst it was in among it,
-    /// which is filed nowhere from then on ([`Watch::lose_anchor`]). `None` where it held none.
-    ///
-    /// The caller cancels its read first: a read in flight panics where what was held is dropped.
+    /// which is filed nowhere from then on ([`Watch::lose_anchor`]), and whose walk in flight is
+    /// the caller's to cancel. `None` where it held none.
     pub(crate) fn lose_anchor(&mut self, id: WatchId) -> Option<HeldAnchor> {
         self.write_watch(id, Watch::lose_anchor)
     }
@@ -395,15 +395,13 @@ mod tests {
     use crate::model::anchor::{DescentFinding, HeldAnchor};
     use crate::model::burst::{NoteOrigin, Reach, Run, RunEnd, StableReason};
     use crate::model::debt::EntryNote;
-    use crate::model::probe::ProbeSlot;
     use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
     use crate::model::tree::Tree;
     use crate::model::watch::Watch;
-    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request, run};
+    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request, run, walk};
     use specter_core::{
-        CorrelationId, DescentWitness, EffectOutcome, EffectScope, EntryPath, Failures, MintEntry,
-        ProofObligation, ResourceId, ResourceKind, SettleSpec, SpawnSpec, StateLabel, Termination,
-        WatchId, WatchParameters,
+        CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
+        ResourceKind, SettleSpec, SpawnSpec, StateLabel, Termination, WatchId, WatchParameters,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -717,11 +715,7 @@ mod tests {
             let due: Vec<_> = watches.due().iter().copied().collect();
             (due, watches.draining().map(|(id, _)| id).collect::<Vec<_>>())
         };
-        // A read of the whole tree whose answer no test takes: its slot is idle.
-        let read = |held: &mut HeldAnchor, _| {
-            let whole = ProofObligation::WholeSubtree;
-            held.send_read(Reach::Close, ProbeSlot::default(), EntryPath::BASE, whole, t0);
-        };
+        let read = |held: &mut HeldAnchor, _| held.send_read(Reach::Close, walk(t0));
         // A closing read's answer concluded, and its run is held back.
         let drain = |held: &mut HeldAnchor, spec| {
             read(held, spec);
@@ -734,7 +728,7 @@ mod tests {
             held.reach_deadline();
             held.end_burst(t0, spec);
         });
-        assert!(watches.write_burst(waiting, |_, _| ()).is_none(), "it holds no anchor");
+        watches.write_burst(waiting, |_, _| panic!("it holds no anchor to lend"));
         start(&mut watches, waiting, t0);
         let label = |id| watches.get(id).map(|watch| watch.state().label());
         assert_eq!(

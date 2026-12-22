@@ -21,13 +21,6 @@
 //! [`crossbeam::channel`] envelope, no `bounded(1)` reply channel (the same thread that parsed the
 //! line also writes the response), and no per-request `Arc<AtomicBool>` shutdown gate (a mutating
 //! verb is gated on the driver's own `first_termination`).
-//!
-//! # Engine in-unwind silence
-//!
-//! [`specter_engine::Engine`] MUST NOT be wrapped in `catch_unwind` — `ProbeSlot`'s linear-edge
-//! tripwire (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal. An IPC
-//! request that drives `engine.step` to panic therefore crashes the daemon. A future "recover and
-//! continue" handler would need to thread its disarm site through the engine's probe lattice first.
 
 use super::conns::{ConnRole, StreamFilter};
 use super::hub::{EnqueueOutcome, ReadOutcome};

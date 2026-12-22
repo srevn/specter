@@ -759,8 +759,6 @@ impl World {
                 Hold::Gone => None,
             })
             .collect();
-        // Once the ends are read: a cancel takes the walk an end says is still out.
-        let _ = self.engine.cancel_all_probes();
         // The answer names its lines where the watches attached show more than one name, a watch
         // gone among them.
         let named = self

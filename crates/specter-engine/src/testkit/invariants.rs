@@ -199,7 +199,6 @@ mod tests {
         let (mut engine, watch) = resting_at_d_w();
         let mut out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
-        let _ = engine.take_owner_probe(watch);
         engine.transition_to_draining(watch, &mut out);
         assert!(
             engine.watches.get(watch).is_some_and(|w| w.state().is_draining()),

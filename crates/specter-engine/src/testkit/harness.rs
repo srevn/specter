@@ -69,12 +69,10 @@ impl Harness {
         &self.engine
     }
 
-    /// The engine as the acts left it, for a test that steps it itself. Its reads in flight go with
-    /// it: the test cancels them before it drops the engine ([`Engine::cancel_all_probes`]).
+    /// The engine as the acts left it, for a test that steps it itself.
     #[must_use]
-    pub fn into_engine(mut self) -> Engine {
-        // `Drop` forbids moving it out: a fresh engine takes its place, with no read to cancel.
-        std::mem::take(&mut self.engine)
+    pub fn into_engine(self) -> Engine {
+        self.engine
     }
 
     /// The watcher each step's asks are put to: what the kernel was asked, and what it holds.
@@ -130,7 +128,7 @@ impl Harness {
             self.engine
                 .watches
                 .iter()
-                .filter_map(|(id, watch)| Some((id, watch.state().probe_correlation()?)))
+                .filter_map(|(id, watch)| Some((id, watch.held()?.walk()?.correlation)))
                 .collect::<Vec<_>>(),
             self.reads.iter().map(|(&id, read)| (id, read.correlation)).collect::<Vec<_>>(),
             "the reads the engine waits for are not those in flight",
@@ -269,13 +267,6 @@ impl Harness {
     #[must_use]
     pub fn watch(&self, name: &str) -> WatchAccount<'_> {
         self.engine.watch(name).unwrap_or_else(|| panic!("no watch is named {name}"))
-    }
-}
-
-/// An engine dropped with a read in flight trips its probe slot: every read is cancelled first.
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = self.engine.cancel_all_probes();
     }
 }
 

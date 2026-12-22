@@ -1,42 +1,12 @@
-//! Engine-side probe wiring.
-//!
-//! Every probe-bearing fact homes on the owning watch's own state: the verify / rebase slots. What
-//! remains engine-resident is the *irreducible floor* — the global monotone [`ProbeCorrelation`]
-//! counter — plus the thin state-derived surface the response path reads through:
-//!
-//! 1. **Correlation monotonicity for the probe id space.** The engine-wide mint floor is the bare
-//!    `Engine.correlations` [`crate::counter::MonotonicCounter`] field. The phantom-typed counter
-//!    makes cross-space misuse (minting a [`specter_core::CorrelationId`] from it, or vice versa) a
-//!    compile error, and saturation an unconditional panic.
-//! 2. **State-derived projections.** [`Engine::probe_gate`] is the response path's: the route
-//!    ([`ProbeRoute`]) of the read in flight a response answers, the staleness identity and the
-//!    routing class in one. [`Engine::probe_correlation`] is the *liveness* projection every launch
-//!    guard and double-arm backstop reads. At most one probe per owner is structural: one owner is
-//!    in one state variant, which holds exactly one [`crate::model::ProbeSlot`]. The consume triad
-//!    is layered: `ProbeSlot::disarm` is the slot-level consume, [`Engine::take_owner_probe`] the
-//!    state-level disarm, [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke
-//!    every abandon site routes through.
-//! 3. **Request emission.** [`Engine::emit_owner_probe`] is the sole [`ProbeOp::Probe`] construction
-//!    site: the request projected from the owner's state, its correlation read **back off the armed
-//!    slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no second
-//!    copy of the correlation can diverge) and its walk off the phase that holds it. Read-back and
-//!    the launch sites' loud arm are **co-required**, not redundant: read-back guarantees no stranded
-//!    correlation reaches the wire; the loud arm guarantees an arm-guard miss is a crash, not a
-//!    silent no-probe wedge. Neither subsumes the other.
-//! 4. **Consume-once tripwire.** [`DispatchLedger`] (debug builds only) records the high-water
-//!    correlation dispatched per owner. The structural laws (arm-once on the slot, disarm-once via
-//!    [`Engine::take_owner_probe`]) make a double-dispatch unconstructable; the ledger is the
-//!    cross-step runtime witness that pins it under fuzzing and property tests.
+//! What a step asks of the prober: the reads it sends and cancels, by their owner, and the one site
+//! that builds the request a read is sent with.
 
 use crate::Engine;
-use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Reach, Watch};
 use crate::output::StepOutput;
 use specter_core::{
-    EntryPath, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceKind, SubtreeWalk, WatchId,
-    listing_at,
+    ProbeRead, ProbeRequest, ProofObligation, ResourceKind, SubtreeWalk, WatchId, listing_at,
 };
 use std::sync::Arc;
-use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub enum ProbeOp {
@@ -56,265 +26,39 @@ impl ProbeOp {
     }
 }
 
-/// What the dispatch of a probe response reads off the phase whose read it answers, which the
-/// response does not carry. A read is a burst's, before its fire or after it, so the route is total
-/// over exactly those two shapes.
-///
-/// Each carries `root`, where the walk roots under its anchor and its answer is committed: a clone,
-/// since the dispatch moves on the phase that holds it. `Verifying` also carries `reach`, which read
-/// the walk is — a look's answer is never folded — and `sent`, the window a closing read's answer
-/// is judged against.
-#[derive(Debug)]
-pub(crate) enum ProbeRoute {
-    /// Watch pre-fire stability probe.
-    Verifying { reach: Reach, root: EntryPath, sent: Instant },
-    /// Watch post-fire rebase probe.
-    Rebasing { root: EntryPath },
-}
-
-/// Debug-only consume-once tripwire.
-///
-/// The structural laws make a double-dispatch unconstructable: a slot is born armed and nothing arms
-/// it again, and [`Engine::take_owner_probe`] disarms exactly once before any dispatch. This ledger
-/// is the *cross-step runtime witness* of that property — a [`crate::model::ProbeSlot`] is a
-/// single-step value and cannot carry per-owner history, so the engine owns the dispatch-once half
-/// of the proof. Correlations are minted off one monotone floor, so a correctly-consumed sequence
-/// dispatches strictly increasing correlations per owner; re-dispatching an already-consumed
-/// correlation is necessarily not above the per-owner high-water mark and trips the assert.
-/// Debug-only: zero cost, zero footprint in release.
-#[cfg(debug_assertions)]
-#[derive(Debug, Default)]
-pub(crate) struct DispatchLedger {
-    high_water: std::collections::BTreeMap<WatchId, ProbeCorrelation>,
-}
-
-#[cfg(debug_assertions)]
-impl DispatchLedger {
-    /// Record that `correlation` was routed into a `dispatch_*` arm for `owner`, asserting it is
-    /// strictly greater than every correlation previously dispatched for that owner. Sole caller:
-    /// the response handler, immediately after the slot is disarmed and before the outcome is
-    /// dispatched.
-    pub(crate) fn record(&mut self, owner: WatchId, correlation: ProbeCorrelation) {
-        let prior = self.high_water.insert(owner, correlation);
-        debug_assert!(
-            prior.is_none_or(|p| correlation > p),
-            "consume-once tripwire: correlation {correlation:?} dispatched for \
-             {owner:?} is not strictly greater than the prior dispatched \
-             {prior:?} — a probe correlation reached a dispatch arm more than once",
-        );
-    }
-
-    /// Drop `owner`'s high-water entry, bounding the ledger's memory under owner churn — without
-    /// this the `BTreeMap` would grow with the cumulative count of distinct `WatchId` values ever
-    /// observed (property tests / fuzzers that attach and reap repeatedly). Correctness-preserving:
-    /// a re-attach at the same `SlotMap` slot bumps the generation, so the re-formed generational
-    /// id is distinct and starts a fresh high-water regardless of this remove; the engine-wide
-    /// monotone mint preserves the strictly-greater invariant either way. For an owner that leaves
-    /// the registry, after the cancel that disarms its slot for the last time.
-    pub(crate) fn forget(&mut self, owner: WatchId) {
-        self.high_water.remove(&owner);
-    }
-}
-
 impl Engine {
-    /// The owner's in-flight probe correlation, or `None` if it has none. A pure projection over
-    /// the owner's state: every probe-bearing carrier (verify / rebase) homes its correlation on a
-    /// [`crate::model::ProbeSlot`] in exactly one state variant, so reading that variant's slot is
-    /// the single source of truth. This is the staleness identity the response path gates on.
-    #[must_use]
-    pub(crate) fn probe_correlation(&self, owner: WatchId) -> Option<ProbeCorrelation> {
-        self.watches.get(owner).and_then(|w| w.state().probe_correlation())
-    }
-
-    /// The route of `id`'s read in flight that `received` answers; `None` where `id` has no such
-    /// read — gone, or in a phase that sends none, or its read cancelled or sent again — which the
-    /// response path says stale. Read through [`crate::model::WatchState::probe_correlation`], the
-    /// projection [`Self::probe_correlation`] reads, so an armed slot is a routable phase by the
-    /// same case split: no read in flight goes unrouted.
-    pub(crate) fn probe_gate(&self, id: WatchId, received: ProbeCorrelation) -> Option<ProbeRoute> {
-        let watch = self
-            .watches
-            .get(id)
-            .filter(|watch| watch.state().probe_correlation() == Some(received))?;
-        match watch.state().burst()? {
-            ActiveBurst::PreFire(burst) => match burst.phase() {
-                PreFirePhase::Verifying { reach, root, sent, .. } => {
-                    Some(ProbeRoute::Verifying { reach: *reach, root: root.clone(), sent: *sent })
-                }
-                PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
-            },
-            ActiveBurst::PostFire(burst) => match burst.phase() {
-                PostFirePhase::Rebasing { root, .. } => {
-                    Some(ProbeRoute::Rebasing { root: root.clone() })
-                }
-                PostFirePhase::Awaiting(_) => None,
-            },
-        }
-    }
-
-    /// Consume the owner's in-flight probe and return its correlation (`None` if none was in flight).
-    /// Disarms the owner's state-resident slot — verify / rebase. The single consume primitive both
-    /// the response path and the cancel path route through; one owner is in one state variant holding
-    /// one slot, so the disarm is unambiguous.
-    ///
-    /// **Two consumer classes share this seam; the [`DispatchLedger`] recording protocol
-    /// distinguishes them.** Both classes disarm here — yielding the same `Some(correlation)` on a
-    /// previously armed slot — and the structural correctness law is held by the caller pattern,
-    /// not by lifting the record into this seam (that would split the disarm primitive in two,
-    /// exactly the design fork the linear protocol exists to prevent).
-    ///
-    /// - **Dispatch** ([`Self::on_probe_response`]): record on [`DispatchLedger`] *after* this
-    ///   consume and *before* the `dispatch_*` arm. The ledger's strictly-greater assert is the
-    ///   cross-step witness that no correlation reaches a dispatch arm twice.
-    /// - **Abandon** ([`Self::cancel_owner_probe`], [`Self::cancel_all_probes`], and
-    ///   [`Self::read_whole_subtree`], which disarms without a wire `Cancel`): MUST NOT record. The
-    ///   ledger's contract is that `high_water[owner]` is the greatest correlation actually
-    ///   *dispatched* for that owner; an abandon dispatches nothing, so recording it would advance
-    ///   the high-water past a never-dispatched correlation and dilute that meaning. It would *not*
-    ///   cause a false panic — engine-wide monotone minting guarantees the owner's next
-    ///   armed-then-dispatched correlation is strictly greater than any it abandoned (single slot,
-    ///   later mint) — the point is simply that the ledger records dispatches, and an abandon is
-    ///   not one.
-    #[must_use]
-    pub(crate) fn take_owner_probe(&mut self, owner: WatchId) -> Option<ProbeCorrelation> {
-        self.watches.get_mut(owner).and_then(Watch::take_probe)
-    }
-
-    /// Consume the owner's in-flight probe and emit [`ProbeOp::Cancel`] iff one was in flight. The
-    /// disarm *is* the consume, atomic with the Cancel emission within this one `&mut self` window.
-    ///
-    /// The one "consume + emit Cancel" choke point every cancel site uses. Idempotent when no probe
-    /// is in flight. Inlining at each site loses the named contract that "you must Cancel
-    /// if-and-only-if a probe was outstanding".
-    pub(crate) fn cancel_owner_probe(&mut self, owner: WatchId, out: &mut StepOutput) {
-        if self.take_owner_probe(owner).is_some() {
-            out.push_probe_op(ProbeOp::Cancel { owner });
-        }
-    }
-
-    /// Abandon **every** in-flight probe across all watches, emitting one [`ProbeOp::Cancel`] per
-    /// owner that had one outstanding. Returns the [`StepOutput`] the caller forwards to the prober.
-    ///
-    /// This is the **graceful-shutdown probe drain**, called before the engine is dropped: a read
-    /// in flight panics where the `Engine` is dropped with it, and a normal shutdown routinely
-    /// coincides with one (every verify / rebase window). Every consume routes through the
-    /// crate-private `cancel_owner_probe` — the same disarm-then-`Cancel` choke every internal
-    /// abandon site uses — so the read is consumed (not forgotten, not leaked) and a graceful exit
-    /// is silent. The guard stays fully effective: a slot dropped armed mid-`step` still panics
-    /// during that step, long before any shutdown drain runs.
-    ///
-    /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
-    /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
-    /// armed slot is enumerated exactly once. Its output owes no slot a word for the round to answer.
-    #[must_use]
-    pub fn cancel_all_probes(&mut self) -> StepOutput {
-        let mut out = StepOutput::default();
-        let owners: Vec<WatchId> = self
-            .watches
-            .iter()
-            .filter_map(|(watch, w)| w.state().probe_correlation().map(|_| watch))
-            .collect();
-        for owner in owners {
-            self.cancel_owner_probe(owner, &mut out);
-        }
-        out
-    }
-
-    /// The sole [`ProbeOp::Probe`] emission choke. Every launch path — Seed / Verify / Rebase — is
-    /// `mint → construct-armed → emit_owner_probe(owner)`; the caller passes nothing but the owner.
-    /// Pushes **exactly one** `ProbeOp::Probe` for an owner whose slot is armed, and **nothing**
-    /// for an owner whose slot is empty/absent: armed-iff-emitted is structural here, because the
-    /// correlation on the wire is the one read back off the slot ([`Self::probe_emission_request`]),
-    /// not a caller-threaded copy that could outlive a skipped arm.
-    ///
-    /// This is one half of a co-required pair, not a standalone guarantee. Read-back makes *armed ⇒
-    /// the wire carries exactly the slot's correlation* and *not-armed ⇒ no wire*. The launch sites'
-    /// arm step makes *arm-guard miss ⇒ crash*: the [`Drop`] tripwire guards the construct-armed
-    /// [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed slot, and closes
-    /// the residual hole — a carrier that reaches emission having never armed — where a read's slot,
-    /// on either side of the fire, finds no burst to hold it, and drops armed. So a missed arm is a
-    /// crash, never a silent no-probe wedge; a missed read-back would instead strand a threaded
-    /// correlation. Neither half is redundant.
-    pub(crate) fn emit_owner_probe(&self, owner: WatchId, out: &mut StepOutput) {
-        if let Some(request) = self.probe_emission_request(owner) {
-            out.push_probe_op(ProbeOp::Probe { request });
-        }
-    }
-
-    /// The request of `owner`'s read in flight, or `None` where it has none: its correlation read
-    /// back off the armed slot, its watch's path, and by the anchor's kind a file's `lstat` or the
-    /// walk its phase holds, over the view's listing at the walk's root.
-    fn probe_emission_request(&self, owner: WatchId) -> Option<ProbeRequest> {
-        let watch = self.watches.get(owner)?;
-        let held = watch.held()?;
-
-        // Read back through the projection `Self::probe_correlation` reads: a slot with no read in
-        // flight emits nothing. A phase that sends no read (Batching, Draining, Awaiting) holds no
-        // slot, so its arm below is dead once the read-back succeeded, and folds to `None` as the
-        // response gate's twin arm does.
-        let correlation = watch.state().probe_correlation()?;
-        let (root, obligation) = match held.burst()? {
-            ActiveBurst::PreFire(burst) => match burst.phase() {
-                PreFirePhase::Verifying { root, obligation, .. } => (root, obligation),
-                PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
-            },
-            ActiveBurst::PostFire(burst) => match burst.phase() {
-                PostFirePhase::Rebasing { root, obligation, .. } => (root, obligation),
-                PostFirePhase::Awaiting(_) => return None,
-            },
+    /// `owner`'s walk in flight ([`crate::model::HeldAnchor::walk`]) is asked of the prober, to read
+    /// `obligation`: a file anchor's `lstat`, or a walk over the view's listing at its root. Every
+    /// launch writes its walk to the phase that waits for it, then calls this, which reads it back:
+    /// one that found no burst to write to asks for nothing, so no walk is out that no burst waits
+    /// for.
+    pub(crate) fn emit_owner_probe(
+        &self, owner: WatchId, obligation: ProofObligation, out: &mut StepOutput,
+    ) {
+        let Some((watch, held, walk)) = self.watches.get(owner).and_then(|watch| {
+            let held = watch.held()?;
+            Some((watch, held, held.walk()?))
+        }) else {
+            return;
         };
-
-        Some(ProbeRequest {
-            owner,
-            correlation,
-            anchor_path: Arc::clone(watch.path()),
-            read: match held.kind() {
-                ResourceKind::File => ProbeRead::AnchorFile,
-                // Kind-agnostic: on a kind mismatch the walker answers `Vanished`. The obligation's
-                // chains are shared with the phase that holds them, not copied.
-                ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
-                    root: root.clone(),
-                    scan_config: Arc::clone(watch.scan_config()),
-                    prior: watch
-                        .view_dir()
-                        .and_then(|view| listing_at(view, root.segments()))
-                        .cloned(),
-                    obligation: obligation.clone(),
-                }),
+        out.push_probe_op(ProbeOp::Probe {
+            request: ProbeRequest {
+                owner,
+                correlation: walk.correlation,
+                anchor_path: Arc::clone(watch.path()),
+                read: match held.kind() {
+                    ResourceKind::File => ProbeRead::AnchorFile,
+                    ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
+                        root: walk.root.clone(),
+                        scan_config: Arc::clone(watch.scan_config()),
+                        prior: watch
+                            .view_dir()
+                            .and_then(|view| listing_at(view, walk.root.segments()))
+                            .cloned(),
+                        obligation,
+                    }),
+                },
             },
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ProbeOp;
-    use crate::testkit::{Harness, anchor_request};
-    use specter_core::WatchId;
-
-    /// The shutdown's drain cancels every read in flight, a cancel an owner in owner order, and asks
-    /// no watch and runs nothing: its output holds nothing for the round to answer.
-    #[test]
-    fn cancel_all_probes_cancels_each_read_in_owner_order() {
-        let mut harness = Harness::new(["/src/", "/dist/"]);
-        for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
-            harness.attach(anchor_request(name, anchor));
-        }
-        let watches = [harness.watch("build_src").id(), harness.watch("build_dist").id()];
-        let mut engine = harness.into_engine();
-
-        let out = engine.cancel_all_probes();
-
-        assert!(out.asks.is_empty(), "the drain asks no watch");
-        assert!(out.effects().is_empty(), "the drain runs nothing");
-        let owners: Vec<WatchId> = out
-            .probe_ops()
-            .values()
-            .map(|op| match op {
-                ProbeOp::Cancel { owner } => *owner,
-                ProbeOp::Probe { .. } => panic!("the drain sends no read: {op:?}"),
-            })
-            .collect();
-        assert_eq!(owners, watches, "a cancel each Seed's read, in owner order");
+        });
     }
 }

@@ -16,8 +16,8 @@ use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath,
-    ProbeCorrelation, ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef,
-    WatchRequest, WatchTarget, WindowOrigin,
+    ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest,
+    WatchTarget, WindowOrigin,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -605,13 +605,6 @@ impl Watch {
             TreeSnapshot::File(leaf) => Some(leaf),
             TreeSnapshot::Dir(_) => None,
         }
-    }
-
-    /// Disarm this watch's in-flight probe and return its prior correlation — thin delegator to
-    /// [`WatchState::take_probe`].
-    #[must_use]
-    pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
-        self.state.take_probe()
     }
 
     /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward

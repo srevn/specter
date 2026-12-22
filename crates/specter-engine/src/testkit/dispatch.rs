@@ -11,12 +11,18 @@ use specter_core::{
 };
 use std::time::Instant;
 
+/// The correlation of the probe `watch` has in flight; `None` where it has none.
+#[must_use]
+pub(crate) fn probe_correlation(engine: &Engine, watch: WatchId) -> Option<ProbeCorrelation> {
+    Some(engine.watches.get(watch)?.held()?.walk()?.correlation)
+}
+
 /// Answer the probe `watch` has in flight with `outcome`, at `at`: a walk's or a file anchor's,
 /// whatever the outcome says it read.
 pub(crate) fn answer_probe(
     engine: &mut Engine, watch: WatchId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
-    let correlation = engine.probe_correlation(watch).expect("a probe in flight");
+    let correlation = probe_correlation(engine, watch).expect("a probe in flight");
     engine.dispatch(Input::ProbeResponse(ProbeResponse { owner: watch, correlation, outcome }), at)
 }
 

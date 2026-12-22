@@ -3,8 +3,7 @@
 
 use crate::Engine;
 use crate::model::{
-    ClaimKey, EntryNote, HeldAnchor, NoteOrigin, PathScope, ProbeSlot, Reach, Run, StableReason,
-    Watch,
+    ClaimKey, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Run, StableReason, Walk, Watch,
 };
 use crate::output::StepOutput;
 use smallvec::SmallVec;
@@ -92,11 +91,10 @@ impl Engine {
         if !self.require(watch, BurstHelper::ReadWholeSubtree, out) {
             return;
         }
-        // A walk in flight may have read before the loss, or another tree. No wire `Cancel` goes:
-        // the read sent here supersedes it at the prober, which holds one expectation per owner.
-        let _ = self.take_owner_probe(watch);
         self.watches.write_burst(watch, |held, spec| held.renew_burst(asked, now, spec));
-        // The read goes at once, over the rest the burst was born to or was in.
+        // The read goes at once, over the rest the burst was born to or was in, and in place of a
+        // walk in flight, which may have read before the loss, or another tree. That one is not
+        // cancelled: the prober expects one answer an owner, the last one asked for.
         self.transition_to_verifying(watch, Reach::Close, now, out);
     }
 
@@ -125,17 +123,13 @@ impl Engine {
         }
     }
 
-    /// The burst holds no walk, and rests for the read it takes next ([`HeldAnchor::rest_burst`])
+    /// The burst waits for no walk, and rests for the read it takes next ([`HeldAnchor::rest_burst`])
     /// until the instant that read is due: one already past is taken in the tick that rested it or
     /// the next, and nothing here reads the clock.
     pub(crate) fn transition_to_batching(&mut self, watch: WatchId, out: &mut StepOutput) {
         if !self.require(watch, BurstHelper::TransitionToBatching, out) {
             return;
         }
-        debug_assert!(
-            self.probe_correlation(watch).is_none(),
-            "transition_to_batching with a probe in flight (watch = {watch:?})",
-        );
         self.watches.write_burst(watch, HeldAnchor::rest_burst);
     }
 
@@ -163,7 +157,7 @@ impl Engine {
     }
 
     /// Phase: any before the fire → `Verifying`, a walk of `reach` sent at `now`
-    /// ([`HeldAnchor::send_read`]). Mints a fresh correlation; emits `ProbeOp::Probe`.
+    /// ([`HeldAnchor::send_read`]), and asked of the prober ([`Self::emit_owner_probe`]).
     ///
     /// **What it reads.** A look, the listings that moved and those that held what left
     /// ([`crate::model::ViewDebt::look`]); a closing read, everything said since the last walk, all
@@ -176,15 +170,6 @@ impl Engine {
         if !self.require(id, BurstHelper::TransitionToVerifying, out) {
             return;
         }
-        // No probe may already be in flight — the construct-armed slot below would strand its
-        // correlation. `Batching` and `Draining` carry no slot, and a caller off `Verifying` has
-        // disarmed its own; the assert is the loud dev/CI backstop.
-        debug_assert!(
-            self.probe_correlation(id).is_none(),
-            "transition_to_verifying with a probe already in flight \
-             (the construct-armed slot would strand the prior correlation, \
-             watch = {id:?})",
-        );
 
         // The read is *loud*: `require` proved an anchor held and nothing mutates watch state between
         // the gate and here, so a `None` is a broken state machine, not a silent no-probe wedge.
@@ -211,16 +196,10 @@ impl Engine {
             );
         };
 
-        // The arm is as loud as the read above: a slot that finds no burst to hold it drops armed,
-        // and panics in every build. It and the choke's correlation read-back are co-required:
-        // read-back stops a stranded correlation on the wire, the loud arm a silent no-probe wedge
-        // — neither subsumes the other.
-        let slot = ProbeSlot::armed(self.correlations.next());
         self.watches.write_burst(id, |held, _| {
-            held.send_read(reach, slot, root, obligation, now);
+            held.send_read(reach, Walk { correlation: self.correlations.next(), root, sent: now });
         });
-
-        self.emit_owner_probe(id, out);
+        self.emit_owner_probe(id, obligation, out);
     }
 
     /// What `watch`'s view holds that no kernel watch speaks for. Every closing read reads it, so
@@ -285,17 +264,9 @@ impl Engine {
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
-    /// sent at `now`: the walk rooted at `root`, to read `obligation` ([`Self::rebase_walk`]). A
-    /// fresh correlation is minted and the `Rebasing` phase is written armed with it
-    /// ([`HeldAnchor::send_rebase`]), in one move: the slot *is* the phase, so one probe per watch
-    /// holds by representability (`Awaiting` holds no slot). [`Self::emit_owner_probe`] reads the
-    /// walk back off the phase.
-    ///
-    /// **Early return off the fire.** Every caller has verified that the watch awaits its run before
-    /// reaching here. Defensively early-returning anywhere else matches `transition_to_verifying`'s
-    /// strict policy and avoids the latent bug where a stray call mints a correlation and emits a
-    /// Probe op while failing to write the phase — stranding the correlation, whose late response
-    /// would stale-detect against an unarmed state.
+    /// sent at `now` ([`HeldAnchor::send_rebase`]) and asked of the prober
+    /// ([`Self::emit_owner_probe`]): the walk rooted at `root`, to read `obligation`
+    /// ([`Self::rebase_walk`]).
     pub(crate) fn transition_to_rebasing(
         &mut self, watch: WatchId, root: EntryPath, obligation: ProofObligation, now: Instant,
         out: &mut StepOutput,
@@ -303,19 +274,10 @@ impl Engine {
         if !self.require(watch, BurstHelper::TransitionToRebasing, out) {
             return;
         }
-        debug_assert!(
-            self.probe_correlation(watch).is_none(),
-            "transition_to_rebasing with a probe already in flight \
-             (the construct-armed slot would strand the prior correlation, \
-             watch = {watch:?})",
-        );
-
-        // As loud as a read's before its fire: a slot that finds no run drops armed, and panics.
-        let slot = ProbeSlot::armed(self.correlations.next());
-        self.watches.write_burst(watch, |held, _| held.send_rebase(slot, root, obligation, now));
-
-        // The choke reads the correlation, the root and the obligation back off the `Rebasing` phase.
-        self.emit_owner_probe(watch, out);
+        self.watches.write_burst(watch, |held, _| {
+            held.send_rebase(Walk { correlation: self.correlations.next(), root, sent: now });
+        });
+        self.emit_owner_probe(watch, obligation, out);
     }
 
     /// Rest each draining watch ([`crate::model::Watches::draining`]) that nothing holds
@@ -354,26 +316,14 @@ impl Engine {
     /// ([`Watch::holds_ancestors`]) — so the draining watches are swept once it stands
     /// ([`Self::sweep_draining`]). No claim is released or installed. The burst born rests for its
     /// first read, settle-debounced and deadline-bounded as any, so it cannot livelock.
-    ///
-    /// **Its read is consumed first.** The burst drops here, and a slot dropped armed panics
-    /// ([`ProbeSlot`]): a response disarms it before it is dispatched ([`Self::on_probe_response`]),
-    /// and an awaited run holds none.
     pub(crate) fn end_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        debug_assert!(
-            self.probe_correlation(watch).is_none(),
-            "end_burst: its read still in flight (watch = {watch:?})",
-        );
         self.watches.write_burst(watch, |held, spec| held.end_burst(now, spec));
         self.sweep_draining(out);
     }
 
     /// The burst ends over a walk that read nothing into the view ([`HeldAnchor::abandon_burst`]),
-    /// as [`Self::end_burst`] ends one: its contract on the read is this one's.
+    /// as [`Self::end_burst`] ends one.
     pub(crate) fn abandon_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        debug_assert!(
-            self.probe_correlation(watch).is_none(),
-            "abandon_burst: its read still in flight (watch = {watch:?})",
-        );
         self.watches.write_burst(watch, |held, spec| held.abandon_burst(now, spec));
         self.sweep_draining(out);
     }
@@ -463,7 +413,7 @@ mod tests {
     use crate::output::StepOutput;
     use crate::testkit::{
         Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, first_probe_correlation,
-        probe_requests, seed_to_idle_with, watches,
+        probe_correlation, probe_requests, seed_to_idle_with, watches,
     };
     use specter_core::testkit::{
         anchor_ok, covered, dir_snapshot, dir_snapshot_nested, entry_path, file_leaf, proven,
@@ -579,8 +529,8 @@ mod tests {
         let now = Instant::now();
         engine.read_whole_subtree(watch, None, now, &mut out);
 
-        // A Seed reads at its birth: Verifying at construction, ProbeSlot armed. The whole subtree
-        // is owed, and no window is open: nothing asked the burst for quiet.
+        // A Seed reads at its birth. The whole subtree is owed, and no window is open: nothing asked
+        // the burst for quiet.
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase(), PreFirePhase::Verifying { .. }));
         assert!(matches!(debt(&engine, watch).owed(), PathScope::Whole), "the whole is owed");
@@ -591,7 +541,6 @@ mod tests {
 
         // Probe emitted at construction.
         assert_eq!(out.probe_ops().len(), 1);
-        let _ = engine.cancel_all_probes();
     }
 
     /// Read whole anew, a burst before its fire stands: its deadline is its own still, and its window
@@ -618,11 +567,10 @@ mod tests {
             assert_eq!(burst.deadline(), Deadline::Armed(t0 + MAX_SETTLE), "the same burst");
             assert_eq!(burst.opened, Some(WindowOpening { at, origin }));
             assert!(
-                matches!(burst.phase(), PreFirePhase::Verifying { sent, .. } if *sent == t1),
+                matches!(burst.phase(), PreFirePhase::Verifying { walk, .. } if walk.sent == t1),
                 "it reads at once: {:?}",
                 burst.phase(),
             );
-            let _ = engine.cancel_all_probes();
         }
     }
 
@@ -663,12 +611,10 @@ mod tests {
             engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(PreFireBurst::phase),
             Some(PreFirePhase::Verifying { .. })
         ));
-        let correlation =
-            engine.probe_correlation(watch).expect("Verifying probe in flight on the state slot");
+        let correlation = probe_correlation(&engine, watch).expect("its read in flight");
 
         // Output: one Probe whose correlation matches.
         assert_eq!(first_probe_correlation(&out), Some(correlation));
-        let _ = engine.cancel_all_probes();
     }
 
     /// One look takes the listings and the departures its drain named, leaving the files to the
@@ -707,7 +653,6 @@ mod tests {
         let _ = crate::testkit::answer_probe(&mut engine, watch, proven(view), t0 + cost);
         tell(&mut engine, watch, &EntryNote::Listing(path_a), t0 + cost);
         assert_eq!(engine.next_due(), Some(t0 + cost + cost * 20), "its rest, then a look");
-        let _ = engine.cancel_all_probes();
     }
 
     /// A look leaves the files to the closing read, which is still told them: a write heard in `a`,
@@ -740,7 +685,6 @@ mod tests {
         let out = crate::testkit::answer_probe(&mut engine, watch, proven(view(5)), t0 + SETTLE);
 
         assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
-        let _ = engine.cancel_all_probes();
     }
 
     /// A look is never the burst's last: one answered past the deadline, showing an entry for the
@@ -765,7 +709,6 @@ mod tests {
             ),
             "the deadline's closing read follows at once",
         );
-        let _ = engine.cancel_all_probes();
     }
 
     /// Nor is a look that could not read: answered unread, or failed for want of a resource, past
@@ -799,7 +742,6 @@ mod tests {
                 ),
                 "the deadline's closing read follows at once",
             );
-            let _ = engine.cancel_all_probes();
         }
     }
 
@@ -819,39 +761,18 @@ mod tests {
         };
         tell(&mut engine, watch, &EntryNote::Listing(root_path), now);
         engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
-        let _ = engine.take_owner_probe(watch);
         engine.watches.write_burst(watch, |held, spec| held.note_walk_unread(now, spec));
         engine.name_unread(watch, [&path_b], &mut out);
         engine.transition_to_batching(watch, &mut out);
 
         engine.transition_to_verifying(watch, Reach::Look, now, &mut out);
-        let _ = engine.take_owner_probe(watch);
         read(&mut engine);
         assert_eq!(unread(&engine), [Arc::clone(&path_b)], "a look leaves it");
 
         engine.transition_to_batching(watch, &mut out);
         engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
-        let _ = engine.take_owner_probe(watch);
         read(&mut engine);
         assert!(unread(&engine).is_empty(), "a closing read that read clears it");
-    }
-
-    /// A burst ended with its read still in flight is loud rather than silently stranding its
-    /// correlation: the end's own assert trips in a debug build, and in a release one the slot's
-    /// tripwire as the burst is dropped. A response consumes the slot before it is dispatched.
-    #[test]
-    #[cfg_attr(
-        debug_assertions,
-        should_panic(expected = "abandon_burst: its read still in flight")
-    )]
-    #[cfg_attr(not(debug_assertions), should_panic(expected = "ProbeSlot dropped while armed"))]
-    fn a_burst_ended_with_its_read_in_flight_panics_in_either_build() {
-        let (mut engine, watch) = engine_with_watch();
-        let (now, mut out) = (Instant::now(), StepOutput::default());
-        engine.read_whole_subtree(watch, None, now, &mut out);
-        assert!(engine.probe_correlation(watch).is_some(), "fixture: its read is in flight");
-
-        engine.abandon_burst(watch, now, &mut out);
     }
 
     /// A storm of a file's notes on a resting burst moves no instant it is due at: each note moves
@@ -896,7 +817,6 @@ mod tests {
             matches!(final_phase, PreFirePhase::Verifying { .. }),
             "after quiet ≥ settle, it reads; got {final_phase:?}",
         );
-        let _ = engine.cancel_all_probes();
     }
 
     /// A burst's bound falls a `max_settle` after its birth, and no note and no rest moves it.
@@ -914,7 +834,6 @@ mod tests {
         let resource_path = rpath(&engine, resource);
 
         tell(&mut engine, watch, &EntryNote::Listing(resource_path), now + SETTLE);
-        let _ = engine.take_owner_probe(watch);
         engine.transition_to_batching(watch, &mut out);
         assert_eq!(deadline(&engine), armed, "no note and no rest moves it");
     }
@@ -923,11 +842,8 @@ mod tests {
     fn transition_to_draining_swaps_phase_only() {
         let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
+        // A Seed reads at its birth, and a burst drains off its read's answer.
         engine.read_whole_subtree(watch, None, Instant::now(), &mut out);
-        // A Seed is Verifying at its birth. Production reaches `transition_to_draining` only from a
-        // Verifying probe response, which has already disarmed the slot via `take_owner_probe`.
-        // Mirror that consume here.
-        let _ = engine.take_owner_probe(watch);
 
         engine.transition_to_draining(watch, &mut out);
 
@@ -1018,7 +934,6 @@ mod tests {
             "Standard burst on a File-anchored watch must emit a file's lstat at the anchor's \
              path: {request:?}",
         );
-        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -1050,7 +965,6 @@ mod tests {
             }
             other => panic!("a Standard burst's closing read reads chains; got {other:?}"),
         }
-        let _ = engine.cancel_all_probes();
     }
 
     /// Start a burst at `watch`, at rest, on `trigger`, and take its closing read: where the read
@@ -1062,16 +976,14 @@ mod tests {
         tell(engine, watch, trigger, now);
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
-        let read = match &probe_requests(&probe_out).next().expect("a probe emitted").read {
+        match &probe_requests(&probe_out).next().expect("a probe emitted").read {
             ProbeRead::Subtree(SubtreeWalk {
                 root,
                 obligation: ProofObligation::Chains(chains),
                 ..
             }) => (root.clone(), chains.iter().map(Arc::clone).collect()),
             other => panic!("a closing read over chains; got {other:?}"),
-        };
-        let _ = engine.cancel_all_probes();
-        read
+        }
     }
 
     /// What a walk covered, and what its commit showed that no event announced, are owed every later
@@ -1115,7 +1027,6 @@ mod tests {
             }
             other => panic!("a closing read over chains; got {other:?}"),
         }
-        let _ = engine.cancel_all_probes();
     }
 
     /// An entry on a slot the Tree holds unbound — a watch the sensor refused, or one that left with
@@ -1164,7 +1075,6 @@ mod tests {
             panic!("Standard burst obligation must be Chains; got {obligation:?}");
         };
         assert_eq!(chains.iter().count(), 2);
-        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -1191,7 +1101,6 @@ mod tests {
             matches!(obligation, ProofObligation::WholeSubtree),
             "the whole subtree, no frame taken from the view unread; got {obligation:?}",
         );
-        let _ = engine.cancel_all_probes();
     }
 
     /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a watch

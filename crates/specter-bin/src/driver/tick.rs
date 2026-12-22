@@ -68,12 +68,7 @@ use std::time::{Duration, Instant};
 
 impl<W: FsWatcher> EngineDriver<W> {
     /// One pass through the drain order. `Break` where the reactor fails, or where step 4b reads
-    /// the actuator's end, with whether the stop was asked: the daemon ends, and the driver's drop
-    /// cancels what is in flight.
-    ///
-    /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
-    /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching one
-    /// would resume on torn-down probe state.
+    /// the actuator's end, with whether the stop was asked: the daemon ends.
     pub(super) fn tick(&mut self) -> ControlFlow<Stop> {
         let now = Instant::now();
 

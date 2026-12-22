@@ -7,6 +7,7 @@ use crate::graft::release_view;
 use crate::input::Input;
 use crate::model::{ClaimKey, Tree, Watch, Watches};
 use crate::output::StepOutput;
+use crate::probe::ProbeOp;
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
@@ -21,12 +22,10 @@ use std::time::Instant;
 pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) watches: Watches,
-    /// The engine-wide [`ProbeCorrelation`] monotone floor — the one engine-resident probe datum:
-    /// every other probe-bearing fact homes on its owner's state slot ([`crate::probe`]). A launch
-    /// mints in the expression that arms its slot, so no correlation is held outside one: a
-    /// [`crate::model::ProbeSlot`] is born armed over it, and the slot's `Drop` tripwire guards it
-    /// only from there. Phantom-typed distinct from `effect_correlations`: the two id spaces stay
-    /// structurally separate at the type level.
+    /// Monotonic counter for [`ProbeCorrelation`] minting: each walk sent takes the next id
+    /// ([`crate::model::Walk`]), so the answer of one displaced or let go echoes none in flight.
+    /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
+    /// separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
     /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
     /// one fire's Effects take consecutive ones — the [`crate::model::Run`] its burst awaits.
@@ -41,13 +40,6 @@ pub struct Engine {
     /// thread-local, not interior-mutable: an explicit `&mut` threaded only into the two hot paths;
     /// the cold pure-derivation queries keep a local.
     pub(crate) coverage_scratch: ScanPath,
-    /// Debug-only consume-once tripwire — the cross-step witness that no [`ProbeCorrelation`] reaches
-    /// a `dispatch_*` arm twice. The structural laws (the slot's arm-once,
-    /// [`Engine::take_owner_probe`] disarm-once) make the violation unconstructable; this records
-    /// the per-owner high-water dispatched correlation so a property test or fuzzer surfaces a
-    /// regression as a panic. Absent in release: zero cost, zero footprint.
-    #[cfg(debug_assertions)]
-    pub(crate) dispatch_ledger: crate::probe::DispatchLedger,
 }
 
 impl Engine {
@@ -61,10 +53,6 @@ impl Engine {
     /// neither is left. So no later input is stepped by an engine that holds a watch the sensor
     /// refused, and a walk a step sends beside a held anchor's ask the sensor then refuses never
     /// leaves: the refusal's cancel leaves in its place.
-    ///
-    /// **MUST NOT be wrapped in `catch_unwind`.** A read in flight panics where it is dropped, but
-    /// for during an unwind, where it is silent so as not to abort the process: that silence is sound
-    /// only where a panic mid-`step` ends the process, and no other thread holds a read.
     #[must_use]
     pub fn step(&mut self, input: Input, now: Instant, watcher: &mut impl Watcher) -> StepOutput {
         let mut out = self.dispatch(input, now);
@@ -211,13 +199,12 @@ impl Engine {
         for minted in matches {
             self.detach(minted, DetachReason::TemplateDetached, out);
         }
-        // A read in flight panics where its state is dropped.
-        self.cancel_owner_probe(id, out);
-        #[cfg(debug_assertions)]
-        self.dispatch_ledger.forget(id);
         // While the registry holds the watch, whose view names the claims under it. No detach runs
         // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
         if let Some(held) = self.watches.get(id).and_then(Watch::held) {
+            if held.walk().is_some() {
+                out.push_probe_op(ProbeOp::Cancel { owner: id });
+            }
             release_view(held, id, anchor, &mut self.tree, out);
         }
         release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
@@ -324,6 +311,5 @@ mod tests {
         assert_eq!(engine.next_due(), Some(held));
         let _ = engine.dispatch(Input::Due, held);
         assert!(engine.is_deadline_reached(watch), "the write's, a step there");
-        let _ = engine.cancel_all_probes();
     }
 }

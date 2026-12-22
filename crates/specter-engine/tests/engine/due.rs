@@ -30,7 +30,8 @@ fn bursts_due_at_one_instant_are_taken_in_their_watches_order() {
     harness.advance(SETTLE);
 
     // A correlation is minted as its read is sent.
-    assert!(harness.request("b").correlation < harness.request("a").correlation, "b's read first");
+    let [a, b] = ["a", "b"].map(|name| harness.request(name).correlation.as_u64());
+    assert!(b < a, "b's read first");
 }
 
 /// Two bursts that rest until one instant are taken by one step there, where a step a millisecond

@@ -443,6 +443,5 @@ mod tests {
             MintEntry::Enumerated,
             "an early-returned pass walked nothing — the enumeration stays open",
         );
-        let _ = engine.cancel_all_probes();
     }
 }

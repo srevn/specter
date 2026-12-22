@@ -1,11 +1,10 @@
-//! One fire cycle of a watch: its two sides across the fire, the instants each acts at, the run
-//! between them, and the verdict a walk's answer folds to.
+//! One fire cycle of a watch: its two sides across the fire, the instants each acts at, the walk
+//! either waits for and the run between them, and the verdict a walk's answer folds to.
 
 use crate::model::debt::{PathScope, ViewDebt};
-use crate::model::probe::ProbeSlot;
 use specter_core::{
-    CorrelationId, EffectOutcome, EntryPath, Failures, ProofAuthority, ProofObligation, SettleSpec,
-    WindowOrigin,
+    CorrelationId, EffectOutcome, EntryPath, Failures, ProbeCorrelation, ProofAuthority,
+    SettleSpec, WindowOrigin,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -57,8 +56,7 @@ pub(crate) struct PreFireBurst {
     /// The burst's bound: written at its birth, and reached by its edge,
     /// [`crate::model::HeldAnchor::reach_deadline`].
     pub(super) deadline: Deadline,
-    /// Which phase the burst is in: written by the held anchor's edges, none of them over a walk in
-    /// flight, whose slot would drop armed ([`ProbeSlot`]).
+    /// Which phase the burst is in: written by the held anchor's edges.
     pub(super) phase: PreFirePhase,
     /// When the window last opened, by what, and at which entry: an event, or a commit that reopened
     /// it. `None` where nothing has asked the burst for quiet: its window is closed.
@@ -75,30 +73,18 @@ pub(crate) struct PreFireBurst {
 
 /// Pre-fire phase discriminator.
 ///
-/// `Batching` holds the instant the burst rests until, `Verifying` the walk in flight — a
-/// [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds nothing: its exit is a
-/// fresh query over the live tree ([`crate::model::Watch::holds_ancestors`]), asked where a hold
-/// can drop ([`crate::Engine::sweep_draining`]).
+/// `Batching` holds the instant the burst rests until, `Verifying` the walk in flight. `Draining`
+/// holds nothing: its exit is a fresh query over the live tree
+/// ([`crate::model::Watch::holds_ancestors`]), asked where a hold can drop
+/// ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {
     /// No walk in flight: the burst rests until `until`, the instant [`PreFireBurst::rest`] gave as
     /// it began to rest.
     Batching { until: Instant },
-    /// A walk in flight.
-    ///
-    /// `reach` is which read the walk is. `slot` holds the correlation the response must echo;
-    /// consuming the response disarms it exactly once — the structural consume-once guarantee. `root`
-    /// is where the walk roots under its anchor and its answer is committed, and `obligation` what
-    /// the walker was told to read afresh: one value, built from what the walk reads when it was
-    /// sent. `sent` is when the walk was sent: an answer meets the window open where anything opened
-    /// it less than a `settle` before then, or since ([`PreFireBurst::window`]).
-    Verifying {
-        reach: Reach,
-        slot: ProbeSlot,
-        root: EntryPath,
-        obligation: ProofObligation,
-        sent: Instant,
-    },
+    /// A walk in flight, the read `reach` says. Its answer meets the window open where anything
+    /// opened it less than a `settle` before the walk was sent, or since ([`PreFireBurst::window`]).
+    Verifying { reach: Reach, walk: Walk },
     /// Self-stable, its run held back ([`crate::coverage::is_held`]). The stable snapshot lives on
     /// `Watch::view`, where the concluding answer was committed when it arrived, so the
     /// tree-reconcile / Watch side keeps a faithful baseline. The reconfirm read, taken once nothing
@@ -106,6 +92,21 @@ pub(crate) enum PreFirePhase {
     /// Holding a duplicate `TreeSnapshot` on the variant would only invite drift between the two
     /// references.
     Draining,
+}
+
+/// A walk in flight, as its answer is met: by the correlation it echoes, at the directory the walk
+/// roots at, where what it read is committed, and by when it was sent.
+///
+/// The phase that waits for it holds it, so a watch waits for one at most, and holds it until what
+/// its answer says moves the burst on. One overwritten or let go with its burst loses the walk's
+/// time and nothing else: what it was sent for is the view's debt ([`ViewDebt::cover`]), and its
+/// answer is stale.
+#[derive(Debug)]
+pub(crate) struct Walk {
+    pub(crate) correlation: ProbeCorrelation,
+    /// Its path under the anchor.
+    pub(crate) root: EntryPath,
+    pub(crate) sent: Instant,
 }
 
 /// Which read a pre-fire burst rests for, or has in flight.
@@ -175,24 +176,18 @@ pub(crate) struct PostFireBurst {
 /// last sends the rebase, or ends the burst where the run left nothing to read. Each command bounds
 /// the wait by its own deadline, where it runs.
 ///
-/// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
-/// what it was sent for and when. An answer that read all it was sent for moves the baseline to the
-/// view, but for what the run failed and what is owed since, and over nothing where the deadline
-/// forced the run; one that could not commits nothing. Either ends the burst.
+/// `Rebasing` holds the walk in flight as `Verifying` does. An answer that read all it was sent for
+/// moves the baseline to the view, but for what the run failed and what is owed since, and over
+/// nothing where the deadline forced the run; one that could not commits nothing. Either ends the
+/// burst.
 #[derive(Debug)]
 pub(crate) enum PostFirePhase {
     Awaiting(Run),
-    /// The run's one read, in flight. `slot` holds the correlation its response must echo; the single
-    /// disarm at response dispatch is the consume-once guarantee. `root` is where the walk roots
-    /// under its anchor and its answer is committed, `obligation` what the walker was told to read
-    /// afresh, and `sent` when it was sent: the run's last completion. `opened` is where the window
+    /// The run's one read, in flight, sent at the run's last completion. `opened` is where the window
     /// of the burst that follows opens: at the last thing an event said since. No window crosses a
     /// run, so none opens past a fire but here.
     Rebasing {
-        slot: ProbeSlot,
-        root: EntryPath,
-        obligation: ProofObligation,
-        sent: Instant,
+        walk: Walk,
         opened: Option<WindowOpening>,
     },
 }
@@ -481,8 +476,7 @@ impl PreFireBurst {
 
     /// The burst concluded on its walk's answer, and its run is held back.
     pub(super) fn drain(&mut self) {
-        // A conclusion is a walk's answer's, so the phase it leaves is `Verifying`. `Draining` holds
-        // no slot whose drop would catch a write from another phase, so the assert does.
+        // A conclusion is a walk's answer's, so the phase it leaves is `Verifying`.
         debug_assert!(
             matches!(self.phase, PreFirePhase::Verifying { .. }),
             "drain off a phase that answered no walk: {:?}",

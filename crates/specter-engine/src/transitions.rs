@@ -7,11 +7,11 @@ use crate::coverage::CoverageClass;
 use crate::discovery::narrate_denied;
 use crate::graft::{Commit, PriorView, graft};
 use crate::model::{
-    AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
-    PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState, quiescence_verdict,
+    ActiveBurst, AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin,
+    OrphanVerdict, PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState,
+    quiescence_verdict,
 };
 use crate::output::StepOutput;
-use crate::probe::ProbeRoute;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, Diagnostic, EffectCompletion, EntryPath, FsEvent,
@@ -160,40 +160,32 @@ impl Engine {
     /// ([`Self::dispatch_pre_fire`]) or a post-fire one's ([`Self::dispatch_rebase`]), each handed
     /// the answer whole.
     ///
-    /// A response that answers no read in flight — its owner gone, its read cancelled or sent again
-    /// ([`Self::probe_gate`]) — changes nothing and says [`Diagnostic::StaleProbeResponse`]. One
-    /// that does has its slot disarmed before its answer is dispatched, so no answer is dispatched
-    /// twice. An answer of another kind than the anchor's is the walker's breach, which the
-    /// certifier's kind guard catches ([`Self::certify_probe_response`]).
+    /// A response that echoes no walk in flight ([`HeldAnchor::walk`]) — its owner gone, its walk
+    /// cancelled or sent again — changes nothing and says [`Diagnostic::StaleProbeResponse`]. An
+    /// answer of another kind than the anchor's is the walker's breach, which the certifier's kind
+    /// guard catches ([`Self::certify_probe_response`]).
     pub(crate) fn on_probe_response(
         &mut self, response: ProbeResponse, now: Instant, out: &mut StepOutput,
     ) {
-        let watch = response.owner;
-        let received = response.correlation;
-
-        // The gate reads the armed slot, so it comes before the disarm. A response it routes nowhere
-        // is every stale path.
-        let Some(route) = self.probe_gate(watch, received) else {
-            out.diagnostics
-                .push(Diagnostic::StaleProbeResponse { owner: watch, correlation: received });
-            return;
-        };
-        let consumed = self.take_owner_probe(watch);
-        debug_assert_eq!(
-            consumed,
-            Some(received),
-            "consume-once: state-slot disarm must yield the gated correlation \
-             (watch = {watch:?})",
-        );
-        #[cfg(debug_assertions)]
-        self.dispatch_ledger.record(watch, received);
-
-        match route {
-            ProbeRoute::Verifying { reach, root, sent } => {
-                self.dispatch_pre_fire(watch, reach, &root, sent, response.outcome, now, out);
+        let ProbeResponse { owner: watch, correlation, outcome } = response;
+        let answered = self.watches.get(watch).and_then(Watch::held).and_then(|held| {
+            let walk = held.walk().filter(|walk| walk.correlation == correlation)?;
+            let reach = match held.burst()? {
+                ActiveBurst::PreFire(burst) => match burst.phase() {
+                    PreFirePhase::Verifying { reach, .. } => Some(*reach),
+                    PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
+                },
+                ActiveBurst::PostFire(_) => None,
+            };
+            Some((reach, walk.root.clone(), walk.sent))
+        });
+        match answered {
+            Some((Some(reach), root, sent)) => {
+                self.dispatch_pre_fire(watch, reach, &root, sent, outcome, now, out);
             }
-            ProbeRoute::Rebasing { root } => {
-                self.dispatch_rebase(watch, &root, response.outcome, now, out);
+            Some((None, root, _)) => self.dispatch_rebase(watch, &root, outcome, now, out),
+            None => {
+                out.diagnostics.push(Diagnostic::StaleProbeResponse { owner: watch, correlation });
             }
         }
     }
@@ -236,7 +228,7 @@ impl Engine {
             debug_assert!(
                 false,
                 "certify_probe_response: watch {id:?} absent, or without its anchor — \
-                 probe_gate dispatches a burst's read alone",
+                 a burst's walk alone is answered",
             );
             return CertifiedResponse::Degraded;
         };
@@ -314,8 +306,8 @@ impl Engine {
     /// [`Self::certify_probe_response`], then hand it to the pre-fire consequence of what it is.
     /// The certifier owns the lower→kind-check→commit spine (shared with [`Self::dispatch_rebase`]);
     /// this routine owns only the pre-fire consequence. `reach` is which read the walk is, `root`
-    /// where it was rooted and `sent` when, all read off its `Verifying` phase by the gate. Only a
-    /// closing read's answer is ever the burst's last, so only its answer is lowered at the bound.
+    /// where it was rooted and `sent` when. Only a closing read's answer is ever the burst's last,
+    /// so only its answer is lowered at the bound.
     ///
     /// `Read` ⇒ [`Self::dispatch_pre_fire_read`], `Unread` ⇒ [`Self::dispatch_pre_fire_unread`].
     /// `Vanished` / `Failed` ⇒ their pre-fire cleanups, which part a root below the anchor from the
@@ -951,7 +943,7 @@ mod tests {
     use crate::probe::ProbeOp;
     use crate::testkit::{
         DEFAULT_EVENTS, Harness, anchor_request, answer_probe, first_probe_correlation,
-        probe_requests,
+        probe_correlation, probe_requests,
     };
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
@@ -1017,11 +1009,6 @@ mod tests {
 
         let _ = answer_probe(&mut engine, watch, proven(dir_snapshot(&[])), now);
     }
-
-    // No test forges a probe armed in a phase that mints none: a probe's correlation lives on a
-    // state-resident `ProbeSlot`, armed only through its owning phase's typed transition, so the
-    // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
-    // tests are in `model/probe.rs`.
 
     // ---- a note at a slot no watch holds ----
 
@@ -1255,7 +1242,7 @@ mod tests {
             let (watch, now) = (harness.watch("w").id(), harness.now());
             let engine = harness.into_engine();
             let resource = engine.watches.get(watch).expect("attached").anchor();
-            let probe = engine.probe_correlation(watch);
+            let probe = probe_correlation(&engine, watch);
             (engine, watch, resource, now, Last { probe, effect: None })
         }
 
@@ -1315,7 +1302,6 @@ mod tests {
                         outstanding,
                     );
                 }
-                let _ = engine.cancel_all_probes();
             }
 
             /// No input sequence panics the step, a debug build's tripwires included.
@@ -1328,7 +1314,6 @@ mod tests {
                 for action in actions {
                     let _ = run_action(&mut engine, watch, resource, action, &mut t, &mut last);
                 }
-                let _ = engine.cancel_all_probes();
             }
         }
     }

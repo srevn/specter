@@ -8,7 +8,6 @@
 mod anchor;
 mod burst;
 mod debt;
-mod probe;
 mod reaction;
 mod snapshot;
 mod tree;
@@ -19,10 +18,9 @@ pub(crate) use anchor::{DescentFinding, HeldAnchor, WatchState};
 pub use burst::RunEnd;
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, NoteOrigin, PostFirePhase, PreFireBurst, PreFirePhase,
-    QuiescenceVerdict, Reach, Run, StableReason, WindowOpening, quiescence_verdict,
+    QuiescenceVerdict, Reach, Run, StableReason, Walk, WindowOpening, quiescence_verdict,
 };
 pub(crate) use debt::{EntryNote, PathScope, ViewDebt};
-pub(crate) use probe::ProbeSlot;
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(crate) use reaction::{MintNarration, Reaction};
 pub use snapshot::TreeSnapshot;

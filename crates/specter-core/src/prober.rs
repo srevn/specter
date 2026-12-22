@@ -10,20 +10,19 @@ use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 
-/// A non-empty set of paths, in component order, shared: a clone is a count.
+/// A non-empty set of paths, in component order.
 ///
-/// It carries the chains a walk must read afresh ([`ProofObligation::Chains`]), which the walk's
-/// phase holds and its request carries, and the directories it had cause to read and could not
-/// ([`ProofAuthority::Undischarged`]). [`Self::new`] rejects an empty set, so each caller says what
-/// none means.
+/// It carries the chains a walk must read afresh ([`ProofObligation::Chains`]) and the directories
+/// it had cause to read and could not ([`ProofAuthority::Undischarged`]). [`Self::new`] rejects an
+/// empty set, so each caller says what none means.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct NonEmptyPathSet(Arc<BTreeSet<Arc<Path>>>);
+pub struct NonEmptyPathSet(BTreeSet<Arc<Path>>);
 
 impl NonEmptyPathSet {
     /// Wrap a [`BTreeSet`] of paths, returning `None` when the input is empty.
     #[must_use]
     pub fn new(set: BTreeSet<Arc<Path>>) -> Option<Self> {
-        (!set.is_empty()).then(|| Self(Arc::new(set)))
+        (!set.is_empty()).then_some(Self(set))
     }
 
     /// Every path, in order.

@@ -24,6 +24,7 @@ use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::graft::release_view;
 use crate::model::{Baseline, ClaimKey, DescentFinding, Watch, WatchState};
 use crate::output::StepOutput;
+use crate::probe::ProbeOp;
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
@@ -252,9 +253,11 @@ impl Engine {
             self.watches.write_burst(id, |held, _| held.owe_whole(None));
         } else {
             let anchor = watch.anchor();
-            // A read in flight panics where its burst is dropped.
-            self.cancel_owner_probe(id, out);
             if let Some(held) = self.watches.lose_anchor(id) {
+                // A denial is the answer of the read it denied, which is out no more.
+                if held.walk().is_some() && !matches!(finding, DescentFinding::Denied(_)) {
+                    out.push_probe_op(ProbeOp::Cancel { owner: id });
+                }
                 release_view(&held, id, anchor, &mut self.tree, out);
                 if held.burst().is_some() {
                     self.sweep_draining(out);

@@ -17,10 +17,11 @@ pub mod harness;
 pub mod invariants;
 
 #[cfg(test)]
-pub(crate) use burst::{batching_burst, opened, path_scope, paths, rebasing, run};
+pub(crate) use burst::{batching_burst, opened, path_scope, paths, rebasing, run, walk};
 #[cfg(test)]
 pub(crate) use dispatch::{
-    answer_probe, asks, first_probe_correlation, probe_requests, probes, seed_to_idle_with,
+    answer_probe, asks, first_probe_correlation, probe_correlation, probe_requests, probes,
+    seed_to_idle_with,
 };
 pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 pub use invariants::assert_invariants;

@@ -4,8 +4,8 @@
 //! facts: start instants + reload counters + socket path), the actuator-coordination channels, the
 //! prober [`Arc`] clone, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC
 //! sources) and [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct
-//! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run`], and its drop, which cancels the
-//! reads in flight). The load-bearing work lives next to it:
+//! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives
+//! next to it:
 //!
 //! - [`tick`] — one pass of the drain order. The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the config read again and taken, whatever asked for it.
@@ -56,11 +56,11 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 /// call sites free of `<DefaultWatcher>` boilerplate (inference fills the type from the `Reactor<W>`
 /// passed to [`Self::new`]).
 ///
-/// **The drop cancels every read in flight, then the fields drop in their order.** [`ipc::Hub`] drops
-/// BEFORE [`reactor::Reactor`] so its explicit `Drop` impl can deregister the listener + every live
-/// conn stream against the still-live Poll selector; [`reactor::Reactor`] drops LAST so the mio
-/// reactor fds (watcher, signal pipe, waker) outlive every channel-sender clone the driver holds —
-/// a stray send-to-disconnected from a midway drop can't fire on a partially-torn-down reactor.
+/// **The fields drop in their order.** [`ipc::Hub`] drops BEFORE [`reactor::Reactor`] so its explicit
+/// `Drop` impl can deregister the listener + every live conn stream against the still-live Poll
+/// selector; [`reactor::Reactor`] drops LAST so the mio reactor fds (watcher, signal pipe, waker)
+/// outlive every channel-sender clone the driver holds — a stray send-to-disconnected from a midway
+/// drop can't fire on a partially-torn-down reactor.
 ///
 /// **Shutdown is co-owned with the actuator.** [`Self::run`] returns once a tick stops, with whether
 /// the stop was asked ([`Stop`]): where `effect_complete_rx` observes
@@ -171,10 +171,6 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// The driver's life: the engine stepped to the watches the loader wants, then a tick at a time
     /// until one stops, and how.
-    ///
-    /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
-    /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching it here
-    /// would let the daemon carry on with a probe-bearing state torn down mid-flight.
     pub(crate) fn run(&mut self) -> Stop {
         self.step_watches(Instant::now());
         loop {
@@ -195,19 +191,6 @@ impl<W: FsWatcher> EngineDriver<W> {
                 let _ = self.reload(ReloadTrigger::Sighup, now);
             }
             SignalAction::HardExit => std::process::exit(crate::signals::HARD_EXIT_CODE),
-        }
-    }
-}
-
-/// An engine dropped with a read in flight trips its probe slot: every read is cancelled first, and
-/// the prober told of each.
-impl<W: FsWatcher> Drop for EngineDriver<W> {
-    fn drop(&mut self) {
-        // In an unwind the slots are silent, and the engine a panic left mid-step is asked nothing.
-        if !std::thread::panicking() {
-            let out = self.engine.cancel_all_probes();
-            // It holds no Effect, so nothing is run at the clock it is handed.
-            self.forward(out, Instant::now());
         }
     }
 }
@@ -1787,27 +1770,6 @@ actions   = [{{ exec = ["true"] }}]
             [("watch_fired", CONFIG_WATCH), ("run_failed", CONFIG_WATCH)]
                 .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
         );
-    }
-
-    // ============================================================
-    // The drop: each read in flight cancelled
-    // ============================================================
-
-    /// A driver dropped with a read in flight cancels it, and tells the prober: its engine drops
-    /// with no slot armed. The driver is dropped out of its rig, so no drop but its own runs first.
-    #[test]
-    fn a_driver_dropped_with_a_read_in_flight_cancels_it() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
-        let build = rig.driver.engine.watch("build").expect("the watch attached");
-        assert!(build.is_probing(), "the start's step sends the watch's first read");
-        let watch = build.id();
-
-        let TestRig { driver, prober, .. } = rig;
-        drop(driver);
-
-        assert_eq!(prober.take_cancelled(), [watch], "the prober is told");
     }
 
     // ============================================================

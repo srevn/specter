@@ -667,7 +667,6 @@ mod tests {
             };
             let mut out = StepOutput::default();
             engine.on_watch_outcome(anchor, &[], WatchOutcome::Placed(bound(&leaf)), now, &mut out);
-            let _ = engine.cancel_all_probes();
             let live = engine.watches.get(watch).expect("it holds its anchor");
             (live.state().label(), live.view().is_some(), out.diagnostics.is_empty())
         };
