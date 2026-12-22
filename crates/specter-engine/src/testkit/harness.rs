@@ -7,9 +7,9 @@ use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
-    FsIdentity, LeafEntry, LookOutcome, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest,
-    ProbeResponse, ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, WatchFailure, WatchId,
-    WatchOutcome, WatchRequest, WatchSet, Watcher,
+    FsIdentity, LeafEntry, LookOutcome, PriorDir, ProbeFailure, ProbeOutcome, ProbeRead,
+    ProbeRequest, ProbeResponse, ProofObligation, ResourceId, ScanPath, Stamp, StateLabel,
+    SubtreeWalk, WatchFailure, WatchId, WatchOutcome, WatchRequest, WatchSet, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -654,22 +654,24 @@ impl Disk {
     /// the root is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
     /// A read whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
     ///
-    /// Every directory in scope is read afresh, as a walk under no obligation and over no prior reads
-    /// it: the walker's skip of a directory whose stamp has not moved is the sensor's to test. A
-    /// disk holds no directory a walk cannot read, so the answer is authoritative.
+    /// A directory the walk owes no read is its earlier listing, as the walker leaves it, so a test
+    /// of what a read finds is a test of what it asked for. A disk holds no directory a walk cannot
+    /// read, so the answer is authoritative.
     #[must_use]
     pub fn probe(&self, request: &ProbeRequest) -> ProbeOutcome {
         match &request.read {
-            ProbeRead::Subtree(walk) => match self.find(&walk.root.under(&request.anchor_path)) {
-                Some(Object::Dir(dir)) => {
-                    let mut relative = ScanPath::default();
-                    for segment in walk.root.segments() {
-                        relative.push(segment);
-                    }
-                    proven(dir.snapshot(&walk.scan_config, &mut relative))
+            ProbeRead::Subtree(walk) => {
+                let root = walk.root.under(&request.anchor_path);
+                let Some(Object::Dir(dir)) = self.find(&root) else {
+                    return ProbeOutcome::Vanished;
+                };
+                let mut relative = ScanPath::default();
+                for segment in walk.root.segments() {
+                    relative.push(segment);
                 }
-                Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
-            },
+                let prior = PriorDir::root(walk.prior.as_ref(), dir.fs_id);
+                proven(dir.answer(walk, &root, &mut relative, prior))
+            }
             ProbeRead::AnchorFile => match self.find(&request.anchor_path) {
                 Some(Object::Leaf(leaf)) if leaf.kind() == EntryKind::File => {
                     anchor_ok(leaf.clone())
@@ -734,10 +736,22 @@ impl Dir {
         DirMetadata::synthetic(self.mtime, self.fs_id)
     }
 
-    /// What a walk of the directory answers under `scan`, `relative` its place below the anchor: an
-    /// entry the scan leaves out is not listed, and a directory the walk does not descend below is
-    /// held by its identity alone. A disk is one device, so no mount stops a walk.
-    fn snapshot(&self, scan: &ScanConfig, relative: &mut ScanPath) -> Arc<DirSnapshot> {
+    /// What `walk` answers for the directory at `path`, `relative` its place below the anchor and
+    /// `prior` its earlier self: its earlier listing, where no chain runs through it and its stamp
+    /// stands. Else it is read: an entry the scan leaves out is not listed, and a directory the walk
+    /// does not descend below is held by its identity alone. A disk is one device, so no mount stops
+    /// a walk.
+    fn answer(
+        &self, walk: &SubtreeWalk, path: &Path, relative: &mut ScanPath, prior: PriorDir<'_>,
+    ) -> Arc<DirSnapshot> {
+        if let ProofObligation::Chains(chains) = &walk.obligation
+            && !chains.any_at_or_under(path)
+            && let Some(listing) = prior.listing()
+            && listing.root_metadata() == self.metadata()
+        {
+            return Arc::clone(listing);
+        }
+        let scan = &walk.scan_config;
         let mut entries = BTreeMap::new();
         for (name, object) in &self.entries {
             relative.push(name);
@@ -747,7 +761,9 @@ impl Dir {
                 let entry = match object {
                     Object::Leaf(leaf) => ChildEntry::Leaf(leaf.clone()),
                     Object::Dir(child) if scan.descends_into(relative.depth(), true) => {
-                        ChildEntry::Dir(DirChild::Covered(child.snapshot(scan, relative)))
+                        let prior = prior.child(name, child.fs_id);
+                        let answer = child.answer(walk, &path.join(name), relative, prior);
+                        ChildEntry::Dir(DirChild::Covered(answer))
                     }
                     Object::Dir(child) => ChildEntry::Dir(DirChild::Uncovered(child.fs_id)),
                 };
@@ -767,8 +783,10 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 #[cfg(test)]
 mod tests {
     use super::{Disk, DiskWatcher, Harness, Object};
+    use crate::TreeSnapshot;
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
-    use specter_core::{ClassSet, FsEvent, WatchOutcome, WatchRequest};
+    use specter_core::testkit::entry_path;
+    use specter_core::{ChildEntry, ClassSet, FsEvent, Stamp, WatchOutcome, WatchRequest};
     use std::path::Path;
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
@@ -804,6 +822,28 @@ mod tests {
         disk.rename("/w/d", "/w/e");
 
         assert_eq!([identity(&disk, "/w/e"), identity(&disk, "/w/e/f")], read);
+    }
+
+    /// A read shows what it was sent for: of two files written, the one in a directory no chain runs
+    /// through, whose stamp the write leaves, reads as it was. Shown both, a test would pass over a
+    /// read that asked for too little.
+    #[test]
+    fn a_read_shows_what_it_was_sent_for() {
+        let mut harness = Harness::new(["/w/heard", "/w/d/unheard"]);
+        harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
+        harness.read("w");
+        harness.disk_mut().write("/w/heard", 1);
+        harness.disk_mut().write("/w/d/unheard", 1);
+        harness.inject("/w/heard", FsEvent::Changed(ClassSet::CONTENT));
+
+        harness.conclude("w");
+
+        let Some(TreeSnapshot::Dir(view)) = harness.watch("w").view() else { panic!("a listing") };
+        let sizes = ["heard", "d/unheard"].map(|file| match view.entry_at(&entry_path(file)) {
+            Some((_, ChildEntry::Leaf(leaf))) => leaf.stamp().map(Stamp::size),
+            other => panic!("{file} is no file of the view: {other:?}"),
+        });
+        assert_eq!(sizes, [Some(1), Some(0)]);
     }
 
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
