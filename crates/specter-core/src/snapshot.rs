@@ -759,7 +759,7 @@ fn hash_dir(fs_id: FsIdentity, entries: &BTreeMap<CompactString, ChildEntry>) ->
     // preserves ordering information and avoids commutative-fold subtleties at no real cost (entries
     // are already sorted by construction).
     //
-    // Per-variant tags keep the three child shapes unambiguous at the hash level — without a tag, a
+    // Per-variant tags keep the four child shapes unambiguous at the hash level — without a tag, a
     // `Leaf` with `leaf_hash = X` and a `Dir(Covered)` whose subtree's `dir_hash = X` would fold
     // identically into the parent (vanishingly unlikely under SipHash-2-4, but the tag makes the
     // discrimination structural):
