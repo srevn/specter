@@ -194,7 +194,7 @@ impl Engine {
         &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
         if self.watches.get(id).is_some_and(|watch| watch.state().awaits_run()) {
-            self.owe_whole_subtree(id);
+            self.owe_whole_subtree(id, Some(now));
             return;
         }
         release_view(id, &mut self.tree, &mut self.watches, out);
@@ -220,7 +220,7 @@ impl Engine {
         }
         self.read_whole_subtree(id, asked, now, out);
         // What it held back it may hold no longer: a scan may refuse the file that took a directory's
-        // name, and a burst born under `absorb` in place of a run's read folds.
+        // name, and a burst an `absorb` takes in, born in place of a run's read, runs nothing.
         self.sweep_draining(out);
     }
 
@@ -240,7 +240,8 @@ impl Engine {
             return;
         };
         if watch.state().awaits_run() {
-            self.owe_whole_subtree(id);
+            // It wakes no burst, under a run as at rest: that change begins at the anchor's return.
+            self.owe_whole_subtree(id, None);
         } else {
             let anchor = watch.anchor();
             self.cancel_owner_probe(id, out);

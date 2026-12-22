@@ -133,8 +133,11 @@ impl Engine {
                 burst.opened = opened;
             }
         } else {
-            let born =
-                PreFireBurst::new(EntryNotes::default(), PathScope::Whole, opened, now, spec);
+            // What a run's read in flight was to leave is the last tree's, but for what woke the
+            // burst that follows: it stands over another tree, as a burst before its fire does.
+            let woken = watch.take_burst_residual().woken;
+            let named = EntryNotes::default();
+            let born = PreFireBurst::new(named, PathScope::Whole, opened, woken, now, spec);
             self.watches.start_burst(id, Box::new(born));
         }
 
@@ -171,8 +174,8 @@ impl Engine {
         let mut named = EntryNotes::default();
         named.note(trigger);
 
-        self.watches
-            .start_burst(id, Box::new(PreFireBurst::new(named, parked, Some(opened), now, spec)));
+        let born = PreFireBurst::new(named, parked, Some(opened), None, now, spec);
+        self.watches.start_burst(id, Box::new(born));
     }
 
     /// `note` was said, from `origin`, while `watch`'s burst is in flight.
@@ -187,8 +190,10 @@ impl Engine {
     /// the run absorbs it and a run where the deadline forced it: an event while the command runs,
     /// and anything another claim's bind found against the fire-time view, until the rebase answers.
     /// What the fire's own binds found was answered before the command spawned, so the burst it
-    /// restarts is told it, no window opening: no window crosses a run. Once the run is over nothing
-    /// is the command's, so what an event says is that burst's too, its window opening at `now`.
+    /// restarts is told it, and neither woken by it nor its window opened: no window crosses a run.
+    /// Once the run is over nothing is the command's, so what an event says is that burst's too,
+    /// its window opening at `now`. The first thing said past the fire that the run does not absorb
+    /// wakes that burst (`Residual::woken`).
     pub(crate) fn note(
         &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
@@ -199,7 +204,7 @@ impl Engine {
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) {
             match (origin, burst.phase()) {
                 (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
-                    burst.owe(note);
+                    burst.owe(note, now);
                 }
                 (NoteOrigin::Own, _) => burst.residual.named.note(note.clone()),
                 (NoteOrigin::Event, PostFirePhase::Rebasing { .. }) => {
@@ -209,6 +214,7 @@ impl Engine {
                         by: WindowTrigger::Event,
                         path: Some(Arc::clone(note.path())),
                     });
+                    burst.residual.woken.get_or_insert(now);
                 }
             }
             return;
@@ -313,16 +319,16 @@ impl Engine {
 
     /// The burst may no longer stand on what it read: before its fire every later closing read of
     /// it reads the whole subtree ([`PathScope::Whole`]); past it, the rebase does, or the burst it
-    /// restarts (`PostFireBurst::owe_whole`). Field write only — the caller decides when that read
-    /// is taken.
-    pub(crate) fn owe_whole_subtree(&mut self, id: WatchId) {
+    /// restarts (`PostFireBurst::owe_whole`), woken at `woken` where nothing said before woke it.
+    /// Field write only — the caller decides when that read is taken.
+    pub(crate) fn owe_whole_subtree(&mut self, id: WatchId, woken: Option<Instant>) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
         if let Some(burst) = watch.pre_fire_burst_mut() {
             burst.owed = PathScope::Whole;
         } else if let Some(burst) = watch.post_fire_burst_mut() {
-            burst.owe_whole();
+            burst.owe_whole(woken);
         }
     }
 
@@ -570,7 +576,7 @@ impl Engine {
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
     /// run absorbed. The move is in place — the burst, on either side of the fire, replaced by a
-    /// pre-fire one — so no claim is released or installed. A restart born under `absorb` holds
+    /// pre-fire one — so no claim is released or installed. A restart an `absorb` takes in holds
     /// nothing back ([`Watch::holds_ancestors`]): the draining watches are swept once it stands
     /// ([`Self::sweep_draining`]). The restart rests for its first read, settle-debounced and
     /// deadline-bounded as any burst, so it cannot livelock.

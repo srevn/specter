@@ -236,9 +236,9 @@ While a window is live, `show <name>` adds an `absorbing until <T>
 windows have taken in. A change made while the watch's command runs is
 absorbed by the run instead, and counted nowhere
 ([configuration.md](configuration.md#when-a-watch-runs)); where
-`max_settle` forced that run, the window takes the change in if it is
-still open when the run ends. On the `tail` stream an arm emits
-`absorb_armed` and each change taken in emits `quiescence_absorbed`.
+`max_settle` forced that run, the window takes it in. On the `tail` stream
+an arm emits `absorb_armed` and each change taken in emits
+`quiescence_absorbed`.
 
 On a dynamic watch, `absorb` arms a window on each match it holds when it
 is asked — one `absorb_armed` each — and `show` reports how many are

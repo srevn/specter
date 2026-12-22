@@ -775,7 +775,7 @@ mod tests {
         let spec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
         let born = || {
             let told = EntryNotes::default();
-            Box::new(PreFireBurst::new(told, PathScope::default(), None, t0, spec))
+            Box::new(PreFireBurst::new(told, PathScope::default(), None, None, t0, spec))
         };
         let filed = |watches: &Watches| {
             let due: Vec<_> = watches.due().iter().copied().collect();

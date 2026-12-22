@@ -1841,7 +1841,7 @@ mod tests {
         let mut residual = EntryNotes::default();
         residual.note(EntryNote::File(at("/w/c2")));
         let mut burst = rebasing_post(residual);
-        burst.owe(&EntryNote::File(at("/w/c6")));
+        burst.owe(&EntryNote::File(at("/w/c6")), Instant::now());
         watch.transition_state(WatchState::Active(ActiveBurst::PostFire(Box::new(burst))));
         watch.park_burst_evidence();
         assert!(

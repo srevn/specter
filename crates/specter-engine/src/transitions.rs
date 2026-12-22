@@ -601,7 +601,7 @@ impl Engine {
             };
             match watch.state() {
                 WatchState::Active(_) if watch.state().has_concluded() => {
-                    self.owe_whole_subtree(id);
+                    self.owe_whole_subtree(id, Some(now));
                 }
                 WatchState::Idle | WatchState::Active(_) => {
                     self.read_whole_subtree(id, None, now, out);

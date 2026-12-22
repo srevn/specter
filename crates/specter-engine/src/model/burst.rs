@@ -320,8 +320,9 @@ pub(crate) struct PreFireBurst {
     /// whole, anew ([`crate::Engine::read_whole_subtree`]); a look's rest, counted from the look's
     /// answer; or a `settle` after a walk that could not read.
     pub(crate) next_read: Instant,
-    /// When what woke the burst came, its birth: the instant an `absorb` window is asked at, for
-    /// whether it takes the burst in ([`crate::model::Watch::folds`]).
+    /// When what woke the burst came: its birth, or, past a run, the first change that run left it
+    /// ([`Residual::woken`]). The instant an `absorb` window is asked at, for whether it takes the
+    /// burst in ([`crate::model::Watch::folds`]).
     pub(super) woken: Instant,
 }
 
@@ -444,7 +445,8 @@ pub(crate) enum PostFirePhase {
 }
 
 /// What a burst leaves the burst it restarts: what was said that no walk has read, what is owed a
-/// read no conclusion proved, and when its window last opened, if anything opened it.
+/// read no conclusion proved, when its window last opened, if anything opened it, and when what wakes
+/// the next burst came, where a run has left it a change.
 ///
 /// A conclusion leaves what it did not prove ([`PreFireBurst::discharge`]): what was said since its
 /// closing read was sent, and all it owes where a read found motion no event had said. A fire carries
@@ -456,6 +458,10 @@ pub(crate) struct Residual {
     pub(crate) named: EntryNotes,
     pub(crate) owed: PathScope,
     pub(crate) opened: Option<WindowOpening>,
+    /// When the first change past a fire that its run does not absorb came, one that would have woken
+    /// a watch at rest: it wakes the burst that follows, however long the run and the read after it
+    /// go on. `None` where none came, that burst woken at its birth.
+    pub(crate) woken: Option<Instant>,
 }
 
 /// The Effects one fire emitted, still in flight: their consecutive correlations, the file each was
@@ -936,19 +942,19 @@ pub(crate) fn quiescence_verdict(
 
 impl PreFireBurst {
     /// Construct a pre-fire burst — the single construction seam: born at `born`, timed by `spec`,
-    /// told `named`, owing `owed`, its window `opened` by what asked it for quiet, if anything did.
-    /// Its bound falls `max_settle` on, and it rests for its first read by the rule every later rest
+    /// told `named`, owing `owed`, its window `opened` by what asked it for quiet, if anything did,
+    /// and woken at `woken`, by a change a run left it, or else at its birth. Its bound falls
+    /// `max_settle` past its birth, and it rests for its first read by the rule every later rest
     /// takes ([`Self::rest`], under `settle`); a burst that reads at its birth sends that read over
     /// its first rest.
     ///
-    /// Born fresh, always: it may read from its birth (`next_read`), was woken there, and has read
-    /// nothing unreadable. Those fields take no parameter precisely because *no* construction path
-    /// may seed them — the no-bypass discipline applied to construction, mirroring
-    /// [`PostFireBurst::new`].
+    /// Born fresh, always: it may read from its birth (`next_read`) and has read nothing unreadable.
+    /// Those fields take no parameter precisely because *no* construction path may seed them — the
+    /// no-bypass discipline applied to construction, mirroring [`PostFireBurst::new`].
     #[must_use]
     pub(crate) fn new(
-        named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>, born: Instant,
-        spec: SettleSpec,
+        named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>, woken: Option<Instant>,
+        born: Instant, spec: SettleSpec,
     ) -> Self {
         let (_, until) = rest(&named, opened.as_ref(), born, spec.settle);
         Self {
@@ -959,7 +965,7 @@ impl PreFireBurst {
             unread: PathSet::new(),
             opened,
             next_read: born,
-            woken: born,
+            woken: woken.unwrap_or(born),
         }
     }
 
@@ -1121,6 +1127,9 @@ impl PreFireBurst {
             named: std::mem::take(&mut self.named),
             owed: std::mem::take(&mut self.owed),
             opened: self.opened.take(),
+            // What woke this burst is its own: handed on by one that ran nothing, it would have an
+            // `absorb` take in a writer that never stops without end.
+            woken: None,
         }
     }
 
@@ -1189,11 +1198,18 @@ impl PostFireBurst {
         &self.phase
     }
 
-    /// What `note` says, which the commands may have written, is owed: a fold, by the rebase, where
-    /// the run absorbs it ([`Self::absorbed`]), and a run, by the burst it restarts, where the
-    /// deadline forced this one. The whole subtree holds it already.
-    pub(crate) fn owe(&mut self, note: &EntryNote) {
-        let owed = self.absorbed.as_mut().unwrap_or(&mut self.residual.owed);
+    /// What `note` says at `now`, which the commands may have written, is owed: a fold, by the
+    /// rebase, where the run absorbs it ([`Self::absorbed`]), and a run, by the burst it restarts,
+    /// which it wakes ([`Residual::woken`]), where the deadline forced this one. The whole subtree
+    /// holds it already.
+    pub(crate) fn owe(&mut self, note: &EntryNote, now: Instant) {
+        let owed = match &mut self.absorbed {
+            Some(absorbed) => absorbed,
+            None => {
+                self.residual.woken.get_or_insert(now);
+                &mut self.residual.owed
+            }
+        };
         if let PathScope::Paths(owed) = owed {
             owed.insert(note.chain());
         }
@@ -1201,12 +1217,13 @@ impl PostFireBurst {
 
     /// The whole subtree is owed: while the commands run as what is said then is ([`Self::owe`]);
     /// once the rebase is in flight, a walk that may have read before the loss, by the burst it
-    /// restarts.
-    pub(crate) fn owe_whole(&mut self) {
+    /// restarts. `woken` is when what puts it in doubt came, where that wakes a watch at rest.
+    pub(crate) fn owe_whole(&mut self, woken: Option<Instant>) {
         match (&self.phase, &mut self.absorbed) {
             (PostFirePhase::Awaiting(_), Some(absorbed)) => *absorbed = PathScope::Whole,
             (PostFirePhase::Awaiting(_), None) | (PostFirePhase::Rebasing { .. }, _) => {
                 self.residual.owed = PathScope::Whole;
+                self.residual.woken = self.residual.woken.or(woken);
             }
         }
     }
@@ -1314,7 +1331,9 @@ impl Residual {
     /// The burst that restarts from this residual, born at `now` and timed by `spec` as every
     /// pre-fire burst is ([`PreFireBurst::new`]). It is told what was said, and owes what is owed
     /// and `parked` — the caller's drained standing obligation, which an unread rebase has just
-    /// filled with what its run absorbed.
+    /// filled with what its run absorbed. It is woken by the change the residual says, or at `now`,
+    /// and bounded from `now` alone: a bound counted from that change, where the read after a run
+    /// outlasts it, would force each run in turn, over a tree nothing else touches.
     ///
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
@@ -1325,14 +1344,14 @@ impl Residual {
     pub(crate) fn into_pre_fire(
         self, parked: PathScope, now: Instant, spec: SettleSpec,
     ) -> PreFireBurst {
-        let Self { named, mut owed, opened } = self;
+        let Self { named, mut owed, opened, woken } = self;
         owed.union(parked);
         let opened = if owed.is_empty() {
             opened.unwrap_or(WindowOpening { at: now, by: WindowTrigger::Event, path: None })
         } else {
             WindowOpening { at: now, by: WindowTrigger::Surprise, path: None }
         };
-        PreFireBurst::new(named, owed, Some(opened), now, spec)
+        PreFireBurst::new(named, owed, Some(opened), woken, now, spec)
     }
 }
 
@@ -1515,18 +1534,19 @@ mod tests {
     fn what_is_said_under_a_run_is_owed_as_the_chain_a_walk_reads_for_it() {
         let at = |path: &str| Arc::from(Path::new(path));
         let chains = ["/w/d", "/w/f", "/w/g"].map(Path::new);
+        let now = Instant::now();
         for reason in [StableReason::Natural, StableReason::Forced(WindowTrigger::Event)] {
             let mut burst = batching_burst().into_post_fire(run(1, 1), reason);
             assert_eq!(burst.absorbed.is_some(), reason == StableReason::Natural, "{reason:?}");
-            burst.owe(&EntryNote::Listing(at("/w/d")));
-            burst.owe(&EntryNote::File(at("/w/f")));
-            burst.owe(&EntryNote::Gone(at("/w/g/gone")));
+            burst.owe(&EntryNote::Listing(at("/w/d")), now);
+            burst.owe(&EntryNote::File(at("/w/f")), now);
+            burst.owe(&EntryNote::Gone(at("/w/g/gone")), now);
             let owed = burst.absorbed.as_ref().unwrap_or(&burst.residual.owed);
             assert!(matches!(owed, PathScope::Paths(owed) if held(owed) == chains), "{reason:?}");
             assert_eq!(burst.residual.owed.is_empty(), burst.absorbed.is_some(), "{reason:?}");
 
-            burst.owe_whole();
-            burst.owe(&EntryNote::File(at("/w/f")));
+            burst.owe_whole(Some(now));
+            burst.owe(&EntryNote::File(at("/w/f")), now);
             assert!(burst.owes_whole(), "{reason:?}");
         }
     }
@@ -1542,7 +1562,7 @@ mod tests {
             assert!(burst.rebase(PathScope::default).is_empty(), "{reason:?}: a name is not read");
 
             burst.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
-            burst.owe(&EntryNote::File(Arc::from(Path::new("/w/said"))));
+            burst.owe(&EntryNote::File(Arc::from(Path::new("/w/said"))), Instant::now());
             let read = burst.rebase(|| PathScope::Paths(path_set(&["/w/unwatched"])));
             let all = ["/w/owed", "/w/said", "/w/unwatched"].map(Path::new);
             assert!(matches!(&read, PathScope::Paths(read) if held(read) == all), "{reason:?}");
@@ -1555,7 +1575,7 @@ mod tests {
     fn the_rebase_reads_the_whole_subtree_where_any_of_its_terms_is_whole() {
         let unasked = || -> PathScope { panic!("the whole subtree is owed already") };
         let mut absorbed = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
-        absorbed.owe_whole();
+        absorbed.owe_whole(None);
         assert!(matches!(absorbed.rebase(unasked), PathScope::Whole));
         let mut owed = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
         owed.residual.owed = PathScope::Whole;
@@ -1629,7 +1649,7 @@ mod tests {
         named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
         let opened = WindowOpening { at: born, by: WindowTrigger::Event, path: None };
 
-        let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), born, SPEC);
+        let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), None, born, SPEC);
 
         assert!(matches!(burst.phase, PreFirePhase::Batching { until } if until == born));
         assert_eq!(burst.rest(SETTLE).0, Reach::Look, "for a look");

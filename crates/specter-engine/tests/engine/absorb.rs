@@ -1,6 +1,7 @@
-//! An `absorb` window: a burst born under it, or met by its arming, folds where it would run — its
-//! view taken as the baseline, said and counted — once for a window of no duration and until it
-//! lapses for one of a duration; a burst that would run nothing leaves it standing.
+//! An `absorb` window: a burst woken inside it, or met by its arming, folds where it would run —
+//! its view taken as the baseline, said and counted — once for a window of no duration and until it
+//! lapses for one of a duration; a burst that would run nothing leaves it standing. Past a run, what
+//! wakes the next burst is the first change the run leaves it, whenever that burst starts.
 
 use super::request;
 use specter_core::{
@@ -24,12 +25,58 @@ fn absorb(harness: &mut Harness, duration: Option<Duration>) -> StepOutput {
     harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration })
 }
 
-/// `name` made in `w`'s tree, heard at its listing, and the burst it opens concluded: the step that
-/// concluded it.
-fn drift(harness: &mut Harness, name: &str) -> StepOutput {
+/// `name` made in `w`'s tree, heard at its listing.
+fn make(harness: &mut Harness, name: &str) {
     harness.disk_mut().create(&format!("/w/{name}"));
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+}
+
+/// `name` made in `w`'s tree ([`make`]), and the burst it opens concluded: the step that concluded
+/// it.
+fn drift(harness: &mut Harness, name: &str) -> StepOutput {
+    make(harness, name);
     harness.conclude("w")
+}
+
+/// `w` on `/w`, which holds `a.rs`, at rest, its bound two settles on.
+fn bounded() -> Harness {
+    let mut harness = Harness::new(["/w/a.rs"]);
+    let mut watch = request("w", "/w", DEFAULT_EVENTS);
+    watch.parameters.settle.max_settle = SETTLE * 2;
+    harness.attach(watch);
+    harness.read("w");
+    harness
+}
+
+/// `a.rs` written in [`bounded`]'s tree, heard at itself.
+fn write(harness: &mut Harness) {
+    harness.disk_mut().write("/w/a.rs", 1);
+    harness.inject("/w/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+}
+
+/// [`bounded`]'s command running over writes to `a.rs`: one, or, for a run `forced` at its bound,
+/// one each half settle until it. The harness, and the command's end.
+fn running(forced: bool) -> (Harness, Input) {
+    let mut harness = bounded();
+    for _ in 0..if forced { 4 } else { 1 } {
+        write(&mut harness);
+        harness.advance(SETTLE / 2);
+    }
+    let fired = harness.conclude("w");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    assert_eq!(effect.forced, forced);
+    let end = Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
+    (harness, end)
+}
+
+/// A quiet tree's run ([`running`]), its command, which wrote `a.rs`, ended: the read after it in
+/// flight.
+fn rebasing() -> Harness {
+    let (mut harness, end) = running(false);
+    write(&mut harness);
+    harness.step(end);
+    assert_eq!(harness.watch("w").label(), StateLabel::Rebasing);
+    harness
 }
 
 /// Whether `out` says `w`'s burst folded.
@@ -169,6 +216,25 @@ fn a_window_for_a_duration_folds_each_burst_born_inside_it() {
     assert_eq!(lapsed.effects().len(), 1, "a burst born past its end runs");
 }
 
+/// A writer that never rests is taken in at its bound where it began inside a window, and runs at
+/// its next: it goes on in another burst, woken as that starts, past the window's end.
+#[test]
+fn a_writer_that_never_rests_runs_once_a_window_has_lapsed() {
+    let mut harness = bounded();
+    absorb(&mut harness, Some(SETTLE));
+
+    for ended in [(0, 1), (1, 1)] {
+        for _ in 0..4 {
+            write(&mut harness);
+            harness.advance(SETTLE / 2);
+        }
+        // Its bound sent the closing read, which the writer goes on through.
+        write(&mut harness);
+        harness.read("w");
+        assert_eq!(counts(&harness, "w"), ended);
+    }
+}
+
 /// A burst that would run nothing leaves the window standing: an overflow's reseed over an unchanged
 /// tree pins, silently, and the window folds the first burst that would run.
 #[test]
@@ -191,16 +257,9 @@ fn a_burst_that_would_run_nothing_leaves_the_window_standing() {
 /// under it: here on a write said while it read.
 #[test]
 fn a_burst_a_run_restarts_under_a_live_window_folds() {
-    let mut harness = watching();
-    let fired = drift(&mut harness, "a.rs");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    // The command writes `a.rs`, which the read after the run reads.
-    harness.disk_mut().write("/w/a.rs", 1);
-    harness.inject("/w/a.rs", FsEvent::Changed(ClassSet::CONTENT));
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let mut harness = rebasing();
     absorb(&mut harness, None);
-    harness.disk_mut().write("/w/a.rs", 2);
-    harness.inject("/w/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    write(&mut harness);
     harness.read("w");
     assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst restarts");
 
@@ -209,6 +268,93 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
     assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
     assert_eq!(counts(&harness, "w"), (1, 1), "the run before it ran, the restart folded");
+}
+
+/// Past a run a window takes in what it does at rest, whatever tells the change and however long
+/// the burst it wakes is in starting: of two acts the second comes once the window has lapsed, and
+/// the read after the run, or a forced run's command, ends later still. Two files made, the watched
+/// directory replaced, or a file whose note an overflow lost, is taken in whole. A path gone inside
+/// the window and back past it is not: that change begins at its return.
+#[test]
+fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
+    type Act = fn(&mut Harness);
+    let nothing: Act = |_| {};
+    let replace: Act = |harness| {
+        harness.disk_mut().rename("/w", "/old");
+        harness.disk_mut().create("/w/");
+        harness.inject("/w", FsEvent::Gone(Departure::Renamed));
+    };
+    let lose_word: Act = |harness| {
+        harness.disk_mut().create("/w/b.rs");
+        harness.step(Input::SensorOverflow);
+    };
+    let remove: Act = |harness| {
+        harness.disk_mut().remove("/w");
+        harness.inject("/w", FsEvent::Gone(Departure::Removed));
+    };
+    let make_again: Act = |harness| {
+        harness.disk_mut().create("/w/");
+        harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    };
+    let scenes: [(&str, [Act; 2], u64); 5] = [
+        ("two files made", [|h| make(h, "b.rs"), |h| make(h, "c.rs")], 1),
+        ("the directory replaced", [replace, nothing], 1),
+        ("a file made, then the directory replaced", [|h| make(h, "b.rs"), replace], 1),
+        ("a file made unheard, an overflow", [lose_word, nothing], 1),
+        ("the directory gone, then back", [remove, make_again], 0),
+    ];
+    for (scene, acts, folds) in scenes {
+        let (forced, end) = running(true);
+        for (stand, mut harness, end) in [
+            ("at rest", bounded(), None),
+            ("the read after a run in flight", rebasing(), None),
+            ("a forced run's command running", forced, Some(end)),
+        ] {
+            absorb(&mut harness, None);
+            for act in acts {
+                harness.advance(SETTLE * 3 / 5);
+                act(&mut harness);
+            }
+            assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
+            harness.advance(SETTLE);
+            if let Some(end) = end {
+                harness.step(end);
+            }
+            while harness.watch("w").label() == StateLabel::Rebasing {
+                harness.read("w");
+            }
+
+            harness.conclude("w");
+
+            assert_eq!(counts(&harness, "w").1, folds, "{scene}, {stand}");
+        }
+    }
+}
+
+/// Neither what a run absorbs nor what its own binds found as it started wakes the next burst: a
+/// window armed over the command, which alone writes inside it, lapses, and what those binds found
+/// is run on. Here that is `a.rs` written past the read that ran it, whose watch the run's commit
+/// asked for again where an overflow had lost word of it.
+#[test]
+fn a_window_a_runs_command_alone_wrote_in_lapses() {
+    let mut harness = bounded();
+    write(&mut harness);
+    harness.advance_to_read("w");
+    harness.step(Input::SensorOverflow);
+    let read = harness.disk().probe(harness.request("w"));
+    harness.disk_mut().write("/w/a.rs", 1);
+    let fired = harness.answer("w", read);
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    absorb(&mut harness, None);
+    harness.advance(SETTLE * 3 / 5);
+    write(&mut harness);
+    harness.advance(SETTLE * 3 / 5);
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.read("w");
+
+    harness.conclude("w");
+
+    assert_eq!(counts(&harness, "w"), (2, 0));
 }
 
 /// An `absorb` for no duration arms a window of one settle, spent at its first fold; one for a
