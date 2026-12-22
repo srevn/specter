@@ -153,19 +153,24 @@ impl Engine {
     /// `watch` holds its anchor, and a look taken as that hold was in doubt found its path reaching
     /// it, or could not say: the anchor's watch is asked again, by no claim ([`reask_watch`]), and
     /// its answer says whether the anchor is the one the watch holds ([`Self::on_watch_outcome`]).
-    /// A watch the news took its stand from stands on its anchor's directory again, as at its first
-    /// hold ([`Self::stand`]); one that stands keeps where it does, so above a directory that refuses
-    /// its watch it does not meet that refusal again at each change of the one it stands on, nor at
-    /// each save of its anchor.
+    ///
+    /// The watch stands again on the nearest directory above its anchor that has not refused its
+    /// watch ([`Self::stand`]). It stands there already, but where its path stopped higher up while
+    /// its run was awaited ([`Self::lose_anchor`]): left there, it would never hear a directory
+    /// between renamed away. A directory that refused is passed by, or its refusal would be met again
+    /// at each change of the one above it, and at each save of the anchor; but a watch the news took
+    /// its stand from asks its anchor's directory whatever that last answered, as at its first hold.
     fn reask_anchor(&mut self, watch: WatchId, out: &mut StepOutput) {
         let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
         else {
             return;
         };
         reask_watch(&mut self.tree, anchor, out);
-        if prefix.is_none()
-            && let Some(dir) = self.tree.parent(anchor)
-        {
+        let nearest = self
+            .tree
+            .ancestors(anchor)
+            .find(|&dir| prefix.is_none() || self.tree.refusal(dir).is_none());
+        if let Some(dir) = nearest {
             self.stand(watch, dir, out);
         }
     }

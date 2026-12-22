@@ -3,7 +3,7 @@
 //! under it. Its own going, or a watch placed anew on it, has the watch look down its path to say
 //! whether it still holds its anchor, and any other change there reaches no watch.
 
-use super::{path, said};
+use super::{path, request, said};
 use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, LookOutcome, ProbeFailure, StateAccount, StateLabel,
     WatchOutcome, WatchRequest,
@@ -214,6 +214,58 @@ fn a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path() {
     let waiting =
         StateAccount::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
+}
+
+/// A watch whose path is removed whole and made again while its command runs, as a build makes its
+/// output anew, climbs to where that path stopped, and stands again on the nearest directory above
+/// its anchor that takes its watch: the parent, or, where that refuses, the one above.
+#[test]
+fn a_held_watch_whose_path_is_made_again_during_its_run_stands_nearest_its_anchor_again() {
+    for (refusing, nearest) in [(None, "/a/b"), (Some("/a/b"), "/a")] {
+        let mut harness = Harness::new(["/a/b/w/f"]);
+        if let Some(dir) = refusing {
+            harness.watcher_mut().refuse(dir, PRESSURE);
+        }
+        harness.attach(request("watch", "/a/b/w", DEFAULT_EVENTS));
+        harness.read("watch");
+        harness.disk_mut().write("/a/b/w/f", 1);
+        harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.conclude("watch");
+        let stands = |harness: &Harness| {
+            let mut above = ["/", "/a", "/a/b"].into_iter();
+            above.find(|dir| harness.watcher().watched(dir).is_some())
+        };
+
+        harness.disk_mut().remove("/a");
+        harness.inject("/a/b/w", FsEvent::Gone(Departure::Removed));
+        assert_eq!(stands(&harness), Some("/"), "its path stops at `a`");
+        for made in ["/a/", "/a/b/", "/a/b/w/"] {
+            harness.disk_mut().create(made);
+        }
+        harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+
+        assert_eq!(harness.watch("watch").label(), StateLabel::Awaiting);
+        assert_eq!(stands(&harness), Some(nearest));
+    }
+}
+
+/// A held watch that stands on no directory, each up to `/` having refused its watch, asks its
+/// anchor's parent again as its anchor is saved, as at its first hold, and stands there once that
+/// takes its watch.
+#[test]
+fn a_held_watch_that_stands_nowhere_asks_its_anchors_parent_again_at_a_save() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.watcher_mut().refuse("/w", PRESSURE);
+    harness.watcher_mut().refuse("/", PRESSURE);
+    harness.attach(anchor_request("watch", "/w/f"));
+    harness.read("watch");
+    assert_eq!(harness.watcher().held(), ["/w/f"]);
+    harness.watcher_mut().accept("/w");
+    harness.disk_mut().replace("/w/f");
+
+    harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+
+    assert_eq!(harness.watcher().held(), ["/w", "/w/f"]);
 }
 
 /// Two watches on `/g/p/w`: `/g/p` refused its watch as `one` attached, so `one` stands on `/g`,
