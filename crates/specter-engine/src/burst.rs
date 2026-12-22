@@ -136,16 +136,15 @@ impl Engine {
     /// `id`'s walk had cause to read each directory of `unread` and could not: each that is news to
     /// its burst is named ([`Diagnostic::QuiescenceUnreadable`],
     /// [`crate::model::ViewDebt::note_unread`]).
-    pub(crate) fn name_unread<'a>(
-        &mut self, id: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
-        out: &mut StepOutput,
+    pub(crate) fn name_unread(
+        &mut self, id: WatchId, unread: Option<&NonEmptyPathSet>, out: &mut StepOutput,
     ) {
         // Taken before what the watch holds is lent, which holds the registry whole.
         let Some(reference) = self.watches.get(id).map(|watch| watch.reference(id)) else {
             return;
         };
         self.watches.write_burst(id, |held, _| {
-            for dir in unread {
+            for dir in unread.into_iter().flat_map(NonEmptyPathSet::iter) {
                 if held.debt_mut().note_unread(dir) {
                     out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
                         watch: reference.clone(),
@@ -420,8 +419,9 @@ mod tests {
     };
     use specter_core::{
         ChildEntry, ClassSet, DirSnapshot, EntryKind, EntryPath, FsIdentity, LeafEntry,
-        ProbeFailure, ProbeOutcome, ProbeRead, ProofAuthority, ProofObligation, ResourceId,
-        ResourceKind, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowOrigin, WindowTrigger,
+        NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead, ProofAuthority, ProofObligation,
+        ResourceId, ResourceKind, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowOrigin,
+        WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -762,7 +762,8 @@ mod tests {
         tell(&mut engine, watch, &EntryNote::Listing(root_path), now);
         engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
         engine.watches.write_burst(watch, |held, spec| held.note_walk_unread(now, spec));
-        engine.name_unread(watch, [&path_b], &mut out);
+        let closed = NonEmptyPathSet::new(BTreeSet::from([Arc::clone(&path_b)]));
+        engine.name_unread(watch, closed.as_ref(), &mut out);
         engine.transition_to_batching(watch, &mut out);
 
         engine.transition_to_verifying(watch, Reach::Look, now, &mut out);

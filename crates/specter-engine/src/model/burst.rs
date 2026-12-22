@@ -1,10 +1,9 @@
 //! One fire cycle of a watch: its two sides across the fire, the instants each acts at, the walk
-//! either waits for and the run between them, and the verdict a walk's answer folds to.
+//! either waits for and the run between them, and what a walk's answer concludes.
 
 use crate::model::debt::{PathScope, ViewDebt};
 use specter_core::{
-    CorrelationId, EffectOutcome, EntryPath, Failures, ProbeCorrelation, ProofAuthority,
-    SettleSpec, WindowOrigin,
+    CorrelationId, EffectOutcome, EntryPath, Failures, ProbeCorrelation, SettleSpec, WindowOrigin,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -25,9 +24,8 @@ const LOOK_REST: u32 = 20;
 /// [`PostFireBurst`] in a [`PreFireBurst`]'s place and carries nothing across: every field of the
 /// first is an instant or a phase with no reader past it.
 ///
-/// **Pre-fire** (`Batching | Verifying | Draining`): the burst waits out its window, reads, and folds
-/// each answer by [`quiescence_verdict`] — the answer's certificate, the burst's [`Deadline`] and
-/// the [`Window`] the answer met.
+/// **Pre-fire** (`Batching | Verifying | Draining`): the burst waits out its window, reads, and
+/// judges each closing read's answer ([`PreFireBurst::verdict`]).
 ///
 /// **Post-fire** (`Awaiting | Rebasing`): the run, which absorbs what is said while its command runs
 /// unless the deadline forced it, then, where it left anything to read, the rebase — one read of
@@ -47,10 +45,8 @@ pub(crate) enum ActiveBurst {
 /// The burst rests until the read it takes next ([`Self::rest`]): a look, where a listing moved or
 /// an entry left its name and its pace allows ([`Self::next_read`]), before its window closes; its
 /// closing read otherwise, when the window closes a `settle` after what last asked it for quiet
-/// ([`Self::opened`]). A closing read's answer is folded by [`quiescence_verdict`] over the burst's
-/// [`Deadline`] and the [`Window`] the walk met between its send and its answer ([`Self::window`])
-/// — once what the answer said is taken in: a commit that reopened the window, or a directory a walk
-/// could not read. A look's answer is never folded.
+/// ([`Self::opened`]). A closing read's answer is judged once what it said is taken in
+/// ([`Self::verdict`]); a look's never is.
 #[derive(Debug)]
 pub(crate) struct PreFireBurst {
     /// The burst's bound: written at its birth, and reached by its edge,
@@ -82,15 +78,14 @@ pub(crate) enum PreFirePhase {
     /// No walk in flight: the burst rests until `until`, the instant [`PreFireBurst::rest`] gave as
     /// it began to rest.
     Batching { until: Instant },
-    /// A walk in flight, the read `reach` says. Its answer meets the window open where anything
-    /// opened it less than a `settle` before the walk was sent, or since ([`PreFireBurst::window`]).
+    /// A walk in flight, the read `reach` says.
     Verifying { reach: Reach, walk: Walk },
     /// Self-stable, its run held back ([`crate::coverage::is_held`]). The stable snapshot lives on
     /// `Watch::view`, where the concluding answer was committed when it arrived, so the
     /// tree-reconcile / Watch side keeps a faithful baseline. The reconfirm read, taken once nothing
-    /// holds it, folds its own answer, so the verdict does not depend on the splice-mutated snapshot.
-    /// Holding a duplicate `TreeSnapshot` on the variant would only invite drift between the two
-    /// references.
+    /// holds it, is judged by its own answer, so the verdict does not depend on the splice-mutated
+    /// snapshot. Holding a duplicate `TreeSnapshot` on the variant would only invite drift between
+    /// the two references.
     Draining,
 }
 
@@ -113,11 +108,11 @@ pub(crate) struct Walk {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Reach {
     /// What a listing's event or a departure asked for: the listings said to have moved, and no more.
-    /// Its answer is committed and sorted, and never folded: it shows new entries, so they are
+    /// Its answer is committed and sorted, and never judged: it shows new entries, so they are
     /// watched and timed, and its "no difference" proves nothing.
     Look,
     /// The read a window closes on: all that events said, all that is owed, all that no watch speaks
-    /// for. Its answer is folded.
+    /// for. Its answer is judged.
     Close,
 }
 
@@ -309,14 +304,6 @@ pub(crate) struct WindowOpening {
     pub(crate) origin: WindowOrigin,
 }
 
-/// The window a walk's answer met: closed where it had closed by the time the walk was sent and
-/// nothing reopened it since, open otherwise, by what last opened it ([`PreFireBurst::window`]).
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Window<'a> {
-    Closed,
-    Open(&'a WindowOrigin),
-}
-
 /// A burst's bound: the instant it falls at, its birth `max_settle` on. Reached, the next answer of
 /// a closing read that read is the burst's last, whatever arrives.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -325,57 +312,12 @@ pub(crate) enum Deadline {
     Reached,
 }
 
-/// Why a [`QuiescenceVerdict::Stable`] concluded: its window closed, or its deadline cut the window
-/// short, by what last opened it.
+/// Why a burst concluded: its window closed, or its deadline cut the window short, by what last
+/// opened it ([`PreFireBurst::verdict`]).
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) enum StableReason {
     Natural,
     Forced(WindowOrigin),
-}
-
-/// Verdict of one answer, [`quiescence_verdict`]'s projection of `(certificate × deadline × window)`,
-/// and built nowhere else.
-///
-/// - [`Self::Stable`] — the walk read all it was sent for, and its window had closed, or its deadline
-///   is reached.
-/// - [`Self::Retry`] — not yet: the window is open, or the walk could not read a directory it had
-///   cause to, and the deadline is armed. What the burst waits for is already written on it.
-/// - [`Self::Abandon`] — the deadline is reached and the walk still could not read a directory it
-///   had cause to, `first_unread` the first in path order. Nothing commits: an unread region must
-///   never become the dedup / Seed baseline.
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) enum QuiescenceVerdict {
-    Stable(StableReason),
-    Retry,
-    Abandon { first_unread: Arc<Path> },
-}
-
-/// Fold an answer into a [`QuiescenceVerdict`]: its certificate, the burst's deadline, and the window
-/// it met. Total and pure.
-///
-/// A walk that could not read what it was sent for blocks the verdict whatever the window: the burst
-/// retries until its deadline is reached, then abandons. A fully read answer that met the window
-/// closed concludes; one that met it open retries, or, the deadline reached, is the burst's last,
-/// forced by what kept the window open.
-#[must_use]
-pub(crate) fn quiescence_verdict(
-    authority: &ProofAuthority, deadline: Deadline, window: Window<'_>,
-) -> QuiescenceVerdict {
-    match (authority, deadline, window) {
-        (ProofAuthority::Undischarged { .. }, Deadline::Armed(_), _) => QuiescenceVerdict::Retry,
-        (ProofAuthority::Undischarged { denied }, Deadline::Reached, _) => {
-            QuiescenceVerdict::Abandon { first_unread: Arc::clone(denied.first()) }
-        }
-        (ProofAuthority::Authoritative, _, Window::Closed) => {
-            QuiescenceVerdict::Stable(StableReason::Natural)
-        }
-        (ProofAuthority::Authoritative, Deadline::Armed(_), Window::Open(_)) => {
-            QuiescenceVerdict::Retry
-        }
-        (ProofAuthority::Authoritative, Deadline::Reached, Window::Open(origin)) => {
-            QuiescenceVerdict::Stable(StableReason::Forced(origin.clone()))
-        }
-    }
 }
 
 impl PreFireBurst {
@@ -462,15 +404,28 @@ impl PreFireBurst {
         self.opened = opened.or_else(|| self.opened.take());
     }
 
-    /// The window an answer to the walk `sent` then meets: open, by what last opened it, where that
-    /// was less than a `settle` before the walk was sent — the deadline took the walk early — or
-    /// since; closed otherwise. A walk sent at its window's close whose answer reopened nothing meets
-    /// it closed.
+    /// Whether the answer of its walk in flight is its last: a closing read's, the deadline reached.
     #[must_use]
-    pub(crate) fn window(&self, sent: Instant, settle: Duration) -> Window<'_> {
-        match &self.opened {
-            Some(WindowOpening { at, origin }) if *at + settle > sent => Window::Open(origin),
-            Some(_) | None => Window::Closed,
+    pub(crate) const fn reads_last(&self) -> bool {
+        matches!(self.deadline, Deadline::Reached)
+            && matches!(self.phase, PreFirePhase::Verifying { reach: Reach::Close, .. })
+    }
+
+    /// Why the answer of its walk in flight, read whole and taken in, concludes it; `None` where it
+    /// does not. A closing read's does where it met the window closed, and, the deadline reached,
+    /// where it met it open, forced by what last opened it. A look's never does.
+    #[must_use]
+    pub(crate) fn verdict(&self, settle: Duration) -> Option<StableReason> {
+        let PreFirePhase::Verifying { reach: Reach::Close, walk } = &self.phase else {
+            return None;
+        };
+        // Met open: opened less than a `settle` before the walk was sent, which the deadline then
+        // took early, or since.
+        let open = self.opened.as_ref().filter(|opened| opened.at + settle > walk.sent);
+        match (open, self.deadline) {
+            (None, _) => Some(StableReason::Natural),
+            (Some(opened), Deadline::Reached) => Some(StableReason::Forced(opened.origin.clone())),
+            (Some(_), Deadline::Armed(_)) => None,
         }
     }
 
@@ -564,14 +519,14 @@ impl ActiveBurst {
 mod tests {
     use super::{
         AwaitVerdict, Deadline, Failures, PathScope, PostFireBurst, PreFireBurst, PreFirePhase,
-        QuiescenceVerdict, Reach, Run, RunEnd, StableReason, ViewDebt, Window, quiescence_verdict,
+        Reach, Run, RunEnd, StableReason, ViewDebt,
     };
     use crate::model::debt::EntryNote;
     use crate::testkit::{
-        MAX_SETTLE, SETTLE, SETTLE_SPEC, batching_burst, opened, paths, rebasing, run,
+        MAX_SETTLE, SETTLE, SETTLE_SPEC, batching_burst, opened, paths, rebasing, run, walk,
     };
     use specter_core::testkit::entry_path;
-    use specter_core::{CorrelationId, EffectOutcome, ProofAuthority, Termination, WindowTrigger};
+    use specter_core::{CorrelationId, EffectOutcome, Termination, WindowTrigger};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -586,37 +541,33 @@ mod tests {
         NonZeroU32::new(count).expect("a count of commands is never zero")
     }
 
-    /// [`quiescence_verdict`]'s five rows: a walk that could not read retries while the deadline is
-    /// armed and abandons, naming the first directory in path order, once it is reached — whatever
-    /// the window; a fully read answer concludes where it met the window closed, deadline or not,
-    /// retries where it met it open, and is forced by what opened it once the deadline is reached.
+    /// [`PreFireBurst::verdict`], row by row: a closing read's answer that met the window closed
+    /// concludes, deadline or not; one that met it open, by what opened it less than a `settle`
+    /// before the walk was sent or since, concludes nothing while the deadline is armed, and once
+    /// it is reached is forced by that. A look's concludes nothing, whatever it met.
     #[test]
-    fn quiescence_verdict_folds_five_rows() {
-        let undischarged = ProofAuthority::certify(
-            ["b/denied", "a/denied"].into_iter().map(|p| Arc::from(Path::new(p))).collect(),
-        );
-        let (armed, reached) = (Deadline::Armed(Instant::now()), Deadline::Reached);
-        let origin = opened(Instant::now(), WindowTrigger::Surprise).origin;
-        let open = Window::Open(&origin);
-        for window in [Window::Closed, open] {
-            assert_eq!(quiescence_verdict(&undischarged, armed, window), QuiescenceVerdict::Retry);
-            assert_eq!(
-                quiescence_verdict(&undischarged, reached, window),
-                QuiescenceVerdict::Abandon { first_unread: Arc::from(Path::new("a/denied")) },
-            );
+    fn verdict_judges_a_closing_read_by_the_window_it_met() {
+        let a_settle_before = Instant::now();
+        let sent = a_settle_before + SETTLE;
+        let judged = |reach, at: Option<Instant>, deadline| {
+            let phase = PreFirePhase::Verifying { reach, walk: walk(sent) };
+            let opened = at.map(|at| opened(at, WindowTrigger::Surprise));
+            PreFireBurst { deadline, phase, opened, ..batching_burst() }.verdict(SETTLE)
+        };
+        let (natural, forced) =
+            (Some(StableReason::Natural), Some(forced(WindowTrigger::Surprise)));
+        for (at, armed, reached) in [
+            (None, &natural, &natural),
+            (Some(a_settle_before), &natural, &natural),
+            (Some(a_settle_before + SETTLE / 2), &None, &forced),
+            (Some(sent + SETTLE), &None, &forced),
+        ] {
+            assert_eq!(&judged(Reach::Close, at, Deadline::Armed(sent)), armed, "{at:?}");
+            assert_eq!(&judged(Reach::Close, at, Deadline::Reached), reached, "{at:?}");
+            for deadline in [Deadline::Armed(sent), Deadline::Reached] {
+                assert_eq!(judged(Reach::Look, at, deadline), None, "{at:?}");
+            }
         }
-        let read = ProofAuthority::Authoritative;
-        for deadline in [armed, reached] {
-            assert_eq!(
-                quiescence_verdict(&read, deadline, Window::Closed),
-                QuiescenceVerdict::Stable(StableReason::Natural),
-            );
-        }
-        assert_eq!(quiescence_verdict(&read, armed, open), QuiescenceVerdict::Retry);
-        assert_eq!(
-            quiescence_verdict(&read, reached, open),
-            QuiescenceVerdict::Stable(forced(WindowTrigger::Surprise)),
-        );
     }
 
     /// A run counts each completion of an Effect it minted down to its end, which hands over how

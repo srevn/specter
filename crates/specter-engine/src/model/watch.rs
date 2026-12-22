@@ -316,10 +316,10 @@ impl Watch {
     /// writer. A first view, over a baseline never set ([`Baseline::Unset`]), is the baseline too:
     /// what the watch attached over is never run on.
     ///
-    /// A walk answers the watch that holds its anchor, and the certifier takes a tree of another
-    /// kind for a read that found nothing, before any commit. A view on a watch that holds none, or
-    /// of another kind, is a breach, loud in a debug build: a release one drops the first, and holds
-    /// the anchor as the second was read.
+    /// A walk answers the watch that holds its anchor, and [`crate::probe::certify_answer`] takes a
+    /// tree of another kind for a read that found nothing, before any commit. A view on a watch that
+    /// holds none, or of another kind, is a breach, loud in a debug build: a release one drops the
+    /// first, and holds the anchor as the second was read.
     pub(crate) fn install_view(&mut self, tree: TreeSnapshot) {
         let WatchState::Held(held) = &mut self.state else {
             debug_assert!(false, "install_view: a view on a watch that holds no anchor");
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(watch.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
     }
 
-    /// A view of another kind than the anchor's is the certifier's breach, loud in a debug build;
+    /// A view of another kind than the anchor's is a breach of its commit, loud in a debug build;
     /// in a release one the anchor is held as it was read.
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "install_view: a view of another kind"))]

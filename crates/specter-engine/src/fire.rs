@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
-    /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to. Its
-    /// reaction decides what it does. A dynamic watch reconciles its matches
-    /// ([`Self::reconcile_matches`]), and pins. A watch that runs, its baseline decides:
+    /// `id`'s burst concluded by `reason` ([`crate::model::PreFireBurst::verdict`]) over the view
+    /// its closing read was committed to. Its reaction decides what it does. A dynamic watch
+    /// reconciles its matches ([`Self::reconcile_matches`]), and pins. A watch that runs, its
+    /// baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
     ///   ([`crate::model::Watch::note_suppressed`]);

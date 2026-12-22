@@ -18,7 +18,7 @@ pub(crate) use anchor::{DescentFinding, HeldAnchor, WatchState};
 pub use burst::RunEnd;
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, NoteOrigin, PostFirePhase, PreFireBurst, PreFirePhase,
-    QuiescenceVerdict, Reach, Run, StableReason, Walk, WindowOpening, quiescence_verdict,
+    Reach, Run, StableReason, Walk, WindowOpening,
 };
 pub(crate) use debt::{EntryNote, PathScope, ViewDebt};
 pub use reaction::{AbsorbWindow, FireHistory};

@@ -62,9 +62,9 @@ pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelati
 /// answering its read at its birth with `outcome`.
 ///
 /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline, so
-/// its answer is not sorted, its window is closed, and the fold reaches
-/// `Stable(StableReason::Natural)` over a view equal to its baseline, and the burst finishes to Idle.
-/// A Seed reads at its birth — no Batching settle to drain on the way in.
+/// its answer reopens nothing, its window is closed, and the burst concludes over a view equal to
+/// its baseline and finishes to Idle. A Seed reads at its birth — no Batching settle to drain on
+/// the way in.
 ///
 /// `start` is the instant the Seed burst was constructed; the probe response steps at `start +
 /// SETTLE` (one settle window past its birth so later bursts get a clean rebase window). Returns
