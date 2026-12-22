@@ -108,6 +108,30 @@ fn a_file_anchor_appended_under_a_per_file_watch() {
         );
 }
 
+/// A per-file watch on the file `f`, saved every 500 ms from 1000 to 5500, each save written beside
+/// it and renamed over it. A save is a change like another, so the run is forced at the deadline
+/// the first one set, and the last, made while that run's command is out, runs once it settles. A
+/// subtree run's diff would turn on the inode numbers the file system hands back.
+#[test]
+fn a_file_anchor_saved_by_rename_past_max_settle() {
+    Scenario::new()
+        .with(Op::write("f", 1))
+        .watch(Watch::at("f").per_file().max_settle(4000))
+        .each(1000, 500, (2..=11).map(|bytes| Op::write("f.tmp", bytes)))
+        .every(1000, 5500, 500, &Op::rename("f.tmp", "f"))
+        .command(1, Command::lasting(1000))
+        .run()
+        .pins(
+            "
+            2 idle
+            5002 #1 forced held file=10 per-file[.]
+            7006 #2 held file=11 per-file[.]
+            7306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// An outer watch at `w`, and an inner one waiting at `w/in`: `in` made at 1000 and `in/a` at 1100;
 /// the inner watch's first command lasts two seconds and writes `in/out` 100 ms in.
 #[test]
