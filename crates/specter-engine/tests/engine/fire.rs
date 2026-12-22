@@ -347,6 +347,33 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     assert_eq!(lost.baseline(), &Baseline::Snapshot(view), "the run's view, kept across the loss");
 }
 
+/// An anchor replaced while its command runs is the run's, and the read after the run asks for its
+/// watch again, alone: where that read lacks a resource the watch rests, its anchor's watch on the
+/// directory that left, and nothing asks for the one the name holds.
+#[test]
+fn an_anchor_its_command_replaced_is_watched_again_by_the_read_after_the_run_alone() {
+    let read: fn(&mut Harness) = |harness| {
+        harness.read("test");
+    };
+    let lack: fn(&mut Harness) = |harness| {
+        harness.answer("test", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
+    };
+    for (answer, asks) in [(read, &["/src"][..]), (lack, &[])] {
+        let (mut harness, fired) = running();
+        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        harness.disk_mut().rename("/src", "/old");
+        harness.disk_mut().create("/src/");
+        harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+        let asked = harness.watcher().asks().len();
+
+        answer(&mut harness);
+
+        assert_eq!(harness.watch("test").label(), StateLabel::Idle);
+        assert_eq!(harness.watcher().asks()[asked..], *asks, "at rest");
+    }
+}
+
 /// The anchor's removal while the read after its run is in flight cancels that read and loses the
 /// anchor at once: the watch waits for it under `/`, and the cancelled read's late answer is stale.
 #[test]

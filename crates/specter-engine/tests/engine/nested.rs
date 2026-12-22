@@ -198,6 +198,42 @@ fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
     }
 }
 
+/// A draining watch whose anchor is replaced starts over: its burst ends, deadline and all, and what
+/// it finds at the name opens another, a whole `max_settle` ahead of it.
+#[test]
+fn a_draining_watch_whose_anchor_is_replaced_starts_over() {
+    let mut harness = draining();
+    harness.disk_mut().rename("/src", "/old");
+    for made in ["/src/", "/src/mid/", "/src/mid/foo/"] {
+        harness.disk_mut().create(made);
+    }
+
+    harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+
+    let StateAccount::Verifying { burst, .. } = harness.watch("parent").state(harness.now()) else {
+        panic!("the parent reads: {:?}", harness.watch("parent").state(harness.now()))
+    };
+    assert_eq!(Duration::from_millis(burst.deadline_in_ms), MAX_SETTLE);
+}
+
+/// A nested watch refused its anchor's watch while its command runs drops that run, and with it the
+/// hold on the outer watch that drains for it: the outer's command starts while the nested one still
+/// runs.
+#[test]
+fn an_outer_watch_runs_inside_a_nested_run_whose_anchor_refuses_its_watch() {
+    let mut harness = draining();
+    let nested = harness.conclude("child");
+    assert_eq!(nested.effects().len(), 1, "fixture: the child runs: {:?}", nested.diagnostics);
+    assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: held by its run");
+
+    harness.refuse_next("/src/mid/foo", PRESSURE);
+    harness.step(Input::SensorOverflow);
+
+    assert_eq!(harness.watch("child").label(), StateLabel::Parked);
+    let fired = harness.conclude("parent");
+    assert_eq!(fired.effects().len(), 1, "no command of the child's has ended: {fired:?}");
+}
+
 /// A watch attached between a draining watch and the nested watch that holds it changes nothing:
 /// its attach releases nothing, its Seed holds nothing back, and the nested watch's end releases
 /// the draining watch at once, its reconfirm reading what it was told.
@@ -236,6 +272,22 @@ fn a_watch_between_two_nested_ones_removed_releases_the_outer() {
         assert_eq!(read_ms(&harness, "a"), 0, "b's removal releases a, held by {holders:?}");
         assert!(harness.watch("p").is_probing(), "while p still reads");
     }
+}
+
+/// A nested watch whose anchor is replaced releases the outer watch that drains for it: its burst
+/// ends with the directory that left, a hold dropped, though it finds the new one in that step and
+/// the burst it opens there may run a command as well. `a` covers `p` through `b` alone, so nothing
+/// of the replacement is `a`'s to hear.
+#[test]
+fn a_nested_watch_whose_anchor_is_replaced_releases_the_outer_that_drains_for_it() {
+    let mut harness = draining_through(NO_EVENTS);
+    harness.disk_mut().rename("/src/mid/foo", "/old");
+    harness.disk_mut().create("/src/mid/foo/");
+
+    harness.inject("/src/mid/foo", FsEvent::Gone(Departure::Renamed));
+
+    assert_eq!(harness.watch("p").label(), StateLabel::Verifying, "p holds the new one");
+    assert_eq!(harness.watch("a").label(), StateLabel::Batching, "a is released");
 }
 
 /// A watch between two nested ones replaced in place by an edit, while the outer drains through it:

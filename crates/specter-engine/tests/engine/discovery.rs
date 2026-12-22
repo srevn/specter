@@ -339,6 +339,39 @@ fn forced_ceiling_reconciles_and_seals() {
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the pass ends the burst");
 }
 
+/// A directory made again with its `log` each 100 ms, past the walk's ceiling of two seconds: one
+/// on the pattern's chain has its match minted by the pass at the ceiling. The pattern's own prefix
+/// has not, for each departure ends the walk's burst, ceiling and all: its match is minted once the
+/// writer stops.
+#[test]
+fn a_prefix_replaced_past_the_walks_ceiling_mints_only_once_the_writer_stops() {
+    for (pattern, at_the_ceiling) in [("/srv/*/log", true), ("/srv/app/*", false)] {
+        let mut harness = Harness::new(["/srv/app/"]);
+        harness.attach(discovery_request("disc", pattern));
+        harness.read("disc");
+
+        for _ in 0..=20 {
+            harness.disk_mut().remove("/srv/app");
+            harness.disk_mut().create("/srv/app/");
+            harness.disk_mut().create("/srv/app/log");
+            harness.inject("/srv/app", FsEvent::Gone(Departure::Removed));
+            harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.advance(Duration::ZERO);
+            while harness.watch("disc").is_probing() {
+                harness.read("disc");
+            }
+            harness.advance(Duration::from_millis(100));
+        }
+
+        let matched = ["disc@/srv/app/log"];
+        assert_eq!(minted(&harness, "disc") == matched, at_the_ceiling, "{pattern}");
+        if !at_the_ceiling {
+            harness.conclude("disc");
+            assert_eq!(minted(&harness, "disc"), matched, "{pattern}");
+        }
+    }
+}
+
 /// A look is never a burst's last, so its answer at the ceiling is not lowered: a look that could
 /// not read a directory names nothing, and the closing read sent at once after it, which could not
 /// either, names the directory, once, as the pass goes on without it.

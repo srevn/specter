@@ -10,8 +10,10 @@ use specter_core::{
     LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, StateAccount,
     StateLabel, WatchOutcome,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, probe_response};
-use specter_engine::{Baseline, Input, TreeSnapshot};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Disk, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
+};
+use specter_engine::{Baseline, Input, ReactionAccount, TreeSnapshot};
 use std::path::{Path, PathBuf};
 use std::slice;
 use std::time::Duration;
@@ -189,6 +191,51 @@ fn replace_storm_within_settle_window_fires_once() {
     assert_eq!(fired.effects().len(), 1, "the storm runs once");
 }
 
+/// A name replaced each half `settle` until past `max_settle`, a file by a save and a directory made
+/// again: the watch on the directory above runs at its deadline, forced, and the one on the name
+/// itself runs nothing while that lasts, for each departure ends its burst, deadline and all, and
+/// what it finds at the name opens another. It runs a `settle` after the last.
+#[test]
+fn an_anchor_replaced_past_its_deadline_runs_only_once_the_writer_stops() {
+    let save: fn(&mut Disk) = |disk| disk.replace("/w/x");
+    let remake: fn(&mut Disk) = |disk| {
+        disk.remove("/w/x");
+        disk.create("/w/x/");
+        disk.create("/w/x/a");
+    };
+    for (stated, replace) in [("/w/x", save), ("/w/x/a", remake)] {
+        // Each run of the watch on `anchor`, by when it ran after the first replacement and whether
+        // it was forced, each read answered where it is sent.
+        let runs = |anchor: &str| {
+            let mut harness = Harness::new([stated]);
+            let mut watch = request("w", anchor, DEFAULT_EVENTS);
+            watch.parameters.settle.max_settle = SETTLE * 3;
+            harness.attach(watch);
+            harness.read("w");
+            let (first, mut ran) = (harness.now(), Vec::new());
+            for step in 0..12 {
+                if step < 8 {
+                    replace(harness.disk_mut());
+                    harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
+                    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+                }
+                harness.advance(Duration::ZERO);
+                while harness.watch("w").is_probing() {
+                    let out = harness.read("w");
+                    let at = harness.now() - first;
+                    ran.extend(out.effects().iter().map(|effect| (at, effect.forced)));
+                }
+                harness.advance(SETTLE / 2);
+            }
+            ran
+        };
+
+        assert_eq!(runs("/w"), [(SETTLE * 3, true)], "{stated}: at its deadline");
+        let last = SETTLE / 2 * 7;
+        assert_eq!(runs("/w/x"), [(last + SETTLE, false)], "{stated}: once the writer stops");
+    }
+}
+
 /// A save while the last return's Seed reads cancels that read and finds the anchor again: the
 /// cancelled read's late answer is stale and leaves the new Seed's read in flight, and the last save
 /// runs once.
@@ -235,6 +282,28 @@ fn a_watch_placed_anew_under_an_unread_file_anchor_is_its_departure() {
     assert_ne!(harness.request("first").correlation, unread, "its read is sent again");
     let fired = harness.conclude("first");
     assert_eq!(fired.effects().len(), 1, "it runs once: {:?}", fired.diagnostics);
+}
+
+/// A departure told of a held anchor that never left its name, as a note raised by a registration
+/// the slot has let go is, is taken for its loss: from rest it opens a burst, which reads the file
+/// twice and runs nothing, counted suppressed.
+#[test]
+fn a_stale_departure_of_a_held_anchor_is_taken_for_its_loss() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
+    harness.read("w");
+
+    harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+
+    assert_eq!(harness.watch("w").label(), StateLabel::Verifying, "read again");
+    harness.read("w");
+    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "and asked for quiet");
+    let concluded = harness.conclude("w");
+    assert!(concluded.effects().is_empty(), "the file its baseline holds: {concluded:?}");
+    let ReactionAccount::Spawn { suppressed_count, .. } = harness.watch("w").reaction() else {
+        panic!("a watch runs its program")
+    };
+    assert_eq!(suppressed_count, 1);
 }
 
 /// A save that deletes the anchor and writes it anew: the look its departure sends finds no anchor

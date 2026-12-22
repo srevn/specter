@@ -8,7 +8,7 @@ use specter_core::{
     ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
     StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, watches};
+use specter_engine::testkit::{DEFAULT_EVENTS, Disk, Harness, PRESSURE, anchor_request, watches};
 use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;
 
@@ -66,6 +66,34 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let detach = harness.detach("build");
     assert_eq!(detached(&detach), [(build, DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
+}
+
+/// A watch parked by a refusal, its one file written or removed meanwhile, holds its anchor again
+/// at a change beside it, and runs on the difference. Its first read lists the written file, which
+/// asks the burst for quiet; it lists nothing of the emptied directory, and the burst runs on it at
+/// once.
+#[test]
+fn a_watch_back_from_a_refusal_over_an_emptied_directory_runs_at_its_first_read() {
+    let write: fn(&mut Disk) = |disk| disk.write("/p/d/f", 1);
+    let remove: fn(&mut Disk) = |disk| disk.remove("/p/d/f");
+    for (edit, at_once) in [(write, false), (remove, true)] {
+        let mut harness = Harness::new(["/p/d/f"]);
+        harness.attach(request("d", "/p/d", DEFAULT_EVENTS));
+        harness.read("d");
+        harness.refuse_next("/p/d", PRESSURE);
+        harness.step(Input::SensorOverflow);
+        assert_eq!(harness.watch("d").label(), StateLabel::Parked, "fixture: refused at rest");
+        edit(harness.disk_mut());
+        harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+
+        let first = harness.read("d");
+
+        assert_eq!(first.effects().len(), usize::from(at_once), "{:?}", first.diagnostics);
+        if !at_once {
+            let fired = harness.conclude("d");
+            assert_eq!(fired.effects().len(), 1, "a settle on: {:?}", fired.diagnostics);
+        }
+    }
 }
 
 /// One refusal at an anchor two watches hold purges each one's claim, a line each, and both rest on

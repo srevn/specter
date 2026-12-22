@@ -4,7 +4,8 @@
 
 use super::request;
 use specter_core::{
-    AbsorbMode, ClassSet, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, StateLabel,
+    AbsorbMode, ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
+    StateLabel,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use specter_engine::{AbsorbWindow, Baseline, Input, ReactionAccount, StepOutput};
@@ -109,6 +110,31 @@ fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
     let next = drift(&mut harness, "b.rs");
     assert_eq!(next.effects().len(), 1, "the next burst runs");
     assert_eq!(counts(&harness, "w"), (1, 1));
+}
+
+/// A file saved by rename inside the window of an `absorb` for no duration, and again past it, within
+/// a `settle` of the first: to the watch on its directory the two are one burst, which folds. To
+/// the watch on the file itself each is its anchor's loss: the second ends the burst the window
+/// latched, and the one after it, born past the window, runs.
+#[test]
+fn an_absorb_over_a_file_saved_twice_folds_on_its_directory_and_runs_on_itself() {
+    for (anchor, counted) in [("/w", (0, 1)), ("/w/f", (1, 0))] {
+        let mut harness = Harness::new(["/w/f"]);
+        harness.attach(request("w", anchor, DEFAULT_EVENTS));
+        harness.read("w");
+        absorb(&mut harness, None);
+
+        for apart in [SETTLE / 2, SETTLE * 3 / 4] {
+            harness.advance(apart);
+            harness.disk_mut().replace("/w/f");
+            harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+            harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        }
+        assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
+        harness.conclude("w");
+
+        assert_eq!(counts(&harness, "w"), counted, "on {anchor}");
+    }
 }
 
 /// A window armed for a duration folds each burst born inside it, and lapses at its end: the first
