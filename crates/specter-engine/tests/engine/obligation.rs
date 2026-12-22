@@ -75,6 +75,37 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     assert!(!fired.effects().is_empty(), "the witnessed change runs once the obstruction heals");
 }
 
+/// A burst that gives up names the first directory it could not read, in path order, whether its
+/// last read met its window closed or a write said inside that read held it open.
+#[test]
+fn a_burst_that_gives_up_names_the_first_unread_directory_in_path_order() {
+    for written in [false, true] {
+        let mut harness = Harness::new(["/src/a"]);
+        harness.attach(request("test", "/src", DEFAULT_EVENTS));
+        harness.read("test");
+        for dir in ["/src/y/", "/src/x/"] {
+            harness.disk_mut().create(dir);
+        }
+        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.advance_to_read("test");
+        let sealed = ["/src/y", "/src/x"];
+        harness.answer("test", undischarged(&harness, harness.request("test"), sealed));
+        harness.advance(MAX_SETTLE);
+        if written {
+            harness.disk_mut().write("/src/a", 1);
+            harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+        }
+
+        let last = harness.answer("test", undischarged(&harness, harness.request("test"), sealed));
+
+        let line = Diagnostic::QuiescenceCeilingUnreadable {
+            watch: harness.watch("test").reference(),
+            first_unread: LossyPath::from(Path::new("/src/x")),
+        };
+        assert!(last.diagnostics.contains(&line), "written {written}: {:?}", last.diagnostics);
+    }
+}
+
 /// Evidence an abandoned burst parked testifies to a change no run answered: the Seed born over it
 /// — here an overflow's reseed — is asked for quiet by it, so its window is open from its birth and
 /// it rests on its first read for a closing read a `settle` on, where a Seed nothing asked for quiet

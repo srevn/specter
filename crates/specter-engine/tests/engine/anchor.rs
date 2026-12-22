@@ -378,6 +378,23 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     }
 }
 
+/// A closing read in flight as its deadline falls, its root below the anchor gone, is no answer the
+/// burst can end on: the next closing read goes in that step, with no rest before it, and its answer
+/// is the burst's last.
+#[test]
+fn a_closing_read_whose_root_is_gone_at_a_reached_deadline_is_followed_at_once() {
+    let mut harness = walking_below_the_anchor();
+    harness.advance(MAX_SETTLE);
+    harness.disk_mut().remove("/w/d/e");
+
+    harness.read("w");
+
+    assert_eq!(root_path(harness.request("w")), Path::new("/w/d"), "the listing that held it");
+    let last = harness.read("w");
+    let [effect] = last.effects() else { panic!("one Effect: {:?}", last.effects()) };
+    assert!(effect.forced, "the deadline's");
+}
+
 /// A read whose root below the anchor may not be read could not read that directory: it is named
 /// once, read again a window later, and at the deadline the burst's evidence is set aside, the
 /// directory named again; the watch neither parks nor lets a watch go.
