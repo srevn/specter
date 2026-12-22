@@ -647,13 +647,11 @@ impl Engine {
     /// window's `(expiry, mode)` from the operator's `duration` is the one place this policy lives:
     /// `None` ⇒ a one-shot window one `settle` interval of that watch wide
     /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
-    /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them). A `--for 0s` yields
-    /// `expiry == now`, which `is_absorb_window_live` reads inert — a harmless operator-owned no-op,
-    /// no validation.
+    /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them), one of no width
+    /// (`--for 0s`) taking in the burst in flight and nothing after it.
     ///
-    /// [`Watch::arm_absorb`] sets the window **and** retro-latches any in-flight pre-fire burst in
-    /// one operation (the reverse race — the replication's events opened a burst before the signal
-    /// arrived — so a burst already batching folds too). A burst it latches holds nothing back
+    /// A burst before its fire folds by a window armed as it goes on ([`Watch::folds`]): the
+    /// replication's events may open a burst before the signal arrives. It then holds nothing back
     /// ([`Watch::holds_ancestors`]): the draining watches are swept once the arms are done
     /// ([`Self::sweep_draining`]). A stale `watch`, or a dynamic watch that holds no match, arms
     /// nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail`

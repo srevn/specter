@@ -60,14 +60,7 @@ pub(crate) fn path_set(paths: &[&str]) -> PathSet {
 #[must_use]
 pub(crate) fn batching_burst() -> PreFireBurst {
     let spec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
-    PreFireBurst::new(
-        EntryNotes::default(),
-        PathScope::default(),
-        None,
-        Instant::now(),
-        false,
-        spec,
-    )
+    PreFireBurst::new(EntryNotes::default(), PathScope::default(), None, Instant::now(), spec)
 }
 
 /// A rebase in flight that no test answers: its slot idle, of its anchor's whole tree.

@@ -272,39 +272,6 @@ impl PathScope {
     }
 }
 
-/// Sealed monotone fold latch — the frozen "this burst folds instead of fires" decision, owned by
-/// [`PreFireBurst`] only. Born from the operator's birth consult, set (never cleared) by the
-/// reverse-race retro-latch [`PreFireBurst::latch_fold`], and read at verdict time via
-/// [`crate::model::WatchState::is_fold_latched`].
-///
-/// The newtype *is* the seal: the inner `bool`, the constructor and the mutator are private to this
-/// file, so nothing but the retro-latch edge flips the latch.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct FoldLatch(bool);
-
-impl FoldLatch {
-    /// The birth value — the operator's `absorb` window state consulted at the burst's birth instant
-    /// ([`crate::model::Watch::is_absorb_window_live`]). `true` iff a window was already live, so
-    /// the burst is born folding; the reverse race (operator arms *after* birth) is handled by
-    /// [`Self::latch`].
-    #[must_use]
-    const fn born(consulted_live: bool) -> Self {
-        Self(consulted_live)
-    }
-
-    /// Set the latch — monotone (set-only) and idempotent under re-arm. The sole in-life mutation,
-    /// driven by the [`ActiveBurst::latch_fold`] cascade for the reverse race.
-    const fn latch(&mut self) {
-        self.0 = true;
-    }
-
-    /// Whether this burst folds its terminal verdict instead of firing.
-    #[must_use]
-    pub(super) const fn is_latched(self) -> bool {
-        self.0
-    }
-}
-
 /// Pre-fire lifecycle — every phase before the fire transition.
 ///
 /// The burst rests until the read it takes next ([`Self::rest`]): a look, where a listing moved or
@@ -353,15 +320,9 @@ pub(crate) struct PreFireBurst {
     /// whole, anew ([`crate::Engine::read_whole_subtree`]); a look's rest, counted from the look's
     /// answer; or a `settle` after a walk that could not read.
     pub(crate) next_read: Instant,
-    /// Frozen "fold instead of fire" decision — see [`FoldLatch`] for the sealed monotone-latch
-    /// contract. When set, a would-be-firing verdict is overridden to a silent baseline advance
-    /// ([`specter_core::Diagnostic::QuiescenceAbsorbed`]).
-    ///
-    /// A fold-latched burst still reads in full and changes only the *terminal consequence*.
-    /// **Dropped by omission** at [`Self::into_post_fire`] — a fold replaces the fire, so a latched
-    /// burst must never cross the boundary; the move debug-asserts `!latched` as the structural dual
-    /// of the verdict-time override.
-    pub(super) fold_latched: FoldLatch,
+    /// When what woke the burst came, its birth: the instant an `absorb` window is asked at, for
+    /// whether it takes the burst in ([`crate::model::Watch::folds`]).
+    pub(super) woken: Instant,
 }
 
 /// Pre-fire phase discriminator.
@@ -980,18 +941,14 @@ impl PreFireBurst {
     /// takes ([`Self::rest`], under `settle`); a burst that reads at its birth sends that read over
     /// its first rest.
     ///
-    /// Born fresh, always: it may read from its birth (`next_read`) and has read nothing unreadable.
-    /// Those fields take no parameter precisely because *no* construction path may seed them — the
-    /// no-bypass discipline applied to construction, mirroring [`PostFireBurst::new`].
-    ///
-    /// `fold_latched` *is* a parameter — the operator's birth consult
-    /// ([`crate::model::Watch::is_absorb_window_live`] at the burst's birth instant), a computed
-    /// construction value; its only in-life writer is the reverse-race retro-latch
-    /// [`Self::latch_fold`].
+    /// Born fresh, always: it may read from its birth (`next_read`), was woken there, and has read
+    /// nothing unreadable. Those fields take no parameter precisely because *no* construction path
+    /// may seed them — the no-bypass discipline applied to construction, mirroring
+    /// [`PostFireBurst::new`].
     #[must_use]
     pub(crate) fn new(
         named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>, born: Instant,
-        fold_latched: bool, spec: SettleSpec,
+        spec: SettleSpec,
     ) -> Self {
         let (_, until) = rest(&named, opened.as_ref(), born, spec.settle);
         Self {
@@ -1002,7 +959,7 @@ impl PreFireBurst {
             unread: PathSet::new(),
             opened,
             next_read: born,
-            fold_latched: FoldLatch::born(fold_latched),
+            woken: born,
         }
     }
 
@@ -1147,15 +1104,6 @@ impl PreFireBurst {
         self.deadline = Deadline::Reached;
     }
 
-    /// Set the fold latch — the retro-latch leaf of the [`ActiveBurst::latch_fold`] cascade. Set-only
-    /// (monotone) and idempotent: an operator arming a window over an already-running pre-fire burst
-    /// flips it once and a re-arm is a no-op. The sole in-life writer of `Self::fold_latched`;
-    /// construction sets the field directly from the birth consult. Total `&mut self`, no phase gate
-    /// — the latch's lifetime is the burst's lifetime.
-    pub(super) const fn latch_fold(&mut self) {
-        self.fold_latched.latch();
-    }
-
     /// The burst concluded by `reason`, and ends: its closing read proved all it owes, but where a
     /// read found motion no event had said ([`WindowTrigger::Surprise`]) and the deadline cut its
     /// window short — nothing will announce the next motion there, so it stays owed, for the burst
@@ -1187,19 +1135,11 @@ impl PreFireBurst {
     /// - The pre-fire walk's root — homed on [`PreFirePhase::Verifying`]'s payload, so it dies with
     ///   the pre-fire phase.
     /// - `unread` and `next_read` — the pre-fire reads' own record and pace.
-    /// - `fold_latched` — pre-fire-only. A fold *replaces* the fire, so a latched burst must never
-    ///   reach this move; the entry `debug_assert` is the structural dual of the conclusion's fold,
-    ///   fail-stopping a routing bug. Post-fire has no latch.
+    /// - `woken` — asked at the conclusion, which folds the burst or fires it.
     ///
     /// `run` holds at least one Effect, so a post-fire burst is born awaiting a completion.
     #[must_use]
     pub(crate) fn into_post_fire(mut self, run: Run, reason: StableReason) -> PostFireBurst {
-        debug_assert!(
-            !self.fold_latched.is_latched(),
-            "into_post_fire: fold-latched burst must not fire — a latched \
-             conclusion folds (silent baseline advance), never crosses the fire \
-             boundary",
-        );
         PostFireBurst::new(
             PostFirePhase::Awaiting(run),
             reason,
@@ -1372,10 +1312,9 @@ impl Residual {
     }
 
     /// The burst that restarts from this residual, born at `now` and timed by `spec` as every
-    /// pre-fire burst is ([`PreFireBurst::new`]), the `absorb` window consulted afresh
-    /// (`fold_latched`). It is told what was said, and owes what is owed and `parked` — the caller's
-    /// drained standing obligation, which an unread rebase has just filled with what its run
-    /// absorbed.
+    /// pre-fire burst is ([`PreFireBurst::new`]). It is told what was said, and owes what is owed
+    /// and `parked` — the caller's drained standing obligation, which an unread rebase has just
+    /// filled with what its run absorbed.
     ///
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
@@ -1384,7 +1323,7 @@ impl Residual {
     /// itself was opened by no one entry.
     #[must_use]
     pub(crate) fn into_pre_fire(
-        self, parked: PathScope, now: Instant, fold_latched: bool, spec: SettleSpec,
+        self, parked: PathScope, now: Instant, spec: SettleSpec,
     ) -> PreFireBurst {
         let Self { named, mut owed, opened } = self;
         owed.union(parked);
@@ -1393,7 +1332,7 @@ impl Residual {
         } else {
             WindowOpening { at: now, by: WindowTrigger::Surprise, path: None }
         };
-        PreFireBurst::new(named, owed, Some(opened), now, fold_latched, spec)
+        PreFireBurst::new(named, owed, Some(opened), now, spec)
     }
 }
 
@@ -1447,18 +1386,6 @@ impl ActiveBurst {
         match self {
             Self::PreFire(burst) => burst.take_residual(),
             Self::PostFire(burst) => std::mem::take(&mut burst.residual),
-        }
-    }
-
-    /// Drive the fold latch onto the live pre-fire burst — the lifecycle layer of the retro-latch
-    /// cascade. **Asymmetric**, the mirror image of [`Self::note_effect_completion`]: the latch lives
-    /// on [`PreFireBurst`] only, so `PreFire ⇒ set` and `PostFire ⇒ no-op` (a post-fire burst has
-    /// already crossed the fire boundary — there is no pre-fire consequence left to fold).
-    /// Wildcard-free, so a future [`Self`] variant is a compile error, not a silent miss.
-    pub(super) const fn latch_fold(&mut self) {
-        match self {
-            Self::PreFire(burst) => burst.latch_fold(),
-            Self::PostFire(_) => {}
         }
     }
 }
@@ -1702,7 +1629,7 @@ mod tests {
         named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
         let opened = WindowOpening { at: born, by: WindowTrigger::Event, path: None };
 
-        let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), born, false, SPEC);
+        let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), born, SPEC);
 
         assert!(matches!(burst.phase, PreFirePhase::Batching { until } if until == born));
         assert_eq!(burst.rest(SETTLE).0, Reach::Look, "for a look");
@@ -1716,7 +1643,7 @@ mod tests {
     fn a_restart_from_what_was_said_opens_at_its_birth() {
         let now = Instant::now();
         let burst = Residual { named: files_said(&["c1", "c2"]), ..Residual::default() }
-            .into_pre_fire(PathScope::default(), now, false, SPEC);
+            .into_pre_fire(PathScope::default(), now, SPEC);
         assert_eq!(burst.deadline(), Deadline::Armed(now + MAX_SETTLE));
         assert!(
             matches!(burst.phase, PreFirePhase::Batching { until } if until == now + SETTLE),
@@ -1746,7 +1673,7 @@ mod tests {
             opened: Some(said.clone()),
             ..Residual::default()
         }
-        .into_pre_fire(PathScope::default(), now, false, SPEC);
+        .into_pre_fire(PathScope::default(), now, SPEC);
         assert_eq!(burst.opened, Some(said));
         assert!(matches!(burst.phase, PreFirePhase::Batching { until } if until == born + SETTLE));
     }
@@ -1768,7 +1695,7 @@ mod tests {
             opened: Some(said.clone()),
             ..Residual::default()
         }
-        .into_pre_fire(PathScope::default(), now, false, SPEC);
+        .into_pre_fire(PathScope::default(), now, SPEC);
         assert!(
             matches!(&owing.owed, PathScope::Paths(owed) if held(owed) == [Path::new("/w/c1")])
         );
@@ -1779,7 +1706,7 @@ mod tests {
 
         let parked =
             Residual { named: files_said(&["c2"]), opened: Some(said), ..Residual::default() }
-                .into_pre_fire(PathScope::Whole, now, false, SPEC);
+                .into_pre_fire(PathScope::Whole, now, SPEC);
         assert!(matches!(parked.owed, PathScope::Whole), "it owes what was parked");
         assert_eq!(
             parked.opened,
@@ -1856,32 +1783,6 @@ mod tests {
         assert!(burst.kept().is_empty(), "a forced run's input is folded as any run's is");
         burst.phase = rebasing();
         assert!(matches!(*burst.kept(), PathScope::Whole), "and nothing its rebase reads");
-    }
-
-    /// A fold *replaces* the fire, so a latched pre-fire burst must never reach the fire move.
-    /// `into_post_fire`'s entry `debug_assert` is the structural dual of the conclusion's fold —
-    /// reaching it means a routing bug let a latched burst cross the fire boundary. Debug-only: the
-    /// assert is compiled out in release.
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "fold-latched burst must not fire")]
-    fn into_post_fire_panics_on_latched_burst_in_debug() {
-        let mut burst = batching_burst();
-        burst.latch_fold();
-        let _ = burst.into_post_fire(run(1, 1), StableReason::Natural);
-    }
-
-    /// A restart threads the `absorb` window's birth consult: a window still live folds the burst
-    /// it restarts.
-    #[test]
-    fn a_restart_threads_the_fold_latch() {
-        let burst = Residual { named: files_said(&["c1"]), ..Residual::default() }.into_pre_fire(
-            PathScope::default(),
-            Instant::now(),
-            true,
-            SPEC,
-        );
-        assert!(burst.fold_latched.is_latched());
     }
 
     /// [`super::reopens`]' table, row by row, over the diffs `diff_dir_pair` makes of two listings

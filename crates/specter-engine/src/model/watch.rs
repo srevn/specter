@@ -119,19 +119,6 @@ impl WatchState {
         }
     }
 
-    /// Drive the fold latch onto an in-flight pre-fire burst — the state layer of the retro-latch
-    /// cascade, the entry [`Watch::arm_absorb`] calls. `Active ⇒` delegate to
-    /// [`ActiveBurst::latch_fold`] (itself a PreFire-set / PostFire-no-op); `Idle | Pending ⇒` no-op
-    /// — there is no burst whose terminal consequence the window could override, so an arm in those
-    /// states only sets the window for the *next* burst's birth consult. Wildcard-free, same layered
-    /// shape as [`Self::note_effect_completion`].
-    const fn latch_fold(&mut self) {
-        match self {
-            Self::Active(burst) => burst.latch_fold(),
-            Self::Idle | Self::Pending(_) => {}
-        }
-    }
-
     /// True iff the state is `Active(PreFire(Draining))`.
     #[must_use]
     pub(crate) const fn is_draining(&self) -> bool {
@@ -163,23 +150,6 @@ impl WatchState {
             }
             Self::Active(ActiveBurst::PostFire(_)) => true,
             Self::Idle | Self::Pending(_) => false,
-        }
-    }
-
-    /// True iff the live pre-fire burst carries the fold latch — the read side of the cascade, the
-    /// engine's verdict-time override consult (`PreFireBurst::fold_latched`). Read via `.state()`,
-    /// exactly as [`Self::is_draining`] (no `Watch` delegate — the accessor convention is
-    /// `.state().<predicate>()`).
-    ///
-    /// `Active(PreFire) ⇒` the burst's latch; every other state ⇒ `false`. The latch lives on
-    /// [`PreFireBurst`] only, so post-fire folds to `false` structurally — and the sole consult site
-    /// (`Engine::conclude`) only ever resolves this on `Active(PreFire(Verifying))`, a probe response
-    /// having just arrived. Wildcard-free: a future variant is a compile error, not a silent `false`.
-    #[must_use]
-    pub(crate) const fn is_fold_latched(&self) -> bool {
-        match self {
-            Self::Active(ActiveBurst::PreFire(burst)) => burst.fold_latched.is_latched(),
-            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_)) => false,
         }
     }
 
@@ -956,16 +926,16 @@ impl Watch {
     /// Whether this watch holds its covering ancestors' fire back: its burst runs a command, or may.
     /// Past its fire it does, whatever fired it, until the burst ends. Before its fire it does where
     /// something asked it for quiet ([`PreFireBurst::opened`]) and what it concludes can run one:
-    /// it is a watch that runs ([`Reaction::Spawn`]), and it is not latched to fold, born under
-    /// `absorb` or met by one while it settles ([`WatchState::is_fold_latched`]).
+    /// it is a watch that runs ([`Reaction::Spawn`]), and no `absorb` takes the burst in
+    /// ([`Self::folds`]).
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
             WatchState::Active(ActiveBurst::PostFire(_)) => true,
             WatchState::Active(ActiveBurst::PreFire(burst)) => {
                 burst.opened.is_some()
-                    && !burst.fold_latched.is_latched()
                     && matches!(self.reaction, Reaction::Spawn { .. })
+                    && !self.folds()
             }
             WatchState::Idle | WatchState::Pending(_) => false,
         }
@@ -1157,24 +1127,13 @@ impl Watch {
         }
     }
 
-    /// Arm (or re-arm) the operator `absorb` window **and** retro-latch any in-flight pre-fire burst
-    /// — one operation for one operator event. Arming while a pre-fire burst is already batching
-    /// the replication's events must fold that burst too (the reverse race: events arrive before
-    /// the signal), so the set and the retro-latch are inseparable. The latch delegates through
-    /// [`WatchState::latch_fold`] — a no-op unless `Active(PreFire)`, since `Idle` / `Pending` /
-    /// post-fire have no pre-fire consequence to override; the window still stands for the next
-    /// burst's birth consult.
-    ///
-    /// **Last-writer-wins, idempotent latch.** A re-arm overwrites the window wholesale and re-drives
-    /// the set-only latch; a burst born under the prior window stays latched and folds per the
-    /// *current* window's mode at fold time ([`Self::note_absorb_fold`] reads the live mode). A
-    /// dynamic watch holds no window: one handed here is a breach, loud in a debug build.
+    /// Arm (or re-arm) the operator `absorb` window: the last writer wins, over the whole window.
+    /// It takes in the burst it finds in flight before its fire, as one woken inside it
+    /// ([`Self::folds`]). A dynamic watch holds no window: one handed here is a breach, loud in a
+    /// debug build.
     pub(crate) fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
         match &mut self.reaction {
-            Reaction::Spawn { state, .. } => {
-                state.arm_absorb(expiry, mode);
-                self.state.latch_fold();
-            }
+            Reaction::Spawn { state, .. } => state.arm_absorb(expiry, mode),
             Reaction::Mint { .. } => {
                 debug_assert!(false, "arm_absorb: a dynamic watch runs no command");
             }
@@ -1191,23 +1150,23 @@ impl Watch {
         }
     }
 
-    /// Borrow the armed window **iff it is live** at `now` (`now < expiry`): both the burst-birth
-    /// consult ([`Self::is_absorb_window_live`]) and the `show` projection derive from this. A
-    /// dynamic watch, which runs nothing, holds none, so its bursts are born under none.
+    /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
+    /// dynamic watch, which runs nothing, holds none.
     #[must_use]
-    pub(crate) fn absorb_window_if_live(&self, now: Instant) -> Option<&AbsorbWindow> {
+    pub(crate) fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
         match &self.reaction {
-            Reaction::Spawn { state, .. } => state.absorb_window_if_live(now),
+            Reaction::Spawn { state, .. } => state.absorb_window_if_live(at),
             Reaction::Mint { .. } => None,
         }
     }
 
-    /// The burst-birth consult: `true` iff a window is live at `now` — the boolean projection of
-    /// [`Self::absorb_window_if_live`]. The single read that freezes `PreFireBurst::fold_latched`
-    /// at construction.
+    /// Whether its burst before its fire folds where it would run: its `absorb` window ends past
+    /// what woke that burst ([`PreFireBurst::woken`]), whether the window was live then or was armed
+    /// since, as the burst went on. The burst may outlast the window: what began inside it is taken
+    /// in whole.
     #[must_use]
-    pub(crate) fn is_absorb_window_live(&self, now: Instant) -> bool {
-        self.absorb_window_if_live(now).is_some()
+    pub(crate) fn folds(&self) -> bool {
+        self.pre_fire_burst().is_some_and(|burst| self.absorb_window_if_live(burst.woken).is_some())
     }
 
     /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
@@ -1589,7 +1548,7 @@ mod tests {
     // WatchState projections: is_draining / the read in flight
     // -----------------------------------------------------------------------
 
-    use super::{AbsorbMode, AbsorbWindow};
+    use super::AbsorbMode;
     use crate::model::burst::{
         ActiveBurst, AwaitVerdict, EntryNote, EntryNotes, PathScope, PostFireBurst, PostFirePhase,
         PreFireBurst, PreFirePhase, Reach, Residual, StableReason, WindowOpening,
@@ -1643,7 +1602,7 @@ mod tests {
     }
 
     /// [`Watch::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
-    /// before its fire holds where something asked it for quiet, but for one born to fold and a
+    /// before its fire holds where something asked it for quiet, but for one that folds and a
     /// pattern's; a watch at rest holds no one.
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
@@ -1662,10 +1621,10 @@ mod tests {
             }),
             ..batching_burst()
         };
-        let folding = || {
-            let mut burst = asked();
-            burst.latch_fold();
-            burst
+        let absorbing = || {
+            let mut watch = subtree();
+            watch.arm_absorb(Instant::now() + MAX_SETTLE, AbsorbMode::ConsumeOnFirst);
+            watch
         };
         let pre_fire =
             |burst: PreFireBurst| WatchState::Active(ActiveBurst::PreFire(Box::new(burst)));
@@ -1677,7 +1636,7 @@ mod tests {
         assert!(holds(subtree(), awaiting(run(1, 1))), "a run in flight holds");
         assert!(holds(subtree(), pre_fire(asked())), "a burst asked for quiet holds");
         assert!(!holds(subtree(), pre_fire(batching_burst())), "a cold one does not");
-        assert!(!holds(subtree(), pre_fire(folding())), "a burst born to fold runs nothing");
+        assert!(!holds(absorbing(), pre_fire(asked())), "a burst that folds runs nothing");
         assert!(!holds(chain(), pre_fire(asked())), "a pattern's burst runs no command");
         assert!(!subtree().holds_ancestors(), "a watch at rest holds no one");
     }
@@ -1912,78 +1871,38 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // absorb window + fold-latch cascade
+    // absorb window: what it takes in, and what a fold leaves of it
     // -----------------------------------------------------------------------
 
-    /// `latch_fold` is a set-only monotone latch that reaches its target only through
-    /// `Active(PreFire)`; `is_fold_latched` reads it back. The cascade is asymmetric by construction:
-    /// `PostFire` has no latch (no-op), and `Idle` / `Pending` have no in-flight burst to override
-    /// (no-op). An unlatched `Active(PreFire)` reads `false` — the latch is the only thing that flips
-    /// it.
+    /// A burst before its fire folds by a window that ends past what woke it: one live then, or one
+    /// armed since, were it of no width. One woken as its window ends runs, as one with no window
+    /// does; and a watch at rest, or past its fire, has no burst to fold.
     #[test]
-    fn latch_fold_cascade_reaches_only_active_pre_fire() {
-        // Active(PreFire): latch flips the read.
-        let mut pre_fire = WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst())));
-        assert!(!pre_fire.is_fold_latched(), "fresh PreFire reads unlatched");
-        pre_fire.latch_fold();
-        assert!(pre_fire.is_fold_latched(), "latch flips the PreFire read");
+    fn a_burst_folds_by_a_window_that_ends_past_what_woke_it() {
+        let before = Instant::now();
+        let armed = before + SETTLE;
+        let ends = armed + SETTLE;
+        let folds = |state: WatchState, expiry: Option<Instant>| {
+            let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
+            watch.transition_state(state);
+            if let Some(expiry) = expiry {
+                watch.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
+            }
+            watch.folds()
+        };
+        let woken = |woken| {
+            let burst = PreFireBurst { woken, ..batching_burst() };
+            WatchState::Active(ActiveBurst::PreFire(Box::new(burst)))
+        };
 
-        // Active(PostFire): no latch field — latch is a no-op.
-        let mut post_fire = WatchState::Active(ActiveBurst::PostFire(Box::new(rebasing_post(
-            EntryNotes::default(),
-        ))));
-        post_fire.latch_fold();
-        assert!(!post_fire.is_fold_latched(), "PostFire has no latch — the cascade no-ops");
-
-        // Idle / Pending: no in-flight burst — latch is a no-op.
-        for mut state in [WatchState::Idle, pending()] {
-            state.latch_fold();
-            assert!(
-                !state.is_fold_latched(),
-                "no in-flight pre-fire burst ⇒ latch no-ops, read stays false",
-            );
+        assert!(folds(woken(armed), Some(ends)), "woken inside it");
+        assert!(folds(woken(before), Some(ends)), "met by its arming");
+        assert!(folds(woken(before), Some(armed)), "met by one of no width");
+        assert!(!folds(woken(ends), Some(ends)), "woken as it ends");
+        assert!(!folds(woken(armed), None), "no window");
+        for state in [WatchState::Idle, awaiting(run(1, 1))] {
+            assert!(!folds(state, Some(ends)), "no burst before its fire");
         }
-    }
-
-    /// `arm_absorb` is set-plus-retro-latch in one operation: it sets the window unconditionally
-    /// AND drives the latch cascade. On `Active(PreFire)` the in-flight burst retro-latches; on a
-    /// state with no in-flight pre-fire burst (`Idle`) the window still stands for the next burst's
-    /// birth consult but nothing latches. Re-arm is last-writer-wins over the whole window (mode
-    /// AND expiry).
-    #[test]
-    fn arm_absorb_sets_window_and_retro_latches_active_pre_fire() {
-        let resource = ResourceId::default();
-        let base = std::time::Instant::now();
-
-        // (i) Active(PreFire): window set AND in-flight burst retro-latched.
-        let mut active = at_rest(resource, ResourceKind::Dir);
-        active.transition_state(active_pre_fire());
-        assert!(!active.state().is_fold_latched(), "unlatched before arm");
-        active.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
-        assert_eq!(
-            active.absorb_window_if_live(base),
-            Some(&AbsorbWindow { expiry: base + SETTLE, mode: AbsorbMode::ConsumeOnFirst }),
-        );
-        assert!(active.state().is_fold_latched(), "arm retro-latches the in-flight PreFire burst");
-
-        // (ii) Idle: window stands for the next birth, nothing latches.
-        let mut idle = at_rest(resource, ResourceKind::Dir);
-        idle.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
-        assert!(idle.absorb_window_if_live(base).is_some(), "window armed on Idle");
-        assert!(
-            !idle.state().is_fold_latched(),
-            "Idle has no in-flight burst — nothing retro-latches",
-        );
-
-        // (iii) Re-arm: last-writer-wins over mode AND expiry.
-        let mut rearmed = at_rest(resource, ResourceKind::Dir);
-        rearmed.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
-        rearmed.arm_absorb(base + MAX_SETTLE, AbsorbMode::PersistUntil);
-        assert_eq!(
-            rearmed.absorb_window_if_live(base),
-            Some(&AbsorbWindow { expiry: base + MAX_SETTLE, mode: AbsorbMode::PersistUntil }),
-            "re-arm overwrites the window wholesale",
-        );
     }
 
     /// `note_absorb_fold` bumps `absorb_count` **unconditionally** (the fold happened), then retires
@@ -2044,26 +1963,6 @@ mod tests {
         watch.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
         watch.note_suppressed();
         assert_eq!(spawn_state(&watch).suppressed_count(), 1, "an event asked");
-    }
-
-    /// `is_absorb_window_live` live-gates on `now < expiry`: `None` is never live; an armed window
-    /// is live strictly before its expiry and inert at-or-after it (lazy expiry — the read never
-    /// clears the window).
-    #[test]
-    fn is_absorb_window_live_gates_on_expiry() {
-        let resource = ResourceId::default();
-        let base = std::time::Instant::now();
-
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        assert!(!watch.is_absorb_window_live(base), "no window armed ⇒ never live");
-
-        watch.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
-        assert!(watch.is_absorb_window_live(base), "before expiry ⇒ live");
-        assert!(
-            !watch.is_absorb_window_live(base + SETTLE),
-            "at expiry ⇒ inert (now < expiry is strict)"
-        );
-        assert!(!watch.is_absorb_window_live(base + SETTLE + SETTLE), "beyond expiry ⇒ inert");
     }
 
     /// A watch sits as the request that founded it, and as no request with one of its axes moved: a

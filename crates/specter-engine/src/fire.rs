@@ -19,7 +19,7 @@ impl Engine {
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
     ///   ([`crate::model::Watch::note_suppressed`]);
-    /// - a burst born under an `absorb` window ([`crate::model::WatchState::is_fold_latched`]) folds,
+    /// - a burst an `absorb` window takes in ([`crate::model::Watch::folds`]) folds,
     ///   [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst that
     ///   would have run;
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
@@ -48,7 +48,7 @@ impl Engine {
                 if !watch.differs() {
                     watch.note_suppressed();
                     None
-                } else if watch.state().is_fold_latched() {
+                } else if watch.folds() {
                     out.diagnostics
                         .push(Diagnostic::QuiescenceAbsorbed { watch: watch.reference(id) });
                     watch.note_absorb_fold();

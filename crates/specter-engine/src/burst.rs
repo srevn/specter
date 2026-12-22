@@ -91,7 +91,7 @@ impl Engine {
     /// ([`PathScope::Whole`]): silence before that read proves nothing, so a `settle` spent waiting
     /// for it is a wait no reader needs.
     ///
-    /// A burst before its fire stands, its window, its deadline and its fold latch with it: neither
+    /// A burst before its fire stands as it was, its window, its deadline and what woke it: neither
     /// a loss of word nor another tree under the name says when it was last asked for quiet. At rest
     /// one is born for the read, a Seed, and in place of a run's read in flight, which goes with
     /// the tree it was sent for: while the run is awaited, what would send one here waits for that
@@ -133,17 +133,8 @@ impl Engine {
                 burst.opened = opened;
             }
         } else {
-            // Birth consult: a burst born under a live `absorb` window freezes the fold latch, so a
-            // conclusion that would have run folds instead.
-            let fold_latched = watch.is_absorb_window_live(now);
-            let born = PreFireBurst::new(
-                EntryNotes::default(),
-                PathScope::Whole,
-                opened,
-                now,
-                fold_latched,
-                spec,
-            );
+            let born =
+                PreFireBurst::new(EntryNotes::default(), PathScope::Whole, opened, now, spec);
             self.watches.start_burst(id, Box::new(born));
         }
 
@@ -168,9 +159,6 @@ impl Engine {
         let (Some(spec), Some(watch)) = (self.settle_spec(id), self.watches.get_mut(id)) else {
             return;
         };
-        // Birth consult: a Standard burst born under a live `absorb` window freezes the fold latch,
-        // so its eventual fire folds into the baseline instead.
-        let fold_latched = watch.is_absorb_window_live(now);
         // Every pre-fire burst birth begins from the drained standing obligation: what a prior
         // terminal that read nothing parked is owed every closing read of this burst, so the region
         // it named cannot mtime-skip against the stale baseline.
@@ -183,10 +171,8 @@ impl Engine {
         let mut named = EntryNotes::default();
         named.note(trigger);
 
-        self.watches.start_burst(
-            id,
-            Box::new(PreFireBurst::new(named, parked, Some(opened), now, fold_latched, spec)),
-        );
+        self.watches
+            .start_burst(id, Box::new(PreFireBurst::new(named, parked, Some(opened), now, spec)));
     }
 
     /// `note` was said, from `origin`, while `watch`'s burst is in flight.
@@ -609,13 +595,9 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         };
-        // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
-        // folds the burst it restarts.
-        let fold_latched = watch.is_absorb_window_live(now);
         let parked = watch.take_standing_obligation();
         // A residual that holds anything is a burst's, which the restart replaces.
-        self.watches
-            .start_burst(id, Box::new(residual.into_pre_fire(parked, now, fold_latched, spec)));
+        self.watches.start_burst(id, Box::new(residual.into_pre_fire(parked, now, spec)));
         self.sweep_draining(out);
     }
 

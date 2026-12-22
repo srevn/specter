@@ -166,10 +166,10 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// are refused here with [`WireErrorCode::ShuttingDown`], and `Reload` by the reload itself,
     /// whatever asked for it ([`Self::reload`]). The actuator is in the middle of its grace pipeline;
     /// admitting a fresh `engine.step` from `Disable` / `Enable` (which mutate engine state) or
-    /// `Absorb` (which arms a window and may retro-latch an in-flight burst) would invalidate the
-    /// shutdown's premise that the engine is winding down. Read-only verbs (`Status`, `List`, `Show`)
-    /// and `Subscribe` (bin-local mutation only — flips `conn.role` without touching engine state)
-    /// stay accessible so operators can `tail` the wind-down.
+    /// `Absorb` (which arms a window, and has a burst in flight fold) would invalidate the shutdown's
+    /// premise that the engine is winding down. Read-only verbs (`Status`, `List`, `Show`) and
+    /// `Subscribe` (bin-local mutation only — flips `conn.role` without touching engine state) stay
+    /// accessible so operators can `tail` the wind-down.
     fn on_ipc_line(&mut self, token: Token, line: &[u8], now: Instant) {
         let trimmed =
             line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
@@ -419,8 +419,8 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Operator-requested `absorb` — the runtime fold-without-fire signal. Arms a window on each
     /// tree the watch fires on, its own or each one its template minted onto, so the next fireable
-    /// burst there (or one in flight, retro-latched) advances the baseline silently instead of
-    /// firing, folding an expected replication into the settled reference rather than echoing it.
+    /// burst there, or one in flight, advances the baseline silently instead of firing, folding an
+    /// expected replication into the settled reference rather than echoing it.
     ///
     /// [`Self::admit_watch`] admits a watch, as for [`Self::on_disable`]. A dynamic watch that holds
     /// no match arms nothing and is acked all the same: the verb reaches the matches the watch holds

@@ -78,9 +78,9 @@ pub(crate) enum WatchOrigin {
 #[derive(Debug, Default)]
 pub(crate) struct SpawnState {
     history: FireHistory,
-    /// The operator's `absorb` window, `None` where none is armed: the intent each burst consults
-    /// once, at its birth, to latch its fold ([`crate::model::PreFireBurst::fold_latched`]). Lent
-    /// only while live, so an expired window needs no clearing.
+    /// The operator's `absorb` window, `None` where none was armed or a fold spent it. One that
+    /// lapsed stays until another replaces it: a burst it takes in may outlast it
+    /// ([`crate::model::Watch::folds`]).
     absorb: Option<AbsorbWindow>,
     /// The bursts an `absorb` folded, the mirror of [`FireHistory::fire_count`].
     absorb_count: u64,
@@ -96,11 +96,11 @@ impl SpawnState {
         &self.history
     }
 
-    /// Its `absorb` window, where one is live at `now` (`now < expiry`): the one home of the liveness
-    /// test, read without `&mut`, so an expired window stays until it is replaced.
+    /// Its `absorb` window, where it is live at `at`, now or an instant past (`at < expiry`): the
+    /// one home of the liveness test.
     #[must_use]
-    pub(super) fn absorb_window_if_live(&self, now: Instant) -> Option<&AbsorbWindow> {
-        self.absorb.as_ref().filter(|window| now < window.expiry)
+    pub(super) fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
+        self.absorb.as_ref().filter(|window| at < window.expiry)
     }
 
     /// The bursts an `absorb` folded.
@@ -133,9 +133,8 @@ impl SpawnState {
         self.absorb = Some(AbsorbWindow { expiry, mode });
     }
 
-    /// A burst folded: counted whether or not the window is still live, since the latch, frozen at
-    /// the burst's birth, folds all the same; and a [`AbsorbMode::ConsumeOnFirst`] window, by the
-    /// mode it holds now, is spent. Saturating.
+    /// A burst folded: counted, saturating, and a [`AbsorbMode::ConsumeOnFirst`] window, by the mode
+    /// it holds now, is spent.
     pub(super) const fn note_absorb_fold(&mut self) {
         self.absorb_count = self.absorb_count.saturating_add(1);
         if matches!(self.absorb, Some(AbsorbWindow { mode: AbsorbMode::ConsumeOnFirst, .. })) {
@@ -169,11 +168,11 @@ pub struct FireHistory {
 /// Operator `absorb` window — the per-watch record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
-/// Plain data: a window past its `expiry` is inert, and lent only while live. Nothing is due at its
-/// expiry: an un-consumed window needs no wake-up to go inert.
+/// Plain data, lent only while live. Nothing is due at its expiry: an un-consumed window needs no
+/// wake-up to go inert.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct AbsorbWindow {
-    /// The instant at or past which the window is inert.
+    /// The instant it ends: a burst woken then or after is not taken in.
     pub expiry: Instant,
     /// Retirement discipline — see [`AbsorbMode`].
     pub mode: AbsorbMode,

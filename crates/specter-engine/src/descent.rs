@@ -178,8 +178,8 @@ impl Engine {
     /// `id`'s anchor's watch is on an object the watch has not read, of `kind`, as its slot's answer
     /// found it ([`Self::on_watch_outcome`]): the anchor it waited for, or another under the name
     /// of the one it held. The watch holds it, and reads it whole at once
-    /// ([`Self::read_whole_subtree`]): a burst before its fire stands, its deadline and its fold
-    /// latch with it, for a replaced anchor is a change like another. What it had read of the last
+    /// ([`Self::read_whole_subtree`]): a burst before its fire stands, its deadline and what woke
+    /// it as they were, for a replaced anchor is a change like another. What it had read of the last
     /// object goes, the claims under it let go, and what was said and owed of that object with it
     /// ([`release_view`]). One that waited comes to stand on its anchor's directory, where it has
     /// one ([`Self::stand`]), and where it had come to rest [`Diagnostic::PendingPathMaterialized`]
