@@ -538,7 +538,7 @@ impl Engine {
         let names = self.tree.names_between(watch.anchor(), resource)?;
         let Some((name, above)) = names.split_last() else {
             return Some(match watch.view()? {
-                TreeSnapshot::File(leaf) => ViewVerdict::leaf(&leaf, bound),
+                TreeSnapshot::File(leaf) => ViewVerdict::leaf(leaf, bound),
                 TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_metadata(), bound),
             });
         };
@@ -662,14 +662,15 @@ mod tests {
             let (watch, now) = (harness.watch("f").id(), harness.now());
             let mut engine = harness.into_engine();
             let read = engine.watches.get(watch).expect("at rest");
-            let (anchor, Some(TreeSnapshot::File(leaf))) = (read.anchor(), read.view()) else {
+            let (anchor, Some(TreeSnapshot::File(leaf))) = (read.anchor(), read.view().cloned())
+            else {
                 panic!("a file anchor reads a leaf")
             };
             let mut out = StepOutput::default();
             engine.on_watch_outcome(anchor, &[], WatchOutcome::Placed(bound(&leaf)), now, &mut out);
             let _ = engine.cancel_all_probes();
             let live = engine.watches.get(watch).expect("it holds its anchor");
-            (live.state().label(), live.has_view(), out.diagnostics.is_empty())
+            (live.state().label(), live.view().is_some(), out.diagnostics.is_empty())
         };
 
         let as_read = placed(|leaf| {

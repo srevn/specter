@@ -4,7 +4,7 @@
 use super::{MAX_SETTLE, SETTLE};
 use crate::model::{
     ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, ProbeSlot, Run,
-    StableReason, WatchState, WindowOpening,
+    StableReason, WindowOpening,
 };
 use specter_core::{
     CorrelationId, EntryPath, ProofObligation, SettleSpec, WindowOrigin, WindowTrigger,
@@ -21,12 +21,11 @@ pub(crate) fn run(first: u64, len: u32) -> Run {
     Run::with_files(CorrelationId::from(first), files).expect("a run holds an Effect")
 }
 
-/// A watch's state past its fire, awaiting `run`, which a quiet tree started.
+/// A burst past its fire, awaiting `run`, which a quiet tree started.
 #[must_use]
-pub(crate) fn awaiting(run: Run) -> WatchState {
-    WatchState::Active(ActiveBurst::PostFire(Box::new(
-        batching_burst().into_post_fire(run, &StableReason::Natural),
-    )))
+pub(crate) fn awaiting(run: Run) -> ActiveBurst {
+    let fired = batching_burst().into_post_fire(run, &StableReason::Natural);
+    ActiveBurst::PostFire(Box::new(fired))
 }
 
 /// What `set` holds, in its order.

@@ -91,9 +91,6 @@ impl<'e> WatchAccount<'e> {
             unwatchable,
         };
         match self.watch.state() {
-            WatchState::Idle => {
-                StateAccount::Idle { left_unread: left_unread(self.watch.standing_obligation()) }
-            }
             WatchState::Pending(descent) => match descent.finding() {
                 Some(DescentFinding::Absent(name)) => awaiting(name, None),
                 Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
@@ -106,39 +103,45 @@ impl<'e> WatchAccount<'e> {
                 // anchor.
                 None => awaiting(self.watch.anchor(), None),
             },
-            WatchState::Active(ActiveBurst::PreFire(burst)) => {
-                // The door finds a watch the registry holds, so its tree's burst opens for its
-                // settle.
-                let settle = self.settle_spec().settle;
-                let account = burst_account(burst, settle, now);
-                match burst.phase() {
-                    PreFirePhase::Batching { until } => {
-                        // What moves the read the burst rests for leaves `until`: a note or a longer
-                        // settle that moves it later rests the burst again there, and a shorter
-                        // settle sends the read there. It is sent at the later of the two.
-                        let (_, at) = burst.rest(settle);
-                        StateAccount::Batching {
+            WatchState::Held(held) => match held.burst() {
+                None => StateAccount::Idle { left_unread: left_unread(held.owed()) },
+                Some(ActiveBurst::PreFire(burst)) => {
+                    // The door finds a watch the registry holds, so its tree's burst opens for its
+                    // settle.
+                    let settle = self.settle_spec().settle;
+                    let account = burst_account(burst, settle, now);
+                    match burst.phase() {
+                        PreFirePhase::Batching { until } => {
+                            // What moves the read the burst rests for leaves `until`: a note or a
+                            // longer settle that moves it later rests the burst again there, and a
+                            // shorter settle sends the read there. It is sent at the later of the
+                            // two.
+                            let (_, at) = burst.rest(settle);
+                            StateAccount::Batching {
+                                burst: account,
+                                reads_in_ms: millis(
+                                    (*until).max(at).saturating_duration_since(now),
+                                ),
+                            }
+                        }
+                        PreFirePhase::Verifying { sent, .. } => StateAccount::Verifying {
                             burst: account,
-                            reads_in_ms: millis((*until).max(at).saturating_duration_since(now)),
+                            read_ms: millis(now.saturating_duration_since(*sent)),
+                        },
+                        PreFirePhase::Draining => {
+                            StateAccount::Draining { burst: account, held_by: self.held_by() }
                         }
                     }
-                    PreFirePhase::Verifying { sent, .. } => StateAccount::Verifying {
-                        burst: account,
+                }
+                Some(ActiveBurst::PostFire(burst)) => match burst.phase() {
+                    PostFirePhase::Awaiting(run) => StateAccount::Awaiting {
+                        commands: run.len(),
+                        ended: run.len().get().saturating_sub(run.outstanding()),
+                    },
+                    PostFirePhase::Rebasing { sent, .. } => StateAccount::Rebasing {
                         read_ms: millis(now.saturating_duration_since(*sent)),
                     },
-                    PreFirePhase::Draining => {
-                        StateAccount::Draining { burst: account, held_by: self.held_by() }
-                    }
-                }
-            }
-            WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase() {
-                PostFirePhase::Awaiting(run) => StateAccount::Awaiting {
-                    commands: run.len(),
-                    ended: run.len().get().saturating_sub(run.outstanding()),
                 },
-                PostFirePhase::Rebasing { sent, .. } => {
-                    StateAccount::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
-                }
             },
         }
     }
@@ -209,7 +212,7 @@ impl<'e> WatchAccount<'e> {
     /// Its tree as last read, where the engine holds one.
     #[must_use]
     pub fn view(self) -> Option<TreeSnapshot> {
-        self.watch.view()
+        self.watch.view().cloned()
     }
 
     /// What its view is measured against.

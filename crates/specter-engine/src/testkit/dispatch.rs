@@ -3,10 +3,11 @@
 //! looks down its path, and its watches and slots are named by their numbers.
 
 use super::SETTLE;
-use crate::model::{Resource, Tree, WatchState};
+use crate::model::{Resource, Tree};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::{
-    ClassSet, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId, WatchId,
+    ClassSet, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId, StateLabel,
+    WatchId,
 };
 use std::time::Instant;
 
@@ -72,8 +73,9 @@ pub(crate) fn seed_to_idle_with(
         out.effects().is_empty(),
         "a fresh Seed never fires an Effect (single Authoritative pin)",
     );
-    assert!(
-        matches!(engine.watches.get(watch).unwrap().state(), WatchState::Idle),
+    assert_eq!(
+        engine.watches.get(watch).unwrap().state().label(),
+        StateLabel::Idle,
         "one Authoritative Seed sample pins the baseline → Idle for {watch:?}",
     );
     at

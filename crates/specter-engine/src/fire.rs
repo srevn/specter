@@ -5,8 +5,7 @@ use crate::Engine;
 use crate::model::{Reaction, Run, RunEnd, StableReason};
 use crate::output::StepOutput;
 use specter_core::{
-    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, ResourceKind,
-    WatchId,
+    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, WatchId,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
@@ -107,9 +106,7 @@ impl Engine {
             StableReason::Natural => None,
             StableReason::Forced(origin) => Some(origin.clone()),
         };
-        // A commit classifies the anchor before any burst concludes; the fallback anchors the
-        // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
-        let anchor_kind = watch.kind().unwrap_or(ResourceKind::Dir);
+        let anchor_kind = watch.held()?.kind();
         // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
         let exclude =
             watch.scan_config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));

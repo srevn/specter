@@ -2,7 +2,7 @@
 //! brought to that view, and a view let go whole with the claims under it.
 
 use crate::claim::{claim_watch, release_watch};
-use crate::model::{Baseline, ClaimKey, Tree, TreeSnapshot, Watch, Watches};
+use crate::model::{Baseline, ClaimKey, HeldAnchor, Tree, TreeSnapshot, Watch, Watches};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
@@ -121,21 +121,15 @@ fn release_listed(
     }
 }
 
-/// Take `id`'s view, and what was said and owed of it ([`Watch::take_view`]), and give back every
-/// claim under it ([`release_listed`]): the view's entries are those claims' membership, so the two
-/// go together, with the object the view was read of. No claim is given back where the watch holds
-/// no view, or a file's, which lists nothing below its anchor: a second call finds none.
+/// Give back every claim `watch` holds under `anchor`, its anchor's slot, as `held` goes, with the
+/// object at the anchor or with the watch: the entries of its view are those claims' membership
+/// ([`release_listed`]). There are none where no read has read that object, or where it is a file.
 pub(crate) fn release_view(
-    id: WatchId, tree: &mut Tree, watches: &mut Watches, out: &mut StepOutput,
+    held: &HeldAnchor, watch: WatchId, anchor: ResourceId, tree: &mut Tree, out: &mut StepOutput,
 ) {
-    let Some(watch) = watches.get_mut(id) else {
-        return;
-    };
-    let anchor = watch.anchor();
-    let Some(TreeSnapshot::Dir(listing)) = watch.take_view() else {
-        return;
-    };
-    release_listed(&listing, id, anchor, tree, out);
+    if let Some(TreeSnapshot::Dir(listing)) = held.view() {
+        release_listed(listing, watch, anchor, tree, out);
+    }
 }
 
 /// Claim for `watch` the kernel watch of each entry `diff` created or renamed to that holds one, as
@@ -220,7 +214,7 @@ fn claim_departed(watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut S
 /// ([`splice`]); bring the claims under the root's slot to the view — the entries it dropped release
 /// theirs ([`release_deleted`]), those it added claim theirs as it lists them ([`claim_created`]),
 /// and those it still shows that the Tree holds departed ask again ([`claim_departed`]); and install
-/// the view ([`crate::model::Watch::install_view_dir`]).
+/// the view ([`crate::model::Watch::install_view`]).
 ///
 /// Returns what it committed; `None` where the view holds no place for it, or the Tree no slot, which
 /// changes nothing.
@@ -260,7 +254,7 @@ pub(crate) fn graft(
         prior: PriorView::new(replaced.cloned().map(TreeSnapshot::Dir), watch.baseline()),
         answer: TreeSnapshot::Dir(Arc::clone(answer)),
     };
-    watches.get_mut(id)?.install_view_dir(view);
+    watches.get_mut(id)?.install_view(TreeSnapshot::Dir(view));
     Some(commit)
 }
 
@@ -651,7 +645,8 @@ mod tests {
             crate::claim::claim_watch(&mut tree, g, another, ClassSet::CONTENT, &mut seeded);
 
             let mut out = StepOutput::default();
-            release_view(watch, &mut tree, &mut watches, &mut out);
+            let held = watches.get(watch).and_then(Watch::held).expect("it holds its anchor");
+            release_view(held, watch, root, &mut tree, &mut out);
             assert_eq!(asks(&tree, &out), [(d, None), (e, None)], "the view's two watches let go");
             assert_eq!(tree.find(root, "g"), Some(g), "another watch's slot stands");
             assert_eq!(tree.len(), 3, "`/`, `/root` and `g`, and no other beside them");
@@ -686,7 +681,7 @@ mod tests {
                     &[("sub", covered(Arc::new(DirSnapshot::new(stamp, [].into()))))],
                 )
             };
-            watches.get_mut(watch).unwrap().install_view_dir(view(0));
+            watches.get_mut(watch).unwrap().install_view(TreeSnapshot::Dir(view(0)));
             let response = view(1);
             let prior = watches.get(watch).and_then(Watch::view_dir).map(|view| view.dir_hash());
             assert_eq!(prior, Some(response.dir_hash()));
@@ -904,7 +899,8 @@ mod tests {
             let _ = tree.ensure_child(a, "b").expect("test live parent");
 
             let prior_current = dir_snapshot_nested_at(100, &[("a", uncovered(2))]);
-            watches.get_mut(watch).unwrap().install_view_dir(Arc::clone(&prior_current));
+            let prior = TreeSnapshot::Dir(Arc::clone(&prior_current));
+            watches.get_mut(watch).unwrap().install_view(prior);
 
             let response = dir_snapshot_nested_at(200, &[]);
 
@@ -945,7 +941,8 @@ mod tests {
                 &mut StepOutput::default(),
             );
             let prior_current = dir_snapshot_nested_at(100, &[("foo", leaf(EntryKind::File, 42))]);
-            watches.get_mut(watch).unwrap().install_view_dir(Arc::clone(&prior_current));
+            let prior = TreeSnapshot::Dir(Arc::clone(&prior_current));
+            watches.get_mut(watch).unwrap().install_view(prior);
             // A directory's identity is its listing's root metadata: stamped with the file's inode.
             let nested_subtree = covered_at(42, &[("nested.rs", leaf(EntryKind::File, 99))]);
             let response = dir_snapshot_nested_at(200, &[("foo", nested_subtree)]);

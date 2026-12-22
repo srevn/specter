@@ -1,6 +1,6 @@
-//! A standing obligation: what a burst that abandoned at its ceiling was told, parked with its watch,
-//! so that the region it named cannot stand on a stale baseline once the obstruction heals. It rides
-//! the next burst's read, never a poll: the park keeps the abandon's intent to stop reading.
+//! What a burst that abandoned at its ceiling was told, left owed with what its watch holds of its
+//! anchor, so that the region it named cannot stand on a stale baseline once the obstruction heals.
+//! It rides the next burst's read, never a poll: the park keeps the abandon's intent to stop reading.
 
 use super::{chains, path, reads_whole, request, undischarged};
 use specter_core::{

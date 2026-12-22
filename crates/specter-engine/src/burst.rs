@@ -117,8 +117,8 @@ impl Engine {
             return;
         };
         // What was parked testifies to activity no run answered, so it asks for quiet as well, and
-        // the whole subtree holds it. A burst that stands drained it at its birth.
-        let parked = watch.take_standing_obligation();
+        // the whole subtree holds it. A burst that stands took it at its birth.
+        let parked = watch.take_owed();
         let opened = (asked.is_some() || !parked.is_empty()).then_some(WindowOpening {
             at: now,
             origin: WindowOrigin { by: WindowTrigger::Event, path: asked.map(LossyPath::from) },
@@ -157,14 +157,13 @@ impl Engine {
         if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
-        // `require` proved the watch live and Idle: what times its burst.
+        // `require` proved the watch live and at rest: what times its burst.
         let (Some(spec), Some(watch)) = (self.settle_spec(id), self.watches.get_mut(id)) else {
             return;
         };
-        // Every pre-fire burst birth begins from the drained standing obligation: what a prior
-        // terminal that read nothing parked is owed every closing read of this burst, so the region
-        // it named cannot mtime-skip against the stale baseline.
-        let parked = watch.take_standing_obligation();
+        // Every pre-fire burst's birth takes what a burst that gave up left owed: every closing read
+        // of this one reads it, so the region it named cannot mtime-skip against the stale baseline.
+        let parked = watch.take_owed();
         let opened = WindowOpening {
             at: now,
             origin: WindowOrigin {
@@ -226,7 +225,7 @@ impl Engine {
             return;
         };
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
-            unreachable!("note: watch {watch:?} not Active after require proved it");
+            unreachable!("note: watch {watch:?} in no burst after require proved it");
         };
         burst.named.note(note.clone());
         burst.opened = Some(WindowOpening {
@@ -372,9 +371,9 @@ impl Engine {
              watch = {id:?})",
         );
 
-        // The read is *loud*: `require` proved `Active(PreFire)` and nothing mutates watch state
-        // between the gate and here, so a `None` is a broken state machine, not a silent no-probe
-        // wedge.
+        // The read is *loud*: `require` proved a burst before its fire and nothing mutates watch
+        // state between the gate and here, so a `None` is a broken state machine, not a silent
+        // no-probe wedge.
         let Some((root, obligation)) = self.watches.get(id).and_then(|watch| {
             let burst = watch.pre_fire_burst()?;
             let read = match reach {
@@ -393,8 +392,8 @@ impl Engine {
             }))
         }) else {
             unreachable!(
-                "transition_to_verifying: watch {id:?} not \
-                 Active(PreFire) after require proved it"
+                "transition_to_verifying: watch {id:?} in no burst \
+                 before its fire after require proved it"
             );
         };
 
@@ -437,7 +436,7 @@ impl Engine {
             self.watches.get(id).and_then(|w| Some((w, w.post_fire_burst()?)))
         else {
             unreachable!(
-                "rebase_walk: watch {id:?} not Active(PostFire) at its run's last completion"
+                "rebase_walk: watch {id:?} not past its fire at its run's last completion"
             );
         };
         walk(watch, burst.rebase(|| self.unwatched_entries(id).into_scope()))
@@ -475,8 +474,8 @@ impl Engine {
     /// holds by representability (`Awaiting` holds no slot). [`Self::emit_owner_probe`] reads the
     /// walk back off the phase.
     ///
-    /// **Non-Active early return.** Every caller has verified `Active(PostFire(Awaiting))` before
-    /// reaching here. Defensively early-returning on non-Active matches `transition_to_verifying`'s
+    /// **Early return off the fire.** Every caller has verified that the watch awaits its run before
+    /// reaching here. Defensively early-returning anywhere else matches `transition_to_verifying`'s
     /// strict policy and avoids the latent bug where a stray call mints a correlation and emits a
     /// Probe op while failing to write the phase — stranding the correlation, whose late response
     /// would stale-detect against an unarmed state.
@@ -494,13 +493,13 @@ impl Engine {
              watch = {watch:?})",
         );
 
-        // Loud arm. `require` proved `Active(PostFire)`, so `post_fire_burst_mut` resolving `None`
+        // Loud arm. `require` proved a burst past its fire, so `post_fire_burst_mut` resolving `None`
         // means the state machine broke between the gate and the arm — loud crash, not a silent
         // no-probe wedge (co-required with the choke's read-back).
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) else {
             unreachable!(
                 "transition_to_rebasing: watch {watch:?} not \
-                 Active(PostFire) after require proved it"
+                 past its fire after require proved it"
             );
         };
         burst.send_rebase(ProbeSlot::armed(self.correlations.next()), root, obligation, now);
@@ -509,9 +508,9 @@ impl Engine {
         self.emit_owner_probe(watch, out);
     }
 
-    /// Active → Idle: the burst ends, and the draining watches are swept, a hold dropping where its
-    /// burst finishes ([`Self::sweep_draining`]). Idempotent: a watch at rest or without its anchor
-    /// finishes nothing and sweeps nothing.
+    /// The burst ends and its watch rests, and the draining watches are swept, a hold dropping where
+    /// its burst finishes ([`Self::sweep_draining`]). Idempotent: a watch at rest or without its
+    /// anchor finishes nothing and sweeps nothing.
     ///
     /// **Cancel-first entry precondition.** No caller may reach here with `watch`'s `ProbeSlot` still
     /// armed — the burst it ends is dropped, and an armed Verifying/Rebasing slot reaching that drop
@@ -526,19 +525,18 @@ impl Engine {
         //    it disarmed the slot via take_owner_probe; nothing between that disarm and the call
         //    re-arms.
         //  - The Awaiting-phase caller (on_effect_complete, through restart_or_finish, at the last
-        //    completion of a run that left nothing to read) is guarded to Active(PostFire(Awaiting))
-        //    — Awaiting holds no slot.
-        //  - The anchor's loss (lose_anchor) disarms first, by cancel_owner_probe. Named at this
-        //    boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires frames
-        //    downstream and is structurally bypassed by every test that pre-consumes the slot. The
-        //    tripwire stays the release fail-stop; this makes the omission fail in unit tests on
-        //    the dev (kqueue) platform too. A stale id yields None, so the assert holds trivially
-        //    and the edge finishes nothing.
+        //    completion of a run that left nothing to read) awaited its run, and Awaiting holds no
+        //    slot.
+        // Named at this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that
+        // fires frames downstream and is structurally bypassed by every test that pre-consumes the
+        // slot. The tripwire stays the release fail-stop; this makes the omission fail in unit tests
+        // on the dev (kqueue) platform too. A stale id yields None, so the assert holds trivially
+        // and the edge finishes nothing.
         debug_assert!(
             self.probe_correlation(id).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
-             must consume it first (cancel_owner_probe on an anchor's loss; \
-             take_owner_probe on a response path); watch = {id:?}",
+             must consume it first (take_owner_probe on a response path); \
+             watch = {id:?}",
         );
         // At rest before the sweep, whose query it leaves: a watch at rest holds no one.
         if self.watches.finish_burst(id) {
@@ -578,11 +576,11 @@ impl Engine {
     /// the next ([`Watch::take_burst_residual`]) restarts a burst in place, where it holds anything;
     /// otherwise the burst finishes ([`Self::finish_burst_to_idle`]).
     ///
-    /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
-    /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
-    /// run absorbed. The move is in place — the burst, on either side of the fire, replaced by a
-    /// pre-fire one — so no claim is released or installed. A restart an `absorb` takes in holds
-    /// nothing back ([`Watch::holds_ancestors`]): the draining watches are swept once it stands
+    /// The restart is born as every pre-fire burst is, owing what a burst that gave up left owed
+    /// (`Residual::into_pre_fire`): a rebase that could not read has just left what its run absorbed
+    /// there. The move is in place — the burst, on either side of the fire, replaced by a pre-fire
+    /// one — so no claim is released or installed. A restart an `absorb` takes in holds nothing back
+    /// ([`Watch::holds_ancestors`]): the draining watches are swept once it stands
     /// ([`Self::sweep_draining`]). The restart rests for its first read, settle-debounced and
     /// deadline-bounded as any burst, so it cannot livelock.
     ///
@@ -606,7 +604,7 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         };
-        let parked = watch.take_standing_obligation();
+        let parked = watch.take_owed();
         // A residual that holds anything is a burst's, which the restart replaces.
         self.watches.start_burst(id, Box::new(residual.into_pre_fire(parked, now, spec)));
         self.sweep_draining(out);
@@ -705,8 +703,8 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::model::{
-        Deadline, EntryNote, PathScope, PreFireBurst, PreFirePhase, Reach, Watch, WatchState,
-        WindowOpening, WindowReopening,
+        Deadline, EntryNote, PathScope, PreFireBurst, PreFirePhase, Reach, Watch, WindowOpening,
+        WindowReopening,
     };
     use crate::output::StepOutput;
     use crate::testkit::{
@@ -720,8 +718,8 @@ mod tests {
     use specter_core::{
         ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, EntryPath, FsEvent, FsIdentity,
         LeafEntry, ProbeFailure, ProbeOutcome, ProbeRead, ProofAuthority, ProofObligation,
-        ResourceId, ResourceKind, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowOrigin,
-        WindowTrigger,
+        ResourceId, ResourceKind, StateLabel, SubtreeScan, SubtreeWalk, WatchId, WatchRequest,
+        WindowOrigin, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1111,10 +1109,9 @@ mod tests {
         assert!(unread(&engine).is_empty(), "a closing read that read clears it");
     }
 
-    /// `finish_burst_to_idle` reached with a *genuinely armed* `Active(PreFire(Verifying))` (the
-    /// slot in flight, NOT pre-consumed) is loud rather than silently stranding its correlation:
-    /// its entry assert trips in a debug build, and in a release one the slot's own tripwire as the
-    /// burst is dropped.
+    /// `finish_burst_to_idle` reached with a *genuinely armed* `Verifying` burst (the slot in flight,
+    /// NOT pre-consumed) is loud rather than silently stranding its correlation: its entry assert
+    /// trips in a debug build, and in a release one the slot's own tripwire as the burst is dropped.
     #[test]
     #[cfg_attr(
         debug_assertions,
@@ -1174,8 +1171,9 @@ mod tests {
 
         engine.finish_burst_to_idle(watch, &mut out);
 
-        assert!(
-            matches!(engine.watches.get(watch).unwrap().state(), WatchState::Idle),
+        assert_eq!(
+            engine.watches.get(watch).unwrap().state().label(),
+            StateLabel::Idle,
             "legitimate disarmed caller path returns the watch to Idle",
         );
     }
@@ -1295,9 +1293,9 @@ mod tests {
 
     #[test]
     fn precondition_diagnoses_active_helper_called_on_idle() {
-        // `transition_to_verifying` requires `Active(PreFire(_))`. Calling it on a fresh Idle watch
-        // triggers the precondition: the helper bails without minting a correlation, without emitting
-        // a Probe, and surfaces `InvalidBurstTransition` tagged with `observed: Idle`.
+        // `transition_to_verifying` requires a burst before its fire. Calling it on a fresh Idle
+        // watch triggers the precondition: the helper bails without minting a correlation, without
+        // emitting a Probe, and surfaces `InvalidBurstTransition` tagged with `observed: Idle`.
         let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
 
@@ -1614,7 +1612,7 @@ mod tests {
     /// or the whole subtree owed, roots at the anchor and reads it whole; nothing to read is no walk.
     mod walk {
         use crate::burst::walk;
-        use crate::model::{PathScope, PathSet, Watch};
+        use crate::model::{PathScope, PathSet, TreeSnapshot, Watch};
         use crate::testkit::{anchor_request, path_set};
         use specter_core::testkit::{
             covered, denied, dir_snapshot, dir_snapshot_nested, entry_path,
@@ -1636,7 +1634,7 @@ mod tests {
             };
             let mut watch = Watch::requested(ResourceId::default(), &request);
             let _ = watch.hold_anchor(ResourceKind::Dir);
-            watch.install_view_dir(snapshot);
+            watch.install_view(TreeSnapshot::Dir(snapshot));
             watch
         }
 
@@ -1831,14 +1829,14 @@ mod tests {
                 walk(&watch, PathScope::Whole),
                 Some((root, ProofObligation::WholeSubtree)) if root.is_base(),
             ));
-            let _ = watch.take_view();
+            let _ = watch.hold_anchor(ResourceKind::Dir);
             let paths = PathScope::Paths(path_set(&["/root/a"]));
             assert!(
                 matches!(
                     walk(&watch, paths),
                     Some((root, ProofObligation::WholeSubtree)) if root.is_base(),
                 ),
-                "over no view",
+                "over another object, nothing of it read",
             );
         }
     }

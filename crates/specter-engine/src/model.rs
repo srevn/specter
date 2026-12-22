@@ -15,7 +15,7 @@ mod tree;
 mod watch;
 mod watches;
 
-pub(crate) use anchor::{DescentFinding, WatchState};
+pub(crate) use anchor::{DescentFinding, HeldAnchor, WatchState};
 pub use burst::RunEnd;
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,

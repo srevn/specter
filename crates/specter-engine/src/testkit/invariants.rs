@@ -157,7 +157,7 @@ mod tests {
     //! Each rule trips on a breach forged on the model, as no step leaves one.
 
     use super::assert_invariants;
-    use crate::model::{ClaimKey, EntryNote, Reach, Watch};
+    use crate::model::{ClaimKey, EntryNote, Reach, TreeSnapshot, Watch};
     use crate::testkit::{NO_EVENTS, PRESSURE, anchor_request};
     use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
@@ -254,7 +254,7 @@ mod tests {
         let (mut engine, watch, _, w) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
         let _ = live.hold_anchor(ResourceKind::Dir);
-        live.install_view_dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
+        live.install_view(TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, 1)])));
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
         let _ = engine.tree.claim(b, ClaimKey::Descendant(watch), NO_EVENTS);
         assert_invariants(&engine);
@@ -268,7 +268,8 @@ mod tests {
         let (mut engine, watch, _, w) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
         let _ = live.hold_anchor(ResourceKind::Dir);
-        live.install_view_dir(dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]));
+        let view = dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]);
+        live.install_view(TreeSnapshot::Dir(view));
         let _ = engine.tree.ensure_child(w, "a").expect("a live /d/w");
         assert_invariants(&engine);
     }

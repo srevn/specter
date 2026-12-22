@@ -22,7 +22,7 @@
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::graft::release_view;
-use crate::model::{Baseline, ClaimKey, DescentFinding, Watch};
+use crate::model::{Baseline, ClaimKey, DescentFinding, Watch, WatchState};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
@@ -179,8 +179,8 @@ impl Engine {
     /// found it ([`Self::on_watch_outcome`]): the anchor it waited for, or another under the name
     /// of the one it held. The watch holds it, and reads it whole at once
     /// ([`Self::read_whole_subtree`]): a burst before its fire stands, its deadline and what woke
-    /// it as they were, for a replaced anchor is a change like another. What it had read of the last
-    /// object goes, the claims under it let go, and what was said and owed of that object with it
+    /// it as they were, for a replaced anchor is a change like another. What else it held of the
+    /// last object goes ([`Watch::hold_anchor`]), the claims under its view let go
     /// ([`release_view`]). One that waited comes to stand on its anchor's directory, where it has
     /// one ([`Self::stand`]), and where it had come to rest [`Diagnostic::PendingPathMaterialized`]
     /// says its wait lifted, with the word it read. While its run is awaited the finding waits for
@@ -193,29 +193,33 @@ impl Engine {
     pub(crate) fn hold_anchor(
         &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
-        if self.watches.get(id).is_some_and(|watch| watch.state().awaits_run()) {
-            self.owe_whole_subtree(id, Some(now));
-            return;
-        }
-        release_view(id, &mut self.tree, &mut self.watches, out);
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let descent = watch.hold_anchor(kind);
+        if watch.state().awaits_run() {
+            self.owe_whole_subtree(id, Some(now));
+            return;
+        }
+        let ended = watch.hold_anchor(kind);
         let asked = match watch.baseline() {
             Baseline::Unset => None,
             Baseline::Absent | Baseline::Snapshot(_) => Some(Arc::clone(watch.path())),
         };
-        if let Some(descent) = descent {
-            if descent.finding().is_some() {
-                out.diagnostics.push(Diagnostic::PendingPathMaterialized {
-                    watch: watch.reference(id),
-                    prior: descent.label(),
-                    witness: descent.witness(),
-                });
+        match ended {
+            WatchState::Held(last) => {
+                release_view(&last, id, watch.anchor(), &mut self.tree, out);
             }
-            if let Some(dir) = self.tree.parent(watch.anchor()) {
-                self.stand(id, dir, out);
+            WatchState::Pending(descent) => {
+                if descent.finding().is_some() {
+                    out.diagnostics.push(Diagnostic::PendingPathMaterialized {
+                        watch: watch.reference(id),
+                        prior: descent.label(),
+                        witness: descent.witness(),
+                    });
+                }
+                if let Some(dir) = self.tree.parent(watch.anchor()) {
+                    self.stand(id, dir, out);
+                }
             }
         }
         self.read_whole_subtree(id, asked, now, out);
@@ -225,11 +229,12 @@ impl Engine {
     }
 
     /// `id`'s anchor is not there, or refused it, as `finding` says: the watch gives up all it held
-    /// of it — the read in flight, cancelled, its view, what it owed a read and the claims under
-    /// it, let go ([`release_view`]), its claim on the anchor, and its burst, ended with the quiet
-    /// it waited for — or, where it held none, its claim that awaited the answer. The baseline
-    /// stands, for the anchor's return to be measured against. While its run is awaited the finding
-    /// waits, as at a hold ([`Self::hold_anchor`]), and the watch gives up nothing.
+    /// of it ([`crate::model::Watches::lose_anchor`]). The read in flight is cancelled and the claims
+    /// under its view are let go ([`release_view`]); its burst ends, with the quiet it waited for,
+    /// and what drained for it is rested ([`Self::sweep_draining`]). Its claim on the anchor goes
+    /// too, or, where it held none, the one that awaited the answer. The baseline stands, for the
+    /// anchor's return to be measured against. While its run is awaited the finding waits, as at a
+    /// hold ([`Self::hold_anchor`]), and the watch gives up nothing.
     ///
     /// Either way it is stopped at `finding` ([`Self::stop`]): where it holds its anchor still, that
     /// moves where it stands alone.
@@ -244,13 +249,15 @@ impl Engine {
             self.owe_whole_subtree(id, None);
         } else {
             let anchor = watch.anchor();
+            // A read in flight panics where its burst is dropped.
             self.cancel_owner_probe(id, out);
-            release_view(id, &mut self.tree, &mut self.watches, out);
-            release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
-            self.finish_burst_to_idle(id, out);
-            if let Some(watch) = self.watches.get_mut(id) {
-                watch.lose_anchor();
+            if let Some(held) = self.watches.lose_anchor(id) {
+                release_view(&held, id, anchor, &mut self.tree, out);
+                if held.burst().is_some() {
+                    self.sweep_draining(out);
+                }
             }
+            release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
         }
         self.stop(id, finding, out);
     }

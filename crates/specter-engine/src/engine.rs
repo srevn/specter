@@ -217,7 +217,9 @@ impl Engine {
         self.dispatch_ledger.forget(id);
         // While the registry holds the watch, whose view names the claims under it. No detach runs
         // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
-        release_view(id, &mut self.tree, &mut self.watches, out);
+        if let Some(held) = self.watches.get(id).and_then(Watch::held) {
+            release_view(held, id, anchor, &mut self.tree, out);
+        }
         release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
         if let Some(prefix) = prefix {
             release_watch(&mut self.tree, prefix, ClaimKey::Prefix(id), out);

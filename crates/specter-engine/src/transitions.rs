@@ -233,22 +233,17 @@ impl Engine {
             ProbeOutcome::Failed(failure) => return CertifiedResponse::Failed(failure),
         };
 
-        let Some(watch) = self.watches.get(id) else {
+        let Some((watch, held)) = self.watches.get(id).and_then(|w| Some((w, w.held()?))) else {
             debug_assert!(
                 false,
-                "certify_probe_response: absent watch {id:?} — \
-                 probe_gate dispatches only on Active(Verifying | Rebasing)",
+                "certify_probe_response: watch {id:?} absent, or without its anchor — \
+                 probe_gate dispatches a burst's read alone",
             );
             return CertifiedResponse::Degraded;
         };
 
-        let response_kind = match &answer {
-            TreeSnapshot::Dir(_) => ResourceKind::Dir,
-            TreeSnapshot::File(_) => ResourceKind::File,
-        };
-        if let Some(prior_kind) = watch.kind()
-            && prior_kind != response_kind
-        {
+        let (prior_kind, response_kind) = (held.kind(), answer.kind());
+        if prior_kind != response_kind {
             debug_assert!(
                 false,
                 "walker contract violated: response {response_kind:?} \
@@ -403,9 +398,9 @@ impl Engine {
 
     /// Commit `answer`, a walk's answer at `root` that read all it was sent for, to `id`'s view: a
     /// directory's through [`graft`], which brings the claims under the root to it; a file anchor's
-    /// leaf in place ([`crate::model::Watch::install_view_file`]), its diff of the two leaves, or
-    /// of the leaf alone where the view held none. Returns what it committed; `None` where the view
-    /// holds no place for it, which changes nothing.
+    /// leaf in place ([`crate::model::Watch::install_view`]), its diff of the two leaves, or of the
+    /// leaf alone where the view held none. Returns what it committed; `None` where the view holds
+    /// no place for it, which changes nothing.
     ///
     /// The answer's kind is the watch's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
@@ -424,7 +419,7 @@ impl Engine {
                     prior: PriorView::new(prior.map(TreeSnapshot::File), watch.baseline()),
                     answer: TreeSnapshot::File(leaf.clone()),
                 };
-                watch.install_view_file(leaf);
+                watch.install_view(TreeSnapshot::File(leaf));
                 Some(commit)
             }
         }
@@ -574,17 +569,17 @@ impl Engine {
     ///
     /// # Per-watch dispatch
     ///
-    /// - **`Active(_)`, past its conclusion** ([`WatchState::has_concluded`]) — it keeps its place
+    /// - **In a burst past its conclusion** ([`WatchState::has_concluded`]) — it keeps its place
     ///   and owes the whole subtree ([`Engine::owe_whole_subtree`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
     ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
     ///   so one stepped while the command runs lost only what was said under it, and the read after
     ///   the run takes the whole subtree, the read an overflow asks for. A rebase in flight may have
     ///   read before the loss, so the burst it restarts reads the whole subtree.
-    /// - **`Idle`, or `Active(_)` still proving its quiet** — it reads the whole subtree at once
+    /// - **At rest, or in a burst still proving its quiet** — it reads the whole subtree at once
     ///   ([`Engine::read_whole_subtree`]), an overflow asking it for no quiet: a burst that stands
     ///   waits its settle out whole.
-    /// - **`Pending(_)`** — it holds no anchor to read: it looks down its path again in the step's
+    /// - **Without its anchor** — it has nothing to read: it looks down its path again in the step's
     ///   round, once the asks above are answered, so a note the overflow lost of the directory it
     ///   stands on cannot leave it waiting for a name that is there.
     ///
@@ -606,15 +601,13 @@ impl Engine {
                 continue;
             };
             match watch.state() {
-                WatchState::Active(_) if watch.state().has_concluded() => {
-                    self.owe_whole_subtree(id, Some(now));
-                }
-                WatchState::Idle | WatchState::Active(_) => {
-                    self.read_whole_subtree(id, None, now, out);
-                }
                 WatchState::Pending(_) => {
                     out.descents.insert(id);
                 }
+                WatchState::Held(_) if watch.state().has_concluded() => {
+                    self.owe_whole_subtree(id, Some(now));
+                }
+                WatchState::Held(_) => self.read_whole_subtree(id, None, now, out),
             }
         }
 
@@ -634,17 +627,15 @@ impl Engine {
         let Some(watch) = self.watches.get(id) else {
             return;
         };
-        match watch.state() {
-            WatchState::Idle if watch.has_view() => {
-                self.start_standard_burst(id, note.clone(), now, out);
-            }
-            WatchState::Idle => {
+        match watch.held().map(|held| (held.burst(), held.view())) {
+            Some((None, Some(_))) => self.start_standard_burst(id, note.clone(), now, out),
+            Some((None, None)) => {
                 self.read_whole_subtree(id, Some(Arc::clone(note.path())), now, out);
             }
             // A burst is told it. No caller hands over a watch without its anchor: an event's
             // dispatch filters it at the source, and a bind compares a view, which a held anchor
             // alone has. The gate says such a breach.
-            WatchState::Active(_) | WatchState::Pending(_) => self.note(id, note, origin, now, out),
+            Some((Some(_), _)) | None => self.note(id, note, origin, now, out),
         }
     }
 
@@ -1013,7 +1004,7 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::DescentFinding;
+    use crate::model::{DescentFinding, HeldAnchor, Watch};
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
@@ -1078,7 +1069,7 @@ mod tests {
         let (watch, now) = (harness.watch("w").id(), harness.now());
         let mut engine = harness.into_engine();
         assert_eq!(
-            engine.watches.get(watch).and_then(crate::model::Watch::kind),
+            engine.watches.get(watch).and_then(Watch::held).map(HeldAnchor::kind),
             Some(ResourceKind::File)
         );
 
@@ -1122,7 +1113,7 @@ mod tests {
     /// The kind `w`'s watch holds of its anchor.
     fn kind(harness: &Harness) -> Option<ResourceKind> {
         let watch = harness.watch("w").id();
-        harness.engine().watches.get(watch).and_then(crate::model::Watch::kind)
+        harness.engine().watches.get(watch).and_then(Watch::held).map(HeldAnchor::kind)
     }
 
     #[test]

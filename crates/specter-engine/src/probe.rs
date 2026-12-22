@@ -29,7 +29,7 @@
 //!    cross-step runtime witness that pins it under fuzzing and property tests.
 
 use crate::Engine;
-use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Reach, Watch, WatchState};
+use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Reach, Watch};
 use crate::output::StepOutput;
 use specter_core::{
     EntryPath, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceKind, SubtreeWalk, WatchId,
@@ -136,21 +136,19 @@ impl Engine {
             .watches
             .get(id)
             .filter(|watch| watch.state().probe_correlation() == Some(received))?;
-        match watch.state() {
-            WatchState::Active(ActiveBurst::PreFire(burst)) => match burst.phase() {
+        match watch.state().burst()? {
+            ActiveBurst::PreFire(burst) => match burst.phase() {
                 PreFirePhase::Verifying { reach, root, sent, .. } => {
                     Some(ProbeRoute::Verifying { reach: *reach, root: root.clone(), sent: *sent })
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
-            WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase() {
+            ActiveBurst::PostFire(burst) => match burst.phase() {
                 PostFirePhase::Rebasing { root, .. } => {
                     Some(ProbeRoute::Rebasing { root: root.clone() })
                 }
                 PostFirePhase::Awaiting(_) => None,
             },
-            // No slot, structurally — the read-back above already returned `None` for both.
-            WatchState::Idle | WatchState::Pending(_) => None,
         }
     }
 
@@ -248,34 +246,33 @@ impl Engine {
     /// walk its phase holds, over the view's listing at the walk's root.
     fn probe_emission_request(&self, owner: WatchId) -> Option<ProbeRequest> {
         let watch = self.watches.get(owner)?;
+        let held = watch.held()?;
 
         // Read back through the projection `Self::probe_correlation` reads: a slot with no read in
-        // flight emits nothing. A phase that sends no read (Batching, Draining, Awaiting, a watch
-        // at rest or with no anchor) holds no slot, so its arm below is dead once the read-back
-        // succeeded, and folds to `None` as the response gate's twin arm does.
+        // flight emits nothing. A phase that sends no read (Batching, Draining, Awaiting) holds no
+        // slot, so its arm below is dead once the read-back succeeded, and folds to `None` as the
+        // response gate's twin arm does.
         let correlation = watch.state().probe_correlation()?;
-        let (root, obligation) = match watch.state() {
-            WatchState::Active(ActiveBurst::PreFire(burst)) => match burst.phase() {
+        let (root, obligation) = match held.burst()? {
+            ActiveBurst::PreFire(burst) => match burst.phase() {
                 PreFirePhase::Verifying { root, obligation, .. } => (root, obligation),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
-            WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase() {
+            ActiveBurst::PostFire(burst) => match burst.phase() {
                 PostFirePhase::Rebasing { root, obligation, .. } => (root, obligation),
                 PostFirePhase::Awaiting(_) => return None,
             },
-            WatchState::Idle | WatchState::Pending(_) => return None,
         };
 
         Some(ProbeRequest {
             owner,
             correlation,
             anchor_path: Arc::clone(watch.path()),
-            read: match watch.kind() {
-                Some(ResourceKind::File) => ProbeRead::AnchorFile,
-                // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
-                // `Vanished`. The obligation's chains are shared with the phase that holds them,
-                // not copied.
-                _ => ProbeRead::Subtree(SubtreeWalk {
+            read: match held.kind() {
+                ResourceKind::File => ProbeRead::AnchorFile,
+                // Kind-agnostic: on a kind mismatch the walker answers `Vanished`. The obligation's
+                // chains are shared with the phase that holds them, not copied.
+                ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
                     root: root.clone(),
                     scan_config: Arc::clone(watch.scan_config()),
                     prior: watch

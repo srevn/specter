@@ -1,7 +1,9 @@
 //! An anchor's tree as a read hands it back whole, its hash, and the diff of two.
 
 use smallvec::smallvec;
-use specter_core::{Diff, DirSnapshot, EntryRef, LeafEntry, diff_dir_pair, diff_leaf};
+use specter_core::{
+    Diff, DirSnapshot, EntryRef, LeafEntry, ResourceKind, diff_dir_pair, diff_leaf,
+};
 use std::sync::Arc;
 
 /// What a read hands back of an anchor, whole: a file anchor's [`LeafEntry`], or a directory anchor's
@@ -22,6 +24,15 @@ impl TreeSnapshot {
         match self {
             Self::Dir(listing) => listing.dir_hash(),
             Self::File(leaf) => leaf.leaf_hash(),
+        }
+    }
+
+    /// The kind of the anchor it was read at.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> ResourceKind {
+        match self {
+            Self::File(_) => ResourceKind::File,
+            Self::Dir(_) => ResourceKind::Dir,
         }
     }
 }

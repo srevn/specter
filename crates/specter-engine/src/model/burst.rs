@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 /// One fire cycle, split by the fire-transition boundary.
 ///
-/// A burst lives `Idle → Active(ActiveBurst) → Idle`. The fire transition (`Verifying → Awaiting`)
-/// is a typed move from [`PreFireBurst`] to [`PostFireBurst`]: the two sides have disjoint mutators,
-/// probe responses and accumulators, so a field with no post-fire reader — the window, the deadline
-/// — cannot cross the boundary.
+/// A burst is born of a watch that holds its anchor, which rests again as it ends. The fire
+/// transition (`Verifying → Awaiting`) is a typed move from [`PreFireBurst`] to [`PostFireBurst`]:
+/// the two sides have disjoint mutators, probe responses and accumulators, so a field with no
+/// post-fire reader — the window, the deadline — cannot cross the boundary.
 ///
 /// **Pre-fire** (`Batching | Verifying | Draining`): the burst waits out its window, reads, and folds
 /// each answer by [`quiescence_verdict`] — the answer's certificate, the burst's [`Deadline`] and
@@ -331,8 +331,8 @@ pub(crate) enum AwaitVerdict {
     Decremented,
     /// The run's last completion, and how its commands ended.
     Ended(RunEnd),
-    /// No run awaits it: the watch is not `Active(PostFire(Awaiting))`, or the run it awaits did
-    /// not mint this Effect — another run's — or has ended.
+    /// No run awaits it: the watch awaits none, or the run it awaits did not mint this Effect —
+    /// another run's — or has ended.
     Unawaited,
 }
 
@@ -775,7 +775,7 @@ impl PostFireBurst {
     /// joins [`Self::failed`], read under `base`: its file's path, or the whole subtree for a subtree
     /// run's. `Rebasing` awaits none, and a completion no run awaits joins nothing.
     #[must_use]
-    fn note_effect_completion(
+    pub(super) fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
     ) -> AwaitVerdict {
         let PostFirePhase::Awaiting(run) = &mut self.phase else {
@@ -807,10 +807,10 @@ impl Residual {
 
     /// The burst that restarts from this residual, born at `now` and timed by `spec` as every
     /// pre-fire burst is ([`PreFireBurst::new`]). It is told what was said, and owes what is owed
-    /// and `parked` — the caller's drained standing obligation, which an unread rebase has just
-    /// filled with what its run absorbed. It is woken by the change the residual says, or at `now`,
-    /// and bounded from `now` alone: a bound counted from that change, where the read after a run
-    /// outlasts it, would force each run in turn, over a tree nothing else touches.
+    /// and `parked`, what a burst that gave up left owed — an unread rebase has just left what its
+    /// run absorbed there. It is woken by the change the residual says, or at `now`, and bounded
+    /// from `now` alone: a bound counted from that change, where the read after a run outlasts it,
+    /// would force each run in turn, over a tree nothing else touches.
     ///
     /// Its window opens at `now`, by a surprise, where it owes anything: no event will announce what
     /// is owed, so its quiet counts from the read that ends here. Otherwise it opens where the
@@ -839,20 +839,8 @@ impl Residual {
 }
 
 impl ActiveBurst {
-    /// Delegate to the post-fire run; [`Self::PreFire`] carries no fire, folding to
-    /// [`AwaitVerdict::Unawaited`], no wildcard.
-    #[must_use]
-    pub(super) fn note_effect_completion(
-        &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
-    ) -> AwaitVerdict {
-        match self {
-            Self::PostFire(burst) => burst.note_effect_completion(correlation, outcome, base),
-            Self::PreFire(_) => AwaitVerdict::Unawaited,
-        }
-    }
-
-    /// What the live burst owes a read where its walk read nothing, as one obligation — the lifecycle
-    /// layer of the park cascade ([`crate::model::Watch::park_burst_evidence`]), wildcard-free:
+    /// What the live burst owes a read where its walk read nothing, as one obligation
+    /// ([`crate::model::Watch::park_burst_evidence`]), wildcard-free:
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
     ///   burst was told is not the next one's announcement.
@@ -877,10 +865,10 @@ impl ActiveBurst {
         }
     }
 
-    /// What the live burst leaves the burst it restarts, taken — the lifecycle layer of the end's
-    /// cascade ([`crate::model::Watch::take_burst_residual`]), wildcard-free as
-    /// [`Self::take_evidence`] is: a pre-fire burst's own `named`, `owed` and window, as its
-    /// conclusion discharged them or a park emptied them; a post-fire burst's residual.
+    /// What the live burst leaves the burst it restarts, taken
+    /// ([`crate::model::Watch::take_burst_residual`]), wildcard-free as [`Self::take_evidence`] is:
+    /// a pre-fire burst's own `named`, `owed` and window, as its conclusion discharged them or a
+    /// park emptied them; a post-fire burst's residual.
     ///
     /// Its one reader is the end, which replaces the burst at once.
     #[must_use]
