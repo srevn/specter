@@ -2,13 +2,15 @@
 //! stood on purged with a line of its own, the watch stopped at the slot and standing on the
 //! directory above, where one without its anchor rests on the refusal, and a view's claim kept.
 
-use super::{detached, lifted, path, request, said};
+use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
 use specter_core::{
     ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
     StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Disk, Harness, PRESSURE, anchor_request, watches};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Disk, Harness, PRESSURE, SETTLE, anchor_request, watches,
+};
 use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;
 
@@ -69,14 +71,14 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
 }
 
 /// A watch parked by a refusal, its one file written or removed meanwhile, holds its anchor again
-/// at a change beside it, and runs on the difference. Its first read lists the written file, which
-/// asks the burst for quiet; it lists nothing of the emptied directory, and the burst runs on it at
-/// once.
+/// at a change beside it, and runs on the difference once its tree has been quiet for a `settle`:
+/// since its first read where that shows the file, seen for the first time, and since it held its
+/// anchor where the emptied directory shows nothing.
 #[test]
-fn a_watch_back_from_a_refusal_over_an_emptied_directory_runs_at_its_first_read() {
+fn a_watch_back_from_a_refusal_waits_for_quiet_over_an_emptied_directory_too() {
     let write: fn(&mut Disk) = |disk| disk.write("/p/d/f", 1);
     let remove: fn(&mut Disk) = |disk| disk.remove("/p/d/f");
-    for (edit, at_once) in [(write, false), (remove, true)] {
+    for (edit, rest) in [(write, 100), (remove, 50)] {
         let mut harness = Harness::new(["/p/d/f"]);
         harness.attach(request("d", "/p/d", DEFAULT_EVENTS));
         harness.read("d");
@@ -85,14 +87,15 @@ fn a_watch_back_from_a_refusal_over_an_emptied_directory_runs_at_its_first_read(
         assert_eq!(harness.watch("d").label(), StateLabel::Parked, "fixture: refused at rest");
         edit(harness.disk_mut());
         harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+        // Its first read takes half a settle.
+        harness.advance(SETTLE / 2);
 
         let first = harness.read("d");
 
-        assert_eq!(first.effects().len(), usize::from(at_once), "{:?}", first.diagnostics);
-        if !at_once {
-            let fired = harness.conclude("d");
-            assert_eq!(fired.effects().len(), 1, "a settle on: {:?}", fired.diagnostics);
-        }
+        assert!(first.effects().is_empty(), "{:?}", first.diagnostics);
+        assert_eq!(reads_in_ms(&harness, "d"), rest);
+        let fired = harness.conclude("d");
+        assert_eq!(fired.effects().len(), 1, "{:?}", fired.diagnostics);
     }
 }
 

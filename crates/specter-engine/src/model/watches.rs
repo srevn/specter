@@ -190,7 +190,7 @@ impl Watches {
 
     /// `burst` is born of `id`, at rest or in place of a burst it holds, which drops here. A watch
     /// without its anchor is left as it is, and `burst` drops: it leaves `Pending` by
-    /// [`Watch::materialize_anchor`] alone.
+    /// [`Watch::hold_anchor`] alone.
     pub(crate) fn start_burst(&mut self, id: WatchId, burst: Box<PreFireBurst>) {
         self.write_burst(id, |watch| {
             watch.state().holds_anchor().then(|| {
@@ -547,7 +547,7 @@ mod tests {
         let (mut tree, resource) = tree_with("a.rs");
         let mut watches = Watches::default();
         let mut held = declared("w", resource);
-        let _ = held.materialize_anchor(ResourceKind::File);
+        let _ = held.hold_anchor(ResourceKind::File);
         let watch = watches.insert(&mut tree, held);
         watches.start_burst(watch, Box::new(batching_burst()));
         watches.fire_burst(watch, run(1, 1));
@@ -574,7 +574,7 @@ mod tests {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
         let mut held = declared("w", resource);
-        let _ = held.materialize_anchor(ResourceKind::Dir);
+        let _ = held.hold_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, held);
         watches.start_burst(watch, Box::new(batching_burst()));
         watches.fire_burst(watch, run(5, 2));
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(watches.active_count(), 0, "one resting on a refusal reads parked");
 
         let live = watches.get_mut(watch).expect("filed");
-        let _ = live.materialize_anchor(ResourceKind::Dir);
+        let _ = live.hold_anchor(ResourceKind::Dir);
         assert_eq!(watches.active_count(), 0, "one at rest is excluded");
 
         watches.get_mut(watch).expect("filed").transition_state(awaiting(run(1, 1)));
@@ -761,7 +761,7 @@ mod tests {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
         let mut held = declared("w", resource);
-        let _ = held.materialize_anchor(ResourceKind::Dir);
+        let _ = held.hold_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, held);
         let waiting = watches.insert(&mut tree, declared("v", resource));
         // Told nothing and asked for quiet by nothing: it rests until its birth.

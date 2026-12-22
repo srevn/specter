@@ -479,7 +479,7 @@ pub(crate) struct Watch {
     /// it is the posture of a watch that rests on a refusal ([`DescentFinding::is_refusal`]).
     standing_obligation: PathScope,
     /// What the view is measured against; it outlives the anchor's loss, which takes the view.
-    /// Written by the installs (a first view pins it), [`Self::note_appeared`] and
+    /// Written by the installs (a first view pins it), [`Self::hold_anchor`] and
     /// [`Self::rebase_baseline`].
     baseline: Baseline,
     /// Its state machine: the variants' payloads carry every burst invariant, the [`ActiveBurst`]
@@ -740,12 +740,43 @@ impl Watch {
         self.baseline.rebase(view, &kept, &self.path);
     }
 
-    /// The anchor was seen to appear, its path seen incomplete before the watch held it: a baseline
-    /// never set is absence ([`Baseline::Absent`]), so all the anchor holds is new, and a dynamic
-    /// watch holds a certified set, the empty one, so a match its pass finds in a branch that stood
-    /// appeared ([`MintState::close_enumeration`]). A baseline that was set stands: an anchor that
-    /// returns is measured against what it left.
-    pub(crate) fn note_appeared(&mut self) {
+    /// Hold the anchor its watch's answer found as `kind`: `Pending → Idle`, classified, with no
+    /// view yet, and appeared where its path was seen incomplete ([`Self::note_appeared`]). Hands
+    /// back the state it ends, what the watch had come to rest on and seen of its path, or `None`
+    /// where the watch holds its anchor already, which it leaves as it is: every caller reaches a
+    /// `Pending` watch, so that is a breach, loud in a debug build. Inverse of
+    /// [`Self::discard_anchor`].
+    pub(crate) fn hold_anchor(&mut self, kind: ResourceKind) -> Option<DescentState> {
+        let Some(descent) = self.map_state(|prior| match prior {
+            WatchState::Pending(descent) => (WatchState::Idle, Some(descent)),
+            held @ (WatchState::Idle | WatchState::Active(_)) => (held, None),
+        }) else {
+            debug_assert!(
+                false,
+                "hold_anchor: the watch holds its anchor already ({:?})",
+                self.state.discriminant(),
+            );
+            return None;
+        };
+        self.classification = match kind {
+            ResourceKind::Dir => AnchorClassification::Dir { view: None },
+            ResourceKind::File => AnchorClassification::File { view: None },
+            ResourceKind::Unknown => {
+                debug_assert!(false, "hold_anchor: a look, a listing and a stat say a kind");
+                AnchorClassification::Unclassified
+            }
+        };
+        if descent.witness == DescentWitness::Appeared {
+            self.note_appeared();
+        }
+        Some(descent)
+    }
+
+    /// The anchor it holds appeared: a baseline never set is absence ([`Baseline::Absent`]), so all
+    /// the anchor holds is new, and a dynamic watch holds a certified set, the empty one, so a match
+    /// its pass finds in a branch that stood appeared ([`MintState::close_enumeration`]). A baseline
+    /// that was set stands: an anchor that returns is measured against what it left.
+    fn note_appeared(&mut self) {
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Absent;
         }
@@ -756,40 +787,12 @@ impl Watch {
         }
     }
 
-    /// Hold the anchor its watch's answer found as `kind`: `Pending → Idle`, classified, with no
-    /// view yet; the baseline stands. Hands back the state it ends, what the watch had come to rest
-    /// on and seen of its path, or `None` where the watch holds its anchor already, which it leaves
-    /// as it is: every caller reaches a `Pending` watch, so that is a breach, loud in a debug build.
-    /// Inverse of [`Self::discard_anchor`].
-    pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) -> Option<DescentState> {
-        let Some(descent) = self.map_state(|prior| match prior {
-            WatchState::Pending(descent) => (WatchState::Idle, Some(descent)),
-            held @ (WatchState::Idle | WatchState::Active(_)) => (held, None),
-        }) else {
-            debug_assert!(
-                false,
-                "materialize_anchor: the watch holds its anchor already ({:?})",
-                self.state.discriminant(),
-            );
-            return None;
-        };
-        self.classification = match kind {
-            ResourceKind::Dir => AnchorClassification::Dir { view: None },
-            ResourceKind::File => AnchorClassification::File { view: None },
-            ResourceKind::Unknown => {
-                debug_assert!(false, "materialize_anchor: a look, a listing and a stat say a kind");
-                AnchorClassification::Unclassified
-            }
-        };
-        Some(descent)
-    }
-
     /// Hold the anchor no longer: `Idle → Pending`, unclassified, having seen `witness` of its path
     /// and come to rest on nothing. The baseline stands, for the anchor's return to be measured
     /// against, and so does the prefix: the watch stands where it stood. A burst is ended first, by
     /// the edge that ends one, and the view, which goes with the kind, is taken first, its claims
     /// let go ([`Self::take_view`]): a watch not at rest, or holding its view, is left as it is, a
-    /// breach, loud in a debug build. Inverse of [`Self::materialize_anchor`].
+    /// breach, loud in a debug build. Inverse of [`Self::hold_anchor`].
     pub(crate) fn discard_anchor(&mut self, witness: DescentWitness) {
         if !matches!(self.state, WatchState::Idle) || self.has_view() {
             debug_assert!(
@@ -854,9 +857,9 @@ impl Watch {
     /// which computes the new state from the consumed prior, is [`Self::map_state`]. The registry's
     /// edges to a burst move a watch that holds its anchor between rest and its burst through both,
     /// each filing it by what it then holds ([`crate::model::Watches::start_burst`] and its
-    /// siblings); [`Self::materialize_anchor`] and [`Self::discard_anchor`] are the two writes that
-    /// leave and enter `Pending`, each with the classification that goes with it. It writes over
-    /// any state: each caller says which it is of.
+    /// siblings); [`Self::hold_anchor`] and [`Self::discard_anchor`] are the two writes that leave
+    /// and enter `Pending`, each with the classification that goes with it. It writes over any state:
+    /// each caller says which it is of.
     pub(super) const fn transition_state(&mut self, new: WatchState) -> WatchState {
         std::mem::replace(&mut self.state, new)
     }
@@ -1292,7 +1295,7 @@ mod tests {
     /// The fixtures' watch at `resource`, at rest holding its anchor as `kind`.
     fn at_rest(resource: ResourceId, kind: ResourceKind) -> Watch {
         let mut watch = founded(resource);
-        let _ = watch.materialize_anchor(kind);
+        let _ = watch.hold_anchor(kind);
         watch
     }
 
@@ -1487,14 +1490,11 @@ mod tests {
 
     /// An anchor seen to appear is measured against absence: every entry its view holds is created,
     /// and a run that failed for a file keeps that file out; the anchor itself kept leaves absence.
-    /// A baseline that is a tree stands through an appearance.
     #[test]
     fn an_appearance_is_measured_against_absence() {
-        let mut tree = Tree::default();
-        let resource = tree.ensure_root();
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.note_appeared();
-        assert_eq!(watch.baseline(), &Baseline::Absent);
+        let mut watch = founded(ResourceId::default());
+        watch.note_incomplete();
+        let _ = watch.hold_anchor(ResourceKind::Dir);
         watch.install_view_dir(listing([("a", file(1, 10)), ("b", file(1, 11))]));
         assert_eq!(watch.baseline(), &Baseline::Absent, "a view over absence is no first read");
         assert!(watch.differs());
@@ -1508,9 +1508,6 @@ mod tests {
         run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor/a"])));
         watch.rebase_baseline();
         assert_eq!(watch.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
-
-        watch.note_appeared();
-        assert!(matches!(watch.baseline(), Baseline::Snapshot(_)), "a tree stands");
     }
 
     // -----------------------------------------------------------------------
@@ -1627,7 +1624,7 @@ mod tests {
         let subtree = || at_rest(resource, ResourceKind::Dir);
         let chain = || {
             let mut watch = Watch::requested(resource, &discovery_request("disc", "/srv/*/log"));
-            let _ = watch.materialize_anchor(ResourceKind::Dir);
+            let _ = watch.hold_anchor(ResourceKind::Dir);
             watch
         };
         let asked = || PreFireBurst {
@@ -1707,7 +1704,7 @@ mod tests {
         assert!(watch.wait_on(DescentFinding::Refused(root)), "the same finding at another");
         assert_eq!(watch.state().finding(), Some(DescentFinding::Refused(root)));
 
-        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let _ = watch.hold_anchor(ResourceKind::Dir);
         assert!(!watch.wait_on(DescentFinding::Refused(name)), "it holds its anchor");
         assert_eq!(watch.state().finding(), None);
     }
@@ -1750,8 +1747,8 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // State-machine setter / accessor API (materialize_anchor, discard_anchor, transition_state,
-    // burst projections, read accessors, delegators, take_view)
+    // State-machine setter / accessor API (hold_anchor, discard_anchor, transition_state, burst
+    // projections, read accessors, delegators, take_view)
     // -----------------------------------------------------------------------
 
     fn pending() -> WatchState {
@@ -1779,7 +1776,7 @@ mod tests {
         let outcome = EffectOutcome::Ok;
 
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
-        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let _ = watch.hold_anchor(ResourceKind::Dir);
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
         watch.transition_state(active_pre_fire());
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
@@ -2179,7 +2176,7 @@ mod tests {
         assert!(watch.baseline_dir().is_none());
 
         // Held, then a first view: Dir, the baseline pinned to it.
-        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let _ = watch.hold_anchor(ResourceKind::Dir);
         watch.install_view_dir(empty_dir_snapshot());
 
         assert_eq!(watch.kind(), Some(ResourceKind::Dir));
@@ -2226,7 +2223,7 @@ mod tests {
         assert_eq!(watch.prefix(), Some(dir), "it stands where it stood");
         assert_eq!(watch.baseline(), &kept, "the loss leaves the baseline");
 
-        let ended = watch.materialize_anchor(ResourceKind::File).expect("it held no anchor");
+        let ended = watch.hold_anchor(ResourceKind::File).expect("it held no anchor");
         assert_eq!(ended.witness(), DescentWitness::Appeared, "as its loss saw its path");
         watch.install_view_file(empty_leaf_entry());
         assert_eq!(watch.baseline(), &kept, "the return is no first read");
@@ -2239,23 +2236,30 @@ mod tests {
 
     /// Holding the anchor ends the wait: the watch rests classified by the kind it is handed, a
     /// file's or a directory's, with no view yet, and what the watch had come to rest on and seen
-    /// of its path is handed back.
+    /// of its path is handed back. A path seen incomplete makes a baseline never set absence; one
+    /// never seen so leaves it for the first view to set.
     #[test]
-    fn materialize_anchor_classifies_and_hands_back_what_the_watch_met() {
+    fn hold_anchor_classifies_and_hands_back_what_the_watch_met() {
         let resource = ResourceId::default();
         let met = DescentFinding::Absent(resource);
-        for kind in [ResourceKind::Dir, ResourceKind::File] {
+        for (kind, witness, baseline) in [
+            (ResourceKind::Dir, DescentWitness::Appeared, Baseline::Absent),
+            (ResourceKind::File, DescentWitness::Appeared, Baseline::Absent),
+            (ResourceKind::Dir, DescentWitness::Unobserved, Baseline::Unset),
+        ] {
             let mut watch = founded(resource);
             let _ = watch.wait_on(met);
-            watch.note_incomplete();
+            if witness == DescentWitness::Appeared {
+                watch.note_incomplete();
+            }
 
-            let ended = watch.materialize_anchor(kind).expect("it held no anchor");
+            let ended = watch.hold_anchor(kind).expect("it held no anchor");
 
-            assert_eq!((ended.finding(), ended.witness()), (Some(met), DescentWitness::Appeared));
+            assert_eq!((ended.finding(), ended.witness()), (Some(met), witness));
             assert!(matches!(watch.state(), WatchState::Idle));
             assert_eq!(watch.kind(), Some(kind));
             assert!(!watch.has_view(), "held, not yet read");
-            assert_eq!(watch.baseline(), &Baseline::Unset);
+            assert_eq!(watch.baseline(), &baseline);
             watch.note_incomplete();
             assert!(matches!(watch.state(), WatchState::Idle), "nothing where it holds one");
         }
@@ -2264,10 +2268,10 @@ mod tests {
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "the watch holds its anchor already")]
-    fn materialize_anchor_panics_where_the_anchor_is_held() {
+    fn hold_anchor_panics_where_the_anchor_is_held() {
         let resource = ResourceId::default();
         let mut watch = at_rest(resource, ResourceKind::Dir);
-        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let _ = watch.hold_anchor(ResourceKind::Dir);
     }
 
     /// `ResourceKind::Unknown` is defensively dead: a look, a listing and a stat each say a file or
@@ -2275,10 +2279,10 @@ mod tests {
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "a look, a listing and a stat say a kind")]
-    fn materialize_anchor_unknown_kind_is_defensively_dead() {
+    fn hold_anchor_unknown_kind_is_defensively_dead() {
         let resource = ResourceId::default();
         let mut watch = founded(resource);
-        let _ = watch.materialize_anchor(ResourceKind::Unknown);
+        let _ = watch.hold_anchor(ResourceKind::Unknown);
     }
 
     /// A burst is ended by its own edge, never by the anchor's discard: a watch in one is a breach,
@@ -2302,7 +2306,7 @@ mod tests {
         let mut watch = founded(resource);
 
         assert!(watch.pre_fire_burst_mut().is_none(), "Pending has no pre-fire");
-        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let _ = watch.hold_anchor(ResourceKind::Dir);
         assert!(watch.pre_fire_burst_mut().is_none(), "Idle has no pre-fire");
         watch.transition_state(active_post_fire());
         assert!(watch.pre_fire_burst_mut().is_none(), "PostFire has no pre-fire");
@@ -2454,9 +2458,9 @@ mod tests {
             assert_invariants(&watch, "construction");
 
             for _ in 0..512 {
-                // Ops 0..=5 are the six anchor mutators (install_dir / install_file / discard /
-                // materialize / rebase / take_view); ops 6..=8 move a watch that holds its anchor
-                // between rest and its burst.
+                // Ops 0..=5 are the six anchor mutators (install_dir / install_file / discard / hold
+                // / rebase / take_view); ops 6..=8 move a watch that holds its anchor between rest
+                // and its burst.
                 let holds = watch.state().holds_anchor();
                 match generator.below(9) {
                     0 => {
@@ -2488,8 +2492,8 @@ mod tests {
                             } else {
                                 ResourceKind::File
                             };
-                            let _ = watch.materialize_anchor(kind);
-                            assert_invariants(&watch, "materialize_anchor");
+                            let _ = watch.hold_anchor(kind);
+                            assert_invariants(&watch, "hold_anchor");
                         }
                     }
                     4 => {

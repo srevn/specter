@@ -176,7 +176,7 @@ mod tests {
     fn resting_at_d_w() -> (Engine, WatchId) {
         let (mut engine, watch, _, _) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.materialize_anchor(ResourceKind::Dir);
+        let _ = live.hold_anchor(ResourceKind::Dir);
         let trigger = EntryNote::Listing(Arc::from(Path::new("/d/w")));
         engine.start_standard_burst(watch, trigger, Instant::now(), &mut StepOutput::default());
         (engine, watch)
@@ -223,7 +223,7 @@ mod tests {
     fn an_anchors_claim_off_its_watchs_anchor() {
         let (mut engine, watch, d, _) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.materialize_anchor(ResourceKind::Dir);
+        let _ = live.hold_anchor(ResourceKind::Dir);
         let _ = engine.tree.claim(d, ClaimKey::Anchor(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
@@ -245,7 +245,7 @@ mod tests {
     fn a_descendants_claim_on_an_entry_its_view_does_not_list() {
         let (mut engine, watch, _, w) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.materialize_anchor(ResourceKind::Dir);
+        let _ = live.hold_anchor(ResourceKind::Dir);
         live.install_view_dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
         let _ = engine.tree.claim(b, ClaimKey::Descendant(watch), NO_EVENTS);
@@ -259,7 +259,7 @@ mod tests {
     fn a_directory_its_view_lists_as_read_with_no_claim() {
         let (mut engine, watch, _, w) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.materialize_anchor(ResourceKind::Dir);
+        let _ = live.hold_anchor(ResourceKind::Dir);
         live.install_view_dir(dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]));
         let _ = engine.tree.ensure_child(w, "a").expect("a live /d/w");
         assert_invariants(&engine);

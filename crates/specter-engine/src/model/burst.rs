@@ -596,9 +596,9 @@ pub(crate) enum AwaitVerdict {
 pub(crate) struct WindowOpening {
     pub(crate) at: Instant,
     pub(crate) by: WindowTrigger,
-    /// The entry an event or a bind's finding named, or the first a commit showed of the kind that
-    /// reopened the window. `None` where no one entry opened it: a burst born owing, or told several
-    /// things at once, and a first read over no view.
+    /// The entry an event or a bind's finding named, the anchor where it appeared or returned, or
+    /// the first a commit showed of the kind that reopened the window. `None` where no one entry
+    /// opened it: a burst born owing, or told several things at once.
     pub(crate) path: Option<Arc<Path>>,
 }
 
@@ -627,8 +627,9 @@ pub(crate) struct WindowReopening {
     pub(crate) by: WindowTrigger,
     /// What the answer showed that no event announced, each owed a read by every later close.
     pub(crate) owed: PathSet,
-    /// The entry of the first difference of the kind `by` says, a renamed entry at its new name.
-    pub(crate) path: Option<Arc<Path>>,
+    /// The entry of the first difference of the kind `by` says, a renamed entry at its new name;
+    /// the anchor where the commit was made over no view.
+    pub(crate) path: Arc<Path>,
 }
 
 /// What a commit shows that a burst's window reopens for, against what the burst was told and owes.
@@ -661,24 +662,18 @@ pub(crate) struct WindowReopening {
 /// is half that directory's: nothing watched where it arrived, so only its departure is sorted; a
 /// rename out of a directory gone is sorted whole, that directory's watch having held until it went.
 /// A directory renamed in this diff is heard under its old name, the watch the kernel reports it by
-/// until a commit claims the new. Over no view every entry is seen for the first time and none could
-/// have been announced: the window reopens as an event's, at no one entry.
+/// until a commit claims the new.
 #[must_use]
 pub(crate) fn reopens(
-    diff: &Diff, base: &Path, prior: Option<&TreeSnapshot>, answer: &TreeSnapshot,
-    heard: [&EntryNotes; 2], owed: &PathScope, proof: ClassSet,
+    diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot, heard: [&EntryNotes; 2],
+    owed: &PathScope, proof: ClassSet,
 ) -> Option<WindowReopening> {
-    let Some(prior) = prior else {
-        return (proof.contains(ClassSet::STRUCTURE) && !diff.created.is_empty()).then(|| {
-            WindowReopening { by: WindowTrigger::Event, owed: PathSet::new(), path: None }
-        });
-    };
     let mut sort = Sort::new(diff, base, heard, owed);
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.check(diff, prior, answer, proof);
     let (by, relative) = sort.reopening?;
     let path = Arc::from(relative.under(base));
-    Some(WindowReopening { by, owed: sort.owed.into_iter().collect(), path: Some(path) })
+    Some(WindowReopening { by, owed: sort.owed.into_iter().collect(), path })
 }
 
 /// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
@@ -1824,7 +1819,7 @@ mod tests {
         use crate::model::snapshot::TreeSnapshot;
         use compact_str::CompactString;
         use specter_core::{
-            ChildEntry, ClassSet, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity,
+            ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity,
             LeafEntry, diff_dir_pair,
         };
         use std::path::Path;
@@ -1876,7 +1871,7 @@ mod tests {
             reopens(
                 &diff,
                 Path::new("/w"),
-                Some(&TreeSnapshot::Dir(prior)),
+                &TreeSnapshot::Dir(prior),
                 &TreeSnapshot::Dir(answer),
                 [&heard, &EntryNotes::default()],
                 owed,
@@ -1896,7 +1891,7 @@ mod tests {
             WindowReopening {
                 by: WindowTrigger::Event,
                 owed: super::PathSet::new(),
-                path: Some(at(relative)),
+                path: at(relative),
             }
         }
 
@@ -1905,7 +1900,7 @@ mod tests {
             WindowReopening {
                 by: WindowTrigger::Surprise,
                 owed: owed.iter().map(|owed_relative| at(owed_relative)).collect(),
-                path: Some(at(relative)),
+                path: at(relative),
             }
         }
 
@@ -2147,33 +2142,6 @@ mod tests {
                 |owed: &PathScope| sorted_on(ClassSet::SUBTREE_CHANGES, owed, &prior, &answer, []);
             assert_eq!(owing(&PathScope::default()), Some(by_a_surprise("f", &["f", "g"])));
             assert_eq!(owing(&PathScope::Whole), Some(by_a_surprise("f", &[])));
-        }
-
-        /// Over no view every entry is seen for the first time and none could have been announced:
-        /// the window reopens as an event's, at no one entry, owing nothing; a first read that shows
-        /// nothing reopens nothing.
-        #[test]
-        fn a_read_over_no_view_reopens_by_an_event() {
-            let over_none = |answer: Arc<DirSnapshot>| {
-                reopens(
-                    &Diff::all_created(&answer),
-                    Path::new("/w"),
-                    None,
-                    &TreeSnapshot::Dir(answer),
-                    [&EntryNotes::default(), &EntryNotes::default()],
-                    &PathScope::default(),
-                    ClassSet::SUBTREE_CHANGES,
-                )
-            };
-            assert_eq!(
-                over_none(listing(1, &[("f", file(2, 1))])),
-                Some(WindowReopening {
-                    by: WindowTrigger::Event,
-                    owed: super::PathSet::new(),
-                    path: None
-                })
-            );
-            assert_eq!(over_none(listing(1, &[])), None);
         }
     }
 }

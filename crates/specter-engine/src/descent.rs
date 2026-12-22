@@ -16,16 +16,17 @@
 //! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
 //! when it starts. It converges from wherever the watch stands, so nothing of a look is kept between
 //! steps: only where the watch stands ([`Watch::prefix`]), what it came to rest on
-//! ([`DescentFinding`]) and whether it has seen its path incomplete ([`DescentWitness`]).
+//! ([`DescentFinding`]) and whether it has seen its path incomplete
+//! ([`specter_core::DescentWitness`]).
 
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
-use crate::model::{ClaimKey, DescentFinding, Watch};
+use crate::model::{Baseline, ClaimKey, DescentFinding, Watch};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure,
-    ResourceId, ResourceKind, WatchId, WatchRefusal, Watcher,
+    ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
+    ResourceKind, WatchId, WatchRefusal, Watcher,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -184,16 +185,16 @@ impl Engine {
     /// on its anchor's directory, where it has one ([`Self::stand`]); and it reads the anchor whole
     /// at once ([`Self::read_whole_subtree`]).
     ///
-    /// Where its path was seen incomplete the anchor appeared: the watch is told so
-    /// ([`Watch::note_appeared`]), and the appearance asks it for quiet, at the anchor. A path never
-    /// seen incomplete asks nothing: what a watch attached over is never run on.
+    /// What it sees for the first time asks it for quiet, at the anchor, whether that appeared or
+    /// returned, whatever took it away. A baseline never set is a first hold over a path never seen
+    /// incomplete, which asks nothing: what a watch attached over is never run on.
     pub(crate) fn hold_anchor(
         &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let Some(descent) = watch.materialize_anchor(kind) else {
+        let Some(descent) = watch.hold_anchor(kind) else {
             return;
         };
         if descent.finding().is_some() {
@@ -203,12 +204,9 @@ impl Engine {
                 witness: descent.witness(),
             });
         }
-        let asked = match descent.witness() {
-            DescentWitness::Unobserved => None,
-            DescentWitness::Appeared => {
-                watch.note_appeared();
-                Some(Arc::clone(watch.path()))
-            }
+        let asked = match watch.baseline() {
+            Baseline::Unset => None,
+            Baseline::Absent | Baseline::Snapshot(_) => Some(Arc::clone(watch.path())),
         };
         if let Some(dir) = self.tree.parent(watch.anchor()) {
             self.stand(id, dir, out);

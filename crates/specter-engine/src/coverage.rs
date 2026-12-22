@@ -278,7 +278,7 @@ mod tests {
         let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));
         let request = WatchRequest { scan, ..anchor_request(&name, "/w") };
         let mut watch = Watch::requested(resource, &request);
-        let _ = watch.materialize_anchor(kind);
+        let _ = watch.hold_anchor(kind);
         watch
     }
 

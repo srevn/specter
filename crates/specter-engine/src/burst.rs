@@ -293,7 +293,7 @@ impl Engine {
         }
         if let Some(WindowReopening { by, owed, path }) = reopening {
             burst.owed.extend(owed);
-            burst.opened = Some(WindowOpening { at: now, by, path });
+            burst.opened = Some(WindowOpening { at: now, by, path: Some(path) });
         }
     }
 
@@ -1494,7 +1494,7 @@ mod tests {
         let surprise = WindowReopening {
             by: WindowTrigger::Surprise,
             owed: std::iter::once(Arc::clone(&anchor_path)).collect(),
-            path: Some(Arc::clone(&anchor_path)),
+            path: Arc::clone(&anchor_path),
         };
         engine.note_walk_read(watch, Some(surprise), now);
         engine.note(
@@ -1639,7 +1639,7 @@ mod tests {
                 ..anchor_request("w", "/root")
             };
             let mut watch = Watch::requested(ResourceId::default(), &request);
-            let _ = watch.materialize_anchor(ResourceKind::Dir);
+            let _ = watch.hold_anchor(ResourceKind::Dir);
             watch.install_view_dir(snapshot);
             watch
         }
@@ -1662,7 +1662,7 @@ mod tests {
                 ..anchor_request("w", "/parentdir/main.rs")
             };
             let mut watch = Watch::requested(ResourceId::default(), &request);
-            let _ = watch.materialize_anchor(ResourceKind::File);
+            let _ = watch.hold_anchor(ResourceKind::File);
             watch
         }
 

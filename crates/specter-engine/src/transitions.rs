@@ -8,8 +8,8 @@ use crate::discovery::narrate_denied;
 use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
     ActiveBurst, AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
-    PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState,
-    WindowReopening, quiescence_verdict, reopens,
+    PathSet, PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch,
+    WatchState, WindowReopening, quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EntryPath, FsEvent,
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
-    ResourceKind, SettleSpec, WatchId, diff_leaf,
+    ResourceKind, SettleSpec, WatchId, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -291,10 +291,13 @@ impl Engine {
         }
     }
 
-    /// What `commit`, the answer of `id`'s walk rooted at `root`, reopens the burst's window for
-    /// ([`reopens`]), against what the walk covered, what was noted while it ran and what the burst
-    /// owes. Nothing where the commit was the watch's first read, which is its baseline, and nothing
-    /// past its fire: a rebase's cut proves nothing.
+    /// What `commit`, the answer of `id`'s walk rooted at `root`, reopens the burst's window for:
+    /// over a view, what [`reopens`] sorts, against what the walk covered, what was noted while it
+    /// ran and what the burst owes. Over none, every entry is seen for the first time and none could
+    /// have been announced: an answer that lists any reopens it as an event's, at the anchor, and
+    /// one that lists none leaves it as it is, open since the anchor's hold. Nothing where the commit
+    /// was the watch's first read, which is its baseline, and nothing past its fire: a rebase's cut
+    /// proves nothing.
     fn window_reopening(
         &self, id: WatchId, root: &EntryPath, commit: &Commit,
     ) -> Option<WindowReopening> {
@@ -303,20 +306,23 @@ impl Engine {
         let PreFirePhase::Verifying { covers, .. } = burst.phase() else {
             return None;
         };
-        let prior = match &commit.prior {
-            PriorView::Nothing => return None,
-            PriorView::Absence => None,
-            PriorView::View(prior) => Some(prior),
-        };
-        reopens(
-            &commit.diff,
-            &root.under(watch.path()),
-            prior,
-            &commit.answer,
-            [covers, &burst.named],
-            &burst.owed,
-            watch.scan_config().proof_classes(),
-        )
+        match &commit.prior {
+            PriorView::Nothing => None,
+            PriorView::Absence => (!commit.diff.created.is_empty()).then(|| WindowReopening {
+                by: WindowTrigger::Event,
+                owed: PathSet::new(),
+                path: Arc::clone(watch.path()),
+            }),
+            PriorView::View(prior) => reopens(
+                &commit.diff,
+                &root.under(watch.path()),
+                prior,
+                &commit.answer,
+                [covers, &burst.named],
+                &burst.owed,
+                watch.scan_config().proof_classes(),
+            ),
+        }
     }
 
     /// The single Verifying-phase choke: certify the response through
@@ -732,7 +738,7 @@ impl Engine {
     /// already, a name not there is believed on its first look, and a replacement on the disk is
     /// found by it: a file saved by rename never reads `pending`, and no later save's first note
     /// can meet a watch with no anchor. What the anchor returns with is measured against the baseline
-    /// the loss left, or, where it was never read, against absence ([`Watch::note_appeared`]).
+    /// the loss left, or, where it was never read, against absence ([`Watch::hold_anchor`]).
     fn lose_anchor(&mut self, watch: WatchId, out: &mut StepOutput) {
         if self.discard_anchor(watch, DescentWitness::Appeared, out) {
             out.descents.insert(watch);

@@ -5,7 +5,7 @@
 //! `Mint`). It fires attachments and detachments, never Effects, so nothing here writes burst state
 //! or meets the Draining gate: the burst leaves through the ordinary silent seal. What it mints comes
 //! and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed
-//! where its anchor appeared ([`crate::model::Watch::note_appeared`]); its matches leave before it
+//! where its anchor appeared ([`crate::model::Watch::hold_anchor`]); its matches leave before it
 //! does ([`Engine::detach`]).
 //!
 //! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —

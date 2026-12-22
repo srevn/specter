@@ -292,7 +292,7 @@ mod tests {
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         let mut watch =
             Watch::requested(resource, &WatchRequest { events, ..anchor_request("root", "/root") });
-        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let _ = watch.hold_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, watch);
         (tree, watches, resource, watch)
     }
@@ -600,7 +600,7 @@ mod tests {
                 ..anchor_request("root", "/root")
             };
             let mut watch = Watch::requested(resource, &request);
-            let _ = watch.materialize_anchor(ResourceKind::Dir);
+            let _ = watch.hold_anchor(ResourceKind::Dir);
             let watch = watches.insert(&mut tree, watch);
             let leaf = tree.ensure_child(resource, "current").expect("test live parent");
             crate::claim::claim_watch(
@@ -776,7 +776,7 @@ mod tests {
             let request =
                 WatchRequest { events: ClassSet::CONTENT, ..anchor_request("other", "/other") };
             let mut content = Watch::requested(other, &request);
-            let _ = content.materialize_anchor(ResourceKind::Dir);
+            let _ = content.hold_anchor(ResourceKind::Dir);
             let content = watches.insert(&mut tree, content);
             let answer = || {
                 dir_snapshot_nested_at(

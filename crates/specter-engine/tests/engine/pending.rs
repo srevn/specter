@@ -46,8 +46,7 @@ fn pending_path_witnessed_appearance_fires() {
 
 /// The deadline falls while a witnessed appearance's Seed takes its read at its birth: that read is
 /// a closing read, so its answer is the burst's last, and the run it forces inside the window the
-/// appearance opened is the appearance's — forced by an event. Its line names no entry: the read,
-/// over no view, reopened the window at none.
+/// appearance opened is the appearance's — forced by an event, at the anchor.
 #[test]
 fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let mut harness = Harness::new(["/watch/"]);
@@ -68,7 +67,8 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
-    assert_eq!(fired, Some(&Some(ForcedWindow { by: WindowTrigger::Event, path: None })));
+    let anchor = Some(path("/watch/app.log"));
+    assert_eq!(fired, Some(&Some(ForcedWindow { by: WindowTrigger::Event, path: anchor })));
 }
 
 /// An attach over a path that is there finds its anchor before it ever rested: it says no line of
