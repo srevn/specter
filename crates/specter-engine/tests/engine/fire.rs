@@ -260,6 +260,20 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the closing read");
 }
 
+/// An entry gone past the command's end is the next run's: the read after the run lists it no more,
+/// and leaves it in the baseline, so the burst that read restarts runs on its going.
+#[test]
+fn an_entry_gone_while_the_read_after_the_run_is_in_flight_is_run_on() {
+    let mut harness = rebasing();
+    harness.disk_mut().remove("/src/a.rs");
+    harness.inject("/src/a.rs", FsEvent::Gone(Departure::Removed));
+
+    harness.read("test");
+    let next = harness.conclude("test");
+
+    assert_eq!(next.effects().len(), 1, "{:?}", next.diagnostics);
+}
+
 /// A run that left nothing to read restarts at its last completion where what it leaves names
 /// anything, with no read: here what the fire's own bind found, `a.rs` written past the read that
 /// ran it, whose watch the run's commit asked for again where an overflow had lost word of it. The
@@ -504,11 +518,13 @@ fn an_overflow_while_the_command_runs_is_the_runs() {
 }
 
 /// An overflow while the read after the run is in flight keeps that read, which may have read before
-/// the loss: the burst it restarts reads the whole subtree.
+/// the loss, so its answer moves the baseline over nothing: the burst it restarts reads the whole
+/// subtree, and runs on what was written unheard.
 #[test]
 fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     let mut harness = rebasing();
     let rebase = harness.request("test").correlation;
+    harness.disk_mut().write("/src/a.rs", 1);
 
     harness.step(Input::SensorOverflow);
 
@@ -517,6 +533,8 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
     harness.advance_to_read("test");
     assert!(reads_whole(&harness, "test"), "its closing read: {:?}", harness.request("test"));
+    let next = harness.read("test");
+    assert_eq!(next.effects().len(), 1, "{:?}", next.diagnostics);
 }
 
 /// A watch whose anchor refuses its kernel watch while its command runs, as an overflow asks for it
@@ -794,18 +812,26 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_
 }
 
 /// A read after the run that could not read ends as one that read does where a change was said while
-/// it read: a burst restarts, told what was said, and owing what its run absorbed.
+/// it read: a burst restarts, told what was said, and owing what its run absorbed. No event will
+/// say what it owes, so its window opens as it starts, by a surprise at no one entry, and not where
+/// and when the change was said.
 #[test]
 fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed() {
     let mut harness = rebasing();
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance(Duration::from_millis(3));
 
     let unread =
         harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
 
     assert_eq!(unreadable(&unread), [path("/src/locked")]);
-    assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
+    let StateAccount::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
+        panic!("a burst restarts: {:?}", harness.watch("test").state(harness.now()))
+    };
+    let opened =
+        WindowAccount { quiet_ms: 0, opened_by: WindowTrigger::Surprise, opened_path: None };
+    assert_eq!(burst.opened, Some(opened));
     harness.advance_to_read("test");
     assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);
 }

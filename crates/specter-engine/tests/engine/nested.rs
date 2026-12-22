@@ -281,6 +281,18 @@ fn a_watch_between_two_nested_ones_removed_releases_the_outer() {
     }
 }
 
+/// A nested watch denied its anchor's read gives the anchor up, its burst with it, and holds nobody
+/// from then on: the outer watch that drains for it, told nothing itself, is released in that step.
+#[test]
+fn a_nested_watch_denied_its_anchor_releases_the_outer_that_drains_for_it() {
+    let mut harness = draining();
+
+    harness.answer("child", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+
+    assert_eq!(harness.watch("child").label(), StateLabel::Parked);
+    assert_eq!(harness.watch("parent").label(), StateLabel::Batching);
+}
+
 /// A nested watch whose anchor is replaced goes on holding the outer watch that drains for it: its
 /// burst goes on over the directory it finds there in that step, and may run a command. `a` covers
 /// `p` through `b` alone, so nothing of the replacement is `a`'s to hear.
