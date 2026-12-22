@@ -34,9 +34,8 @@
 //! [`Engine::lose_anchor`]).
 
 use crate::Engine;
-use crate::model::{ClaimKey, DescentFinding, EntryNote, Resource, Tree, TreeSnapshot};
+use crate::model::{ClaimKey, DescentFinding, EntryNote, NoteOrigin, Resource, Tree, TreeSnapshot};
 use crate::output::StepOutput;
-use crate::transitions::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
@@ -557,9 +556,9 @@ impl Engine {
     /// its next read as `note` says it of the entry's path: from the watch's own bind where its claim
     /// is among `askers`, and from another's, or no claim's, as an overflow's ask and a narrowed
     /// union's are, elsewhere. A departure is read at the listing that held the entry
-    /// ([`crate::model::EntryNotes::chains`]). A bind's finding is not an event, but it is noted as
-    /// one is ([`Self::drive_burst`]), whatever the watch's mask: it asked for the slot's watch,
-    /// and a view that is not the disk with nothing stepped for it is the claim's own falsifier.
+    /// ([`EntryNote::chain`]). A bind's finding is not an event, but it is noted as one is
+    /// ([`Self::note`]), whatever the watch's mask: it asked for the slot's watch, and a view that
+    /// is not the disk with nothing stepped for it is the claim's own falsifier.
     fn note_finding(
         &mut self, id: WatchId, askers: &[ClaimKey], resource: ResourceId,
         note: fn(Arc<Path>) -> EntryNote, now: Instant, out: &mut StepOutput,
@@ -576,7 +575,7 @@ impl Engine {
         } else {
             NoteOrigin::Other
         };
-        self.drive_burst(id, &note(path), origin, now, out);
+        self.note(id, &note(path), origin, now, out);
     }
 }
 

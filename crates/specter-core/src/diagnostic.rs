@@ -28,7 +28,7 @@ crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
 ///
 /// Tagged onto [`Diagnostic::InvalidBurstTransition`]. Each variant names exactly one helper in
 /// `specter-engine`'s `burst.rs`. Variants are added when a helper is created; helpers without a
-/// typed precondition (the idempotent `finish_burst_to_idle`) are absent by design.
+/// typed precondition (the ends of a burst, `end_burst` and `abandon_burst`) are absent by design.
 ///
 /// The enum is exported from `specter-core` rather than `specter-engine` because the [`Diagnostic`]
 /// type owns it transitively — the bin layer and integration tests inspect the diagnostic without
@@ -38,9 +38,8 @@ pub enum BurstHelper {
     /// `Engine::read_whole_subtree` — the whole subtree read at once, by a pre-fire burst: the one
     /// that stands, or one born for it, of Idle or in place of a rebase.
     ReadWholeSubtree,
-    /// `Engine::start_standard_burst` — Idle → a pre-fire burst resting for its first read.
-    StartStandardBurst,
-    /// `Engine::note` — what an event or a finding said, in a burst.
+    /// `Engine::note` — what an event or a finding said, told a watch that holds its anchor: at rest
+    /// it starts a pre-fire burst.
     Note,
     /// `Engine::transition_to_batching` — the burst rests until its next read.
     TransitionToBatching,
@@ -57,7 +56,6 @@ pub enum BurstHelper {
 
 crate::words!(BurstHelper {
     ReadWholeSubtree: "read_whole_subtree",
-    StartStandardBurst: "start_standard_burst",
     Note: "note",
     TransitionToBatching: "transition_to_batching",
     TransitionToVerifying: "transition_to_verifying",
@@ -470,8 +468,8 @@ pub enum Diagnostic {
     /// a fire it is named at the first answer that meets it, and again where it joins anew after a
     /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
     /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
-    /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
-    /// read, or leaves what a forced run owes to the burst it restarts, whose reads name it again.
+    /// not read again: it commits nothing, and what its run absorbed, or a forced run left owed, is
+    /// the next burst's to read, whose reads name it again.
     QuiescenceUnreadable {
         #[serde(flatten)]
         watch: WatchRef,

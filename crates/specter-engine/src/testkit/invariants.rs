@@ -157,7 +157,7 @@ mod tests {
     //! Each rule trips on a breach forged on the model, as no step leaves one.
 
     use super::assert_invariants;
-    use crate::model::{ClaimKey, EntryNote, Reach, TreeSnapshot, Watch};
+    use crate::model::{ClaimKey, EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
     use crate::testkit::{NO_EVENTS, PRESSURE, anchor_request};
     use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
@@ -179,14 +179,16 @@ mod tests {
         (engine, id, d, w)
     }
 
-    /// The engine [`watch_at_d_w`] gives, its watch holding its anchor and resting: the engine's
-    /// own transitions start its burst, which rests for its first read.
+    /// The engine [`watch_at_d_w`] gives, its watch holding its anchor over a view of nothing: a
+    /// note starts its burst, which rests for its first read.
     fn resting_at_d_w() -> (Engine, WatchId) {
         let (mut engine, watch, _, _) = watch_at_d_w();
         let live = engine.watches.get_mut(watch).expect("an attached watch");
         let _ = live.hold_anchor(ResourceKind::Dir);
-        let trigger = EntryNote::Listing(Arc::from(Path::new("/d/w")));
-        engine.start_standard_burst(watch, trigger, Instant::now(), &mut StepOutput::default());
+        live.install_view(TreeSnapshot::Dir(dir_snapshot(&[])));
+        let note = EntryNote::Listing(Arc::from(Path::new("/d/w")));
+        let mut out = StepOutput::default();
+        engine.note(watch, &note, NoteOrigin::Event, Instant::now(), &mut out);
         (engine, watch)
     }
 

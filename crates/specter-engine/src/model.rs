@@ -18,10 +18,10 @@ mod watches;
 pub(crate) use anchor::{DescentFinding, HeldAnchor, WatchState};
 pub use burst::RunEnd;
 pub(crate) use burst::{
-    ActiveBurst, AwaitVerdict, Deadline, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    ActiveBurst, AwaitVerdict, Deadline, NoteOrigin, PostFirePhase, PreFireBurst, PreFirePhase,
     QuiescenceVerdict, Reach, Run, StableReason, WindowOpening, quiescence_verdict,
 };
-pub(crate) use debt::{EntryNote, EntryNotes, PathScope, PathSet, WindowReopening, reopens};
+pub(crate) use debt::{EntryNote, PathScope, ViewDebt};
 pub(crate) use probe::ProbeSlot;
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(crate) use reaction::{MintNarration, Reaction};

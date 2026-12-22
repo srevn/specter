@@ -6,7 +6,7 @@
 
 use crate::model::anchor::{AnchorView, DescentFinding, DescentState, HeldAnchor, WatchState};
 use crate::model::burst::{
-    ActiveBurst, AwaitVerdict, PostFireBurst, PostFirePhase, PreFireBurst, Residual, RunEnd,
+    ActiveBurst, AwaitVerdict, PostFireBurst, PostFirePhase, PreFireBurst, RunEnd,
 };
 use crate::model::debt::PathScope;
 use crate::model::reaction::{
@@ -15,11 +15,10 @@ use crate::model::reaction::{
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
 use specter_core::{
-    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, ProbeCorrelation,
-    ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest,
-    WatchTarget,
+    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath,
+    ProbeCorrelation, ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef,
+    WatchRequest, WatchTarget, WindowOrigin,
 };
-use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -333,25 +332,38 @@ impl Watch {
         held.view = AnchorView::Read(tree);
     }
 
-    /// Move the baseline to the view, but for what the live burst keeps of it: a post-fire burst
-    /// keeps what its run failed and, at its rebase's answer, every path its residual holds
-    /// ([`PostFireBurst::residual`]), each such path keeping the state the baseline holds there,
-    /// and the whole subtree kept leaving the baseline as it is; at any other moment — a pin —
-    /// nothing is kept. Those paths are read under its path.
+    /// Move the baseline to the view, but for what is kept of it as it moves ([`HeldAnchor::kept`]):
+    /// each path kept keeps the state the baseline holds there, read under the watch's path, and
+    /// the whole subtree kept leaves the baseline as it is.
     ///
     /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
     /// anchor's return keeps what it is measured against until a burst concludes.
     pub(crate) fn rebase_baseline(&mut self) {
-        let WatchState::Held(HeldAnchor { view: AnchorView::Read(view), burst, .. }) = &self.state
-        else {
+        if let WatchState::Held(held) = &self.state
+            && let Some(view) = held.view()
+        {
+            self.baseline.rebase(view, &held.kept(), &self.path);
+        } else {
             debug_assert!(false, "rebase_baseline: no view to move the baseline to");
-            return;
+        }
+    }
+
+    /// Sort what a commit at its walk's `root` shows ([`crate::model::ViewDebt::sort`]): `diff`,
+    /// between `prior`, the view there before the commit, and `answer`. Its entries are read under
+    /// the watch's path, in the classes its shape's proof holds.
+    pub(crate) fn sort_diff(
+        &mut self, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot, answer: &TreeSnapshot,
+    ) -> Option<WindowOrigin> {
+        let WatchState::Held(held) = &mut self.state else {
+            return None;
         };
-        let kept = match burst {
-            Some(ActiveBurst::PostFire(burst)) => burst.kept(),
-            Some(ActiveBurst::PreFire(_)) | None => Cow::Owned(PathScope::default()),
-        };
-        self.baseline.rebase(view, &kept, &self.path);
+        held.debt.sort(
+            diff,
+            &root.under(&self.path),
+            prior,
+            answer,
+            self.scan_config.proof_classes(),
+        )
     }
 
     /// Hold what its anchor's watch was found on, an object of `kind` it has read nothing of: the
@@ -479,7 +491,8 @@ impl Watch {
         }
     }
 
-    /// The `&mut` mirror of [`Self::held`], for the registry's edges to its burst.
+    /// The `&mut` mirror of [`Self::held`], for the model alone: outside it what is held is lent by
+    /// the registry, which files the watch by it ([`crate::model::Watches::write_burst`]).
     pub(super) const fn held_mut(&mut self) -> Option<&mut HeldAnchor> {
         match &mut self.state {
             WatchState::Pending(_) => None,
@@ -496,26 +509,10 @@ impl Watch {
         }
     }
 
-    /// The `&mut` mirror of [`Self::pre_fire_burst`].
-    pub(crate) const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
-        match self.state.burst_mut() {
-            Some(ActiveBurst::PreFire(burst)) => Some(burst),
-            Some(ActiveBurst::PostFire(_)) | None => None,
-        }
-    }
-
     /// Its burst, where it is in one past its fire.
     #[must_use]
     pub(crate) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
         match self.state.burst() {
-            Some(ActiveBurst::PostFire(burst)) => Some(burst),
-            Some(ActiveBurst::PreFire(_)) | None => None,
-        }
-    }
-
-    /// The `&mut` mirror of [`Self::post_fire_burst`].
-    pub(crate) const fn post_fire_burst_mut(&mut self) -> Option<&mut PostFireBurst> {
-        match self.state.burst_mut() {
             Some(ActiveBurst::PostFire(burst)) => Some(burst),
             Some(ActiveBurst::PreFire(_)) | None => None,
         }
@@ -633,30 +630,6 @@ impl Watch {
         }
     }
 
-    /// Its burst gives up, its walk having read nothing: what it owes a read is taken from it
-    /// ([`ActiveBurst::take_evidence`]) and left owed ([`HeldAnchor::owed`]), unioned onto what is
-    /// owed already. Nothing where it is in none.
-    pub(crate) fn park_burst_evidence(&mut self) {
-        if let WatchState::Held(HeldAnchor { owed, burst: Some(burst), .. }) = &mut self.state {
-            owed.union(burst.take_evidence());
-        }
-    }
-
-    /// Take what the live burst leaves the burst it restarts ([`crate::model::burst::Residual`]);
-    /// outside an active burst there is none. The edge of the end of a burst a walk or a conclusion
-    /// ended, which restarts from it or finishes, so the emptied burst feeds no other read.
-    #[must_use]
-    pub(crate) fn take_burst_residual(&mut self) -> Residual {
-        self.state.burst_mut().map_or_default(ActiveBurst::take_residual)
-    }
-
-    /// Take what a burst that gave up left owed ([`HeldAnchor::owed`]), leaving nothing owed — called
-    /// at every pre-fire burst birth, whose burst owes it.
-    #[must_use]
-    pub(crate) fn take_owed(&mut self) -> PathScope {
-        self.held_mut().map_or_default(|held| std::mem::take(&mut held.owed))
-    }
-
     /// A fire of `count` Effects at `now` ([`SpawnState::record_fired`]): at most once a fire.
     pub(crate) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
         match &mut self.reaction {
@@ -720,7 +693,7 @@ impl Watch {
     }
 
     /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
-    /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin
+    /// — an event, an appearance, what an earlier burst left owed — count it. A first read's pin
     /// and a reseed over an unchanged tree asked nothing, and count nothing.
     pub(crate) fn note_suppressed(&mut self) {
         if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some()) {
@@ -783,15 +756,14 @@ mod tests {
         Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration, Reaction, SpawnState, Watch,
         WatchOrigin, WatchState,
     };
-    use crate::model::probe::ProbeSlot;
     use crate::model::snapshot::TreeSnapshot;
     use crate::model::tree::Tree;
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
     use compact_str::CompactString;
     use specter_core::{
-        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, EntryPath,
-        FsIdentity, LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SettleSpec,
-        SpawnSpec, StateLabel, SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
+        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, FsIdentity,
+        LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SettleSpec, SpawnSpec,
+        StateLabel, SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -928,9 +900,8 @@ mod tests {
 
     /// `watch` holding a post-fire burst whose run failed `failed`.
     fn run_failed(watch: &mut Watch, failed: PathScope) {
-        let mut burst = batching_burst().into_post_fire(run(1, 1), &StableReason::Natural);
-        burst.failed = failed;
-        start(watch, ActiveBurst::PostFire(Box::new(burst)));
+        let fired = PostFireBurst::new(run(1, 1), &StableReason::Natural);
+        start(watch, ActiveBurst::PostFire(Box::new(PostFireBurst { failed, ..fired })));
     }
 
     /// A run that failed whole leaves the baseline as it is; one that failed for a file keeps that
@@ -964,7 +935,7 @@ mod tests {
             "a run that failed whole leaves the baseline",
         );
 
-        run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor/f"])));
+        run_failed(&mut watch, path_scope(&["/anchor/f"]));
         watch.rebase_baseline();
         assert_eq!(
             watch.baseline_dir().expect("a baseline").entries(),
@@ -984,12 +955,12 @@ mod tests {
         watch.install_view(TreeSnapshot::File(leaf(1)));
         watch.install_view(TreeSnapshot::File(leaf(2)));
 
-        run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor"])));
+        run_failed(&mut watch, path_scope(&["/anchor"]));
         watch.rebase_baseline();
         let kept = Baseline::Snapshot(TreeSnapshot::File(leaf(1)));
         assert_eq!(watch.baseline(), &kept, "its own path, kept");
 
-        run_failed(&mut watch, PathScope::Paths(path_set(&["/elsewhere"])));
+        run_failed(&mut watch, path_scope(&["/elsewhere"]));
         watch.rebase_baseline();
         let moved = Baseline::Snapshot(TreeSnapshot::File(leaf(2)));
         assert_eq!(watch.baseline(), &moved, "a path elsewhere keys nothing");
@@ -1009,10 +980,10 @@ mod tests {
         let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(created, ["a", "b"]);
 
-        run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor"])));
+        run_failed(&mut watch, path_scope(&["/anchor"]));
         watch.rebase_baseline();
         assert_eq!(watch.baseline(), &Baseline::Absent, "the anchor kept over absence");
-        run_failed(&mut watch, PathScope::Paths(path_set(&["/anchor/a"])));
+        run_failed(&mut watch, path_scope(&["/anchor/a"]));
         watch.rebase_baseline();
         assert_eq!(watch.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
     }
@@ -1033,14 +1004,17 @@ mod tests {
 
     use super::AbsorbMode;
     use crate::model::burst::{
-        ActiveBurst, AwaitVerdict, PostFireBurst, PreFireBurst, PreFirePhase, Reach, Residual,
-        StableReason,
+        ActiveBurst, AwaitVerdict, PostFireBurst, PreFireBurst, Run, StableReason,
     };
-    use crate::model::debt::{EntryNote, EntryNotes, PathScope};
-    use crate::testkit::{awaiting, batching_burst, held, opened, path_set, rebasing, run};
-    use specter_core::{CorrelationId, EffectOutcome, ProofObligation, WindowTrigger};
+    use crate::model::debt::PathScope;
+    use crate::testkit::{batching_burst, opened, path_scope, run};
+    use specter_core::{CorrelationId, EffectOutcome, WindowTrigger};
     use std::num::NonZeroU32;
-    use std::path::Path;
+
+    /// A burst past its fire, awaiting `run`, which a quiet tree started.
+    fn awaiting(run: Run) -> ActiveBurst {
+        ActiveBurst::PostFire(Box::new(PostFireBurst::new(run, &StableReason::Natural)))
+    }
 
     /// [`Watch::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
     /// before its fire holds where something asked it for quiet, but for one that folds and a
@@ -1139,7 +1113,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // what it holds of its anchor: a hold, a loss, and what a burst leaves
+    // what it holds of its anchor: its burst's run, a hold and a loss
     // -----------------------------------------------------------------------
 
     fn batching() -> ActiveBurst {
@@ -1170,92 +1144,6 @@ mod tests {
             watch.note_effect_completion(correlation(2), outcome),
             AwaitVerdict::Ended(_)
         ));
-    }
-
-    fn rebasing_post(named: EntryNotes) -> PostFireBurst {
-        let residual = Residual { named, ..Residual::default() };
-        PostFireBurst::new(rebasing(), &StableReason::Natural, residual)
-    }
-
-    /// A burst that gives up leaves what it owes a read owed, unioned onto what is owed already:
-    /// pre-fire, what it was told, what a walk in flight covers and what it owes, taken from it;
-    /// post-fire, what its run absorbed, taken, its residual staying for the burst it restarts.
-    /// [`Watch::take_owed`] empties it.
-    #[test]
-    fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
-        let resource = ResourceId::default();
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        let at = |path: &str| -> Arc<Path> { Arc::from(Path::new(path)) };
-
-        // Pre-fire: a departure is owed at the listing that held it.
-        let mut covers = EntryNotes::default();
-        covers.note(EntryNote::File(at("/w/c3")));
-        let mut burst = PreFireBurst {
-            phase: PreFirePhase::Verifying {
-                reach: Reach::Close,
-                slot: ProbeSlot::default(),
-                root: EntryPath::BASE,
-                covers,
-                obligation: ProofObligation::WholeSubtree,
-                sent: Instant::now(),
-            },
-            ..batching_burst()
-        };
-        burst.named.note(EntryNote::Gone(at("/w/d/x")));
-        burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
-        start(&mut watch, ActiveBurst::PreFire(Box::new(burst)));
-        watch.park_burst_evidence();
-        let parked = watch.pre_fire_burst().expect("still PreFire");
-        assert!(parked.named.is_empty() && parked.owed.is_empty(), "the park empties the burst");
-
-        // A second pre-fire park unions onto the first.
-        let mut told = batching_burst();
-        told.named.note(EntryNote::File(at("/w/c4")));
-        start(&mut watch, ActiveBurst::PreFire(Box::new(told)));
-        watch.park_burst_evidence();
-        let drained = watch.take_owed();
-        assert!(
-            matches!(&drained, PathScope::Paths(paths) if held(paths) == [
-                Path::new("/w/c0"), Path::new("/w/c3"), Path::new("/w/c4"), Path::new("/w/d"),
-            ]),
-            "consecutive parks union: {drained:?}",
-        );
-        assert!(watch.take_owed().is_empty(), "taken, nothing is owed");
-
-        // Post-fire: what the run absorbed, beside what is parked already; the residual stays.
-        let mut owing = batching_burst();
-        owing.owed = PathScope::Paths(path_set(&["/w/c5"]));
-        start(&mut watch, ActiveBurst::PreFire(Box::new(owing)));
-        watch.park_burst_evidence();
-        let mut residual = EntryNotes::default();
-        residual.note(EntryNote::File(at("/w/c2")));
-        let mut burst = rebasing_post(residual);
-        burst.owe(&EntryNote::File(at("/w/c6")), Instant::now());
-        start(&mut watch, ActiveBurst::PostFire(Box::new(burst)));
-        watch.park_burst_evidence();
-        assert!(
-            watch.post_fire_burst().is_some_and(|burst| {
-                burst.absorbed.as_ref().is_some_and(PathScope::is_empty)
-                    && !burst.residual.is_empty()
-            }),
-            "what the run absorbed is taken; the residual stays for the burst a rebase restarts",
-        );
-        let drained = watch.take_owed();
-        assert!(
-            matches!(&drained, PathScope::Paths(paths) if held(paths) == [
-                Path::new("/w/c5"), Path::new("/w/c6"),
-            ]),
-            "a rebase that could not read parks what its run absorbed: {drained:?}",
-        );
-    }
-
-    /// A watch in no burst has nothing to leave owed.
-    #[test]
-    fn park_burst_evidence_at_rest_leaves_nothing_owed() {
-        let resource = ResourceId::default();
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.park_burst_evidence();
-        assert!(watch.take_owed().is_empty());
     }
 
     // -----------------------------------------------------------------------
@@ -1343,8 +1231,9 @@ mod tests {
             "nothing asked a cold read for quiet"
         );
 
-        let asked = opened(Instant::now(), WindowTrigger::Event);
-        watch.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
+        let asked = Some(opened(Instant::now(), WindowTrigger::Event));
+        let burst = PreFireBurst { opened: asked, ..batching_burst() };
+        start(&mut watch, ActiveBurst::PreFire(Box::new(burst)));
         watch.note_suppressed();
         assert_eq!(spawn_state(&watch).suppressed_count(), 1, "an event asked");
     }

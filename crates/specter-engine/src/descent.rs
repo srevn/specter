@@ -27,7 +27,7 @@ use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
-    ResourceKind, WatchId, WatchRefusal, Watcher,
+    ResourceKind, WatchId, WatchRefusal, Watcher, WindowOrigin, WindowTrigger,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -184,8 +184,8 @@ impl Engine {
     /// ([`release_view`]). One that waited comes to stand on its anchor's directory, where it has
     /// one ([`Self::stand`]), and where it had come to rest [`Diagnostic::PendingPathMaterialized`]
     /// says its wait lifted, with the word it read. While its run is awaited the finding waits for
-    /// the read after it, which is then of the whole subtree ([`Self::owe_whole_subtree`]), and none
-    /// of this is done.
+    /// the read after it, which is then of the whole subtree
+    /// ([`crate::model::HeldAnchor::owe_whole`]), and none of this is done.
     ///
     /// What it sees for the first time asks it for quiet, at the anchor, whether that appeared,
     /// returned or took the last one's name. A baseline never set is a first hold over a path never
@@ -197,13 +197,16 @@ impl Engine {
             return;
         };
         if watch.state().awaits_run() {
-            self.owe_whole_subtree(id, Some(now));
+            self.watches.write_burst(id, |held, _| held.owe_whole(Some(now)));
             return;
         }
         let ended = watch.hold_anchor(kind);
         let asked = match watch.baseline() {
             Baseline::Unset => None,
-            Baseline::Absent | Baseline::Snapshot(_) => Some(Arc::clone(watch.path())),
+            Baseline::Absent | Baseline::Snapshot(_) => Some(WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Arc::clone(watch.path()).into()),
+            }),
         };
         match ended {
             WatchState::Held(last) => {
@@ -246,7 +249,7 @@ impl Engine {
         };
         if watch.state().awaits_run() {
             // It wakes no burst, under a run as at rest: that change begins at the anchor's return.
-            self.owe_whole_subtree(id, None);
+            self.watches.write_burst(id, |held, _| held.owe_whole(None));
         } else {
             let anchor = watch.anchor();
             // A read in flight panics where its burst is dropped.

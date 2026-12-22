@@ -1,7 +1,7 @@
-//! What of a view is owed a read: what was said of its entries, the paths a read takes afresh, and
-//! what a commit shows that nothing said.
+//! What of a view is owed a read: what was said of its entries, the paths a read takes afresh, what
+//! no read could read, and what a commit shows that nothing said.
 
-use crate::model::burst::Reach;
+use crate::model::burst::{Reach, StableReason};
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
     ChildEntry, ClassSet, Diff, EntryKind, EntryPath, EntryRef, FsEvent, LeafEntry, LossyPath,
@@ -58,6 +58,14 @@ impl EntryNote {
     }
 }
 
+/// The window what a note says opens: by an event, at the entry it names. A bind's or a walk's
+/// finding is no event, and opens it as one does.
+impl From<&EntryNote> for WindowOrigin {
+    fn from(note: &EntryNote) -> Self {
+        Self { by: WindowTrigger::Event, path: Some(Arc::clone(note.path()).into()) }
+    }
+}
+
 /// The listing that held the entry that left the name `gone`, which a walk reads for it: the name
 /// itself holds nothing to read. A departure noted is never an anchor's, which is no entry of its
 /// tree, so the name has a parent.
@@ -73,14 +81,8 @@ fn listing_of(gone: &Arc<Path>) -> Arc<Path> {
 pub(crate) struct PathSet(BTreeSet<Arc<Path>>);
 
 impl PathSet {
-    /// An empty set. `const` for the burst constructors and the typed post-fire move.
-    #[must_use]
-    pub(crate) const fn new() -> Self {
-        Self(BTreeSet::new())
-    }
-
     /// Add `path`, and say whether it was new: a path named again is held once.
-    pub(crate) fn insert(&mut self, path: Arc<Path>) -> bool {
+    fn insert(&mut self, path: Arc<Path>) -> bool {
         self.0.insert(path)
     }
 
@@ -99,22 +101,13 @@ impl PathSet {
     /// Add every path `other` holds, the two merged in order ([`BTreeSet::append`]): a path added
     /// alone is a search by its components, and ten thousand of them hold an engine step for
     /// milliseconds where a merge walks the two once.
-    pub(super) fn union(&mut self, mut other: Self) {
+    fn union(&mut self, mut other: Self) {
         self.0.append(&mut other.0);
     }
 
     /// Every path, in component order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
         self.0.iter()
-    }
-}
-
-impl IntoIterator for PathSet {
-    type Item = Arc<Path>;
-    type IntoIter = std::collections::btree_set::IntoIter<Arc<Path>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
     }
 }
 
@@ -130,58 +123,57 @@ impl From<PathSet> for BTreeSet<Arc<Path>> {
     }
 }
 
-/// What events and findings said since the last walk was sent, by what was said.
+/// What events and findings said, by what was said: paths, not slots, so an entry whose slot is
+/// reaped leaves its chain.
 ///
-/// The three ask for different reads and announce different things ([`reopens`]): a listing that
-/// moved and an entry that left its name leave the view short of entries until they are read; a file
-/// that changed is known, and its last state is read once, by the closing read.
+/// The three ask for different reads and announce different things ([`ViewDebt::sort`]): a listing
+/// that moved and an entry that left its name leave the view short of entries until they are read;
+/// a file that changed is known, and its last state is read once, by the closing read.
 #[derive(Debug, Default)]
-pub(crate) struct EntryNotes {
+struct EntryNotes {
     /// The directories whose entry list moved.
-    pub(crate) listings: PathSet,
+    listings: PathSet,
     /// The files that changed.
-    pub(crate) files: PathSet,
+    files: PathSet,
     /// The entries that left their names.
-    pub(crate) gone: PathSet,
+    gone: PathSet,
 }
 
 impl EntryNotes {
     /// Note what `note` says, beside what was said before.
-    pub(crate) fn note(&mut self, note: EntryNote) {
-        match note {
-            EntryNote::Listing(path) => self.listings.insert(path),
-            EntryNote::File(path) => self.files.insert(path),
-            EntryNote::Gone(path) => self.gone.insert(path),
+    fn note(&mut self, note: &EntryNote) {
+        let paths = match note {
+            EntryNote::Listing(_) => &mut self.listings,
+            EntryNote::File(_) => &mut self.files,
+            EntryNote::Gone(_) => &mut self.gone,
         };
+        paths.insert(Arc::clone(note.path()));
     }
 
     /// Note all `other` says as well.
-    pub(crate) fn union(&mut self, other: Self) {
+    fn union(&mut self, other: Self) {
         self.listings.union(other.listings);
         self.files.union(other.files);
         self.gone.union(other.gone);
     }
 
     /// Nothing said.
-    #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.listings.is_empty() && self.files.is_empty() && self.gone.is_empty()
     }
 
     /// Whether a look is owed: a listing moved, or an entry left its name.
-    #[must_use]
-    pub(super) fn owes_look(&self) -> bool {
+    fn owes_look(&self) -> bool {
         !self.listings.is_empty() || !self.gone.is_empty()
     }
 
     /// What a walk of `reach` covers, taken: a look the listings that moved and the entries that
     /// left, a file's last state being the closing read's; a closing read all that was said.
-    #[must_use]
-    pub(crate) fn take(&mut self, reach: Reach) -> Self {
+    fn take(&mut self, reach: Reach) -> Self {
         match reach {
             Reach::Look => Self {
                 listings: std::mem::take(&mut self.listings),
-                files: PathSet::new(),
+                files: PathSet::default(),
                 gone: std::mem::take(&mut self.gone),
             },
             Reach::Close => std::mem::take(self),
@@ -190,24 +182,28 @@ impl EntryNotes {
 
     /// The chain a walk reads afresh for each thing said: the listing that moved, the file that
     /// changed, the listing that held what left — its own name holds nothing to read.
-    #[must_use]
-    pub(crate) fn chains(&self) -> PathSet {
+    fn chains(&self) -> PathSet {
         self.look_chains().chain(self.files.iter().map(Arc::clone)).collect()
     }
 
     /// The chains of what a look takes ([`Self::take`]): the listings that moved, and those that
     /// held what left.
-    pub(super) fn look_chains(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
+    fn look_chains(&self) -> impl Iterator<Item = Arc<Path>> + '_ {
         self.listings.iter().map(Arc::clone).chain(self.gone.iter().map(listing_of))
+    }
+
+    /// Each entry as it was said: what left, at its own name.
+    fn paths(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
+        self.listings.iter().chain(self.files.iter()).chain(self.gone.iter())
     }
 }
 
 /// Some paths of a subtree, or the whole of it.
 ///
-/// A burst owes them a read by every closing read, beyond what [`EntryNotes`] holds, each path's
-/// chain read afresh; a run that failed them owes them a run, the baseline keeping their state
-/// ([`crate::model::PostFireBurst::failed`]), and one that absorbed them owes them a fold, its rebase
-/// reading them ([`crate::model::PostFireBurst::absorbed`]).
+/// A view owes them a read by every closing read ([`ViewDebt::owed`]), each path's chain read afresh;
+/// a run that failed them owes them a run, the baseline keeping their state
+/// ([`crate::model::burst::PostFireBurst::failed`]), and one that absorbed them owes them a fold,
+/// its rebase reading them ([`crate::model::burst::PostFireBurst::absorbed`]).
 #[derive(Clone, Debug)]
 pub(crate) enum PathScope {
     Paths(PathSet),
@@ -216,13 +212,20 @@ pub(crate) enum PathScope {
 
 impl Default for PathScope {
     fn default() -> Self {
-        Self::Paths(PathSet::new())
+        Self::Paths(PathSet::default())
     }
 }
 
 impl PathScope {
+    /// Add `path`; the whole subtree holds it already.
+    pub(super) fn insert(&mut self, path: Arc<Path>) {
+        if let Self::Paths(held) = self {
+            held.insert(path);
+        }
+    }
+
     /// Add `paths`; the whole subtree holds them already.
-    pub(crate) fn extend(&mut self, paths: PathSet) {
+    fn extend(&mut self, paths: PathSet) {
         if let Self::Paths(held) = self {
             held.union(paths);
         }
@@ -243,63 +246,229 @@ impl PathScope {
     }
 }
 
-/// How a commit reopens a burst's window, at which entry, and what it leaves owed a read at the
-/// close.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct WindowReopening {
-    /// By a surprise where any difference went unannounced; by an event where every one was, and an
-    /// entry was seen for the first time. At the first difference of that kind, a renamed entry's
-    /// at its new name; at the anchor where the commit was made over no view.
-    pub(crate) origin: WindowOrigin,
-    /// What the answer showed that no event announced, each owed a read by every later close.
-    pub(crate) owed: PathSet,
+/// What a watch owes a read of its view, for as long as it holds the view.
+///
+/// What is owed leaves by a conclusion or with the view: a walk or a burst that ends short of one
+/// takes nothing with it. When a read is taken is the burst's to say, and nothing here knows a time.
+#[derive(Debug)]
+pub(crate) struct ViewDebt {
+    /// What was said that no walk was sent for: each note, and what a walk that could not read was
+    /// sent for.
+    named: EntryNotes,
+    /// What was said that the walk in flight was sent for ([`Self::cover`]): its answer is sorted
+    /// against it, beside what is named while it runs. A walk displaced by another leaves what it
+    /// was sent for here, and the other, which reads the whole subtree, answers for it
+    /// ([`crate::model::HeldAnchor::renew_burst`]).
+    covered: EntryNotes,
+    /// What every closing read reads beside what was said, until a conclusion proves it
+    /// ([`Self::discharge`]): all that walks covered, what a commit showed that no event announced,
+    /// what a burst that gave up was told, and the whole subtree where the view is not to be stood
+    /// on — none yet, or one in doubt since an overflow. A directory a commit shows for the first
+    /// time is not owed: its walk read it whole, and it then stands as any listing of the view does,
+    /// on its watches and on the read of what no watch speaks for ([`Self::closing_read`]).
+    owed: PathScope,
+    /// The directories walks had cause to read and could not, since a closing read last read all it
+    /// was sent for: each is named once a burst, as it joins. A look leaves them: it is not sent
+    /// for them.
+    unread: PathSet,
 }
 
-/// What a commit shows that a burst's window reopens for, against what the burst was told and owes.
-///
-/// `diff` is the commit's, its entries read at `base`, between `prior`, the view there before the
-/// commit, and `answer`; `heard` is what the walk was sent for and what was noted while it ran. What
-/// was noted while one walk ran is heard by the next walk too, whose answer may already hold what
-/// it said: a note is read only against a difference the answer shows, never where nothing differs.
-/// `owed` is what the burst owes every later closing read: where it is the whole subtree, the answer
-/// leaves nothing more owed, and the sort ends at its first surprise, which nothing after it can
-/// move. `None` where every difference is a change an event announced at an entry the view held.
-/// `proof` is the classes the shape's proof object holds: a difference in a class it does not hold
-/// is none.
-///
-/// Each difference is sorted by one test, whether something said it:
-///
-/// | the answer shows | announced by | announced | not |
-/// |---|---|---|---|
-/// | a known file's size or mtime moved | an event at the file | nothing | a surprise; the file owed |
-/// | the same, at a name whose object left | that departure | reopens, by an event | — |
-/// | a known entry gone | its own departure, or an event at its directory | nothing | a surprise; the directory owed |
-/// | a known entry under another name | its own departure, or an event at each of its two directories | nothing | a surprise; each directory unnamed owed |
-/// | a renamed file whose size or mtime moved too | an event at the file, at either name | nothing | a surprise; the file owed at its new name |
-/// | an entry for the first time | an event at its directory, or a departure at its own name | reopens, by an event | reopens, by a surprise; the directory owed |
-///
-/// An entry seen for the first time always reopens the window: an event can say its directory's
-/// listing moved, never what the entry held before it was read. An entry under a directory that is
-/// itself gone, first seen, or renamed with it under its own name went, came or moved with it, and
-/// is that directory's — but for a renamed file's own bytes. A rename into a directory first seen
-/// is half that directory's: nothing watched where it arrived, so only its departure is sorted; a
-/// rename out of a directory gone is sorted whole, that directory's watch having held until it went.
-/// A directory renamed in this diff is heard under its old name, the watch the kernel reports it by
-/// until a commit claims the new.
-#[must_use]
-pub(crate) fn reopens(
-    diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot, heard: [&EntryNotes; 2],
-    owed: &PathScope, proof: ClassSet,
-) -> Option<WindowReopening> {
-    let mut sort = Sort::new(diff, base, heard, owed);
-    // A break only ends the sort early: what it tallied is the answer either way.
-    let _ = sort.check(diff, prior, answer, proof);
-    let (by, relative) = sort.reopening?;
-    let origin = WindowOrigin { by, path: Some(LossyPath::from(&*relative.under(base))) };
-    Some(WindowReopening { origin, owed: sort.owed.into_iter().collect() })
+impl ViewDebt {
+    /// The debt of a view none of which is read: the whole of it. No debt is built otherwise, so
+    /// none is empty but by a conclusion.
+    pub(crate) fn new() -> Self {
+        Self {
+            named: EntryNotes::default(),
+            covered: EntryNotes::default(),
+            owed: PathScope::Whole,
+            unread: PathSet::default(),
+        }
+    }
+
+    /// What every closing read reads beside what was said — see the field doc.
+    #[must_use]
+    pub(crate) const fn owed(&self) -> &PathScope {
+        &self.owed
+    }
+
+    /// The directories no walk could read — see the field doc.
+    #[must_use]
+    pub(crate) const fn unread(&self) -> &PathSet {
+        &self.unread
+    }
+
+    /// Nothing said that no read answered, and nothing owed.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.named.is_empty() && self.covered.is_empty() && self.owed.is_empty()
+    }
+
+    /// Whether a look is owed: a listing moved, or an entry left its name, and no walk was sent for
+    /// it.
+    pub(super) fn owes_look(&self) -> bool {
+        self.named.owes_look()
+    }
+
+    /// What a look reads: the chains of what it covers, the listings that moved and those that held
+    /// what left.
+    #[must_use]
+    pub(crate) fn look(&self) -> PathScope {
+        PathScope::Paths(self.named.look_chains().collect())
+    }
+
+    /// What a closing read reads: every chain named, all that is owed, and what the view holds that
+    /// no watch speaks for — asked of `unwatched` only where less than the whole subtree is owed.
+    #[must_use]
+    pub(crate) fn closing_read(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
+        let PathScope::Paths(owed) = &self.owed else {
+            return PathScope::Whole;
+        };
+        // Asked before a path is copied: a mask that leaves a class unannounced answers the whole
+        // subtree, and what is owed is never cloned into a read that drops it.
+        let PathScope::Paths(mut read) = unwatched() else {
+            return PathScope::Whole;
+        };
+        read.union(owed.clone());
+        read.union(self.named.chains());
+        PathScope::Paths(read)
+    }
+
+    /// What the read after a run reads, after a forced run as after any: what the run `absorbed`,
+    /// where it does, all that is owed, and what the view holds that no watch speaks for, asked of
+    /// `unwatched` as a closing read asks it. Empty where the run left nothing to read. What is named
+    /// is not read: the burst that follows reads it.
+    #[must_use]
+    pub(crate) fn rebase(
+        &self, absorbed: Option<&PathScope>, unwatched: impl FnOnce() -> PathScope,
+    ) -> PathScope {
+        let nothing = PathScope::default();
+        let (PathScope::Paths(absorbed), PathScope::Paths(owed)) =
+            (absorbed.unwrap_or(&nothing), &self.owed)
+        else {
+            return PathScope::Whole;
+        };
+        let PathScope::Paths(mut read) = unwatched() else {
+            return PathScope::Whole;
+        };
+        read.union(absorbed.clone());
+        read.union(owed.clone());
+        PathScope::Paths(read)
+    }
+
+    /// `note` is said.
+    pub(super) fn note(&mut self, note: &EntryNote) {
+        self.named.note(note);
+    }
+
+    /// `scope` is owed.
+    pub(super) fn owe(&mut self, scope: PathScope) {
+        self.owed.union(scope);
+    }
+
+    /// What `note` says is owed, as the chain a walk reads for it, and announces nothing.
+    pub(super) fn owe_note(&mut self, note: &EntryNote) {
+        self.owed.insert(note.chain());
+    }
+
+    /// A walk of `reach` is sent, for what it covers of what was said ([`EntryNotes::take`]).
+    pub(super) fn cover(&mut self, reach: Reach) {
+        self.covered.union(self.named.take(reach));
+    }
+
+    /// The walk in flight read: what it covered announces no more, and is owed.
+    pub(super) fn owe_covered(&mut self) {
+        self.owed.extend(std::mem::take(&mut self.covered).chains());
+    }
+
+    /// The walk in flight read nothing: what it covered is named again.
+    pub(super) fn name_covered(&mut self) {
+        self.named.union(std::mem::take(&mut self.covered));
+    }
+
+    /// No walk is to be sent for what was said: it announces no more, and is owed.
+    pub(super) fn owe_named(&mut self) {
+        self.owed.extend(std::mem::take(&mut self.named).chains());
+    }
+
+    /// A walk had cause to read `dir` and could not; returns whether that is news.
+    pub(crate) fn note_unread(&mut self, dir: &Arc<Path>) -> bool {
+        self.unread.insert(Arc::clone(dir))
+    }
+
+    /// Each directory no walk can read is to be named anew.
+    pub(super) fn clear_unread(&mut self) {
+        self.unread = PathSet::default();
+    }
+
+    /// A conclusion by `reason` proved all that is owed, but where a read found motion no event had
+    /// said ([`WindowTrigger::Surprise`]) and the deadline cut its window short: nothing will
+    /// announce the next motion there, so it stays owed.
+    pub(crate) fn discharge(&mut self, reason: &StableReason) {
+        match reason {
+            StableReason::Forced(WindowOrigin { by: WindowTrigger::Surprise, .. }) => {}
+            StableReason::Natural | StableReason::Forced(_) => self.owed = PathScope::default(),
+        }
+    }
+
+    /// Every path held: what is owed, and each entry as it was said, a departure its own.
+    pub(super) fn paths(&self) -> PathScope {
+        let mut paths = self.owed.clone();
+        paths.extend(self.named.paths().map(Arc::clone).collect());
+        paths
+    }
+
+    /// Sort what the commit of the walk in flight shows: what nothing announced is owed, and what
+    /// reopens the burst's window is handed back. By a surprise where any difference went
+    /// unannounced; by an event where every one was, and an entry was seen for the first time. At
+    /// the first difference of that kind, a renamed entry's at its new name. `None` where every
+    /// difference is a change an event announced at an entry the view held.
+    ///
+    /// `diff` is the commit's, its entries read at `base`, between `prior`, the view there before
+    /// the commit, and `answer`. It is sorted against what the walk was sent for and what was named
+    /// while it ran. What was named while one walk ran is heard by the next walk too, whose answer
+    /// may already hold what it said: a note is read only against a difference the answer shows,
+    /// never where nothing differs. Where the whole subtree is owed the answer leaves nothing more
+    /// owed, and the sort ends at its first surprise, which nothing after it can move. `proof` is
+    /// the classes the shape's proof object holds: a difference in a class it does not hold is none.
+    ///
+    /// Each difference is sorted by one test, whether something said it:
+    ///
+    /// | the answer shows | announced by | announced | not |
+    /// |---|---|---|---|
+    /// | a known file's size or mtime moved | an event at the file | nothing | a surprise; the file owed |
+    /// | the same, at a name whose object left | that departure | reopens, by an event | — |
+    /// | a known entry gone | its own departure, or an event at its directory | nothing | a surprise; the directory owed |
+    /// | a known entry under another name | its own departure, or an event at each of its two directories | nothing | a surprise; each directory unnamed owed |
+    /// | a renamed file whose size or mtime moved too | an event at the file, at either name | nothing | a surprise; the file owed at its new name |
+    /// | an entry for the first time | an event at its directory, or a departure at its own name | reopens, by an event | reopens, by a surprise; the directory owed |
+    ///
+    /// An entry seen for the first time always reopens the window: an event can say its directory's
+    /// listing moved, never what the entry held before it was read. An entry under a directory that
+    /// is itself gone, first seen, or renamed with it under its own name went, came or moved with
+    /// it, and is that directory's — but for a renamed file's own bytes. A rename into a directory
+    /// first seen is half that directory's: nothing watched where it arrived, so only its departure
+    /// is sorted; a rename out of a directory gone is sorted whole, that directory's watch having
+    /// held until it went. A directory renamed in this diff is heard under its old name, the watch
+    /// the kernel reports it by until a commit claims the new.
+    #[must_use]
+    pub(super) fn sort(
+        &mut self, diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot,
+        proof: ClassSet,
+    ) -> Option<WindowOrigin> {
+        let mut sort = Sort::new(self, diff, base);
+        // A break only ends the sort early: what it tallied is the answer either way.
+        let _ = sort.check(diff, prior, answer, proof);
+        let Sort { reopening, owed, .. } = sort;
+        let origin = reopening.map(|(by, relative)| WindowOrigin {
+            by,
+            path: Some(LossyPath::from(&*relative.under(base))),
+        });
+        self.owed.extend(owed.into_iter().collect());
+        origin
+    }
 }
 
-/// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
+/// [`ViewDebt::sort`]'s tally over one diff, its entries' relative paths read under `base`.
 struct Sort<'a> {
     base: &'a Path,
     /// What was said, each path spelled as the diff's entry at it is ([`keyed`]).
@@ -311,19 +480,18 @@ struct Sort<'a> {
     created: BTreeSet<&'a str>,
     /// The directories the diff renamed, from their new path to their old.
     moved: BTreeMap<&'a str, &'a EntryPath>,
-    /// What the burst owes every later closing read.
+    /// What the view owes every later closing read.
     owes: &'a PathScope,
     /// By what the window reopens, and the entry of the first difference of that kind.
     reopening: Option<(WindowTrigger, &'a EntryPath)>,
-    /// What nothing announced, as found: made a set once, where it is returned, for one path inserted
-    /// at a time is a search apiece.
+    /// What nothing announced, as found: made a set once, where it joins what is owed, for one path
+    /// inserted at a time is a search apiece.
     owed: Vec<Arc<Path>>,
 }
 
 impl<'a> Sort<'a> {
-    fn new(
-        diff: &'a Diff, base: &'a Path, heard: [&'a EntryNotes; 2], owes: &'a PathScope,
-    ) -> Self {
+    fn new(debt: &'a ViewDebt, diff: &'a Diff, base: &'a Path) -> Self {
+        let heard = [&debt.covered, &debt.named];
         Self {
             base,
             listings: keyed(heard, |named| &named.listings, base),
@@ -337,7 +505,7 @@ impl<'a> Sort<'a> {
                 .filter(|rename| rename.to.kind == EntryKind::Dir)
                 .map(|rename| (rename.to.relative.as_str(), &rename.from.relative))
                 .collect(),
-            owes,
+            owes: &debt.owed,
             reopening: None,
             owed: Vec::new(),
         }
@@ -465,8 +633,8 @@ impl<'a> Sort<'a> {
 
     /// A difference at `relative` nothing announced: the window reopens by a surprise, there where
     /// no surprise reopened it before, and `owed` — the path of `relative`, or of the directory that
-    /// held it — is owed a read. A burst that owes the whole subtree reads it anyway, so nothing is
-    /// owed, and the sort is settled: no difference after a surprise can move it.
+    /// held it — is owed a read. A view that owes the whole subtree owes it already, so nothing is
+    /// added, and the sort is settled: no difference after a surprise can move it.
     fn reopen_by_surprise(
         &mut self, relative: &'a EntryPath, owed: Cow<'_, Path>,
     ) -> ControlFlow<()> {
@@ -533,40 +701,124 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafE
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryNote, EntryNotes, PathSet};
+    use super::{EntryNote, PathScope, StableReason, ViewDebt, WindowTrigger};
     use crate::model::burst::Reach;
-    use crate::testkit::held;
+    use crate::testkit::{opened, path_scope, paths};
     use std::path::Path;
     use std::sync::Arc;
+    use std::time::Instant;
 
-    /// A look takes the listings that moved and the entries that left, and leaves the files, whose
-    /// last state is the closing read's; either alone owes it.
-    #[test]
-    fn a_look_takes_the_listings_and_the_departures() {
-        let at = |path: &str| Arc::from(Path::new(path));
-        let mut named = EntryNotes::default();
-        named.note(EntryNote::Listing(at("/w/d")));
-        named.note(EntryNote::File(at("/w/f")));
-        let mut gone = EntryNotes::default();
-        gone.note(EntryNote::Gone(at("/w/g")));
-        assert!(gone.owes_look(), "a departure owes a look");
-        named.union(gone);
-
-        let looked = named.take(Reach::Look);
-
-        assert_eq!(held(&looked.listings), [Path::new("/w/d")]);
-        assert_eq!(held(&looked.gone), [Path::new("/w/g")]);
-        assert!(looked.files.is_empty(), "a file stays the closing read's");
-        assert_eq!(held(&named.files), [Path::new("/w/f")]);
-        assert!(!named.owes_look(), "no look is owed once one took them");
+    fn at(path: &str) -> Arc<Path> {
+        Arc::from(Path::new(path))
     }
 
-    /// [`super::reopens`]' table, row by row, over the diffs `diff_dir_pair` makes of two listings
-    /// of `/w`.
-    mod reopens {
-        use super::super::{
-            EntryNote, EntryNotes, PathScope, WindowOrigin, WindowReopening, WindowTrigger, reopens,
+    /// A view that owes `owed` and was told `notes`, no walk sent for them.
+    fn owing(owed: PathScope, notes: &[EntryNote]) -> ViewDebt {
+        let mut debt = ViewDebt { owed, ..ViewDebt::new() };
+        for note in notes {
+            debt.note(note);
+        }
+        debt
+    }
+
+    /// A look covers the listings that moved and the entries that left, and reads each at the listing
+    /// it is of; either alone owes it. It leaves the files, whose last state is the closing read's.
+    #[test]
+    fn a_look_covers_the_listings_and_the_departures() {
+        for (note, read) in
+            [(EntryNote::Listing(at("/w/d")), "/w/d"), (EntryNote::Gone(at("/w/g")), "/w")]
+        {
+            let mut debt = owing(PathScope::default(), &[EntryNote::File(at("/w/f"))]);
+            assert!(!debt.owes_look(), "a file owes none");
+            debt.note(&note);
+            assert!(debt.owes_look(), "{note:?}");
+            assert_eq!(paths(&debt.look()), [Path::new(read)]);
+
+            debt.cover(Reach::Look);
+
+            assert!(!debt.owes_look(), "one was sent for it: {note:?}");
+            assert_eq!(paths(&debt.closing_read(PathScope::default)), [Path::new("/w/f")]);
+        }
+    }
+
+    /// What a walk was sent for is owed once it read, at the chain it read for each, and is named
+    /// again where it read nothing: a departure as the departure it was, which owes a look. What a
+    /// walk displaced by another was sent for is the other's.
+    #[test]
+    fn what_a_walk_covered_is_owed_once_it_read_and_named_again_where_it_did_not() {
+        let covering = || {
+            let mut debt = owing(PathScope::default(), &[EntryNote::Gone(at("/w/d/x"))]);
+            debt.cover(Reach::Look);
+            debt.note(&EntryNote::File(at("/w/f")));
+            debt.cover(Reach::Close);
+            assert!(!debt.is_empty(), "said, and no read answered it");
+            debt
         };
+
+        let mut read = covering();
+        read.owe_covered();
+        assert_eq!(paths(read.owed()), ["/w/d", "/w/f"].map(Path::new));
+        assert!(!read.owes_look(), "it announces no more");
+
+        let mut unread = covering();
+        unread.name_covered();
+        assert!(unread.owed().is_empty());
+        assert!(unread.owes_look(), "the departure is a departure still");
+        assert_eq!(
+            paths(&unread.closing_read(PathScope::default)),
+            ["/w/d", "/w/f"].map(Path::new)
+        );
+    }
+
+    /// The read after a run reads what the run absorbed, where it does, all that is owed and what
+    /// no watch speaks for. What is named is the next burst's to read: a run that left none of the
+    /// three reads nothing.
+    #[test]
+    fn the_rebase_reads_what_was_absorbed_what_is_owed_and_what_is_unwatched() {
+        let mut debt = owing(PathScope::default(), &[EntryNote::File(at("/w/named"))]);
+        assert!(debt.rebase(None, PathScope::default).is_empty(), "a name is not read");
+
+        debt.owe(path_scope(&["/w/owed"]));
+        let unwatched = || path_scope(&["/w/unwatched"]);
+        let read = debt.rebase(None, unwatched);
+        assert_eq!(paths(&read), ["/w/owed", "/w/unwatched"].map(Path::new));
+        let read = debt.rebase(Some(&path_scope(&["/w/absorbed"])), unwatched);
+        assert_eq!(paths(&read), ["/w/absorbed", "/w/owed", "/w/unwatched"].map(Path::new));
+    }
+
+    /// The read after a run reads the whole subtree where the run absorbed it, where it is owed,
+    /// and where no watch speaks for it — which is asked only where neither of the first two holds.
+    #[test]
+    fn the_rebase_reads_the_whole_subtree_where_any_of_its_terms_is_whole() {
+        let unasked = || -> PathScope { panic!("the whole subtree is read already") };
+        let debt = owing(PathScope::default(), &[]);
+        assert!(matches!(debt.rebase(Some(&PathScope::Whole), unasked), PathScope::Whole));
+        assert!(matches!(ViewDebt::new().rebase(None, unasked), PathScope::Whole));
+        assert!(matches!(debt.rebase(None, || PathScope::Whole), PathScope::Whole));
+    }
+
+    /// A conclusion proved all that is owed, but where a surprise held its window open to the
+    /// deadline; what was said since its read was sent stays, whatever concluded it.
+    #[test]
+    fn a_conclusion_discharges_what_is_owed_but_where_a_surprise_forced_it() {
+        let forced = |by| StableReason::Forced(opened(Instant::now(), by).origin);
+        for (reason, still_owed) in [
+            (StableReason::Natural, false),
+            (forced(WindowTrigger::Event), false),
+            (forced(WindowTrigger::Surprise), true),
+        ] {
+            let mut debt = owing(path_scope(&["/w/c0"]), &[EntryNote::Listing(at("/w/c1"))]);
+            debt.discharge(&reason);
+            assert_eq!(!debt.owed().is_empty(), still_owed, "{reason:?}");
+            assert!(debt.owes_look(), "{reason:?}");
+        }
+    }
+
+    /// [`ViewDebt::sort`]'s table, row by row, over the diffs `diff_dir_pair` makes of two listings
+    /// of `/w`.
+    mod sort {
+        use super::super::{EntryNote, PathScope, Reach, WindowOrigin, WindowTrigger};
+        use super::owing;
         use crate::model::snapshot::TreeSnapshot;
         use compact_str::CompactString;
         use specter_core::{
@@ -607,53 +859,55 @@ mod tests {
             Arc::from(Path::new("/w").join(relative).as_path())
         }
 
-        /// What `reopens` makes of `/w` read as `prior` and then as `answer`, the walk told `told`,
-        /// on a shape whose proof holds `proof`, of a burst that owes `owed`.
+        /// What a sort hands back, and the paths it adds to what is owed.
+        type Reopening = (WindowOrigin, Vec<Arc<Path>>);
+
+        /// What the sort makes of `/w` read as `prior` and then as `answer`, on a shape whose proof
+        /// holds `proof`, of a view that owes `owed` and was told `told`: before the walk was sent
+        /// and while it ran alike.
         fn sorted_on(
             proof: ClassSet, owed: &PathScope, prior: &[(&str, ChildEntry)],
             answer: &[(&str, ChildEntry)], told: impl IntoIterator<Item = EntryNote>,
-        ) -> Option<WindowReopening> {
+        ) -> Option<Reopening> {
             let (prior, answer) = (listing(1, prior), listing(1, answer));
             let diff = diff_dir_pair(&prior, &answer);
-            let mut heard = EntryNotes::default();
-            for note in told {
-                heard.note(note);
-            }
-            reopens(
-                &diff,
-                Path::new("/w"),
-                &TreeSnapshot::Dir(prior),
-                &TreeSnapshot::Dir(answer),
-                [&heard, &EntryNotes::default()],
-                owed,
-                proof,
-            )
+            let (prior, answer) = (TreeSnapshot::Dir(prior), TreeSnapshot::Dir(answer));
+            let told: Vec<EntryNote> = told.into_iter().collect();
+            let [before, during] = [true, false].map(|before| {
+                let mut debt = owing(owed.clone(), &told);
+                if before {
+                    debt.cover(Reach::Close);
+                }
+                let origin = debt.sort(&diff, Path::new("/w"), &prior, &answer, proof);
+                let added: Vec<_> = match debt.owed() {
+                    PathScope::Paths(paths) => paths.iter().map(Arc::clone).collect(),
+                    PathScope::Whole => Vec::new(),
+                };
+                assert!(origin.is_some() || added.is_empty(), "owed, and no surprise: {added:?}");
+                origin.map(|origin| (origin, added))
+            });
+            assert_eq!(before, during, "told before the walk was sent, and while it ran");
+            before
         }
 
         fn sorted(
             prior: &[(&str, ChildEntry)], answer: &[(&str, ChildEntry)],
             told: impl IntoIterator<Item = EntryNote>,
-        ) -> Option<WindowReopening> {
+        ) -> Option<Reopening> {
             sorted_on(ClassSet::SUBTREE_CHANGES, &PathScope::default(), prior, answer, told)
         }
 
         /// Reopened by an event, at the entry `relative`.
-        fn by_an_event(relative: &str) -> WindowReopening {
-            WindowReopening {
-                origin: WindowOrigin { by: WindowTrigger::Event, path: Some(at(relative).into()) },
-                owed: super::PathSet::new(),
-            }
+        fn by_an_event(relative: &str) -> Reopening {
+            let path = Some(at(relative).into());
+            (WindowOrigin { by: WindowTrigger::Event, path }, Vec::new())
         }
 
         /// Reopened by a surprise, at the entry `relative`, owing `owed`.
-        fn by_a_surprise(relative: &str, owed: &[&str]) -> WindowReopening {
-            WindowReopening {
-                origin: WindowOrigin {
-                    by: WindowTrigger::Surprise,
-                    path: Some(at(relative).into()),
-                },
-                owed: owed.iter().map(|owed_relative| at(owed_relative)).collect(),
-            }
+        fn by_a_surprise(relative: &str, owed: &[&str]) -> Reopening {
+            let path = Some(at(relative).into());
+            let owed = owed.iter().map(|owed_relative| at(owed_relative)).collect();
+            (WindowOrigin { by: WindowTrigger::Surprise, path }, owed)
         }
 
         /// A known file's bytes moved: an event at it announces the change; a listing's event does
@@ -883,11 +1137,10 @@ mod tests {
             assert_eq!(sorted(&prior, &answer, []), Some(by_a_surprise("f", &["f"])));
         }
 
-        /// A burst that owes the whole subtree reads every entry at each close: what nothing
-        /// announced reopens its window by a surprise and is owed nothing more, where a burst owing
-        /// paths owes each.
+        /// A view that owes the whole subtree owes every entry already: what nothing announced
+        /// reopens the window by a surprise and adds nothing, where a view owing paths owes each.
         #[test]
-        fn a_burst_owing_the_whole_subtree_is_owed_no_path() {
+        fn a_view_owing_the_whole_subtree_owes_no_path_more() {
             let prior = [("f", file(2, 1)), ("g", file(3, 1))];
             let answer = [("f", file(2, 2)), ("g", file(3, 2))];
             let owing =

@@ -518,9 +518,7 @@ mod tests {
 
     mod holding_descendants {
         use super::*;
-        use crate::model::WindowOpening;
-        use crate::testkit::{batching_burst, opened};
-        use specter_core::WindowTrigger;
+        use specter_core::{WindowOrigin, WindowTrigger};
         use std::time::Instant;
 
         /// A watch at `resource` with `builder`'s config, left `Idle`.
@@ -531,25 +529,22 @@ mod tests {
             watches.insert(tree, watch_at(resource, builder.build()))
         }
 
-        /// What an event asks of a burst: quiet, from now.
-        fn asked() -> WindowOpening {
-            opened(Instant::now(), WindowTrigger::Event)
+        /// What asks a burst for quiet as an event does, at no one entry.
+        const fn asked() -> WindowOrigin {
+            WindowOrigin { by: WindowTrigger::Event, path: None }
         }
 
         /// A watch at `resource` under the default scan, holding it as `kind`, driven into a pre-fire
-        /// burst `opened` by what asked it for quiet, if anything did. Phase is `Batching` — the
-        /// lightest `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot
-        /// Drop tripwire at test teardown); these watches are never stepped.
+        /// burst that `asked` asks for quiet, if anything does. Phase is `Batching` — the lightest
+        /// `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot Drop tripwire
+        /// at test teardown); these watches are never stepped.
         fn attach_active(
             tree: &mut Tree, watches: &mut Watches, resource: ResourceId, kind: ResourceKind,
-            opened: Option<WindowOpening>,
+            asked: Option<WindowOrigin>,
         ) -> WatchId {
             let id =
                 watches.insert(tree, watch_with(resource, kind, SubtreeScan::builder().build()));
-            // Asked for quiet after its birth, as a note asks.
-            let mut burst = batching_burst();
-            burst.opened = opened;
-            watches.start_burst(id, Box::new(burst));
+            watches.write_burst(id, |held, spec| held.renew_burst(asked, Instant::now(), spec));
             id
         }
 
@@ -663,14 +658,14 @@ mod tests {
         fn false_for_a_cold_descendant() {
             // A descendant's burst that nothing asked for quiet holds no ancestor; the same burst
             // asked for quiet does.
-            let topo = |opened: Option<WindowOpening>| {
+            let topo = |asked: Option<WindowOrigin>| {
                 let mut tree = Tree::default();
                 let mut watches = Watches::default();
                 let fs_root = tree.ensure_root();
                 let root = child(&mut tree, fs_root, "root");
                 let c = child(&mut tree, root, "c");
                 let root_watch = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
-                let _ = attach_active(&mut tree, &mut watches, c, ResourceKind::Dir, opened);
+                let _ = attach_active(&mut tree, &mut watches, c, ResourceKind::Dir, asked);
                 held(&tree, &watches, root_watch)
             };
             assert!(!topo(None), "a cold descendant holds no one");

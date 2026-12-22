@@ -1,14 +1,11 @@
 //! Bursts built by hand, and the runs, paths and phases they carry, for tests of the carriers
 //! themselves and of what holds them.
 
-use super::{MAX_SETTLE, SETTLE};
+use super::SETTLE_SPEC;
 use crate::model::{
-    ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, ProbeSlot, Run,
-    StableReason, WindowOpening,
+    PathScope, PostFirePhase, PreFireBurst, ProbeSlot, Run, ViewDebt, WindowOpening,
 };
-use specter_core::{
-    CorrelationId, EntryPath, ProofObligation, SettleSpec, WindowOrigin, WindowTrigger,
-};
+use specter_core::{CorrelationId, EntryPath, ProofObligation, WindowOrigin, WindowTrigger};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,48 +18,40 @@ pub(crate) fn run(first: u64, len: u32) -> Run {
     Run::with_files(CorrelationId::from(first), files).expect("a run holds an Effect")
 }
 
-/// A burst past its fire, awaiting `run`, which a quiet tree started.
+/// The paths `scope` holds, in its order.
+///
+/// Panics on the whole subtree, which holds every path and names none.
 #[must_use]
-pub(crate) fn awaiting(run: Run) -> ActiveBurst {
-    let fired = batching_burst().into_post_fire(run, &StableReason::Natural);
-    ActiveBurst::PostFire(Box::new(fired))
+pub(crate) fn paths(scope: &PathScope) -> Vec<&Path> {
+    let PathScope::Paths(paths) = scope else { panic!("the whole subtree, not some paths") };
+    paths.iter().map(AsRef::as_ref).collect()
 }
 
-/// What `set` holds, in its order.
-#[must_use]
-pub(crate) fn held(set: &PathSet) -> Vec<&Path> {
-    set.iter().map(AsRef::as_ref).collect()
-}
-
-/// The [`PathSet`] of `paths` — the canonical fixture for a set of paths a burst reads, their LCA
-/// and the root a walk over them takes.
+/// The [`PathScope`] of `paths` — the canonical fixture for what a view is owed, what a run failed
+/// or absorbed, and what a walk is sent to read.
 ///
 /// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
 /// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
 /// inert in release (the same discipline as [`dir_snapshot`](specter_core::testkit::dir_snapshot)'s
 /// single-component-name check).
 #[must_use]
-pub(crate) fn path_set(paths: &[&str]) -> PathSet {
-    paths
-        .iter()
-        .map(|path| {
-            debug_assert!(
-                path.starts_with('/'),
-                "path_set: '{path}' must be an absolute path \
-                 (production captures a root-materialised Arc<Path>)",
-            );
-            Arc::from(Path::new(path))
-        })
-        .collect()
+pub(crate) fn path_scope(paths: &[&str]) -> PathScope {
+    let paths = paths.iter().map(|path| {
+        debug_assert!(
+            path.starts_with('/'),
+            "path_scope: '{path}' must be an absolute path \
+             (production captures a root-materialised Arc<Path>)",
+        );
+        Arc::from(Path::new(path))
+    });
+    PathScope::Paths(paths.collect())
 }
 
-/// A Standard burst told nothing, born now under the fixtures' [`SETTLE`] and [`MAX_SETTLE`]: it
-/// rests for its close, due at its birth.
+/// A burst born now over a view none of which is read, timed by [`SETTLE_SPEC`], which nothing asked
+/// for quiet: it rests for its close, due at its birth.
 #[must_use]
 pub(crate) fn batching_burst() -> PreFireBurst {
-    let spec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
-    let named = EntryNotes::default();
-    PreFireBurst::new(named, PathScope::default(), None, None, Instant::now(), spec)
+    PreFireBurst::new(&ViewDebt::new(), None, None, Instant::now(), SETTLE_SPEC)
 }
 
 /// A window `by` opened at `at`, at no one entry.
@@ -79,5 +68,6 @@ pub(crate) fn rebasing() -> PostFirePhase {
         root: EntryPath::BASE,
         obligation: ProofObligation::WholeSubtree,
         sent: Instant::now(),
+        opened: None,
     }
 }

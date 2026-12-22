@@ -1,8 +1,8 @@
-//! What a burst that abandoned at its ceiling was told, left owed with what its watch holds of its
-//! anchor, so that the region it named cannot stand on a stale baseline once the obstruction heals.
-//! It rides the next burst's read, never a poll: the park keeps the abandon's intent to stop reading.
+//! What a burst that gave up at its ceiling was told, left owed by its watch's view, so that the
+//! region it named cannot stand on a stale baseline once the obstruction heals. It rides the next
+//! burst's read, never a poll: giving up is to stop reading.
 
-use super::{chains, path, reads_whole, request, undischarged};
+use super::{chains, path, reads_whole, request, undischarged, unreadable};
 use specter_core::{
     ClassSet, Diagnostic, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, ScopeAccount,
     StateAccount, StateLabel, WindowAccount, WindowTrigger,
@@ -35,9 +35,9 @@ fn abandoned() -> (Harness, StepOutput) {
 }
 
 /// A burst whose every read meets a directory it may not read abandons at its deadline, loudly: the
-/// directory named, nothing committed, what it was told parked. A later, unrelated change at `b`
-/// opens a fresh burst, whose closing read reads the parked `a` chain beside its own, and whose
-/// answer, the obstruction healed, runs the change the abandoned burst witnessed.
+/// directory named, nothing committed, what it was told left owed. A later, unrelated change at `b`
+/// opens a fresh burst, whose closing read reads the owed `a` chain beside its own, and whose answer,
+/// the obstruction healed, runs the change the abandoned burst witnessed.
 #[test]
 fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     let (mut harness, abandon) = abandoned();
@@ -64,7 +64,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     let read = chains(&harness, "test");
     assert!(
         read.contains(&Path::new("/src/a")),
-        "the parked chain rides the next burst's read: {read:?}"
+        "the owed chain rides the next burst's read: {read:?}"
     );
 
     // What an earlier burst was told is this one's to read, not its announcement: `a` written is a
@@ -74,6 +74,22 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     assert!(reopened.effects().is_empty(), "a change no event of this burst announced reopens");
     let fired = harness.conclude("test");
     assert!(!fired.effects().is_empty(), "the witnessed change runs once the obstruction heals");
+}
+
+/// A directory no walk can read is named once a burst: not again as a burst gives up over it, and
+/// again by the next burst whose read meets it.
+#[test]
+fn a_directory_that_stays_closed_is_named_again_by_the_next_burst() {
+    let (mut harness, abandon) = abandoned();
+    assert_eq!(unreadable(&abandon), [], "its burst named it already");
+    harness.disk_mut().write("/src/b", 1);
+    harness.inject("/src/b", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("test");
+
+    let unread =
+        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+
+    assert_eq!(unreadable(&unread), [path("/src/locked")]);
 }
 
 /// A burst that gives up names the first directory it could not read, in path order, whether its
@@ -107,12 +123,12 @@ fn a_burst_that_gives_up_names_the_first_unread_directory_in_path_order() {
     }
 }
 
-/// Evidence an abandoned burst parked testifies to a change no run answered: the Seed born over it
-/// — here an overflow's reseed — is asked for quiet by it, so its window is open from its birth and
+/// What an abandoned burst left owed testifies to a change no run answered: the Seed born over it —
+/// here an overflow's reseed — is asked for quiet by it, so its window is open from its birth and
 /// it rests on its first read for a closing read a `settle` on, where a Seed nothing asked for quiet
 /// concludes on its first. That conclusion runs where its view differs from its baseline.
 #[test]
-fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
+fn what_is_left_owed_opens_the_window_of_the_seed_born_over_it() {
     let (mut harness, _) = abandoned();
     assert_eq!(harness.watch("test").label(), StateLabel::Idle, "abandoned");
 
@@ -123,7 +139,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     };
     assert!(
         matches!(burst.opened, Some(WindowAccount { opened_path: None, .. })),
-        "the parked evidence opens the Seed's window, at no one entry: {:?}",
+        "what is owed opens the Seed's window, at no one entry: {:?}",
         burst.opened,
     );
 

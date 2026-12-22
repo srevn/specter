@@ -222,7 +222,7 @@ fn a_run_over_an_entry_no_watch_speaks_for_reads_it_after_the_run() {
 /// change was said, and rests for its closing read, which reads that change alone. The anchor's watch
 /// stands across the restart, asked for nothing again.
 #[test]
-fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
+fn a_change_said_as_the_read_after_a_run_is_out_restarts_a_burst() {
     let ms = Duration::from_millis;
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };

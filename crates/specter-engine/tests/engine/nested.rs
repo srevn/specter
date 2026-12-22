@@ -12,7 +12,7 @@ use specter_core::{
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, discovery_request, watches,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, discovery_request, watches,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -23,10 +23,16 @@ use std::time::Duration;
 /// look is sent, and the parent's closing read concludes on a run owed while the child's is in
 /// flight.
 fn draining() -> Harness {
+    draining_for(request("child", "/src/mid/foo", DEFAULT_EVENTS))
+}
+
+/// [`draining`], for `child`.
+fn draining_for(child: WatchRequest) -> Harness {
     let mut harness = Harness::new(["/src/mid/foo/"]);
-    for (name, anchor) in [("parent", "/src"), ("child", "/src/mid/foo")] {
-        harness.attach(request(name, anchor, DEFAULT_EVENTS));
-        harness.read(name);
+    for watch in [request("parent", "/src", DEFAULT_EVENTS), child] {
+        let name = watch.name.clone();
+        harness.attach(watch);
+        harness.read(&name);
     }
     harness.disk_mut().create("/src/mid/foo/x");
     harness.inject("/src/mid/foo", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -290,6 +296,23 @@ fn a_nested_watch_denied_its_anchor_releases_the_outer_that_drains_for_it() {
     harness.answer("child", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
 
     assert_eq!(harness.watch("child").label(), StateLabel::Parked);
+    assert_eq!(harness.watch("parent").label(), StateLabel::Batching);
+}
+
+/// A nested watch whose burst gives up at its ceiling, its every read wanting a resource, rests and
+/// holds nobody from then on: the outer watch that drains for it is released in that step, its own
+/// ceiling far off.
+#[test]
+fn a_nested_burst_that_gives_up_releases_the_outer_that_drains_for_it() {
+    let mut child = request("child", "/src/mid/foo", DEFAULT_EVENTS);
+    child.parameters.settle.max_settle = SETTLE * 2;
+    let mut harness = draining_for(child);
+    harness.advance(SETTLE * 2);
+    assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: it drains still");
+
+    harness.answer("child", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
+
+    assert_eq!(harness.watch("child").label(), StateLabel::Idle);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching);
 }
 

@@ -7,9 +7,8 @@ use crate::coverage::CoverageClass;
 use crate::discovery::narrate_denied;
 use crate::graft::{Commit, PriorView, graft};
 use crate::model::{
-    AwaitVerdict, Deadline, DescentFinding, EntryNote, OrphanVerdict, PathSet, PostFireBurst,
-    PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState, WindowReopening,
-    quiescence_verdict, reopens,
+    AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
+    PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState, quiescence_verdict,
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
@@ -39,12 +38,12 @@ impl Engine {
     ///    - Its anchor's own departure, whatever its mask, is told already, its hold put in doubt
     ///      by the second step.
     ///    - Any other event whose classes — a departure's by [`departure_class`] — the watch's
-    ///      `events` hold none of drops with `EventClassDropped` before driving the burst, at the
-    ///      anchor as below it.
+    ///      `events` hold none of drops with `EventClassDropped` before the watch is told it, at
+    ///      the anchor as below it.
     ///    - A mask-admitted change at a slot the watch holds as a boundary — a directory its shape
     ///      lists but does not descend into — cannot move its proof object, and drops with
     ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
-    ///    - What passes drives the burst (`drive_burst`).
+    ///    - What passes is told to the watch ([`Self::note`]).
     ///    - By either route, what is told a watch whose run absorbs it is said so
     ///      (`EventAbsorbedByRun`).
     pub(crate) fn on_fs_event(
@@ -113,9 +112,9 @@ impl Engine {
                 // An anchor's departure, which no mask opts out of, is told already: it put the hold
                 // in doubt above.
                 (FsEvent::Gone(_), _) if watch.anchor() == id => {}
-                // An event whose classes the watch's `events` hold none of drops here, before
-                // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
-                // a slot two claims share reports the classes either registered.
+                // An event whose classes the watch's `events` hold none of drops here, before the
+                // watch is told it — at the anchor as below it: a slot two claims share reports the
+                // classes either registered.
                 _ if !watch.events().intersects(classes) => {
                     out.diagnostics.push(Diagnostic::EventClassDropped {
                         watch: watch.reference(consumer),
@@ -127,9 +126,9 @@ impl Engine {
                 // Proof-relevance guard: of a boundary — a directory the shape lists but does not
                 // descend into; never the anchor, which is Interior — the proof object folds only
                 // its identity, where its parent lists it, so no change at one can move it. Such a
-                // change drops before `drive_burst`: it neither opens a burst, which could only
-                // conclude on its baseline, nor extends one. A departure moves that identity, and
-                // drives: a discovery terminus's deletion drives the discovery burst beside its
+                // change drops before the watch is told it: it neither opens a burst, which could
+                // only conclude on its baseline, nor extends one. A departure moves that identity,
+                // and is told: a discovery terminus's deletion opens the discovery burst beside its
                 // parent chain directory's own STRUCTURE event.
                 (FsEvent::Changed(_), CoverageClass::Boundary) => {
                     out.diagnostics.push(Diagnostic::EventOutsideProofObject {
@@ -139,12 +138,12 @@ impl Engine {
                     });
                     continue;
                 }
-                // A change that passes the filter, or a covered descendant's departure, drives the
-                // burst; the next probe response reconciles a departed slot through the
-                // diff-against-prior pass.
-                _ => self.drive_burst(consumer, &note, NoteOrigin::Event, now, out),
+                // A change that passes the filter, or a covered descendant's departure, is told;
+                // the next probe response reconciles a departed slot through the diff-against-prior
+                // pass.
+                _ => self.note(consumer, &note, NoteOrigin::Event, now, out),
             }
-            // Asked past the drive, which takes the engine whole: no event starts a run or ends one.
+            // Asked once it is told, which takes the engine whole: no event starts a run or ends one.
             if let Some(watch) = self.watches.get(consumer)
                 && watch.state().absorbs()
             {
@@ -215,8 +214,8 @@ impl Engine {
     ///   unread.
     /// - **Read, or not.** An answer that read all it was sent for is the view from its arrival,
     ///   before it is judged ([`Engine::commit`] at `root`, the walk's), so the watch set follows
-    ///   the tree at the pace of reads, and its diff is sorted ([`Self::window_reopening`]); one
-    ///   the walker could not fully read changes nothing.
+    ///   the tree at the pace of reads, and its diff is sorted ([`Self::sort_commit`]); one the
+    ///   walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
         &mut self, id: WatchId, root: &EntryPath, outcome: ProbeOutcome, last: bool, now: Instant,
@@ -274,7 +273,7 @@ impl Engine {
         // on its way there while the walk runs: the watch's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
         match self.commit(id, root, answer, out) {
-            Some(commit) => CertifiedResponse::Read(self.window_reopening(id, root, &commit)),
+            Some(commit) => CertifiedResponse::Read(self.sort_commit(id, root, &commit)),
             None => {
                 debug_assert!(
                     false,
@@ -287,39 +286,27 @@ impl Engine {
         }
     }
 
-    /// What `commit`, the answer of `id`'s walk rooted at `root`, reopens the burst's window for:
-    /// over a view, what [`reopens`] sorts, against what the walk covered, what was noted while it
-    /// ran and what the burst owes. Over none, every entry is seen for the first time and none could
-    /// have been announced: an answer that lists any reopens it as an event's, at the anchor, and
-    /// one that lists none leaves it as it is, open since the anchor's hold. Nothing where the commit
-    /// was the watch's first read, which is its baseline, and nothing past its fire: a rebase's cut
-    /// proves nothing.
-    fn window_reopening(
-        &self, id: WatchId, root: &EntryPath, commit: &Commit,
-    ) -> Option<WindowReopening> {
-        let watch = self.watches.get(id)?;
-        let burst = watch.pre_fire_burst()?;
-        let PreFirePhase::Verifying { covers, .. } = burst.phase() else {
-            return None;
-        };
+    /// Sort `commit`, the answer of `id`'s walk rooted at `root`, and hand back what reopens the
+    /// burst's window, where anything does. Over a view, what nothing announced is owed
+    /// ([`crate::model::ViewDebt::sort`]). Over none, every entry is seen for the first time and
+    /// none could have been announced: an answer that lists any reopens it as an event's, at the
+    /// anchor, and one that lists none leaves it as it is, open since the anchor's hold. A watch's
+    /// first read is its baseline, and reopens nothing.
+    ///
+    /// The answer of a read after a run is not sorted: it is a cut that proves nothing, and what
+    /// the commands wrote unannounced, owed, would restart a burst after each run without end.
+    fn sort_commit(
+        &mut self, id: WatchId, root: &EntryPath, commit: &Commit,
+    ) -> Option<WindowOrigin> {
+        let watch = self.watches.get_mut(id)?;
+        watch.pre_fire_burst()?;
         match &commit.prior {
             PriorView::Nothing => None,
-            PriorView::Absence => (!commit.diff.created.is_empty()).then(|| WindowReopening {
-                origin: WindowOrigin {
-                    by: WindowTrigger::Event,
-                    path: Some(Arc::clone(watch.path()).into()),
-                },
-                owed: PathSet::new(),
+            PriorView::Absence => (!commit.diff.created.is_empty()).then(|| WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Arc::clone(watch.path()).into()),
             }),
-            PriorView::View(prior) => reopens(
-                &commit.diff,
-                &root.under(watch.path()),
-                prior,
-                &commit.answer,
-                [covers, &burst.named],
-                &burst.owed,
-                watch.scan_config().proof_classes(),
-            ),
+            PriorView::View(prior) => watch.sort_diff(root, &commit.diff, prior, &commit.answer),
         }
     }
 
@@ -340,8 +327,8 @@ impl Engine {
     ) {
         let last = reach == Reach::Close && self.is_deadline_reached(watch);
         match self.certify_probe_response(watch, root, outcome, last, now, out) {
-            CertifiedResponse::Read(reopening) => {
-                self.dispatch_pre_fire_read(watch, reopening, reach, sent, now, out);
+            CertifiedResponse::Read(origin) => {
+                self.dispatch_pre_fire_read(watch, origin, reach, sent, now, out);
             }
             CertifiedResponse::Unread(denied) => {
                 self.dispatch_pre_fire_unread(watch, denied, reach, sent, now, out);
@@ -360,9 +347,9 @@ impl Engine {
     /// post-fire consequence of what the response is. A rebase is not read again, so its answer is
     /// its burst's last, and is lowered at the bound.
     ///
-    /// Where the whole subtree was owed as its commands ran (`PostFireBurst::owes_whole`) the hold
-    /// is in doubt once the run's read has answered, read or not: what was found of the anchor then
-    /// was left to that read, and its watch may stand on an object that left the name.
+    /// A hold in doubt from while the run was awaited ([`HeldAnchor::is_in_doubt`]) is looked at
+    /// once the run's read has answered, read or not: what was found of the anchor then was left to
+    /// that read, and its watch may stand on an object that left the name.
     ///
     /// `Read` ⇒ [`Self::dispatch_rebase_read`], `Unread` ⇒ [`Self::dispatch_rebase_unread`].
     /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
@@ -373,12 +360,7 @@ impl Engine {
     ) {
         // Read before the answer is taken, which ends the burst; the look follows it, in the step's
         // round, and passes by a watch the answer took its anchor from.
-        if self
-            .watches
-            .get(watch)
-            .and_then(Watch::post_fire_burst)
-            .is_some_and(PostFireBurst::owes_whole)
-        {
+        if self.watches.get(watch).and_then(Watch::held).is_some_and(HeldAnchor::is_in_doubt) {
             out.doubts.insert(watch);
         }
         match self.certify_probe_response(watch, root, outcome, true, now, out) {
@@ -449,13 +431,12 @@ impl Engine {
         }
     }
 
-    /// The burst's deadline fell: it is reached ([`crate::model::Watches::reach_deadline`]), so its
-    /// next closing read's answer that read is its last. From `Batching` or `Draining` it takes that
-    /// read at once; in `Verifying` the walk in flight is kept — no event cancels it — and is that
-    /// read, or a look the closing read follows at once ([`Self::rest_or_close`]), so the bound holds
-    /// whatever arrives.
+    /// The burst's deadline fell: it is reached, so its next closing read's answer that read is its
+    /// last. From `Batching` or `Draining` it takes that read at once; in `Verifying` the walk in
+    /// flight is kept — no event cancels it — and is that read, or a look the closing read follows
+    /// at once ([`Self::rest_or_close`]), so the bound holds whatever arrives.
     fn on_deadline_due(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        self.watches.reach_deadline(watch);
+        self.watches.write_burst(watch, |held, _| held.reach_deadline());
         let Some(burst) = self.watches.get(watch).and_then(Watch::pre_fire_burst) else {
             unreachable!("a deadline that fell is a burst's before its fire (watch = {watch:?})");
         };
@@ -467,15 +448,15 @@ impl Engine {
     /// The instant a resting burst rests until fell: it takes the read it rests for where that read
     /// is due ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again
     /// where a note moved it later ([`Engine::transition_to_batching`]).
-    fn on_rest_due(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        let (Some(burst), Some(SettleSpec { settle, .. })) =
-            (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
+    fn on_rest_due(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
+        let Some((watch, held, burst)) =
+            self.watches.get(id).and_then(|w| Some((w, w.held()?, w.pre_fire_burst()?)))
         else {
-            unreachable!("a rest that fell is a burst's before its fire (watch = {watch:?})");
+            unreachable!("a rest that fell is a burst's before its fire (watch = {id:?})");
         };
-        match burst.rest(settle) {
-            (_, at) if now < at => self.transition_to_batching(watch, out),
-            (reach, _) => self.transition_to_verifying(watch, reach, now, out),
+        match burst.rest(held.debt(), self.watches.settle_spec(watch).settle) {
+            (_, at) if now < at => self.transition_to_batching(id, out),
+            (reach, _) => self.transition_to_verifying(id, reach, now, out),
         }
     }
 
@@ -494,8 +475,8 @@ impl Engine {
     ///   but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that
     ///   input consumed. Then the run's one read is sent at once ([`Engine::rebase_walk`],
     ///   [`Engine::transition_to_rebasing`]) — probe-first, no driving FS event to debounce — or,
-    ///   where the run left nothing to read, the burst ends at `now` ([`Engine::restart_or_finish`]),
-    ///   restarting on what its residual names.
+    ///   where the run left nothing to read, the burst ends at `now` ([`Engine::end_burst`]), another
+    ///   born on what the fire's own binds found.
     /// - `Decremented` ⇒ stay Awaiting.
     /// - `Unawaited` ⇒ a completion no run awaits, said by the watch
     ///   ([`Diagnostic::EffectCompleteUnawaited`]).
@@ -514,7 +495,7 @@ impl Engine {
                 AwaitVerdict::Decremented => {}
                 // `Awaiting` commits nothing, so the view is still the tree the fire was decided
                 // on, and the baseline moves to it here, once: a run that left nothing to read ends
-                // on this move, the residual's paths holding their fire-time state there.
+                // on this move, what was said since holding its fire-time state there.
                 AwaitVerdict::Ended(end) => {
                     self.end_run(id, end, now, out);
                     self.rebase_baseline(id);
@@ -522,7 +503,7 @@ impl Engine {
                         Some((root, obligation)) => {
                             self.transition_to_rebasing(id, root, obligation, now, out);
                         }
-                        None => self.restart_or_finish(id, now, out),
+                        None => self.end_burst(id, now, out),
                     }
                 }
                 // A fault, as one delivered twice is: a run is awaited until its last completion.
@@ -570,7 +551,7 @@ impl Engine {
     /// # Per-watch dispatch
     ///
     /// - **In a burst past its conclusion** ([`WatchState::has_concluded`]) — it keeps its place
-    ///   and owes the whole subtree ([`Engine::owe_whole_subtree`]). A draining burst holds its fire
+    ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
     ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
     ///   so one stepped while the command runs lost only what was said under it, and the read after
@@ -578,7 +559,9 @@ impl Engine {
     ///   read before the loss, so the burst it restarts reads the whole subtree.
     /// - **At rest, or in a burst still proving its quiet** — it reads the whole subtree at once
     ///   ([`Engine::read_whole_subtree`]), an overflow asking it for no quiet: a burst that stands
-    ///   waits its settle out whole.
+    ///   waits its settle out whole. What a watch at rest owes does ask, at no one entry: it
+    ///   testifies to a change no run answered, and nothing the overflow lost would announce the
+    ///   next there.
     /// - **Without its anchor** — it has nothing to read: it looks down its path again in the step's
     ///   round, once the asks above are answered, so a note the overflow lost of the directory it
     ///   stands on cannot leave it waiting for a name that is there.
@@ -605,38 +588,17 @@ impl Engine {
                     out.descents.insert(id);
                 }
                 WatchState::Held(_) if watch.state().has_concluded() => {
-                    self.owe_whole_subtree(id, Some(now));
+                    self.watches.write_burst(id, |held, _| held.owe_whole(Some(now)));
                 }
-                WatchState::Held(_) => self.read_whole_subtree(id, None, now, out),
+                WatchState::Held(held) => {
+                    let asked = (held.burst().is_none() && !held.debt().is_empty())
+                        .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
+                    self.read_whole_subtree(id, asked, now, out);
+                }
             }
         }
 
         out.diagnostics.push(Diagnostic::SensorOverflow);
-    }
-
-    /// Note what `note` says, from `origin`, for `id`'s next read, as what the watch is doing takes
-    /// it: at rest a burst opens on it — over a view, a Standard burst resting for its first read;
-    /// with none (a first read that could not read), one that reads the whole subtree at its birth,
-    /// asked for quiet at the note's entry ([`Self::read_whole_subtree`]); in a burst, it is told
-    /// it ([`Self::note`]), before its fire however it was said, past it by who said it and when.
-    /// Each caller narrates its own cause.
-    pub(crate) fn drive_burst(
-        &mut self, id: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
-        out: &mut StepOutput,
-    ) {
-        let Some(watch) = self.watches.get(id) else {
-            return;
-        };
-        match watch.held().map(|held| (held.burst(), held.view())) {
-            Some((None, Some(_))) => self.start_standard_burst(id, note.clone(), now, out),
-            Some((None, None)) => {
-                self.read_whole_subtree(id, Some(Arc::clone(note.path())), now, out);
-            }
-            // A burst is told it. No caller hands over a watch without its anchor: an event's
-            // dispatch filters it at the source, and a bind compares a view, which a held anchor
-            // alone has. The gate says such a breach.
-            Some((Some(_), _)) | None => self.note(id, note, origin, now, out),
-        }
     }
 
     /// Arm (or re-arm) the operator `absorb` window on each watch `watch` runs on
@@ -676,14 +638,14 @@ impl Engine {
     }
 
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
-    /// reopened the window as `reopening` says: the burst notes it ([`Engine::note_walk_read`]); a
+    /// reopened the window as `origin` says: that is noted ([`HeldAnchor::note_walk_read`]); a
     /// closing read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
     /// ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_read(
-        &mut self, watch: WatchId, reopening: Option<WindowReopening>, reach: Reach, sent: Instant,
+        &mut self, watch: WatchId, origin: Option<WindowOrigin>, reach: Reach, sent: Instant,
         now: Instant, out: &mut StepOutput,
     ) {
-        self.note_walk_read(watch, reopening, now);
+        self.watches.write_burst(watch, |held, _| held.note_walk_read(origin, now));
         match reach {
             Reach::Look => self.rest_or_close(watch, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
@@ -697,13 +659,15 @@ impl Engine {
     }
 
     /// (pre-fire, unread) — the walk had cause to read `denied` and could not, so nothing is
-    /// committed: the burst notes it ([`Engine::note_walk_unread`]); a closing read's verdict follows
+    /// committed: that is noted ([`HeldAnchor::note_walk_unread`]), and what is news of it named
+    /// ([`Engine::name_unread`]); a closing read's verdict follows
     /// ([`Self::dispatch_pre_fire_verdict`]), and a look reads on ([`Self::rest_or_close`]).
     fn dispatch_pre_fire_unread(
         &mut self, watch: WatchId, denied: NonEmptyPathSet, reach: Reach, sent: Instant,
         now: Instant, out: &mut StepOutput,
     ) {
-        self.note_walk_unread(watch, denied.iter(), now, out);
+        self.watches.write_burst(watch, |held, spec| held.note_walk_unread(now, spec));
+        self.name_unread(watch, denied.iter(), out);
         match reach {
             Reach::Look => self.rest_or_close(watch, now, out),
             Reach::Close => self.dispatch_pre_fire_verdict(
@@ -768,14 +732,14 @@ impl Engine {
     /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there —
     /// [`Diagnostic::ProbeVanished`], and the hold is in doubt: in the step's round the watch looks
     /// down its path for what the name holds ([`Self::descend`]). The walk is one that did not read
-    /// ([`Self::note_walk_unread`]), so where the anchor is found as it was the burst reads again a
-    /// `settle` on.
+    /// ([`HeldAnchor::note_walk_unread`]), so where the anchor is found as it was the burst reads
+    /// again a `settle` on.
     ///
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
-    /// the walk read ([`Self::note_walk_read`]), noted as one is ([`Self::note`]) and narrated by
-    /// nothing: the next walk reads the listing that held the root, one level up — a look, or the
-    /// closing read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root
+    /// the walk read ([`HeldAnchor::note_walk_read`]), noted as one is ([`Self::note`]) and narrated
+    /// by nothing: the next walk reads the listing that held the root, one level up — a look, or
+    /// the closing read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root
     /// that goes on vanishing climbs to the anchor in at most its depth. No claim is released.
     fn dispatch_pre_fire_vanished(
         &mut self, id: WatchId, root: &EntryPath, now: Instant, out: &mut StepOutput,
@@ -786,10 +750,10 @@ impl Engine {
         if root.is_base() {
             out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
             out.doubts.insert(id);
-            self.note_walk_unread(id, [], now, out);
+            self.watches.write_burst(id, |held, spec| held.note_walk_unread(now, spec));
         } else {
             let gone = EntryNote::Gone(Arc::from(root.under(watch.path())));
-            self.note_walk_read(id, None, now);
+            self.watches.write_burst(id, |held, _| held.note_walk_read(None, now));
             self.note(id, &gone, NoteOrigin::Own, now, out);
         }
         self.rest_or_close(id, now, out);
@@ -812,8 +776,8 @@ impl Engine {
     /// - [`ProbeFailure::Pressure`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
-    ///   ([`Self::note_walk_unread`]): the burst reads again a `settle` on. A closing read's at a
-    ///   reached deadline abandons the burst ([`Engine::abandon_burst`]); a look's reads on
+    ///   ([`HeldAnchor::note_walk_unread`]): the burst reads again a `settle` on. A closing read's
+    ///   at a reached deadline abandons the burst ([`Engine::abandon_burst`]); a look's reads on
     ///   ([`Self::rest_or_close`]).
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
@@ -839,7 +803,7 @@ impl Engine {
             ProbeFailure::Pressure { .. } => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.note_walk_unread(id, [], now, out);
+                self.watches.write_burst(id, |held, spec| held.note_walk_unread(now, spec));
                 match reach {
                     Reach::Close if self.is_deadline_reached(id) => {
                         self.abandon_burst(id, now, out);
@@ -855,31 +819,23 @@ impl Engine {
     /// nothing, so it concludes, on every mask. The baseline moves to the post-command tree the
     /// answer was committed to, but for what the run failed and what the burst it restarts reads,
     /// and not at all where the deadline forced the run ([`Engine::rebase_baseline`]), and the burst
-    /// ends ([`Engine::restart_or_finish`]).
+    /// ends ([`Engine::end_burst`]).
     fn dispatch_rebase_read(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         self.rebase_baseline(watch);
-        self.restart_or_finish(watch, now, out);
+        self.end_burst(watch, now, out);
     }
 
     /// (Rebase, unread) — the rebase could not read what it was sent for: `unread` holds each
-    /// directory it had cause to read and could not, named once
-    /// ([`Diagnostic::QuiescenceUnreadable`]), and nothing where it lacked a resource. Nothing is
-    /// committed, and it is not read again: the view stays the tree the fire was decided on, and
-    /// the baseline where the run's end left it, never moved blind. The burst is abandoned
-    /// ([`Engine::abandon_burst`]): what its run absorbed is what it parks, and what a forced run
-    /// left owed, the burst it restarts reads again.
+    /// directory it had cause to read and could not, each named ([`Engine::name_unread`]), and
+    /// nothing where it lacked a resource. Nothing is committed, and it is not read again: the view
+    /// stays the tree the fire was decided on, and the baseline where the run's end left it, never
+    /// moved blind. The burst is abandoned ([`Engine::abandon_burst`]): what its run absorbed is
+    /// left owed, and what a forced run left owed, the burst that follows reads again.
     fn dispatch_rebase_unread<'a>(
         &mut self, id: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
         out: &mut StepOutput,
     ) {
-        if let Some(watch) = self.watches.get(id) {
-            out.diagnostics.extend(unread.into_iter().map(|dir| {
-                Diagnostic::QuiescenceUnreadable {
-                    watch: watch.reference(id),
-                    unread: Arc::clone(dir).into(),
-                }
-            }));
-        }
+        self.name_unread(id, unread, out);
         self.abandon_burst(id, now, out);
     }
 
@@ -892,10 +848,10 @@ impl Engine {
     ///
     /// Below it, the root left its name after the walk was sent: a removal while the command ran
     /// names the listing that held it, which the walk would have been rooted at or above. That is a
-    /// departure the walk read, noted as one is ([`Self::note`], the residual's) and narrated by
-    /// nothing, and the burst ends ([`Engine::restart_or_finish`]): the one it restarts looks at
-    /// the listing that held the root. Nothing is parked — all the walk was sent for was at or under
-    /// the root, and went with it.
+    /// departure the walk read, noted as one is ([`Self::note`]) and narrated by nothing, and the
+    /// burst ends ([`Engine::end_burst`]): the one that follows looks at the listing that held the
+    /// root. What the run absorbed is not left owed: all the walk was sent for was at or under the
+    /// root, and went with it.
     fn dispatch_rebase_vanished(
         &mut self, id: WatchId, root: &EntryPath, now: Instant, out: &mut StepOutput,
     ) {
@@ -909,7 +865,7 @@ impl Engine {
         } else {
             let gone = EntryNote::Gone(Arc::from(root.under(watch.path())));
             self.note(id, &gone, NoteOrigin::Own, now, out);
-            self.restart_or_finish(id, now, out);
+            self.end_burst(id, now, out);
         }
     }
 
@@ -921,8 +877,7 @@ impl Engine {
     ///   it refused: the answer an unread walk rooted there gives, taken as that answer is
     ///   ([`Self::dispatch_rebase_unread`], naming the root).
     /// - [`ProbeFailure::Pressure`] — a rebase that read nothing for want of a resource:
-    ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
-    ///   takes [`Engine::note_walk_unread`].
+    ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory.
     fn dispatch_rebase_failed(
         &mut self, id: WatchId, root: &EntryPath, failure: ProbeFailure, now: Instant,
         out: &mut StepOutput,
@@ -958,33 +913,20 @@ impl Engine {
     }
 }
 
-/// Who said what [`Engine::drive_burst`] is told. A burst past its fire parts on it: what is said
-/// while its command runs may be the command's own write.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum NoteOrigin {
-    /// An event: the kernel said it, as it is stepped.
-    Event,
-    /// What the watch's own walk, or a bind its own claim asked for, found against its view.
-    Own,
-    /// What a bind another claim asked for, or none, found against the watch's view.
-    Other,
-}
-
 /// Certified outcome of a Verifying / Rebase probe response — the shared result of
 /// [`Engine::certify_probe_response`], routed differently by the two callers.
 ///
-/// - `Read`: the walk read all it was sent for, its answer is committed, and what the commit reopened
-///   the burst's window for ([`Engine::window_reopening`]).
+/// - `Read`: the walk read all it was sent for, its answer is committed, and what of it reopened
+///   the burst's window ([`Engine::sort_commit`]).
 /// - `Unread`: the walk had cause to read these directories and could not; nothing is committed.
 /// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
 ///   to its own per-route cleanup.
 /// - `Degraded`: the certifier met the breach of a contract no correct sensor breaks and resolved
-///   it, and the caller does nothing: a commit that could not reach the walk's root (the burst parked
-///   what it owed a read and ended); or an absent watch at the floor (a gate breach — nothing to
-///   tear down).
+///   it, and the caller does nothing: a commit that could not reach the walk's root (the burst was
+///   abandoned); or an absent watch at the floor (a gate breach — nothing to tear down).
 #[derive(Debug)]
 enum CertifiedResponse {
-    Read(Option<WindowReopening>),
+    Read(Option<WindowOrigin>),
     Unread(NonEmptyPathSet),
     Vanished,
     Failed(ProbeFailure),

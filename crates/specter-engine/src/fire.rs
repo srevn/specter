@@ -28,9 +28,9 @@ impl Engine {
     ///   where none started.
     ///
     /// Held in `Draining`, the burst still owes all it read. Otherwise it ends here, and first
-    /// discharges what its conclusion proved ([`Self::discharge`]): what is left crosses the fire,
-    /// or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and the burst ends
-    /// ([`Self::restart_or_finish`]), restarting on it.
+    /// discharges what its conclusion proved ([`crate::model::ViewDebt::discharge`]): the fire takes
+    /// its place, or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and it ends,
+    /// another born on what is owed still ([`Self::end_burst`]).
     pub(crate) fn conclude(
         &mut self, id: WatchId, reason: &StableReason, now: Instant, out: &mut StepOutput,
     ) {
@@ -68,12 +68,12 @@ impl Engine {
                 }
             }
         };
-        self.discharge(id, reason);
+        self.watches.write_burst(id, |held, _| held.debt_mut().discharge(reason));
         match run {
             Some(run) => self.transition_to_awaiting(id, run, reason, out),
             None => {
                 self.rebase_baseline(id);
-                self.restart_or_finish(id, now, out);
+                self.end_burst(id, now, out);
             }
         }
     }
@@ -175,7 +175,7 @@ impl Engine {
         watch.record_ended(end, now);
     }
 
-    /// Move `id`'s baseline to its view, but for what its live burst keeps
+    /// Move `id`'s baseline to its view, but for what is kept of it
     /// ([`crate::model::Watch::rebase_baseline`]).
     pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
         if let Some(watch) = self.watches.get_mut(id) {

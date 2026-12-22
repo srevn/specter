@@ -17,7 +17,7 @@ pub mod harness;
 pub mod invariants;
 
 #[cfg(test)]
-pub(crate) use burst::{awaiting, batching_burst, held, opened, path_set, rebasing, run};
+pub(crate) use burst::{batching_burst, opened, path_scope, paths, rebasing, run};
 #[cfg(test)]
 pub(crate) use dispatch::{
     answer_probe, asks, first_probe_correlation, probe_requests, probes, seed_to_idle_with,
@@ -35,6 +35,8 @@ use std::time::Duration;
 pub const SETTLE: Duration = Duration::from_millis(100);
 /// Force-fire ceiling every fixture uses.
 pub const MAX_SETTLE: Duration = Duration::from_secs(6);
+/// The two together: what the bursts of every fixture's watch are timed by.
+pub const SETTLE_SPEC: SettleSpec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
 /// The empty event mask (a watch that bursts only from its own anchor).
 ///
 /// No watch speaks for the subtree, so every closing read reads it whole, and a change no event
@@ -60,7 +62,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
         scan: SubtreeScan::builder().build(),
         events: NO_EVENTS,
         parameters: WatchParameters {
-            settle: SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE },
+            settle: SETTLE_SPEC,
             spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
     }
@@ -80,7 +82,7 @@ pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
         scan: SubtreeScan::builder().build(),
         events: NO_EVENTS,
         parameters: WatchParameters {
-            settle: SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE },
+            settle: SETTLE_SPEC,
             spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
     }

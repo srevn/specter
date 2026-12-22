@@ -5,7 +5,8 @@ use crate::coverage::{holding_descendants, holding_runs};
 use crate::engine::Engine;
 use crate::model::{
     AbsorbWindow, ActiveBurst, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
-    PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, Watch, WatchState,
+    PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, ViewDebt, Watch, WatchState,
+    WindowOpening,
 };
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
@@ -104,19 +105,19 @@ impl<'e> WatchAccount<'e> {
                 None => awaiting(self.watch.anchor(), None),
             },
             WatchState::Held(held) => match held.burst() {
-                None => StateAccount::Idle { left_unread: left_unread(held.owed()) },
+                None => StateAccount::Idle { left_unread: left_unread(held.debt().owed()) },
                 Some(ActiveBurst::PreFire(burst)) => {
                     // The door finds a watch the registry holds, so its tree's burst opens for its
                     // settle.
                     let settle = self.settle_spec().settle;
-                    let account = burst_account(burst, settle, now);
+                    let account = burst_account(burst, held.debt(), settle, now);
                     match burst.phase() {
                         PreFirePhase::Batching { until } => {
                             // What moves the read the burst rests for leaves `until`: a note or a
                             // longer settle that moves it later rests the burst again there, and a
                             // shorter settle sends the read there. It is sent at the later of the
                             // two.
-                            let (_, at) = burst.rest(settle);
+                            let (_, at) = burst.rest(held.debt(), settle);
                             StateAccount::Batching {
                                 burst: account,
                                 reads_in_ms: millis(
@@ -280,20 +281,22 @@ fn empty_path() -> Arc<Path> {
 }
 
 /// What `burst`, a watch's burst before its run, holds at `now`: its window, the `settle` it opens
-/// for, its deadline and the directories it could not read.
-fn burst_account(burst: &PreFireBurst, settle: Duration, now: Instant) -> BurstAccount {
+/// for and its deadline; and, off `debt`, the directories it could not read.
+fn burst_account(
+    burst: &PreFireBurst, debt: &ViewDebt, settle: Duration, now: Instant,
+) -> BurstAccount {
     BurstAccount {
-        opened: burst.opened.as_ref().map(|opened| WindowAccount {
-            quiet_ms: millis(now.saturating_duration_since(opened.at)),
-            opened_by: opened.origin.by,
-            opened_path: opened.origin.path.clone(),
+        opened: burst.opened.as_ref().map(|WindowOpening { at, origin }| WindowAccount {
+            quiet_ms: millis(now.saturating_duration_since(*at)),
+            opened_by: origin.by,
+            opened_path: origin.path.clone(),
         }),
         window_ms: millis(settle),
         deadline_in_ms: match burst.deadline() {
             Deadline::Armed(at) => millis(at.saturating_duration_since(now)),
             Deadline::Reached => 0,
         },
-        unread: Sample::new(burst.unread.iter(), |path| Arc::clone(path).into()),
+        unread: Sample::new(debt.unread().iter(), |path| Arc::clone(path).into()),
     }
 }
 
