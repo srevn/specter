@@ -100,6 +100,9 @@ impl Harness {
     /// owner's last, and each it cancels let go. A response to a read no longer in flight takes none
     /// out: the engine's gate says it is stale. A set of watches it steps is the one [`Self::attach`]
     /// and [`Self::detach`] step off from then on.
+    ///
+    /// Panics where the reads the engine then waits for are not those in flight: a burst that waits
+    /// for a read no one takes waits for good, and a read no burst waits for is taken for nothing.
     pub fn step(&mut self, input: Input) -> StepOutput {
         if let Input::Watches(wanted) = &input {
             self.wanted = wanted.clone();
@@ -123,6 +126,15 @@ impl Harness {
                 }
             }
         }
+        assert_eq!(
+            self.engine
+                .watches
+                .iter()
+                .filter_map(|(id, watch)| Some((id, watch.state().probe_correlation()?)))
+                .collect::<Vec<_>>(),
+            self.reads.iter().map(|(&id, read)| (id, read.correlation)).collect::<Vec<_>>(),
+            "the reads the engine waits for are not those in flight",
+        );
         out
     }
 
@@ -783,8 +795,8 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 #[cfg(test)]
 mod tests {
     use super::{Disk, DiskWatcher, Harness, Object};
-    use crate::TreeSnapshot;
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
+    use crate::{Input, TreeSnapshot};
     use specter_core::testkit::entry_path;
     use specter_core::{ChildEntry, ClassSet, FsEvent, Stamp, WatchOutcome, WatchRequest};
     use std::path::Path;
@@ -852,6 +864,16 @@ mod tests {
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         harness.read("w");
         harness
+    }
+
+    /// A read lost out of flight, which the engine waits for still, trips at the next step.
+    #[test]
+    #[should_panic(expected = "the reads the engine waits for are not those in flight")]
+    fn a_read_the_engine_waits_for_that_is_not_in_flight_trips() {
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(anchor_request("w", "/w"));
+        harness.reads.clear();
+        harness.step(Input::Due);
     }
 
     /// A read answered is no longer in flight: asked for, it is refused, where a read the engine no

@@ -9,7 +9,7 @@ use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
     LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, StateAccount,
-    StateLabel, WatchOutcome,
+    StateLabel, WatchOutcome, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
@@ -451,8 +451,8 @@ fn walking_below_the_anchor() -> Harness {
 }
 
 /// A read whose root below the anchor is gone, an `rm -rf` racing it, is no loss of the anchor: the
-/// next read roots at the listing that held the root, and climbs no further than the removal reached,
-/// at depth two, then at depth one, nothing let go and nothing said.
+/// next read, a look taken at once, roots at the listing that held the root, and climbs no further
+/// than the removal reached, at depth two, then at depth one, nothing let go and nothing said.
 #[test]
 fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     let mut harness = walking_below_the_anchor();
@@ -467,6 +467,7 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
             gone.diagnostics,
         );
         assert_eq!(harness.watcher().held(), held, "nothing let go");
+        assert_eq!(reads_in_ms(&harness, "w"), 0, "at {listing}");
         harness.advance_to_read("w");
         assert_eq!(root_path(harness.request("w")), Path::new(listing));
     }
@@ -487,6 +488,26 @@ fn a_closing_read_whose_root_is_gone_at_a_reached_deadline_is_followed_at_once()
     let last = harness.read("w");
     let [effect] = last.effects() else { panic!("one Effect: {:?}", last.effects()) };
     assert!(effect.forced, "the deadline's");
+}
+
+/// A closing read in flight as its deadline falls, which finds nothing at an anchor that is there,
+/// is no answer the burst can end on either: the next goes in that step, and its answer is the
+/// burst's last. Nothing asked for quiet since the window closed, so the deadline forces no run.
+#[test]
+fn a_closing_read_that_finds_no_anchor_at_a_reached_deadline_is_followed_at_once() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().write("/w/f", 1);
+    harness.inject("/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("w");
+    harness.advance(MAX_SETTLE);
+
+    harness.answer("w", ProbeOutcome::Vanished);
+
+    let last = harness.read("w");
+    let [effect] = last.effects() else { panic!("one Effect: {:?}", last.effects()) };
+    assert!(!effect.forced);
 }
 
 /// A read whose root below the anchor may not be read could not read that directory: it is named
@@ -548,7 +569,8 @@ fn rebasing_below_the_anchor() -> Harness {
 
 /// A read after a run whose root below the anchor is gone, an `rm -rf` racing it, found a departure,
 /// not the anchor's loss: nothing is said, and the burst it restarts is told the root left its name,
-/// its first read a look at the listing that held it.
+/// its first read a look at the listing that held it. What the run absorbed went with the root: were
+/// it owed, the window would open by a surprise.
 #[test]
 fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
     let mut harness = rebasing_below_the_anchor();
@@ -561,7 +583,11 @@ fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
         "a root below the anchor gone is no loss: {:?}",
         gone.diagnostics,
     );
-    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst restarts on it");
+    let StateAccount::Batching { burst, .. } = harness.watch("w").state(harness.now()) else {
+        panic!("a burst restarts on it: {:?}", harness.watch("w").state(harness.now()))
+    };
+    let told = WindowAccount { quiet_ms: 0, opened_by: WindowTrigger::Event, opened_path: None };
+    assert_eq!(burst.opened, Some(told));
     harness.advance_to_read("w");
     assert_eq!(root_path(harness.request("w")), Path::new("/w"), "the listing that held it");
 }

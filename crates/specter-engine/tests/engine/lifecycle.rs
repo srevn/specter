@@ -2,9 +2,10 @@
 //! and what a read's answer commits before it is judged and names where it could not read.
 
 use super::{chains, path, request, undischarged, unreadable};
+use specter_core::testkit::root_path;
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProofAuthority,
-    StateAccount, StateLabel,
+    ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRead,
+    ProofAuthority, StateAccount, StateLabel, SubtreeWalk,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
 use specter_engine::{Baseline, TreeSnapshot};
@@ -30,6 +31,26 @@ fn vanished_during_seed_diagnoses() {
         vanished.diagnostics,
     );
     assert_eq!(harness.watch("fmt").baseline(), &Baseline::Unset);
+}
+
+/// A read rooted below its anchor carries the view's own listing of its root, on which the walker
+/// stands each directory there that nothing asks it to read.
+#[test]
+fn a_read_below_its_anchor_carries_the_views_listing_of_its_root() {
+    let mut harness = Harness::new(["/w/d/f"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().write("/w/d/f", 1);
+    harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
+
+    harness.advance_to_read("w");
+
+    let request = harness.request("w");
+    assert_eq!(root_path(request), Path::new("/w/d"));
+    let ProbeRead::Subtree(SubtreeWalk { prior: Some(prior), .. }) = &request.read else {
+        panic!("a walk over a listing: {request:?}")
+    };
+    assert!(prior.entries().contains_key("f"), "{prior:?}");
 }
 
 /// A file anchor's Seed whose read cannot read it says why.

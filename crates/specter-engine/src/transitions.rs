@@ -1110,11 +1110,14 @@ mod tests {
     }
 
     /// A read denied at its anchor, a burst's before its fire or a rebase, rests the watch on that
-    /// denial, never on a refusal of the anchor's watch.
+    /// denial, never on a refusal of the anchor's watch. The denial is the read's answer, so none
+    /// is left to cancel.
     #[test]
     fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
         for mut harness in [seeding(), rebasing()] {
-            harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+            let denial = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+            let denied = harness.answer("w", denial);
+            assert!(denied.probe_ops().is_empty(), "{:?}", denied.probe_ops());
             let watch = harness.watch("w").id();
             let parked = harness.engine().watches.get(watch).expect("parked");
             assert_eq!(parked.state().finding(), Some(DescentFinding::Denied(parked.anchor())));
