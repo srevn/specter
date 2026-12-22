@@ -16,9 +16,8 @@
 //! as the actuator runs a watch's plans. Permits are not modelled: watches run beside each other,
 //! as the actuator's do while it has a permit free. A command's completion is stepped when the
 //! scenario says it ends, or, where it would run past the deadline its watch's program sets, as it
-//! dies of its stop there ([`Command`]). A watch fires only once its last command has ended: a
-//! refusal at its anchor, parking its watch mid-run, is the one way past that, and no scenario makes
-//! one, so a fire that meets its watch's command still running panics. An overflow is the scenario's
+//! dies of its stop there ([`Command`]). A watch fires only once its last command has ended: a fire
+//! that meets its watch's command still running panics. An overflow is the scenario's
 //! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
 //! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
 //! The reactor's wake is not modelled: a note is stepped in the instant it was raised. A walk emitted
@@ -652,7 +651,7 @@ impl World {
         self.events.push((self.clock.now, run_event));
         assert!(
             !self.completions.iter().any(|completion| completion.effect.watch == lead.watch),
-            "{name} fires while its last command runs, as only a park mid-run lets it",
+            "{name} fires while its last command runs",
         );
         // The world's program is one exec, whose deadline counts from each command's own start.
         let deadline =

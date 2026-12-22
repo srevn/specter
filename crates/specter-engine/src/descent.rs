@@ -7,10 +7,9 @@
 //! a descriptor or raises a note. One that holds no anchor claims it where it is there, and holds
 //! it at that claim's answer ([`Engine::claim_anchor`], [`Engine::hold_anchor`]); where its path
 //! stops it stands on the directory it stopped in and waits there ([`Engine::stop`]). One that holds
-//! its anchor looks where news of the directory it stands on put the hold in doubt: where its path
-//! reaches the anchor, or its look could not say, the anchor's watch is asked again
-//! ([`Engine::reask_anchor`]); where it stops, the anchor's slot has departed, and the watch stands
-//! where its path stops.
+//! its anchor looks where that hold is in doubt: where its path reaches the anchor, or its look could
+//! not say, the anchor's watch is asked again ([`Engine::reask_anchor`]); where it stops, the
+//! anchor's slot has departed, and the watch stands where its path stops.
 //!
 //! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
 //! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
@@ -77,10 +76,9 @@ impl Engine {
                     self.reask_anchor(watch, out);
                 }
                 Some(finding) if finding.is_refusal() => self.refuse_anchor(watch, finding, out),
-                // Unbound and told before the anchor goes, as the anchor's own note does: the read
-                // after a run that takes the departure asks for its watch again, and a watch that
-                // stands on the anchor hears it now. Standing first, the watch keeps a stand where
-                // that run leaves its hold.
+                // Unbound and told before the anchor goes, as the anchor's own note does: a watch
+                // that stands on the anchor hears it now. Standing first, the watch keeps a stand
+                // where a run awaited keeps its hold.
                 Some(finding) => {
                     self.depart(anchor, out);
                     self.stop(watch, finding, out);
@@ -154,17 +152,13 @@ impl Engine {
         claim_watch(&mut self.tree, anchor, ClaimKey::Anchor(watch), events, out);
     }
 
-    /// `watch` holds its anchor, and a look taken after news of the directory it stands on put the
-    /// hold in doubt found its path reaching it, or could not say: the anchor's watch is asked again,
-    /// by no claim ([`reask_watch`]), and its answer says whether the anchor is the one the watch
-    /// holds — kept where it is, the anchor's departure where it is not ([`Self::on_watch_outcome`]).
-    /// A watch the news took its stand from stands on its anchor's directory again, as a hold does
-    /// ([`Self::stand`]); one that stands keeps where it does, so above a directory that refuses
-    /// its watch it does not meet that refusal again at each change of the one it stands on.
-    ///
-    /// Where a run awaited took the anchor's departure, its slot is unbound and nothing is asked:
-    /// the read after the run asks for the watch again where it finds the anchor
-    /// ([`Self::depart_anchor`]).
+    /// `watch` holds its anchor, and a look taken as that hold was in doubt found its path reaching
+    /// it, or could not say: the anchor's watch is asked again, by no claim ([`reask_watch`]), and
+    /// its answer says whether the anchor is the one the watch holds — kept where it is, the anchor's
+    /// departure where it is not ([`Self::on_watch_outcome`]). A watch the news took its stand from
+    /// stands on its anchor's directory again, as a hold does ([`Self::stand`]); one that stands
+    /// keeps where it does, so above a directory that refuses its watch it does not meet that refusal
+    /// again at each change of the one it stands on.
     fn reask_anchor(&mut self, watch: WatchId, out: &mut StepOutput) {
         let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
         else {

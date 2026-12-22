@@ -467,16 +467,16 @@ impl Engine {
     /// The one route of an ask the sensor refused, whatever its install met: the slot is unbound
     /// ([`Tree::refuse`]), and each claim on it but a view's goes, its watch stopped at the slot:
     /// it stands on the directory above, and a watch without its anchor rests on the refusal there
-    /// ([`Self::stop`]). A held anchor goes by its discard ([`Self::refuse_anchor`]). A view's claim
-    /// stays on the unbound slot, its entry in the view, and the next claim that arrives there asks
-    /// again.
+    /// ([`Self::stop`]). A held anchor goes by its discard, but where its run is awaited
+    /// ([`Self::refuse_anchor`]). A view's claim stays on the unbound slot, its entry in the view,
+    /// and the next claim that arrives there asks again.
     ///
     /// The slot's line is said where the refusal is news to the slot, as the Tree answers, and each
     /// watch that comes to rest on it says so on its own ([`Self::wait`]). One that rests there asks
     /// again at each change of the directory it stands on, which is how a replaced directory or a
     /// repaired file is found, and a refusal that only repeats says nothing.
-    /// [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on: one that awaited the
-    /// refused answer never stood.
+    /// [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on and gives up: one that
+    /// awaited the refused answer never stood, and an anchor's whose holder awaits its run stays.
     fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         // Its one caller asked for a claimed slot's watch: a slot the Tree lacks holds no claim to
         // tell.
@@ -497,12 +497,14 @@ impl Engine {
                         continue;
                     };
                     if watch.state().holds_anchor() {
-                        out.diagnostics.push(Diagnostic::WatchClaimPurged {
-                            watch: watch.reference(id),
-                            claim: ClaimKind::Anchor,
-                            path: path.clone(),
-                            failure,
-                        });
+                        if !watch.state().awaits_run() {
+                            out.diagnostics.push(Diagnostic::WatchClaimPurged {
+                                watch: watch.reference(id),
+                                claim: ClaimKind::Anchor,
+                                path: path.clone(),
+                                failure,
+                            });
+                        }
                         self.refuse_anchor(id, refusal, out);
                     } else {
                         release_watch(&mut self.tree, resource, claim, out);

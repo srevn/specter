@@ -210,22 +210,19 @@ impl Tree {
     }
 
     /// What `id`'s watch said is in doubt, its object's departure maybe among it: an overflow lost
-    /// some of it, or news above a held anchor put in doubt that the watch is on the object its name
-    /// holds. Returns whether the sensor is owed a word of the slot again, by no claim: where a claim
-    /// on the bound slot reads its entry after its watch, no read asks for that watch again. A bound
-    /// slot whose claims all read first is unbound instead, and the commit that still shows its entry
-    /// asks again, after its read. A stale or unbound `id` owes nothing.
+    /// some of it, or a watch that holds its anchor there is in doubt that it still does. Returns
+    /// whether the sensor is owed a word of the slot again, by no claim: where a claim there reads
+    /// its entry after its watch, no read asks for that watch again, on a slot unbound as on a bound
+    /// one. A slot whose claims all read first is left to the commit that still shows its entry,
+    /// which asks after its read: a bound one is unbound for it, and a refusal stands. A stale `id`,
+    /// or a slot no claim holds, owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
-        let Some(resource) = self
-            .resources
-            .get(id)
-            .filter(|resource| resource.is_claimed() && !self.unbound.contains_key(&id))
-        else {
+        let Some(resource) = self.resources.get(id).filter(|resource| resource.is_claimed()) else {
             return false;
         };
         if resource.claims.keys().all(|key| key.reads_first()) {
-            self.unbound.insert(id, UnboundReason::Departed);
+            self.unbound.entry(id).or_insert(UnboundReason::Departed);
             return false;
         }
         true
@@ -543,11 +540,11 @@ mod tests {
         assert_eq!(bound(&tree), [], "refused");
     }
 
-    /// An overflow asks again at once for a bound slot a claim reading its entry after its watch
-    /// holds, and unbinds one whose claims all read first, which the commit that shows it asks again;
-    /// an unbound slot owes nothing.
+    /// A slot in doubt is asked again at once, bound or refused, where a claim there reads its entry
+    /// after its watch; one whose claims all read first is unbound, for the commit that shows it to
+    /// ask, and a refusal there stands.
     #[test]
-    fn an_overflow_asks_now_where_no_read_would_and_unbinds_the_rest() {
+    fn a_slot_in_doubt_asks_now_where_no_read_would_and_is_left_to_its_commit_elsewhere() {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
         let [anchored, viewed] =
@@ -565,8 +562,12 @@ mod tests {
             [anchored],
             "an ask by no claim binds nothing"
         );
-        let _ = tree.refuse(anchored, PRESSURE);
-        assert!(!tree.reask(anchored), "an unbound slot owes nothing");
+        for slot in [anchored, viewed] {
+            let _ = tree.refuse(slot, PRESSURE);
+        }
+        assert!(tree.reask(anchored), "refused, no commit asks for it");
+        assert!(!tree.reask(viewed));
+        assert_eq!(tree.refusal(viewed), Some(PRESSURE), "refused still");
     }
 
     /// The kernel's last word of a slot is the one held: a refusal over a departure, and a departure

@@ -216,22 +216,23 @@ fn a_draining_watch_whose_anchor_is_replaced_starts_over() {
     assert_eq!(Duration::from_millis(burst.deadline_in_ms), MAX_SETTLE);
 }
 
-/// A nested watch refused its anchor's watch while its command runs drops that run, and with it the
-/// hold on the outer watch that drains for it: the outer's command starts while the nested one still
-/// runs.
+/// A nested watch refused its anchor's watch while its command runs holds the outer watch that drains
+/// for it to that command's end, and through the read after it.
 #[test]
-fn an_outer_watch_runs_inside_a_nested_run_whose_anchor_refuses_its_watch() {
+fn a_nested_run_whose_anchor_refuses_its_watch_holds_the_outer_to_its_end() {
     let mut harness = draining();
     let nested = harness.conclude("child");
-    assert_eq!(nested.effects().len(), 1, "fixture: the child runs: {:?}", nested.diagnostics);
-    assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: held by its run");
+    let [effect] = nested.effects() else { panic!("one Effect: {:?}", nested.effects()) };
 
     harness.refuse_next("/src/mid/foo", PRESSURE);
     harness.step(Input::SensorOverflow);
 
-    assert_eq!(harness.watch("child").label(), StateLabel::Parked);
-    let fired = harness.conclude("parent");
-    assert_eq!(fired.effects().len(), 1, "no command of the child's has ended: {fired:?}");
+    assert_eq!(harness.watch("child").label(), StateLabel::Awaiting, "its run is out");
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert_eq!(harness.watch("parent").label(), StateLabel::Draining);
+    harness.read("child");
+    harness.advance(Duration::ZERO);
+    assert_eq!(read_ms(&harness, "parent"), 0, "the child's end releases the parent");
 }
 
 /// A watch attached between a draining watch and the nested watch that holds it changes nothing:

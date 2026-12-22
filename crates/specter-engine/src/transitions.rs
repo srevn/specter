@@ -5,11 +5,11 @@ use crate::Engine;
 use crate::claim::{reask_watch, release_watch};
 use crate::coverage::CoverageClass;
 use crate::discovery::narrate_denied;
-use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
+use crate::graft::{Commit, PriorView, graft, release_view};
 use crate::model::{
-    ActiveBurst, AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
-    PathSet, PostFirePhase, PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch,
-    WatchState, WindowReopening, quiescence_verdict, reopens,
+    AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict, PathScope, PathSet,
+    PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState, WindowReopening,
+    quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
@@ -362,6 +362,10 @@ impl Engine {
     /// post-fire consequence of what the response is. A rebase is not read again, so its answer is
     /// its burst's last, and is lowered at the bound.
     ///
+    /// Where the run absorbed the whole subtree the hold is in doubt once its read has answered,
+    /// read or not: what was found of the anchor while the commands ran was the run's, and its watch
+    /// may stand on an object that left the name.
+    ///
     /// `Read` ⇒ [`Self::dispatch_rebase_read`], `Unread` ⇒ [`Self::dispatch_rebase_unread`].
     /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
     /// resolved the terminal.
@@ -369,6 +373,16 @@ impl Engine {
         &mut self, watch: WatchId, root: &EntryPath, outcome: ProbeOutcome, now: Instant,
         out: &mut StepOutput,
     ) {
+        // Read before the answer is taken, which ends the burst; the look follows it, in the step's
+        // round, and passes by a watch the answer took its anchor from.
+        if self
+            .watches
+            .get(watch)
+            .and_then(Watch::post_fire_burst)
+            .is_some_and(|burst| matches!(burst.absorbed, PathScope::Whole))
+        {
+            out.doubts.insert(watch);
+        }
         match self.certify_probe_response(watch, root, outcome, true, now, out) {
             CertifiedResponse::Read(_) => self.dispatch_rebase_read(watch, now, out),
             CertifiedResponse::Unread(denied) => {
@@ -387,9 +401,8 @@ impl Engine {
     /// Commit `answer`, a walk's answer at `root` that read all it was sent for, to `id`'s view: a
     /// directory's through [`graft`], which brings the claims under the root to it; a file anchor's
     /// leaf in place ([`crate::model::Watch::install_view_file`]), its diff of the two leaves, or
-    /// of the leaf alone where the view held none, and its watch asked for again where it departed
-    /// ([`claim_departed`]). Returns what it committed; `None` where the view holds no place for
-    /// it, which changes nothing.
+    /// of the leaf alone where the view held none. Returns what it committed; `None` where the view
+    /// holds no place for it, which changes nothing.
     ///
     /// The answer's kind is the watch's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
@@ -409,8 +422,6 @@ impl Engine {
                     answer: TreeSnapshot::File(leaf.clone()),
                 };
                 watch.install_view_file(leaf);
-                // At the watch's anchor: a file's read roots there.
-                claim_departed(id, watch.anchor(), &mut self.tree, out);
                 Some(commit)
             }
         }
@@ -516,8 +527,7 @@ impl Engine {
                         None => self.restart_or_finish(id, now, out),
                     }
                 }
-                // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor
-                // ended mid-run, the watch perhaps having fired again since.
+                // A fault, as one delivered twice is: a run is awaited until its last completion.
                 AwaitVerdict::Unawaited => {
                     out.diagnostics.push(Diagnostic::EffectCompleteUnawaited {
                         watch: watch.reference(id),
@@ -710,21 +720,15 @@ impl Engine {
     /// or a look found its path no longer reaches it — as what the watch is doing takes it. While
     /// its run is awaited it is the run's: the command may have made it, so the run absorbs the whole
     /// subtree ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path,
-    /// a replaced anchor as any change the run made, whose commit asks for its watch again, and a
-    /// gone one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
-    /// ([`Self::lose_anchor`]).
+    /// a replaced anchor as any change the run made, and a gone one as the loss
+    /// ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss ([`Self::lose_anchor`]).
     pub(crate) fn depart_anchor(&mut self, watch: WatchId, out: &mut StepOutput) -> DriveOutcome {
-        match self.watches.get(watch).map(Watch::state) {
-            Some(WatchState::Active(ActiveBurst::PostFire(burst)))
-                if matches!(burst.phase(), PostFirePhase::Awaiting(_)) =>
-            {
-                self.owe_whole_subtree(watch);
-                DriveOutcome::Absorbed
-            }
-            _ => {
-                self.lose_anchor(watch, out);
-                DriveOutcome::Dropped
-            }
+        if self.watches.get(watch).is_some_and(|w| w.state().awaits_run()) {
+            self.owe_whole_subtree(watch);
+            DriveOutcome::Absorbed
+        } else {
+            self.lose_anchor(watch, out);
+            DriveOutcome::Dropped
         }
     }
 
@@ -747,23 +751,31 @@ impl Engine {
 
     /// `watch`'s anchor refused it — its kernel watch, by the slot's answer ([`Self::refuse`]), its
     /// read, by a walk denied at it, or the look down its path, by a lookup denied on the way
-    /// ([`Self::descend`]): the discard ([`Self::discard_anchor`]), nothing seen of its path, of
-    /// which a refusal says nothing, and the watch is stopped at `refusal`, as one refused the
-    /// directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
-    /// directory above the slot it was met at, whose next change has it look again. It does not look
-    /// now: a look would meet the refusal again, the anchor's watch inside this step, its read a
-    /// walk's round trip on, and a lookup at once. `refusal` is the one of the three it was
-    /// ([`DescentFinding::Refused`], [`DescentFinding::Denied`], [`DescentFinding::Failed`]), never
-    /// an absence: an anchor found absent is lost, and looks at once ([`Self::lose_anchor`]).
+    /// ([`Self::descend`]) — as what the watch is doing takes it. While its run is awaited it is
+    /// the run's, as a departure is ([`Self::depart_anchor`]): the watch keeps the tree its run was
+    /// decided on, and meets a refusal that still stands once the run's read has answered
+    /// ([`Self::dispatch_rebase`]). Otherwise it is the discard ([`Self::discard_anchor`]), nothing
+    /// seen of its path, of which a refusal says nothing.
+    ///
+    /// Either way the watch is stopped at `refusal`, as one refused the directory it would wait in
+    /// is ([`Self::stop`]): it stands on the directory above the slot it was met at, and where it
+    /// holds no anchor rests on the refusal there, that directory's next change having it look again.
+    /// It does not look now: a look would meet the refusal again, the anchor's watch inside this
+    /// step, its read a walk's round trip on, and a lookup at once. `refusal` is the one of the three
+    /// it was ([`DescentFinding::Refused`], [`DescentFinding::Denied`], [`DescentFinding::Failed`]),
+    /// never an absence: an anchor found absent is lost, and looks at once ([`Self::lose_anchor`]).
     ///
     /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
     /// so nothing it rests on says the denial is the same.
     pub(crate) fn refuse_anchor(
         &mut self, watch: WatchId, refusal: DescentFinding, out: &mut StepOutput,
     ) {
-        if self.discard_anchor(watch, DescentWitness::Unobserved, out) {
-            self.stop(watch, refusal, out);
+        if self.watches.get(watch).is_some_and(|w| w.state().awaits_run()) {
+            self.owe_whole_subtree(watch);
+        } else if !self.discard_anchor(watch, DescentWitness::Unobserved, out) {
+            return;
         }
+        self.stop(watch, refusal, out);
     }
 
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit

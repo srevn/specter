@@ -200,23 +200,18 @@ fn claim_created(
 /// Ask again for the watch of each slot at or under `base` the Tree holds departed — its object left
 /// its name, or an overflow lost word of it — while `watch`'s view kept the entry: a commit that
 /// still shows it claims it again, at the mask it holds there, and the slot's mark is what asks
-/// ([`Tree::claim`]). The anchor is such a slot where its departure was its run's: the rebase's
-/// commit shows what holds its name now. Identity cannot tell two objects under one name apart where
-/// the file system hands a freed inode number back, so an entry made again diffs as modified, or
-/// not at all, and no claim of it leaves or arrives.
-pub(crate) fn claim_departed(
-    watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput,
-) {
-    let keys = [ClaimKey::Anchor(watch), ClaimKey::Descendant(watch)];
-    let departed: SmallVec<[(ResourceId, ClaimKey, ClassSet); 4]> = tree
+/// ([`Tree::claim`]). Identity cannot tell two objects under one name apart where the file system
+/// hands a freed inode number back, so an entry made again diffs as modified, or not at all, and no
+/// claim of it leaves or arrives. The anchor is no entry of the view: a hold in doubt asks for its
+/// watch ([`crate::Engine::descend`]).
+fn claim_departed(watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut StepOutput) {
+    let key = ClaimKey::Descendant(watch);
+    let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
         .departed()
         .filter(|&resource| resource == base || tree.ancestors(resource).any(|above| above == base))
-        .filter_map(|resource| {
-            let claims = tree.get(resource)?.claims();
-            keys.into_iter().find_map(|key| Some((resource, key, *claims.get(&key)?)))
-        })
+        .filter_map(|resource| Some((resource, *tree.get(resource)?.claims().get(&key)?)))
         .collect();
-    for (resource, key, mask) in departed {
+    for (resource, mask) in departed {
         claim_watch(tree, resource, key, mask, out);
     }
 }

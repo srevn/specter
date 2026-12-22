@@ -49,8 +49,8 @@ pub struct StepOutput {
     pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>,
     /// The watches without their anchor that look down their paths once no ask is left.
     pub(crate) descents: BTreeSet<WatchId>,
-    /// The watches that hold their anchor, news of the directory each stands on having put that hold
-    /// in doubt, that look down their paths once no ask is left.
+    /// The watches that hold their anchor, in doubt that they still do, that look down their paths
+    /// once no ask is left.
     pub(crate) doubts: BTreeSet<WatchId>,
     probe_ops: BTreeMap<WatchId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,

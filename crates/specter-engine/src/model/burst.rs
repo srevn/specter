@@ -434,8 +434,9 @@ pub(crate) struct PostFireBurst {
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
     /// answered — each as the chain a walk reads for it ([`EntryNote::chain`]); the whole subtree
-    /// where an overflow met the run or the anchor left its name. Owed a fold: the rebase reads it
-    /// ([`Self::rebase`]), and the baseline moves over it; a rebase that could not read parks it.
+    /// where an overflow met the run, or its anchor left its name or refused it. Owed a fold: the
+    /// rebase reads it ([`Self::rebase`]), and the baseline moves over it; a rebase that could not
+    /// read parks it.
     pub(crate) absorbed: PathScope,
     /// What the burst it restarts is born from: what the pre-fire burst left unproven, and what is
     /// said past the fire that the command cannot have written — what the fire's own binds found

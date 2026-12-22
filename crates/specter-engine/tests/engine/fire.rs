@@ -2,14 +2,14 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::{chains, detached, path, reads_whole, undischarged, unreadable};
+use super::{chains, detached, path, reads_whole, said, undischarged, unreadable};
 use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
-    ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, EntryPath, Failures, FsEvent, Placeholder,
-    ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec,
-    StateAccount, StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount,
-    WindowTrigger,
+    ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag, Effect,
+    EffectCompletion, EffectOutcome, EffectScope, EffectTarget, EntryPath, Failures, FsEvent,
+    LookOutcome, Placeholder, ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample,
+    ScopeAccount, SpawnSpec, StateAccount, StateLabel, Termination, WatchParameters, WatchRequest,
+    WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -347,18 +347,20 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     assert_eq!(lost.baseline(), &Baseline::Snapshot(view), "the run's view, kept across the loss");
 }
 
-/// An anchor replaced while its command runs is the run's, and the read after the run asks for its
-/// watch again, alone: where that read lacks a resource the watch rests, its anchor's watch on the
-/// directory that left, and nothing asks for the one the name holds.
+/// An anchor replaced while its command runs is the run's, and its watch is asked for again once the
+/// read after the run has answered: where that read took the directory the name holds the watch
+/// rests, and where it lacked a resource the watch holds that directory anew, and reads it at once.
 #[test]
-fn an_anchor_its_command_replaced_is_watched_again_by_the_read_after_the_run_alone() {
+fn an_anchor_its_command_replaced_is_watched_again_once_the_read_after_the_run_answers() {
     let read: fn(&mut Harness) = |harness| {
         harness.read("test");
     };
     let lack: fn(&mut Harness) = |harness| {
         harness.answer("test", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
     };
-    for (answer, asks) in [(read, &["/src"][..]), (lack, &[])] {
+    for (answer, asks, after) in
+        [(read, &["/src"][..], StateLabel::Idle), (lack, &["/src", "/src"], StateLabel::Verifying)]
+    {
         let (mut harness, fired) = running();
         let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
         harness.disk_mut().rename("/src", "/old");
@@ -369,9 +371,39 @@ fn an_anchor_its_command_replaced_is_watched_again_by_the_read_after_the_run_alo
 
         answer(&mut harness);
 
-        assert_eq!(harness.watch("test").label(), StateLabel::Idle);
-        assert_eq!(harness.watcher().asks()[asked..], *asks, "at rest");
+        assert_eq!(harness.watch("test").label(), after);
+        assert_eq!(harness.watcher().asks()[asked..], *asks, "{after:?}");
     }
+}
+
+/// A look down a watch's path denied while its command runs is the run's, and says nothing of what
+/// the name holds: `/p` swapped for a directory of its own `w`, the watch keeps its anchor, and once
+/// the read after the run has answered asks for its watch again, which stood on the `w` that left.
+#[test]
+fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
+    let mut harness = Harness::new(["/p/w/a"]);
+    harness.attach(request("test", "/p/w"));
+    harness.read("test");
+    harness.disk_mut().write("/p/w/a", 1);
+    harness.inject("/p/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    let fired = harness.conclude("test");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.disk_mut().rename("/p", "/old");
+    for made in ["/p/", "/p/w/"] {
+        harness.disk_mut().create(made);
+    }
+    let denied = LookOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+    harness.watcher_mut().find_next("/p/w", denied);
+    let swapped = harness.inject("/p", FsEvent::Gone(Departure::Renamed));
+    assert_eq!(said(&swapped), [""; 0], "{:?}", swapped.diagnostics);
+    assert_eq!(harness.watch("test").label(), StateLabel::Awaiting, "it keeps its anchor");
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let asked = harness.watcher().asks().len();
+
+    let read = harness.read("test");
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w"]);
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "{:?}", read.diagnostics);
 }
 
 /// The anchor's removal while the read after its run is in flight cancels that read and loses the
@@ -432,58 +464,44 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     assert!(reads_whole(&harness, "test"), "its closing read: {:?}", harness.request("test"));
 }
 
-/// Run 1's anchor watch is refused while its command runs, as an overflow asks for it again: the
-/// watch parks, which ends its burst, and the pool still owes the run's completion. A change at the
-/// parent sends the watch down its path, and the Seed of the anchor it finds runs run 2 on the same
-/// key. Run 1's completion, failed, then names an Effect run 2 did not emit: said with how its
-/// command ended, it counts for nothing — run 2 waits for its own, whose end says no failure and
-/// moves the baseline to the tree run 2 ran on.
+/// A watch whose anchor refuses its kernel watch while its command runs, as an overflow asks for it
+/// again, awaits its run to the end: the refusal is said of the slot as it is met, a change beside it
+/// runs nothing, and the run's end is said as any is. Refused still once the read after the run has
+/// answered, the watch gives its anchor up and parks, each said once. Back over a tree that stood
+/// still, it runs what a failed command was handed, and nothing after one that ended well.
 #[test]
-fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
-    let mut harness = Harness::new(["/var/w/big.bin"]);
-    harness.attach(request("test", "/var/w"));
-    harness.read("test");
-    let found = harness.watch("test").baseline().clone();
-    harness.disk_mut().write("/var/w/big.bin", 2);
-    harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
-    let run_1 = harness.conclude("test");
-    let [earlier] = run_1.effects() else { panic!("run 1 is one Effect: {:?}", run_1.effects()) };
-
-    harness.refuse_next("/var/w", PRESSURE);
-    harness.step(Input::SensorOverflow);
-    let parked = harness.watch("test");
-    assert_eq!(
-        parked.state(harness.now()),
-        StateAccount::Parked { resumes_at: Some(path("/var")) }
-    );
-    assert_eq!(parked.baseline(), &found, "the park leaves the baseline where the run found it");
-
-    harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
-    let run_2 = harness.conclude("test");
-    let [own] = run_2.effects() else { panic!("run 2 is one Effect: {:?}", run_2.effects()) };
-    assert_eq!(earlier.watch, own.watch, "both runs fire on one watch");
-
+fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
     let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
-    let late = harness.step(Input::EffectComplete(EffectCompletion::new(earlier, failed)));
-    let unawaited = Diagnostic::EffectCompleteUnawaited {
-        watch: harness.watch("test").reference(),
-        correlation: earlier.correlation,
-        outcome: failed,
-    };
-    assert!(late.diagnostics.contains(&unawaited), "{:?}", late.diagnostics);
-    let awaiting = StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
-    assert_eq!(harness.watch("test").state(harness.now()), awaiting, "run 2 awaits its own");
+    for (outcome, runs) in [(EffectOutcome::Ok, 0), (failed, 1)] {
+        let mut harness = Harness::new(["/var/w/big.bin"]);
+        harness.attach(request("test", "/var/w"));
+        harness.read("test");
+        harness.disk_mut().write("/var/w/big.bin", 2);
+        harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+        let fired = harness.conclude("test");
+        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        let awaiting = harness.watch("test").state(harness.now());
 
-    let ended = harness.step(Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)));
-    assert!(
-        !ended.diagnostics.iter().any(|line| matches!(line, Diagnostic::RunFailed { .. })),
-        "run 1's failure is no part of run 2: {:?}",
-        ended.diagnostics,
-    );
-    let test = harness.watch("test");
-    assert_eq!(test.label(), StateLabel::Idle, "run 2's own completion ends it");
-    let view = test.view().expect("read");
-    assert_eq!(test.baseline(), &Baseline::Snapshot(view), "the tree run 2 ran on");
+        harness.watcher_mut().refuse("/var/w", PRESSURE);
+        let refused = harness.step(Input::SensorOverflow);
+        let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+        assert_eq!(said(&refused), ["kernel_watch_refused"], "{:?}", refused.diagnostics);
+        assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+        assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
+        let ended = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
+        let failures =
+            ended.diagnostics.iter().filter(|line| line.tag() == DiagnosticTag::RunFailed);
+        assert_eq!(failures.count(), runs, "{:?}", ended.diagnostics);
+
+        let read = harness.read("test");
+
+        assert_eq!(said(&read), ["watch_claim_purged", "watch_parked"], "{:?}", read.diagnostics);
+        assert_eq!(harness.watch("test").label(), StateLabel::Parked);
+        harness.watcher_mut().accept("/var/w");
+        harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+        let back = harness.conclude("test");
+        assert_eq!(back.effects().len(), runs, "{:?}", back.diagnostics);
+    }
 }
 
 /// A watch's first read is its baseline: its Seed concludes on it and runs nothing, whatever the

@@ -226,6 +226,14 @@ impl WatchState {
         }
     }
 
+    /// Whether the watch awaits its run, a command of it still out ([`Self::outstanding`]). Until
+    /// its last completion the watch gives up nothing: what is found of its anchor meanwhile is the
+    /// run's.
+    #[must_use]
+    pub(crate) const fn awaits_run(&self) -> bool {
+        self.outstanding().is_some()
+    }
+
     /// The correlation of this state's read in flight, or `None` where it holds none. A total
     /// projection over the state space: the two phases that send a read —
     /// `Active(PreFire(Verifying))` and `Active(PostFire(Rebasing))` — answer from their armed slot;

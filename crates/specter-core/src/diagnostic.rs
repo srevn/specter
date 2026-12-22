@@ -281,18 +281,17 @@ pub enum Diagnostic {
     /// answer that arrives after its read was cancelled or its watch detached, or out of order.
     StaleProbeResponse { owner: WatchId, correlation: ProbeCorrelation },
     /// An `EffectComplete` no run awaits, and how its command ended: the watch awaits no run, or
-    /// the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
-    /// command ran — its anchor's kernel watch was refused, and the watch parked — perhaps to fire
-    /// again since. The engine counts it for nothing, so this line is the one place its command's
-    /// `outcome` is said.
+    /// the run it awaits did not emit the Effect `correlation` names. A run is awaited until its
+    /// last command ends, so an emission signals a fault, as one command's end delivered twice is.
+    /// The engine counts it for nothing, so this line is the one place its `outcome` is said.
     EffectCompleteUnawaited {
         #[serde(flatten)]
         watch: WatchRef,
         correlation: CorrelationId,
         outcome: EffectOutcome,
     },
-    /// An `EffectComplete` no run awaits for a watch the registry no longer holds, and how its
-    /// command ended.
+    /// [`Self::EffectCompleteUnawaited`] for a watch the registry no longer holds: a run is kept
+    /// past its watch until its last command ends.
     EffectCompleteForUnknownWatch {
         id: WatchId,
         correlation: CorrelationId,
@@ -419,8 +418,9 @@ pub enum Diagnostic {
         refusal: Option<WatchRefusal>,
     },
     /// The watch's claim on `path`, which `claim` names, went because the sensor refused the slot's
-    /// watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which the watch
-    /// then waits for, and the directory it stood on, which it then stands above.
+    /// watch, as `failure` says. Said of a claim its watch stood on, as it goes: a held anchor's,
+    /// which the watch then waits for, and the directory it stood on, which it then stands above. A
+    /// watch whose commands run keeps its anchor to their end.
     WatchClaimPurged {
         #[serde(flatten)]
         watch: WatchRef,

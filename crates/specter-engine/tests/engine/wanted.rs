@@ -9,8 +9,8 @@ use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec, StateAccount,
-    StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
+    EffectScope, Failures, FsEvent, MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec,
+    StateAccount, StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -136,33 +136,37 @@ fn a_max_settle_edit_bounds_the_next_burst_and_leaves_an_armed_deadline() {
     assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "and the deadline the burst armed");
 }
 
-/// A run's completion that arrives after its watch's tree is gone is said by the watch's number,
-/// with its Effect and how its command ended, and wakes nothing: here the watch parked while its
-/// command ran, refused at an overflow's re-ask, and its removal from the set reaped the park at
-/// once.
+/// A watch refused its anchor's kernel watch while its command runs, and removed then, leaves its run
+/// as any removed watch does: kept to its end, which says that the command failed and that nothing
+/// is left. The same end delivered again is no run's: said by the watch's number, it wakes nothing.
 #[test]
-fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
+fn a_run_refused_its_anchor_is_kept_past_its_watch_and_ends_once() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
     harness.attach(request("test", "/var/w"));
     harness.read("test");
-    let watch = harness.watch("test").id();
+    let test = harness.watch("test").reference();
     harness.disk_mut().write("/var/w/big.bin", 2);
     harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
     let fired = harness.conclude("test");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     harness.refuse_next("/var/w", PRESSURE);
     harness.step(Input::SensorOverflow);
-    assert_eq!(harness.watch("test").label(), StateLabel::Parked);
     harness.detach("test");
-    assert_eq!(harness.engine().active_count(), 0, "the park reaped at once");
-
+    assert_eq!(harness.engine().active_count(), 1, "its run is at work");
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 2 });
-    let late = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
+    let completion = || Input::EffectComplete(EffectCompletion::new(effect, outcome));
 
+    let ended = harness.step(completion());
+    let again = harness.step(completion());
+
+    let (commands, id) = (NonZeroU32::MIN, test.id);
+    let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 2 } };
+    let failed = Diagnostic::RunFailed { watch: test.clone(), commands, failures };
+    assert_eq!(ended.diagnostics[..], [failed, Diagnostic::WatchReaped { watch: test }]);
     let correlation = effect.correlation;
-    let unknown = Diagnostic::EffectCompleteForUnknownWatch { id: watch, correlation, outcome };
-    assert_eq!(late.diagnostics[..], [unknown], "its line alone");
-    assert_eq!(harness.engine().active_count(), 0, "it wakes nothing");
+    let unknown = Diagnostic::EffectCompleteForUnknownWatch { id, correlation, outcome };
+    assert_eq!(again.diagnostics[..], [unknown], "its line alone");
+    assert_eq!(harness.engine().active_count(), 0);
 }
 
 /// An edit of a watch's seat at the same path replaces it in one step: the watch removed, its tree
