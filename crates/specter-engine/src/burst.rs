@@ -7,7 +7,7 @@ use crate::model::{
     ProbeSlot, Reach, Run, StableReason, Watch, WindowOpening, WindowReopening,
 };
 use crate::output::StepOutput;
-use crate::transitions::{DriveOutcome, NoteOrigin};
+use crate::transitions::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
     BurstHelper, ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation,
@@ -206,20 +206,16 @@ impl Engine {
     pub(crate) fn note(
         &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
-    ) -> DriveOutcome {
+    ) {
         if !self.require(watch, BurstHelper::Note, out) {
-            return DriveOutcome::Dropped;
+            return;
         }
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) {
-            return match (origin, burst.phase()) {
+            match (origin, burst.phase()) {
                 (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
                     burst.absorb(note);
-                    DriveOutcome::Absorbed
                 }
-                (NoteOrigin::Own, _) => {
-                    burst.residual.named.note(note.clone());
-                    DriveOutcome::Joined
-                }
+                (NoteOrigin::Own, _) => burst.residual.named.note(note.clone()),
                 (NoteOrigin::Event, PostFirePhase::Rebasing { .. }) => {
                     burst.residual.named.note(note.clone());
                     burst.residual.opened = Some(WindowOpening {
@@ -227,12 +223,12 @@ impl Engine {
                         by: WindowTrigger::Event,
                         path: Some(Arc::clone(note.path())),
                     });
-                    DriveOutcome::Joined
                 }
-            };
+            }
+            return;
         }
         let Some(SettleSpec { settle, .. }) = self.settle_spec(watch) else {
-            return DriveOutcome::Dropped;
+            return;
         };
         let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
             unreachable!("note: watch {watch:?} not Active after require proved it");
@@ -251,7 +247,6 @@ impl Engine {
         if rests_again {
             self.transition_to_batching(watch, out);
         }
-        DriveOutcome::Joined
     }
 
     /// The burst holds no walk, and rests for the read it takes next ([`PreFireBurst::rest_again`])

@@ -37,7 +37,7 @@ impl Engine {
     ///    listing's does.
     /// 3. Per covering watch:
     ///    - Its anchor's own departure, whatever its mask, is told already, its hold put in doubt
-    ///      by the second step; while its run is awaited it is said absorbed, as any change is.
+    ///      by the second step.
     ///    - Any other event whose classes — a departure's by [`departure_class`] — the watch's
     ///      `events` hold none of drops with `EventClassDropped` before driving the burst, at the
     ///      anchor as below it.
@@ -45,6 +45,8 @@ impl Engine {
     ///      lists but does not descend into — cannot move its proof object, and drops with
     ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
     ///    - What passes drives the burst (`drive_burst`).
+    ///    - By either route, what is told a watch that awaits its run is said absorbed
+    ///      (`EventAbsorbedByRun`).
     pub(crate) fn on_fs_event(
         &mut self, id: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
     ) {
@@ -103,27 +105,21 @@ impl Engine {
             let Some(watch) = self.watches.get(consumer) else {
                 continue;
             };
-
-            let outcome = if watch.anchor() == id && matches!(event, FsEvent::Gone(_)) {
-                // An anchor's departure, which no mask opts out of, put its hold in doubt above.
-                // What is found then is the run's while one is awaited, and it is said so here.
-                if !watch.state().awaits_run() {
-                    continue;
-                }
-                DriveOutcome::Absorbed
-            } else if !watch.events().intersects(classes) {
+            match (event, class) {
+                // An anchor's departure, which no mask opts out of, is told already: it put the hold
+                // in doubt above.
+                (FsEvent::Gone(_), _) if watch.anchor() == id => {}
                 // An event whose classes the watch's `events` hold none of drops here, before
                 // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
                 // a slot two claims share reports the classes either registered.
-                out.diagnostics.push(Diagnostic::EventClassDropped {
-                    watch: watch.reference(consumer),
-                    path: Arc::clone(note.path()).into(),
-                    event,
-                });
-                continue;
-            } else if matches!(event, FsEvent::Changed(_))
-                && matches!(class, CoverageClass::Boundary)
-            {
+                _ if !watch.events().intersects(classes) => {
+                    out.diagnostics.push(Diagnostic::EventClassDropped {
+                        watch: watch.reference(consumer),
+                        path: Arc::clone(note.path()).into(),
+                        event,
+                    });
+                    continue;
+                }
                 // Proof-relevance guard: of a boundary — a directory the shape lists but does not
                 // descend into; never the anchor, which is Interior — the proof object folds only
                 // its identity, where its parent lists it, so no change at one can move it. Such a
@@ -131,22 +127,22 @@ impl Engine {
                 // conclude on its baseline, nor extends one. A departure moves that identity, and
                 // drives: a discovery terminus's deletion drives the discovery burst beside its
                 // parent chain directory's own STRUCTURE event.
-                out.diagnostics.push(Diagnostic::EventOutsideProofObject {
-                    watch: watch.reference(consumer),
-                    path: Arc::clone(note.path()).into(),
-                    event,
-                });
-                continue;
-            } else {
+                (FsEvent::Changed(_), CoverageClass::Boundary) => {
+                    out.diagnostics.push(Diagnostic::EventOutsideProofObject {
+                        watch: watch.reference(consumer),
+                        path: Arc::clone(note.path()).into(),
+                        event,
+                    });
+                    continue;
+                }
                 // A change that passes the filter, or a covered descendant's departure, drives the
                 // burst; the next probe response reconciles a departed slot through the
                 // diff-against-prior pass.
-                self.drive_burst(consumer, &note, NoteOrigin::Event, now, out)
-            };
-            // Resolved again past the drive, which takes the engine whole: a reference taken before
-            // it would be paid for by every event that drives a burst, absorbed or not.
-            if outcome == DriveOutcome::Absorbed
-                && let Some(watch) = self.watches.get(consumer)
+                _ => self.drive_burst(consumer, &note, NoteOrigin::Event, now, out),
+            }
+            // Asked past the drive, which takes the engine whole: no event starts a run or ends one.
+            if let Some(watch) = self.watches.get(consumer)
+                && watch.state().awaits_run()
             {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
                     watch: watch.reference(consumer),
@@ -624,22 +620,20 @@ impl Engine {
     /// with none (a first read that could not read), one that reads the whole subtree at its birth,
     /// asked for quiet at the note's entry ([`Self::read_whole_subtree`]); in a burst, it is told
     /// it ([`Self::note`]), before its fire however it was said, past it by who said it and when.
-    /// Each caller narrates its own cause, by where the entry went.
+    /// Each caller narrates its own cause.
     pub(crate) fn drive_burst(
         &mut self, id: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
-    ) -> DriveOutcome {
+    ) {
         let Some(watch) = self.watches.get(id) else {
-            return DriveOutcome::Dropped;
+            return;
         };
         match watch.state() {
+            WatchState::Idle if watch.has_view() => {
+                self.start_standard_burst(id, note.clone(), now, out);
+            }
             WatchState::Idle => {
-                if watch.has_view() {
-                    self.start_standard_burst(id, note.clone(), now, out);
-                } else {
-                    self.read_whole_subtree(id, Some(Arc::clone(note.path())), now, out);
-                }
-                DriveOutcome::Opened
+                self.read_whole_subtree(id, Some(Arc::clone(note.path())), now, out);
             }
             // A burst is told it. No caller hands over a watch without its anchor: an event's
             // dispatch filters it at the source, and a bind compares a view, which a held anchor
@@ -977,20 +971,6 @@ pub(crate) enum NoteOrigin {
     Own,
     /// What a bind another claim asked for, or none, found against the watch's view.
     Other,
-}
-
-/// Where [`Engine::drive_burst`] put a named entry — what the watch was doing, and who said it,
-/// decided it.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum DriveOutcome {
-    /// At rest: a burst opened on it.
-    Opened,
-    /// A burst took it in for a read: a pre-fire burst's next, or the burst a post-fire one restarts.
-    Joined,
-    /// It is the run's, which may have written it: the run absorbed it, and its rebase reads it.
-    Absorbed,
-    /// No burst can take it: the watch is gone, or holds no anchor.
-    Dropped,
 }
 
 /// Certified outcome of a Verifying / Rebase probe response — the shared result of
