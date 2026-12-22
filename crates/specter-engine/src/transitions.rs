@@ -562,10 +562,9 @@ impl Engine {
     ///   so one stepped while the command runs lost only what the run takes, which then absorbs the
     ///   whole subtree, the read an overflow asks for. A rebase in flight may have read before the
     ///   loss, so the burst it restarts reads the whole subtree.
-    /// - **`Active(_)`, still proving its quiet** — reseeded in place ([`Engine::reseed_burst`]):
-    ///   it reads the whole subtree at once, over a walk in flight that may have read before the
-    ///   loss, and its window and its deadline stand, so its settle is waited out whole.
-    /// - **`Idle`** — [`Engine::start_seed_burst`], whose read at its birth is the whole subtree.
+    /// - **`Idle`, or `Active(_)` still proving its quiet** — it reads the whole subtree at once
+    ///   ([`Engine::read_whole_subtree`]), an overflow asking it for no quiet: a burst that stands
+    ///   waits its settle out whole.
     /// - **`Pending(_)`** — it holds no anchor to read: it looks down its path again in the step's
     ///   round, once the asks above are answered, so a note the overflow lost of the directory it
     ///   stands on cannot leave it waiting for a name that is there.
@@ -591,8 +590,9 @@ impl Engine {
                 WatchState::Active(_) if watch.state().has_concluded() => {
                     self.owe_whole_subtree(id);
                 }
-                WatchState::Active(_) => self.reseed_burst(id, now, out),
-                WatchState::Idle => self.start_seed_burst(id, None, now, out),
+                WatchState::Idle | WatchState::Active(_) => {
+                    self.read_whole_subtree(id, None, now, out);
+                }
                 WatchState::Pending(_) => {
                     out.descents.insert(id);
                 }
@@ -604,9 +604,10 @@ impl Engine {
 
     /// Note what `note` says, from `origin`, for `id`'s next read, as what the watch is doing takes
     /// it: at rest a burst opens on it — over a view, a Standard burst resting for its first read;
-    /// with none (a first read that could not read), a Seed reading whole at its birth; in a burst,
-    /// it is told it ([`Self::note`]), before its fire however it was said, past it by who said it
-    /// and when. Each caller narrates its own cause, by where the entry went.
+    /// with none (a first read that could not read), one that reads the whole subtree at its birth,
+    /// asked for quiet at the note's entry ([`Self::read_whole_subtree`]); in a burst, it is told
+    /// it ([`Self::note`]), before its fire however it was said, past it by who said it and when.
+    /// Each caller narrates its own cause, by where the entry went.
     pub(crate) fn drive_burst(
         &mut self, id: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
@@ -619,7 +620,7 @@ impl Engine {
                 if watch.has_view() {
                     self.start_standard_burst(id, note.clone(), now, out);
                 } else {
-                    self.start_seed_burst(id, Some(note.clone()), now, out);
+                    self.read_whole_subtree(id, Some(Arc::clone(note.path())), now, out);
                 }
                 DriveOutcome::Opened
             }

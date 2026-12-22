@@ -2,9 +2,10 @@
 //! so that the region it named cannot stand on a stale baseline once the obstruction heals. It rides
 //! the next burst's read, never a poll: the park keeps the abandon's intent to stop reading.
 
-use super::{chains, request, undischarged};
+use super::{chains, path, reads_whole, request, undischarged};
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, LossyPath, StateAccount, StateLabel, WindowAccount,
+    ClassSet, Diagnostic, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, ScopeAccount,
+    StateAccount, StateLabel, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE};
 use specter_engine::{Input, StepOutput, TreeSnapshot};
@@ -131,4 +132,30 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     assert_eq!(harness.watch("test").label(), StateLabel::Batching);
     let ran = harness.conclude("test");
     assert_eq!(ran.effects().len(), 1, "its conclusion runs: the write to `a` was never read");
+}
+
+/// A watch whose first read gave up holds no view and owes the whole tree a read: the next change
+/// it hears has it read whole at once, its window open where that change was heard.
+#[test]
+fn a_change_at_a_watch_whose_first_read_gave_up_reads_it_whole_at_once() {
+    let mut harness = Harness::new(["/src/a"]);
+    harness.attach(request("test", "/src", DEFAULT_EVENTS));
+    harness.advance(MAX_SETTLE);
+    harness.answer("test", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
+    let gave_up = StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) };
+    assert_eq!(harness.watch("test").state(harness.now()), gave_up);
+    harness.disk_mut().create("/src/b");
+
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
+        panic!("it reads at once: {:?}", harness.watch("test").state(harness.now()))
+    };
+    let heard = WindowAccount {
+        quiet_ms: 0,
+        opened_by: WindowTrigger::Event,
+        opened_path: Some(path("/src")),
+    };
+    assert_eq!(burst.opened, Some(heard));
+    assert!(reads_whole(&harness, "test"), "{:?}", harness.request("test"));
 }

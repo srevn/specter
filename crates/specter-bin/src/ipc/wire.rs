@@ -525,10 +525,9 @@ mod tests {
         );
         assert_words(
             [
-                (BurstHelper::StartSeedBurst, "start_seed_burst"),
+                (BurstHelper::ReadWholeSubtree, "read_whole_subtree"),
                 (BurstHelper::StartStandardBurst, "start_standard_burst"),
                 (BurstHelper::Note, "note"),
-                (BurstHelper::ReseedBurst, "reseed_burst"),
                 (BurstHelper::TransitionToBatching, "transition_to_batching"),
                 (BurstHelper::TransitionToVerifying, "transition_to_verifying"),
                 (BurstHelper::TransitionToDraining, "transition_to_draining"),

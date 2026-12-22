@@ -169,7 +169,7 @@ impl Engine {
     ///   consume and *before* the `dispatch_*` arm. The ledger's strictly-greater assert is the
     ///   cross-step witness that no correlation reaches a dispatch arm twice.
     /// - **Abandon** ([`Self::cancel_owner_probe`], [`Self::cancel_all_probes`], and
-    ///   [`Self::reseed_burst`], which disarms without a wire `Cancel`): MUST NOT record. The
+    ///   [`Self::read_whole_subtree`], which disarms without a wire `Cancel`): MUST NOT record. The
     ///   ledger's contract is that `high_water[owner]` is the greatest correlation actually
     ///   *dispatched* for that owner; an abandon dispatches nothing, so recording it would advance
     ///   the high-water past a never-dispatched correlation and dilute that meaning. It would *not*

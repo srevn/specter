@@ -69,6 +69,21 @@ fn a_burst_born_under_a_live_window_folds_where_it_would_run() {
     assert_eq!(counts(&harness, "w"), (0, 1), "folded, not run");
 }
 
+/// A burst born to read its tree whole folds under a live window as any other does: here a file made
+/// whose note an overflow lost, which that read finds.
+#[test]
+fn a_burst_that_reads_whole_under_a_live_window_folds_what_an_overflow_lost() {
+    let mut harness = watching();
+    absorb(&mut harness, None);
+    harness.disk_mut().create("/w/echo.rs");
+    harness.step(Input::SensorOverflow);
+
+    let concluded = harness.conclude("w");
+
+    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert_eq!(counts(&harness, "w"), (0, 1), "folded, not run");
+}
+
 /// `v`, of `w`'s mask, attached at `/w` beside it, reads its own tree; a window is armed on `w`
 /// alone. A change folds where `w` would run, said, and runs `v`: `w`'s record counts it folded,
 /// not run, and `v`'s run, not folded.

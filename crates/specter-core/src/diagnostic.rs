@@ -35,16 +35,13 @@ crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
 /// depending on the engine's helper module.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BurstHelper {
-    /// `Engine::start_seed_burst` — Idle → a pre-fire burst that reads the whole subtree at its
-    /// birth.
-    StartSeedBurst,
+    /// `Engine::read_whole_subtree` — the whole subtree read at once, by a pre-fire burst: the one
+    /// that stands, or one born of Idle for it.
+    ReadWholeSubtree,
     /// `Engine::start_standard_burst` — Idle → a pre-fire burst resting for its first read.
     StartStandardBurst,
     /// `Engine::note` — what an event or a finding said, in a burst.
     Note,
-    /// `Engine::reseed_burst` — an overflow met the burst still proving its quiet: it reads the whole
-    /// subtree at once.
-    ReseedBurst,
     /// `Engine::transition_to_batching` — the burst rests until its next read.
     TransitionToBatching,
     /// `Engine::transition_to_verifying` — Batching/Draining → Verifying.
@@ -59,10 +56,9 @@ pub enum BurstHelper {
 }
 
 crate::words!(BurstHelper {
-    StartSeedBurst: "start_seed_burst",
+    ReadWholeSubtree: "read_whole_subtree",
     StartStandardBurst: "start_standard_burst",
     Note: "note",
-    ReseedBurst: "reseed_burst",
     TransitionToBatching: "transition_to_batching",
     TransitionToVerifying: "transition_to_verifying",
     TransitionToDraining: "transition_to_draining",

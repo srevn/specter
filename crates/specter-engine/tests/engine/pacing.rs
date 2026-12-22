@@ -1,10 +1,13 @@
 //! The settle's pace: an event moves the window's close to a `settle` after it, a read in flight
 //! standing and the window it meets open however late it answers, and an answer the walker could
 //! not read rests the next read a `settle` on — neither backs off — so a storm's burst converges a
-//! `settle` after the storm stops, unforced.
+//! `settle` after the storm stops, unforced. And a look's pace, which ends with the tree it read.
 
-use super::{path, read_ms, request, undischarged};
-use specter_core::{ClassSet, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger};
+use super::{path, read_ms, reads_in_ms, request, undischarged};
+use specter_core::{
+    ClassSet, Departure, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger,
+};
+use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::time::Duration;
 
@@ -95,5 +98,37 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
         harness.answer("build", undischarged(&harness, harness.request("build"), ["/src/opaque"]));
         harness.advance(SETTLE + Duration::from_millis(10));
         assert_eq!(read_ms(&harness, "build"), 10, "answer {cycle}'s next read, a settle after it");
+    }
+}
+
+/// What a look cost holds back the reads of the tree it read, and of no other: read whole anew, over
+/// an overflow or for another directory under its name, a watch closes a `settle` after its window
+/// last opened, where the look's rest would have held it twenty times what the look cost.
+#[test]
+fn a_dear_looks_rest_ends_where_the_tree_is_read_anew() {
+    let overflowed: fn(&mut Harness) = |harness| {
+        harness.step(Input::SensorOverflow);
+    };
+    let replaced: fn(&mut Harness) = |harness| {
+        harness.disk_mut().rename("/src", "/old");
+        harness.disk_mut().create("/src/");
+        harness.disk_mut().create("/src/b.rs");
+        harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+    };
+    for read_anew in [overflowed, replaced] {
+        let mut harness = Harness::new(["/src/"]);
+        harness.attach(request("build", "/src", DEFAULT_EVENTS));
+        harness.read("build");
+        harness.disk_mut().create("/src/a.rs");
+        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+        // Its look, sent at once, takes half a settle.
+        harness.advance(SETTLE / 2);
+        harness.read("build");
+        assert_eq!(reads_in_ms(&harness, "build"), 1000, "twenty times what the look cost");
+
+        read_anew(&mut harness);
+        harness.read("build");
+
+        assert_eq!(reads_in_ms(&harness, "build"), 100, "a settle after the window opened");
     }
 }

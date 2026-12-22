@@ -1105,12 +1105,11 @@ impl Watch {
         &self.standing_obligation
     }
 
-    /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth
-    /// (`start_standard_burst`, `start_seed_burst`, a restart), whose burst owes it. Draining into
-    /// a Seed is a semantic feature, not defensive padding: what was parked is the witnessed-activity
-    /// testimony that opens a post-loss recovery Seed's window at its birth, so it proves quiet
-    /// before it concludes — a genuinely cold attach has nothing parked by construction (fresh
-    /// watch).
+    /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth, whose
+    /// burst owes it. Draining into a Seed is a semantic feature, not defensive padding: what was
+    /// parked is the witnessed-activity testimony that opens a post-loss recovery Seed's window at
+    /// its birth, so it proves quiet before it concludes — a genuinely cold attach has nothing parked
+    /// by construction (fresh watch).
     #[must_use]
     pub(crate) fn take_standing_obligation(&mut self) -> PathScope {
         std::mem::take(&mut self.standing_obligation)

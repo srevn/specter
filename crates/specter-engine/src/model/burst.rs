@@ -349,8 +349,9 @@ pub(crate) struct PreFireBurst {
     /// When the window last opened, by what, and at which entry: an event, or a commit that reopened
     /// it. `None` where nothing has asked the burst for quiet: its window is closed.
     pub(crate) opened: Option<WindowOpening>,
-    /// The earliest instant the burst's next read may start: its birth, a look's rest, counted from
-    /// the look's answer, or a `settle` after a walk that could not read.
+    /// The earliest instant the burst's next read may start: its birth, or the last read of its tree
+    /// whole, anew ([`crate::Engine::read_whole_subtree`]); a look's rest, counted from the look's
+    /// answer; or a `settle` after a walk that could not read.
     pub(crate) next_read: Instant,
     /// Frozen "fold instead of fire" decision — see [`FoldLatch`] for the sealed monotone-latch
     /// contract. When set, a would-be-firing verdict is overridden to a silent baseline advance

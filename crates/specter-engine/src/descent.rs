@@ -20,7 +20,7 @@
 
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
-use crate::model::{ClaimKey, DescentFinding, EntryNote, Watch};
+use crate::model::{ClaimKey, DescentFinding, Watch};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
@@ -181,13 +181,12 @@ impl Engine {
     /// one tail of every anchor found, whether a look or a listing found it. `Pending → Idle`,
     /// classified by `kind`, the answer's; where the watch had come to rest,
     /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read; it stands
-    /// on its anchor's directory, where it has one ([`Self::stand`]); and its Seed starts, reading
-    /// the anchor whole at its birth ([`Self::start_seed_burst`]).
+    /// on its anchor's directory, where it has one ([`Self::stand`]); and it reads the anchor whole
+    /// at once ([`Self::read_whole_subtree`]).
     ///
     /// Where its path was seen incomplete the anchor appeared: the watch is told so
-    /// ([`Watch::note_appeared`]), and the appearance is the Seed's trigger, noted as what it is at
-    /// the anchor — a directory's listing moved, a file changed — so its window opens. A path never
-    /// seen incomplete tells the Seed nothing: what a watch attached over is never run on.
+    /// ([`Watch::note_appeared`]), and the appearance asks it for quiet, at the anchor. A path never
+    /// seen incomplete asks nothing: what a watch attached over is never run on.
     pub(crate) fn hold_anchor(
         &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
@@ -204,21 +203,17 @@ impl Engine {
                 witness: descent.witness(),
             });
         }
-        let trigger = match descent.witness() {
+        let asked = match descent.witness() {
             DescentWitness::Unobserved => None,
             DescentWitness::Appeared => {
                 watch.note_appeared();
-                let note = match kind {
-                    ResourceKind::File => EntryNote::File,
-                    ResourceKind::Dir | ResourceKind::Unknown => EntryNote::Listing,
-                };
-                Some(note(Arc::clone(watch.path())))
+                Some(Arc::clone(watch.path()))
             }
         };
         if let Some(dir) = self.tree.parent(watch.anchor()) {
             self.stand(id, dir, out);
         }
-        self.start_seed_burst(id, trigger, now, out);
+        self.read_whole_subtree(id, asked, now, out);
     }
 
     /// `id` is stopped at `finding`: a look down its path met it, a read of its anchor was denied
