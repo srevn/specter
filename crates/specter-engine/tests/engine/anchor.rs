@@ -1,9 +1,10 @@
-//! An anchor's loss and its return: a watch whose anchor leaves its name looks down its path for it
-//! in the step that hears the loss, the read it sends once it finds it again takes the shape it
-//! finds, and it runs where what returned differs from the baseline the loss kept. A read rooted
-//! below the anchor that finds its root gone or denied loses nothing.
+//! An anchor that leaves its name: its watch looks down its path in the step that hears it. What
+//! took the name is held in that step, a change like another, and read as the kind it is; where the
+//! name is empty the anchor is lost, and its return held then. Either runs where it differs from
+//! the baseline the watch keeps. A read rooted below the anchor that finds its root gone or denied
+//! loses nothing.
 
-use super::{lifted, path, request, said, unreadable};
+use super::{lifted, path, reads_in_ms, request, said, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
@@ -11,7 +12,7 @@ use specter_core::{
     StateLabel, WatchOutcome,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Disk, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
 };
 use specter_engine::{Baseline, Input, ReactionAccount, TreeSnapshot};
 use std::path::{Path, PathBuf};
@@ -92,9 +93,9 @@ fn anchor_loss_via_probe_failed_recovers_via_subtree() {
 /// A file watch whose anchor an atomic save replaces finds the replacement in the step that hears
 /// the departure, never resting, so it says no line of its path, and runs once the window the
 /// replacement opened closes: the replacement differs from the baseline its first read pinned, which
-/// the loss keeps.
+/// stands.
 #[test]
-fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
+fn replace_of_anchor_runs_where_the_replacement_differs_from_the_baseline() {
     let mut harness = Harness::new(["/watch/app.log"]);
     harness.attach(request("static", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("static");
@@ -103,9 +104,9 @@ fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
     harness.disk_mut().replace("/watch/app.log");
     let saved = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
     let returned = harness.watch("static");
-    assert_eq!(returned.label(), StateLabel::Verifying, "found in the step of its loss");
+    assert_eq!(returned.label(), StateLabel::Verifying, "found in the step of the departure");
     assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
-    assert_eq!(returned.baseline(), &found, "the baseline stays across the loss");
+    assert_eq!(returned.baseline(), &found, "the baseline stands");
 
     let fired = harness.conclude("static");
     assert_eq!(fired.effects().len(), 1, "the replacement runs: {:?}", fired.diagnostics);
@@ -171,8 +172,8 @@ fn standard_vanished_recovers_live_anchor_and_fires() {
     assert_eq!(fired.effects().len(), 1, "the interrupted change runs once the anchor is back");
 }
 
-/// Saves that replace the anchor faster than its settle run once: each departure ends the Seed the
-/// last return opened, and only the last Seed's window closes.
+/// Saves that replace the anchor faster than its settle run once: each is read at once and opens
+/// the one burst's window again, which closes a `settle` after the last.
 #[test]
 fn replace_storm_within_settle_window_fires_once() {
     let mut harness = Harness::new(["/watch/app.log"]);
@@ -184,7 +185,7 @@ fn replace_storm_within_settle_window_fires_once() {
         harness.disk_mut().replace("/watch/app.log");
         let saved = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
         assert!(saved.effects().is_empty(), "nothing runs inside the storm");
-        assert!(harness.watch("storm").is_probing(), "each return's Seed reads at its birth");
+        assert!(harness.watch("storm").is_probing(), "each replacement is read at once");
     }
 
     let fired = harness.conclude("storm");
@@ -192,18 +193,37 @@ fn replace_storm_within_settle_window_fires_once() {
 }
 
 /// A name replaced each half `settle` until past `max_settle`, a file by a save and a directory made
-/// again: the watch on the directory above runs at its deadline, forced, and the one on the name
-/// itself runs nothing while that lasts, for each departure ends its burst, deadline and all, and
-/// what it finds at the name opens another. It runs a `settle` after the last.
+/// again: the watch on it runs at its deadline, forced, as the one on the directory above does, a
+/// replaced path being a change like another. Where a step sees the name empty between the two, its
+/// removal ends that watch's wait, deadline and all, and its return starts another: it runs once, a
+/// `settle` after the last.
 #[test]
-fn an_anchor_replaced_past_its_deadline_runs_only_once_the_writer_stops() {
-    let save: fn(&mut Disk) = |disk| disk.replace("/w/x");
-    let remake: fn(&mut Disk) = |disk| {
-        disk.remove("/w/x");
-        disk.create("/w/x/");
-        disk.create("/w/x/a");
+fn an_anchor_replaced_past_its_deadline_is_forced_there_and_one_removed_and_made_again_is_not() {
+    let save: fn(&mut Harness) = |harness| {
+        harness.disk_mut().replace("/w/x");
+        harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     };
-    for (stated, replace) in [("/w/x", save), ("/w/x/a", remake)] {
+    let make_again: fn(&mut Harness) = |harness| {
+        harness.disk_mut().remove("/w/x");
+        harness.disk_mut().create("/w/x/");
+        harness.disk_mut().create("/w/x/a");
+        harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    };
+    let remove_then_make: fn(&mut Harness) = |harness| {
+        harness.disk_mut().remove("/w/x");
+        harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
+        harness.disk_mut().create("/w/x");
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    };
+    let at_its_deadline = (SETTLE * 3, true);
+    let after_the_last = (SETTLE / 2 * 7 + SETTLE, false);
+    for (stated, replace, on_itself) in [
+        ("/w/x", save, at_its_deadline),
+        ("/w/x/a", make_again, at_its_deadline),
+        ("/w/x", remove_then_make, after_the_last),
+    ] {
         // Each run of the watch on `anchor`, by when it ran after the first replacement and whether
         // it was forced, each read answered where it is sent.
         let runs = |anchor: &str| {
@@ -215,9 +235,7 @@ fn an_anchor_replaced_past_its_deadline_runs_only_once_the_writer_stops() {
             let (first, mut ran) = (harness.now(), Vec::new());
             for step in 0..12 {
                 if step < 8 {
-                    replace(harness.disk_mut());
-                    harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
-                    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+                    replace(&mut harness);
                 }
                 harness.advance(Duration::ZERO);
                 while harness.watch("w").is_probing() {
@@ -230,33 +248,32 @@ fn an_anchor_replaced_past_its_deadline_runs_only_once_the_writer_stops() {
             ran
         };
 
-        assert_eq!(runs("/w"), [(SETTLE * 3, true)], "{stated}: at its deadline");
-        let last = SETTLE / 2 * 7;
-        assert_eq!(runs("/w/x"), [(last + SETTLE, false)], "{stated}: once the writer stops");
+        assert_eq!(runs("/w"), [at_its_deadline], "on its directory");
+        assert_eq!(runs("/w/x"), [on_itself], "on itself");
     }
 }
 
-/// A save while the last return's Seed reads cancels that read and finds the anchor again: the
-/// cancelled read's late answer is stale and leaves the new Seed's read in flight, and the last save
+/// A save while the last one is read has the file that took its name read in place of it: the late
+/// answer of the read it superseded is stale and leaves the new one in flight, and the last save
 /// runs once.
 #[test]
-fn repeated_departure_mid_verifying_cancels_and_recovers() {
+fn a_save_while_the_last_one_is_read_is_read_in_its_place() {
     let mut harness = Harness::new(["/watch/app.log"]);
     harness.attach(request("mid-verify", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("mid-verify");
     harness.disk_mut().replace("/watch/app.log");
     harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
-    let cancelled = harness.request("mid-verify").clone();
+    let superseded = harness.request("mid-verify").clone();
 
     harness.disk_mut().replace("/watch/app.log");
     harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
     let read = harness.request("mid-verify").correlation;
-    assert_ne!(read, cancelled.correlation, "the new Seed's read is its own");
+    assert_ne!(read, superseded.correlation, "the new file's read is its own");
 
-    let stale = harness.step(probe_response(&cancelled, harness.disk().probe(&cancelled)));
+    let stale = harness.step(probe_response(&superseded, harness.disk().probe(&superseded)));
     let line = Diagnostic::StaleProbeResponse {
-        owner: cancelled.owner,
-        correlation: cancelled.correlation,
+        owner: superseded.owner,
+        correlation: superseded.correlation,
     };
     assert_eq!(stale.diagnostics[..], [line], "said once, by the one gate an answer passes");
     assert_eq!(harness.request("mid-verify").correlation, read, "the read in flight stands");
@@ -267,11 +284,11 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
 
 /// A file anchor replaced before its first read answers, then asked for again by a second watch under
 /// a wider mask, as a kernel binds the slot anew and drops the departure queued on the old
-/// registration: the watch placed anew is the first anchor's departure, so its read in flight, which
-/// may have read the file that left, is sent again, and the file the name holds runs once, as one
-/// that appeared.
+/// registration: the first watch holds the file its anchor's watch was placed on, so its read in
+/// flight, which may have read the file that left, is sent again, and the file the name holds runs
+/// once, as one that appeared.
 #[test]
-fn a_watch_placed_anew_under_an_unread_file_anchor_is_its_departure() {
+fn a_file_placed_anew_under_an_unread_anchor_is_held_as_one_that_appeared() {
     let mut harness = Harness::new(["/w/f"]);
     harness.attach(request("first", "/w/f", ClassSet::CONTENT));
     let unread = harness.request("first").correlation;
@@ -285,25 +302,24 @@ fn a_watch_placed_anew_under_an_unread_file_anchor_is_its_departure() {
 }
 
 /// A departure told of a held anchor that never left its name, as a note raised by a registration
-/// the slot has let go is, is taken for its loss: from rest it opens a burst, which reads the file
-/// twice and runs nothing, counted suppressed.
+/// the slot has let go is, costs a look and an ask, whose answer finds the anchor the watch holds:
+/// at rest it rests on, nothing read, and nothing counted.
 #[test]
-fn a_stale_departure_of_a_held_anchor_is_taken_for_its_loss() {
+fn a_stale_departure_of_a_held_anchor_costs_a_look_and_an_ask() {
     let mut harness = Harness::new(["/w/f"]);
     harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
     harness.read("w");
+    let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
 
     harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
 
-    assert_eq!(harness.watch("w").label(), StateLabel::Verifying, "read again");
-    harness.read("w");
-    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "and asked for quiet");
-    let concluded = harness.conclude("w");
-    assert!(concluded.effects().is_empty(), "the file its baseline holds: {concluded:?}");
+    assert_eq!(harness.watch("w").label(), StateLabel::Idle);
+    assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/f"].map(Path::new));
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/f"]);
     let ReactionAccount::Spawn { suppressed_count, .. } = harness.watch("w").reaction() else {
         panic!("a watch runs its program")
     };
-    assert_eq!(suppressed_count, 1);
+    assert_eq!(suppressed_count, 0);
 }
 
 /// A save that deletes the anchor and writes it anew: the look its departure sends finds no anchor
@@ -341,6 +357,43 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     assert!(harness.watch("del-then-write").is_probing(), "the return's Seed reads at its birth");
     let fired = harness.conclude("del-then-write");
     assert_eq!(fired.effects().len(), 1, "the save runs once its anchor is back");
+}
+
+/// A read that finds nothing at an anchor that is there, as one that raced its rename away and back
+/// does, loses nothing: said, it has the anchor's watch asked for again, whose answer finds the
+/// anchor the watch holds, and is taken as one that could not read. Before a run it is read again a
+/// `settle` on, and the change it was sent for runs; after one, what the run absorbed is left to
+/// the next change.
+#[test]
+fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
+    harness.read("w");
+    let write = |harness: &mut Harness, size| {
+        harness.disk_mut().write("/w/f", size);
+        harness.inject("/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    };
+    let find_nothing = |harness: &mut Harness| {
+        let asked = harness.watcher().asks().len();
+        let missed = harness.answer("w", ProbeOutcome::Vanished);
+        let vanished = Diagnostic::ProbeVanished { watch: harness.watch("w").reference() };
+        assert_eq!(missed.diagnostics[..], [vanished]);
+        assert_eq!(harness.watcher().asks()[asked..], ["/w/f"]);
+    };
+
+    write(&mut harness, 1);
+    harness.advance_to_read("w");
+    find_nothing(&mut harness);
+    assert_eq!(reads_in_ms(&harness, "w"), 100);
+    let fired = harness.conclude("w");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+
+    write(&mut harness, 2);
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    find_nothing(&mut harness);
+    let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w/f")] });
+    let rests = StateAccount::Idle { left_unread: Some(left) };
+    assert_eq!(harness.watch("w").state(harness.now()), rests);
 }
 
 /// `w` on `/w`, whose view lists `d/e/f`: a write at `f` heard, and the closing read it rests for

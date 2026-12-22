@@ -218,10 +218,10 @@ fn a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path() {
 
 /// Two watches on `/g/p/w`: `/g/p` refused its watch as `one` attached, so `one` stands on `/g`,
 /// and had stopped refusing by `two`'s attach, so `two` stands on `/g/p`. `/g/p` is renamed away,
-/// and `/g` says so first: `one` looks, and loses its anchor; `two`, whose anchor is the same slot,
-/// is told nothing, and reads `idle` until `/g/p`'s own departure has it look too.
+/// and `/g` says so first: `one` looks, and loses its anchor, whose slot has departed; that tells
+/// `two`, which holds its anchor at the same slot, to look too. Each waits for `p` in that step.
 #[test]
-fn an_anchor_one_watchs_look_finds_gone_is_not_told_to_another_that_holds_it() {
+fn an_anchor_one_watchs_look_finds_gone_is_told_to_each_that_holds_it() {
     let mut harness = Harness::new(["/g/p/w/"]);
     harness.watcher_mut().refuse("/g/p", PRESSURE);
     harness.attach(anchor_request("one", "/g/p/w"));
@@ -230,15 +230,35 @@ fn an_anchor_one_watchs_look_finds_gone_is_not_told_to_another_that_holds_it() {
     harness.attach(anchor_request("two", "/g/p/w"));
     harness.read("two");
     harness.disk_mut().rename("/g/p", "/g/q");
-    let waiting =
-        StateAccount::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
 
     harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    assert_eq!(harness.watch("one").state(harness.now()), waiting);
+    let waiting =
+        StateAccount::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
+    for name in ["one", "two"] {
+        assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
+    }
+}
+
+/// `an_anchor_one_watchs_look_finds_gone_is_told_to_each_that_holds_it`, `one`'s look refused at
+/// the anchor's name: it says nothing of what the name holds, so it is `one`'s alone. `one` parks
+/// on it, and `two`, which would meet it too were it to look, rests on over the anchor it holds.
+#[test]
+fn a_look_refused_to_one_watch_is_told_to_no_other_that_holds_its_anchor() {
+    let mut harness = Harness::new(["/g/p/w/"]);
+    harness.watcher_mut().refuse("/g/p", PRESSURE);
+    harness.attach(anchor_request("one", "/g/p/w"));
+    harness.read("one");
+    harness.watcher_mut().accept("/g/p");
+    harness.attach(anchor_request("two", "/g/p/w"));
+    harness.read("two");
+    harness.watcher_mut().deny("/g/p/w", ProbeFailure::Denied { errno: 13 });
+
+    harness.disk_mut().create("/g/other/");
+    harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(harness.watch("one").label(), StateLabel::Parked);
     assert_eq!(harness.watch("two").label(), StateLabel::Idle);
-    harness.inject("/g/p", FsEvent::Gone(Departure::Renamed));
-    assert_eq!(harness.watch("two").state(harness.now()), waiting);
 }
 
 /// A held watch whose look down its path, at a watch placed anew on its parent, is refused at its

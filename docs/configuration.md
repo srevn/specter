@@ -177,14 +177,17 @@ last successful run left.
   anyway, `max_settle` after the first of them: the command is handed
   `SPECTER_FORCED=1`, and `watch_fired`'s `forced` says what last changed,
   and where. Under a writer that never stops, the watch runs every
-  `max_settle` while it writes, and once more when it stops. A directory
-  the watch has to read and cannot holds its run back: it is read again
-  each `settle`, and if it is still unreadable at `max_settle`, nothing
-  runs and the change waits for the next one
-  (`quiescence_ceiling_unreadable`). Where the watch's mask holds both
-  `structure` and `content`, a directory made unreadable holds nothing
-  back until something changes in or below it: the watch runs on what it
-  last saw there.
+  `max_settle` while it writes, and once more when it stops. The watch's
+  own path replaced under its name, as an editor or `rsync` saves a file,
+  is a change like another. Its deletion is not: it ends the wait, and the
+  path's return starts another, so a path deleted and written again
+  without a pause runs once that stops. A directory the watch has to read
+  and cannot holds its run back: it is read again each `settle`, and if it
+  is still unreadable at `max_settle`, nothing runs and the change waits
+  for the next one (`quiescence_ceiling_unreadable`). Where the watch's
+  mask holds both `structure` and `content`, a directory made unreadable
+  holds nothing back until something changes in or below it: the watch
+  runs on what it last saw there.
 - **While its commands run.** A change in the tree — the command's own, or
   another program's — is absorbed by the run and runs nothing: the watch
   takes the tree as its run left it. A change after the last command ends

@@ -273,8 +273,8 @@ impl Engine {
             read: match watch.kind() {
                 Some(ResourceKind::File) => ProbeRead::AnchorFile,
                 // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
-                // `Vanished`, the anchor's loss. The obligation's chains are shared with the phase
-                // that holds them, not copied.
+                // `Vanished`. The obligation's chains are shared with the phase that holds them,
+                // not copied.
                 _ => ProbeRead::Subtree(SubtreeWalk {
                     root: root.clone(),
                     scan_config: Arc::clone(watch.scan_config()),

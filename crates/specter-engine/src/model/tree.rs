@@ -143,13 +143,13 @@ impl Tree {
     /// An unbound slot stays so until the answer moves its mark. A stale `id` owes nothing.
     #[must_use]
     pub(crate) fn claim(&mut self, id: ResourceId, key: ClaimKey, mask: ClassSet) -> bool {
+        let bound = self.is_bound(id);
         let Some(resource) = self.resources.get_mut(id) else {
             return false;
         };
         // The union a bound watch was registered for: none where the slot held no claim or is
         // unbound, which this claim then asks for.
-        let held = (resource.is_claimed() && !self.unbound.contains_key(&id))
-            .then(|| resource.events_union());
+        let held = bound.then(|| resource.events_union());
         let arrived = resource.claims.insert(key, mask).is_none();
         // Another claim's watch may be on an object the name no longer holds, its departure still
         // to be told, and only a bind compares the two: a claim whose holder reads the entry asks
@@ -193,10 +193,11 @@ impl Tree {
 
     /// The object at `id` left its name, or nothing is there, as a note, a look or an answer says:
     /// a claimed slot is departed, a refused one included, whose refusal was of what the name held.
-    pub(crate) fn depart(&mut self, id: ResourceId) {
-        if self.resources.get(id).is_some_and(Resource::is_claimed) {
-            self.unbound.insert(id, UnboundReason::Departed);
-        }
+    /// Returns whether that is news to the slot: `false` where its last word was a departure, and
+    /// for a slot no claim holds or a stale `id`.
+    pub(crate) fn depart(&mut self, id: ResourceId) -> bool {
+        self.resources.get(id).is_some_and(Resource::is_claimed)
+            && self.unbound.insert(id, UnboundReason::Departed) != Some(UnboundReason::Departed)
     }
 
     /// The sensor refused `id`'s watch, as `failure` says: a claimed slot is refused, a departed
@@ -249,11 +250,16 @@ impl Tree {
         self.unbound.keys().copied()
     }
 
-    /// The claimed slots whose watch is taken to be on the object under their name.
+    /// Whether `id` is a claimed slot whose watch is taken to be on the object under its name: its
+    /// last word was no departure and no refusal.
+    #[must_use]
+    pub(crate) fn is_bound(&self, id: ResourceId) -> bool {
+        self.resources.get(id).is_some_and(Resource::is_claimed) && !self.unbound.contains_key(&id)
+    }
+
+    /// The slots that are bound ([`Self::is_bound`]).
     pub(crate) fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.resources.iter().filter_map(|(id, resource)| {
-            (resource.is_claimed() && !self.unbound.contains_key(&id)).then_some(id)
-        })
+        self.resources.keys().filter(|&id| self.is_bound(id))
     }
 
     /// Remove the slot where nothing holds it ([`Resource::is_held`]), then each ancestor its removal

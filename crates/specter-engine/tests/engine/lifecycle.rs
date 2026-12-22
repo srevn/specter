@@ -8,13 +8,14 @@ use specter_core::{
     LossyPath, ProbeFailure, ProbeOutcome, ProofAuthority, StateAccount, StateLabel, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use specter_engine::{Input, TreeSnapshot};
+use specter_engine::{Baseline, Input, TreeSnapshot};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A file anchor's Seed whose read finds nothing there says the read vanished.
+/// A file anchor's Seed whose read finds nothing there says the read vanished, and leaves the watch
+/// with no baseline, having read none.
 #[test]
 fn vanished_during_seed_diagnoses() {
     let mut harness = Harness::new(["/log.txt"]);
@@ -29,6 +30,7 @@ fn vanished_during_seed_diagnoses() {
         "{:?}",
         vanished.diagnostics,
     );
+    assert_eq!(harness.watch("fmt").baseline(), &Baseline::Unset);
 }
 
 /// A file anchor's Seed whose read cannot read it says why.

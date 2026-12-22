@@ -92,11 +92,13 @@ impl Engine {
     /// for it is a wait no reader needs.
     ///
     /// A burst before its fire stands, with what it was told, its window, its deadline and its fold
-    /// latch: a loss hides what changed, never when the burst was last asked for quiet. At rest one
-    /// is born for the read, a Seed. `asked` is the entry that asks for quiet, where one does: the
-    /// window opens there at `now`, by an event. A Seed's opens at no one entry where evidence an
-    /// earlier burst parked is all that asks, and stays closed where nothing does, so that Seed
-    /// concludes on its first fully read answer.
+    /// latch: neither a loss of word nor another tree under the name says when it was last asked
+    /// for quiet. At rest one is born for the read, a Seed, and in place of a run's read in flight,
+    /// which goes with the tree it was sent for: a run awaited absorbs what would send one here.
+    /// `asked` is the entry that asks for quiet, where one does: the window opens there at `now`,
+    /// by an event. A Seed's opens at no one entry where evidence an earlier burst parked is all
+    /// that asks, and stays closed where nothing does, so that Seed concludes on its first fully
+    /// read answer.
     ///
     /// The deadline bounds that read as it bounds the window: reached while the read is in flight
     /// (a slow disk, NFS), its answer is the burst's last, and a run it forces is told by what opened
@@ -107,8 +109,8 @@ impl Engine {
         if !self.require(id, BurstHelper::ReadWholeSubtree, out) {
             return;
         }
-        // A walk in flight may have read before the loss. No wire `Cancel` goes: the read sent here
-        // supersedes it at the prober, which holds one expectation per owner.
+        // A walk in flight may have read before the loss, or another tree. No wire `Cancel` goes:
+        // the read sent here supersedes it at the prober, which holds one expectation per owner.
         let _ = self.take_owner_probe(id);
         // `require` proved the watch live: what times its burst.
         let (Some(spec), Some(watch)) = (self.settle_spec(id), self.watches.get_mut(id)) else {
@@ -536,11 +538,11 @@ impl Engine {
         //  - The Awaiting-phase caller (on_effect_complete, through restart_or_finish, at the last
         //    completion of a run that left nothing to read) is guarded to Active(PostFire(Awaiting))
         //    — Awaiting holds no slot.
-        //  - The anchor's discard (discard_anchor) disarms first, by cancel_owner_probe. Named at
-        //    this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
-        //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
-        //    The tripwire stays the release fail-stop; this makes the omission fail in unit tests
-        //    on the dev (kqueue) platform too. A stale id yields None, so the assert holds trivially
+        //  - The anchor's loss (lose_anchor) disarms first, by cancel_owner_probe. Named at this
+        //    boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires frames
+        //    downstream and is structurally bypassed by every test that pre-consumes the slot. The
+        //    tripwire stays the release fail-stop; this makes the omission fail in unit tests on
+        //    the dev (kqueue) platform too. A stale id yields None, so the assert holds trivially
         //    and the edge finishes nothing.
         debug_assert!(
             self.probe_correlation(id).is_none(),
@@ -637,13 +639,11 @@ impl Engine {
 
 /// Whether `helper` may be called on a watch whose state is `observed`: a burst is born of a watch
 /// at rest, noted on either side of its fire, written before it by every pre-fire writer, and rebased
-/// past it; a tree is read whole, anew, by a burst born for it or by the one before its fire. Total
-/// over [`BurstHelper`], so a writer has its precondition from the commit that adds it.
+/// past it; a tree is read whole, anew, wherever its anchor is held. Total over [`BurstHelper`], so
+/// a writer has its precondition from the commit that adds it.
 const fn admits(helper: BurstHelper, observed: WatchStateDiscriminant) -> bool {
     match helper {
-        BurstHelper::ReadWholeSubtree => {
-            matches!(observed, WatchStateDiscriminant::Idle | WatchStateDiscriminant::ActivePreFire)
-        }
+        BurstHelper::ReadWholeSubtree => !matches!(observed, WatchStateDiscriminant::Pending),
         BurstHelper::StartStandardBurst => matches!(observed, WatchStateDiscriminant::Idle),
         BurstHelper::Note => matches!(
             observed,

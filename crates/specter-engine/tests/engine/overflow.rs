@@ -132,11 +132,10 @@ fn a_steps_asks_are_put_least_slot_first_an_answers_among_them() {
 }
 
 /// At an overflow the anchor's watch is asked for again. Where another object took its name since,
-/// its notes lost to the overflow, the ask is placed on that object: the anchor is lost, the reseed's
-/// read cancelled unsent, and the watch looks down its path in that step, where it finds an
-/// appearance it owes a run.
+/// its notes lost to the overflow, the ask is placed on that object, which the watch holds in that
+/// step: an appearance, which asks for quiet as a reseed does not, and runs.
 #[test]
-fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_cancelled() {
+fn another_object_found_at_the_anchor_by_an_overflow_is_held_as_an_appearance() {
     let mut harness = watching(["/w/"]);
     harness.disk_mut().remove("/w");
     harness.disk_mut().create("/w/");
@@ -153,8 +152,8 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
 }
 
 /// At an overflow the anchor's watch is asked for again and finds nothing at its name, its departure
-/// lost to the overflow: the anchor is lost, the reseed's read cancelled unsent, and the watch looks
-/// down its path in that step, to wait for its name.
+/// lost to the overflow: the anchor is lost to that answer, the reseed's read cancelled unsent, and
+/// the watch rests on it, waiting for its name.
 #[test]
 fn an_anchor_gone_at_an_overflow_is_lost_and_waits_for_its_name() {
     let mut harness = watching(["/w/"]);

@@ -347,33 +347,59 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     assert_eq!(lost.baseline(), &Baseline::Snapshot(view), "the run's view, kept across the loss");
 }
 
-/// An anchor replaced while its command runs is the run's, and its watch is asked for again once the
-/// read after the run has answered: where that read took the directory the name holds the watch
-/// rests, and where it lacked a resource the watch holds that directory anew, and reads it at once.
+/// An anchor replaced while its command runs is the run's, and is watched from the step the last
+/// one left in. Once the read after the run has answered, its watch is asked for again: where that
+/// read took the directory the name holds the watch rests, and where it lacked a resource the watch
+/// holds that directory anew, and reads it at once.
 #[test]
-fn an_anchor_its_command_replaced_is_watched_again_once_the_read_after_the_run_answers() {
+fn an_anchor_its_command_replaced_is_watched_at_once_and_held_anew_where_no_read_took_it() {
     let read: fn(&mut Harness) = |harness| {
         harness.read("test");
     };
     let lack: fn(&mut Harness) = |harness| {
         harness.answer("test", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
     };
-    for (answer, asks, after) in
-        [(read, &["/src"][..], StateLabel::Idle), (lack, &["/src", "/src"], StateLabel::Verifying)]
-    {
+    for (answer, after) in [(read, StateLabel::Idle), (lack, StateLabel::Verifying)] {
         let (mut harness, fired) = running();
         let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
         harness.disk_mut().rename("/src", "/old");
         harness.disk_mut().create("/src/");
+        let asked = harness.watcher().asks().len();
         harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+        assert_eq!(harness.watcher().asks()[asked..], ["/src"], "as the last one leaves");
+        assert_eq!(harness.watch("test").label(), StateLabel::Awaiting);
         harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
         let asked = harness.watcher().asks().len();
 
         answer(&mut harness);
 
+        assert_eq!(harness.watcher().asks()[asked..], ["/src"], "once its read has answered");
         assert_eq!(harness.watch("test").label(), after);
-        assert_eq!(harness.watcher().asks()[asked..], *asks, "{after:?}");
     }
+}
+
+/// A command that puts a directory at the name of the file its watch is on: the read after the run,
+/// a file's stat, finds no file, and the watch holds the directory, on which its anchor's watch has
+/// stood since the command made it, and reads it whole at once.
+#[test]
+fn a_directory_its_command_put_at_its_files_name_is_held_as_one_after_the_run() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("test", "/w/f"));
+    harness.read("test");
+    harness.disk_mut().write("/w/f", 1);
+    harness.inject("/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    let fired = harness.conclude("test");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.disk_mut().remove("/w/f");
+    harness.disk_mut().create("/w/f/");
+    harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+
+    let read = harness.read("test");
+
+    let vanished = Diagnostic::ProbeVanished { watch: harness.watch("test").reference() };
+    assert_eq!(read.diagnostics[..], [vanished]);
+    assert!(reads_whole(&harness, "test"), "{:?}", harness.request("test"));
 }
 
 /// A look down a watch's path denied while its command runs is the run's, and says nothing of what
@@ -431,6 +457,35 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     assert_eq!(harness.watch("test").state(harness.now()), waiting);
 }
 
+/// The anchor replaced while the read after its run is in flight is no write of the command's: the
+/// watch holds the one that took its name in that step, and reads it whole in place of that read,
+/// whose late answer is stale. It runs on what the new one holds since the run's input.
+#[test]
+fn an_anchor_replaced_while_the_read_after_its_run_is_in_flight_is_held_and_run_on() {
+    let mut harness = rebasing();
+    let rebase = harness.request("test").clone();
+
+    harness.disk_mut().rename("/src", "/old");
+    harness.disk_mut().create("/src/");
+    harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+
+    let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
+        panic!("it reads: {:?}", harness.watch("test").state(harness.now()))
+    };
+    let opened = WindowAccount {
+        quiet_ms: 0,
+        opened_by: WindowTrigger::Event,
+        opened_path: Some(path("/src")),
+    };
+    assert_eq!(burst.opened, Some(opened));
+    let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
+    let line =
+        Diagnostic::StaleProbeResponse { owner: rebase.owner, correlation: rebase.correlation };
+    assert_eq!(stale.diagnostics[..], [line]);
+    let again = harness.conclude("test");
+    assert_eq!(again.effects().len(), 1, "a.rs gone with the last one: {:?}", again.diagnostics);
+}
+
 /// An overflow while the command runs is the run's: the run absorbs the whole subtree, so the read
 /// after it reads the whole subtree, and the burst ends on that read, owing nothing more.
 #[test]
@@ -465,9 +520,9 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
 }
 
 /// A watch whose anchor refuses its kernel watch while its command runs, as an overflow asks for it
-/// again, awaits its run to the end: the refusal is said of the slot as it is met, a change beside it
-/// runs nothing, and the run's end is said as any is. Refused still once the read after the run has
-/// answered, the watch gives its anchor up and parks, each said once. Back over a tree that stood
+/// again, awaits its run to the end: the refusal is said of the slot as it is met, a change beside
+/// it runs nothing, and the run's end is said as any is. Refused still once the read after the run
+/// has answered, the watch gives its anchor up and parks, each said once. Back over a tree that stood
 /// still, it runs what a failed command was handed, and nothing after one that ended well.
 #[test]
 fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
@@ -501,6 +556,57 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
         harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
         let back = harness.conclude("test");
         assert_eq!(back.effects().len(), runs, "{:?}", back.diagnostics);
+    }
+}
+
+/// An anchor its run leaves unheard ran once: one refused its kernel watch while the command ran,
+/// its directory refused too or not, and one gone and back by the command's end. A change at the
+/// directory its watch stands on, heard while the read after the run is in flight, says nothing that
+/// read does not: the anchor is asked for once it has answered, and is on the tree it read, the
+/// command's own writes in it. No line is said of the watch, which gave up nothing.
+#[test]
+fn an_anchor_its_run_leaves_unheard_is_asked_for_once_the_read_after_it_answers() {
+    // Each loses word of the anchor, and answers where the watch then stands.
+    let unheard: [fn(&mut Harness) -> &'static str; 3] = [
+        |harness| {
+            harness.refuse_next("/var/w", PRESSURE);
+            harness.step(Input::SensorOverflow);
+            "/var"
+        },
+        |harness| {
+            harness.refuse_next("/var/w", PRESSURE);
+            harness.watcher_mut().refuse("/var", PRESSURE);
+            harness.step(Input::SensorOverflow);
+            "/"
+        },
+        |harness| {
+            harness.disk_mut().remove("/var/w");
+            harness.inject("/var/w", FsEvent::Gone(Departure::Removed));
+            harness.disk_mut().create("/var/w/");
+            harness.disk_mut().create("/var/w/out");
+            "/var"
+        },
+    ];
+    for lose_word in unheard {
+        let mut harness = Harness::new(["/var/w/big.bin"]);
+        harness.attach(request("test", "/var/w"));
+        harness.read("test");
+        harness.disk_mut().write("/var/w/big.bin", 2);
+        harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+        let fired = harness.conclude("test");
+        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        harness.disk_mut().create("/var/w/out");
+        let stands_on = lose_word(&mut harness);
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+        let asked = harness.watcher().asks().len();
+
+        harness.inject(stands_on, FsEvent::Changed(ClassSet::STRUCTURE));
+        assert_eq!(harness.watcher().asks().len(), asked, "at {stands_on}: nothing asked for yet");
+        let read = harness.read("test");
+
+        assert!(harness.watcher().asks()[asked..].contains(&Path::new("/var/w")));
+        assert_eq!(harness.watch("test").label(), StateLabel::Idle, "at {stands_on}");
+        assert_eq!(said(&read), [""; 0], "at {stands_on}: {:?}", read.diagnostics);
     }
 }
 

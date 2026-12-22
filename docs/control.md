@@ -225,7 +225,9 @@ specter absorb my-watch --for 30s    # absorb every change for the next 30s
   hours — `500ms`, `30s`, `1m30s`, `2h`), taking in every change that
   would have run the watch in that span. Reach for it when the
   replication starts after a setup delay longer than the settle window,
-  or comes as several changes with pauses between them.
+  comes as several changes with pauses between them, or deletes the
+  watched path itself and writes it again: that change begins at the
+  path's return.
 
 Arming again replaces the window.
 
@@ -448,7 +450,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `pending_path_materialized` | info | A watch that waited for its path found it. `prior` is what it read until then, `pending` or `parked`; `witness` says whether the path was seen missing since the watch attached (`appeared`) or never (`unobserved`). What it then runs on is in [configuration.md](configuration.md#when-a-watch-runs). |
 | `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`); it waits for a file or a directory there. |
 | `probe_failed` | warn | A read of a watch's path failed (`failure`): a path that refused it (`denied`) parks the watch; for want of descriptors or memory (`pressure`) it reads again a `settle` later, but for one at `max_settle` and the read after a run, which the next change takes; where the run replaced the watch's own path, the watch reads again at once. |
-| `probe_vanished` | warn | A watch's path is gone; it looks for it at once, and waits where it is not back. |
+| `probe_vanished` | warn | A read found nothing at a watch's path; the watch looks for it at once, and waits where it is not there. |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change, or, where the run replaced the watch's own path, again each `settle` as before one. |

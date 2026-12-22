@@ -36,7 +36,7 @@ crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BurstHelper {
     /// `Engine::read_whole_subtree` — the whole subtree read at once, by a pre-fire burst: the one
-    /// that stands, or one born of Idle for it.
+    /// that stands, or one born for it, of Idle or in place of a rebase.
     ReadWholeSubtree,
     /// `Engine::start_standard_burst` — Idle → a pre-fire burst resting for its first read.
     StartStandardBurst,
@@ -297,9 +297,10 @@ pub enum Diagnostic {
         correlation: CorrelationId,
         outcome: EffectOutcome,
     },
-    /// A burst's walk found nothing at the watch's anchor, which is lost: the watch looks down its
-    /// path for it. A walk rooted below the anchor that finds its root gone narrates nothing: the
-    /// burst, or the one a rebase restarts, reads the listing that held it.
+    /// A burst's walk found nothing at the watch's anchor: the watch looks down its path for what
+    /// the name holds now, to hold it, or to wait for it. A walk rooted below the anchor that finds
+    /// its root gone narrates nothing: the burst, or the one a rebase restarts, reads the listing
+    /// that held it.
     ProbeVanished {
         #[serde(flatten)]
         watch: WatchRef,
@@ -314,8 +315,8 @@ pub enum Diagnostic {
     },
     /// `FsEvent` arrived at a slot a watch covers — its anchor or a descendant — in none of the
     /// classes that watch's `events` hold (a departure's class by the slot's kind): the engine drops
-    /// it before it can drive a burst. The anchor's own departure is never dropped: it is the
-    /// anchor's loss, whatever the mask.
+    /// it before it can drive a burst. The anchor's own departure is never dropped, whatever the
+    /// mask: the watch looks down its path for what the name holds now.
     ///
     /// Distinct from [`Self::EventNoConsumer`] (no covering watch at all): there *is* a covering
     /// watch, but the class filter rejects.
@@ -431,8 +432,8 @@ pub enum Diagnostic {
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
     /// { .. }`) disagrees with the kind the watch holds of its anchor. Structurally unreachable (the
     /// engine types each probe request to the watch's kind and the walker's outcome matches by
-    /// construction), so an emission signals a walker regression. The engine recovers by treating
-    /// the anchor as lost and re-deriving from disk.
+    /// construction), so an emission signals a walker regression. The engine takes the answer as
+    /// one that found nothing at the anchor ([`Self::ProbeVanished`]), and re-derives from disk.
     AnchorKindMismatch {
         #[serde(flatten)]
         watch: WatchRef,

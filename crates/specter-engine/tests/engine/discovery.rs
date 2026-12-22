@@ -339,13 +339,12 @@ fn forced_ceiling_reconciles_and_seals() {
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the pass ends the burst");
 }
 
-/// A directory made again with its `log` each 100 ms, past the walk's ceiling of two seconds: one
-/// on the pattern's chain has its match minted by the pass at the ceiling. The pattern's own prefix
-/// has not, for each departure ends the walk's burst, ceiling and all: its match is minted once the
-/// writer stops.
+/// A directory made again with its `log` each 100 ms, past the walk's ceiling of two seconds, on
+/// the pattern's chain or its very prefix: the walk's burst goes on across each, and the pass at
+/// its ceiling mints the match.
 #[test]
-fn a_prefix_replaced_past_the_walks_ceiling_mints_only_once_the_writer_stops() {
-    for (pattern, at_the_ceiling) in [("/srv/*/log", true), ("/srv/app/*", false)] {
+fn a_directory_replaced_past_the_walks_ceiling_has_its_match_minted_there() {
+    for pattern in ["/srv/*/log", "/srv/app/*"] {
         let mut harness = Harness::new(["/srv/app/"]);
         harness.attach(discovery_request("disc", pattern));
         harness.read("disc");
@@ -363,12 +362,7 @@ fn a_prefix_replaced_past_the_walks_ceiling_mints_only_once_the_writer_stops() {
             harness.advance(Duration::from_millis(100));
         }
 
-        let matched = ["disc@/srv/app/log"];
-        assert_eq!(minted(&harness, "disc") == matched, at_the_ceiling, "{pattern}");
-        if !at_the_ceiling {
-            harness.conclude("disc");
-            assert_eq!(minted(&harness, "disc"), matched, "{pattern}");
-        }
+        assert_eq!(minted(&harness, "disc"), ["disc@/srv/app/log"], "{pattern}");
     }
 }
 
@@ -1011,11 +1005,11 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     assert_eq!(fired.effects().len(), 1, "a new drop owes a run");
 }
 
-/// An atomic save over a match is the match's own loss and return: its watch finds the replacement
-/// in the step of its loss and runs it, the replacement differing from the baseline the loss kept;
-/// the pass the parent's listing wakes finds the match standing and its watch the same, reaping
-/// nothing and minting nothing. Each read is answered where it is sent: the match's Seed closes a
-/// settle on, before the dynamic watch's walk closes, a discovery settle on.
+/// An atomic save over a match is its watch's to hold: it finds the replacement in the step the last
+/// file leaves in and runs it, the replacement differing from its baseline; the pass the parent's
+/// listing wakes finds the match standing and its watch the same, reaping nothing and minting
+/// nothing. Each read is answered where it is sent: the match's burst closes a settle on, before
+/// the dynamic watch's walk closes, a discovery settle on.
 #[test]
 fn terminus_replace_keeps_minted_watch_and_re_fires() {
     let mut harness = Harness::new(["/data/x.log"]);

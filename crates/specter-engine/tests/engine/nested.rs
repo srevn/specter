@@ -198,11 +198,16 @@ fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
     }
 }
 
-/// A draining watch whose anchor is replaced starts over: its burst ends, deadline and all, and what
-/// it finds at the name opens another, a whole `max_settle` ahead of it.
+/// A draining watch whose anchor is replaced reads the directory that took its name at once, the
+/// deadline its burst was born with standing.
 #[test]
-fn a_draining_watch_whose_anchor_is_replaced_starts_over() {
+fn a_draining_watch_whose_anchor_is_replaced_reads_it_at_once_its_deadline_standing() {
     let mut harness = draining();
+    let StateAccount::Draining { burst: drained, .. } =
+        harness.watch("parent").state(harness.now())
+    else {
+        panic!("fixture: the parent drains")
+    };
     harness.disk_mut().rename("/src", "/old");
     for made in ["/src/", "/src/mid/", "/src/mid/foo/"] {
         harness.disk_mut().create(made);
@@ -213,7 +218,8 @@ fn a_draining_watch_whose_anchor_is_replaced_starts_over() {
     let StateAccount::Verifying { burst, .. } = harness.watch("parent").state(harness.now()) else {
         panic!("the parent reads: {:?}", harness.watch("parent").state(harness.now()))
     };
-    assert_eq!(Duration::from_millis(burst.deadline_in_ms), MAX_SETTLE);
+    assert!(reads_whole(&harness, "parent"), "{:?}", harness.request("parent"));
+    assert_eq!(burst.deadline_in_ms, drained.deadline_in_ms);
 }
 
 /// A nested watch refused its anchor's watch while its command runs holds the outer watch that drains
@@ -275,12 +281,11 @@ fn a_watch_between_two_nested_ones_removed_releases_the_outer() {
     }
 }
 
-/// A nested watch whose anchor is replaced releases the outer watch that drains for it: its burst
-/// ends with the directory that left, a hold dropped, though it finds the new one in that step and
-/// the burst it opens there may run a command as well. `a` covers `p` through `b` alone, so nothing
-/// of the replacement is `a`'s to hear.
+/// A nested watch whose anchor is replaced goes on holding the outer watch that drains for it: its
+/// burst goes on over the directory it finds there in that step, and may run a command. `a` covers
+/// `p` through `b` alone, so nothing of the replacement is `a`'s to hear.
 #[test]
-fn a_nested_watch_whose_anchor_is_replaced_releases_the_outer_that_drains_for_it() {
+fn a_nested_watch_whose_anchor_is_replaced_goes_on_holding_the_outer_that_drains_for_it() {
     let mut harness = draining_through(NO_EVENTS);
     harness.disk_mut().rename("/src/mid/foo", "/old");
     harness.disk_mut().create("/src/mid/foo/");
@@ -288,7 +293,85 @@ fn a_nested_watch_whose_anchor_is_replaced_releases_the_outer_that_drains_for_it
     harness.inject("/src/mid/foo", FsEvent::Gone(Departure::Renamed));
 
     assert_eq!(harness.watch("p").label(), StateLabel::Verifying, "p holds the new one");
-    assert_eq!(harness.watch("a").label(), StateLabel::Batching, "a is released");
+    assert_eq!(harness.watch("a").label(), StateLabel::Draining, "a is held still");
+}
+
+/// A nested watch on a directory holds the outer watch through a watch between them that takes files
+/// by a pattern. A file put at that directory's name, which the pattern refuses, is the nested
+/// watch's to hold, its burst going on over it, and the outer is released: nothing in its tree holds
+/// it any longer. The watch between is parked, so its scan alone says where its tree would reach,
+/// and no note wakes it.
+#[test]
+fn a_nested_directory_replaced_by_a_file_a_pattern_refuses_releases_the_outer() {
+    let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);
+    let rust = || SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
+    let one_level = rust().max_depth(NonZeroU32::new(1)).build();
+    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/p", ClassSet::CONTENT) });
+    harness.read("outer");
+    harness.attach(request("inner", "/p/m/src", ClassSet::CONTENT));
+    harness.read("inner");
+    harness.attach(WatchRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) });
+    harness.answer("middle", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    for file in ["/p/f.rs", "/p/m/src/a"] {
+        harness.disk_mut().write(file, 1);
+        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+    }
+    harness.advance_to_read("outer");
+    harness.read("outer");
+    assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "fixture: inner holds it");
+
+    harness.disk_mut().remove("/p/m/src");
+    harness.disk_mut().create("/p/m/src");
+    harness.inject("/p/m/src", FsEvent::Gone(Departure::Removed));
+
+    assert_eq!(harness.watch("inner").label(), StateLabel::Verifying, "inner holds the file");
+    assert_eq!(harness.watch("outer").label(), StateLabel::Batching, "outer is released");
+}
+
+/// `inner`'s command swaps its watched `/t/d` for another directory, and `outer` on `/t` reads the
+/// swap: its commit asks for the watch of the slot `inner` is anchored at while the read after
+/// `inner`'s run is in flight. That watch is on the new directory already, from the step that found
+/// it there, though a step saw the name empty between the swap's two renames: the ask, kept, tells
+/// `inner` nothing, and it runs once.
+#[test]
+fn a_nested_watch_whose_command_swaps_its_directory_runs_once_beside_an_outer_that_reads_it() {
+    for seen_empty in [false, true] {
+        let mut harness = Harness::new(["/t/d/a", "/ready/a"]);
+        for (name, anchor) in [("outer", "/t"), ("inner", "/t/d")] {
+            harness.attach(request(name, anchor, DEFAULT_EVENTS));
+            harness.read(name);
+        }
+        harness.disk_mut().write("/t/d/a", 1);
+        harness.inject("/t/d/a", FsEvent::Changed(ClassSet::CONTENT));
+        let fired = harness.conclude("inner");
+        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        // Sent as inner's was: its own read of the write, which concludes on a run held back.
+        harness.read("outer");
+
+        harness.disk_mut().rename("/t/d", "/old");
+        if seen_empty {
+            harness.inject("/t/d", FsEvent::Gone(Departure::Renamed));
+            harness.inject("/t", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.disk_mut().rename("/ready", "/t/d");
+        } else {
+            harness.disk_mut().rename("/ready", "/t/d");
+            harness.inject("/t/d", FsEvent::Gone(Departure::Renamed));
+        }
+        harness.inject("/t", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.advance_to_read("outer");
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+        let asked = harness.watcher().asks().len();
+        harness.read("outer");
+        assert!(
+            harness.watcher().asks()[asked..].contains(&Path::new("/t/d")),
+            "fixture: outer's commit asks for the slot: {:?}",
+            harness.watcher().asks()[asked..].to_vec(),
+        );
+
+        assert_eq!(harness.watch("inner").label(), StateLabel::Rebasing, "empty {seen_empty}");
+        harness.read("inner");
+        assert_eq!(harness.watch("inner").label(), StateLabel::Idle, "empty {seen_empty}");
+    }
 }
 
 /// A watch between two nested ones replaced in place by an edit, while the outer drains through it:

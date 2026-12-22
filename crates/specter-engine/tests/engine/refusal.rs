@@ -163,11 +163,11 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
-/// A file held under a directory that refuses its watch, replaced by a save, is found again in the
-/// step its departure is heard, which asks for the directory again and says nothing of its refusal,
-/// said at the attach.
+/// A file held under a directory that refuses its watch, replaced by a save, is held anew in the
+/// step its departure is heard, the file alone asked for: the watch keeps where it stands, above
+/// that directory, whose refusal, said at the attach, it does not meet again at each save.
 #[test]
-fn a_held_file_under_a_refusing_directory_is_told_its_refusal_once() {
+fn a_held_file_saved_under_a_refusing_directory_does_not_meet_the_refusal_again() {
     let mut harness = Harness::new(["/var/log/app.log"]);
     harness.watcher_mut().refuse("/var/log", PRESSURE);
     let attached = harness.attach(request("app", "/var/log/app.log", ClassSet::CONTENT));
@@ -178,7 +178,7 @@ fn a_held_file_under_a_refusing_directory_is_told_its_refusal_once() {
     let asked = harness.watcher().asks().len();
     let saved = harness.inject("/var/log/app.log", FsEvent::Gone(Departure::Removed));
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/var/log/app.log", "/var/log"], "asked for");
+    assert_eq!(harness.watcher().asks()[asked..], ["/var/log/app.log"], "asked for");
     assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
     assert_eq!(harness.watch("app").label(), StateLabel::Verifying, "the new file held, and read");
 }
@@ -391,6 +391,23 @@ fn a_refusal_after_another_answer_at_its_slot_is_told_again() {
     let overflow = harness.step(Input::SensorOverflow);
     let purged = ["kernel_watch_refused", "watch_claim_purged", "watch_parked"];
     assert_eq!(said(&overflow), purged, "after the bind");
+}
+
+/// A path seen missing, and refused its watch as it appears, is an appearance once it is held: a
+/// refusal takes nothing of what the watch had seen of its path, and it runs on all it finds there.
+#[test]
+fn a_path_seen_missing_and_refused_as_it_appears_runs_once_it_is_held() {
+    let mut harness = Harness::new(["/p/"]);
+    harness.attach(request("f", "/p/f", ClassSet::CONTENT));
+    harness.refuse_next("/p/f", PRESSURE);
+    harness.disk_mut().create("/p/f");
+    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    assert_eq!(harness.watch("f").label(), StateLabel::Parked, "fixture: refused");
+
+    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    let fired = harness.conclude("f");
+    assert_eq!(fired.effects().len(), 1, "{:?}", fired.diagnostics);
 }
 
 /// A refusal of a name a look found empty since, for the failure the slot was last refused with, is

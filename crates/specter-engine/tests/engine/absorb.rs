@@ -128,12 +128,11 @@ fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
 }
 
 /// A file saved by rename inside the window of an `absorb` for no duration, and again past it, within
-/// a `settle` of the first: to the watch on its directory the two are one burst, which folds. To
-/// the watch on the file itself each is its anchor's loss: the second ends the burst the window
-/// latched, and the one after it, born past the window, runs.
+/// a `settle` of the first: the two are one burst, which folds, to the watch on the file itself as
+/// to the one on its directory.
 #[test]
-fn an_absorb_over_a_file_saved_twice_folds_on_its_directory_and_runs_on_itself() {
-    for (anchor, counted) in [("/w", (0, 1)), ("/w/f", (1, 0))] {
+fn an_absorb_over_a_file_saved_twice_folds_once_on_itself_as_on_its_directory() {
+    for anchor in ["/w", "/w/f"] {
         let mut harness = Harness::new(["/w/f"]);
         harness.attach(request("w", anchor, DEFAULT_EVENTS));
         harness.read("w");
@@ -148,7 +147,7 @@ fn an_absorb_over_a_file_saved_twice_folds_on_its_directory_and_runs_on_itself()
         assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
         harness.conclude("w");
 
-        assert_eq!(counts(&harness, "w"), counted, "on {anchor}");
+        assert_eq!(counts(&harness, "w"), (0, 1), "on {anchor}");
     }
 }
 

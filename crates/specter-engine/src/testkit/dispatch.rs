@@ -5,12 +5,9 @@
 use super::SETTLE;
 use crate::model::{Resource, Tree, WatchState};
 use crate::{Engine, Input, ProbeOp, StepOutput};
-use specter_core::testkit::proven;
 use specter_core::{
-    ClassSet, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId,
-    WatchId,
+    ClassSet, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId, WatchId,
 };
-use std::sync::Arc;
 use std::time::Instant;
 
 /// Answer the probe `watch` has in flight with `outcome`, at `at`: a walk's or a file anchor's,
@@ -80,12 +77,4 @@ pub(crate) fn seed_to_idle_with(
         "one Authoritative Seed sample pins the baseline → Idle for {watch:?}",
     );
     at
-}
-
-/// [`seed_to_idle_with`] answering with `proven(snapshot)` — the Dir-anchor common case.
-#[must_use]
-pub(crate) fn seed_to_idle(
-    engine: &mut Engine, watch: WatchId, snapshot: &Arc<DirSnapshot>, start: Instant,
-) -> Instant {
-    seed_to_idle_with(engine, watch, proven(Arc::clone(snapshot)), start)
 }

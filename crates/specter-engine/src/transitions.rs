@@ -1,13 +1,13 @@
 //! What a step does with an event, an overflow, a walk's answer, what is due, a run's end or an
-//! `absorb`, at each watch it reaches: through its burst, or to its anchor's loss.
+//! `absorb`, at each watch it reaches: through its burst, or by putting its hold in doubt.
 
 use crate::Engine;
-use crate::claim::{reask_watch, release_watch};
+use crate::claim::reask_watch;
 use crate::coverage::CoverageClass;
 use crate::discovery::narrate_denied;
-use crate::graft::{Commit, PriorView, graft, release_view};
+use crate::graft::{Commit, PriorView, graft};
 use crate::model::{
-    AwaitVerdict, ClaimKey, Deadline, DescentFinding, EntryNote, OrphanVerdict, PathScope, PathSet,
+    AwaitVerdict, Deadline, DescentFinding, EntryNote, OrphanVerdict, PathScope, PathSet,
     PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState, WindowReopening,
     quiescence_verdict, reopens,
 };
@@ -15,7 +15,7 @@ use crate::output::StepOutput;
 use crate::probe::ProbeRoute;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EntryPath, FsEvent,
+    AbsorbMode, ClassSet, Denial, Diagnostic, EffectCompletion, EntryPath, FsEvent,
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
     ResourceKind, SettleSpec, WatchId, WindowTrigger, diff_leaf,
 };
@@ -36,8 +36,8 @@ impl Engine {
     ///    of another class reaches it only at a slot a wider claim shares, and has it look as a
     ///    listing's does.
     /// 3. Per covering watch:
-    ///    - A departure at the anchor is the anchor's, whatever its mask ([`Self::depart_anchor`])
-    ///      — uniform across static, mixed, and minted watches.
+    ///    - Its anchor's own departure, whatever its mask, is told already, its hold put in doubt
+    ///      by the second step; while its run is awaited it is said absorbed, as any change is.
     ///    - Any other event whose classes — a departure's by [`departure_class`] — the watch's
     ///      `events` hold none of drops with `EventClassDropped` before driving the burst, at the
     ///      anchor as below it.
@@ -105,8 +105,12 @@ impl Engine {
             };
 
             let outcome = if watch.anchor() == id && matches!(event, FsEvent::Gone(_)) {
-                // An anchor's departure, which no mask opts out of.
-                self.depart_anchor(consumer, out)
+                // An anchor's departure, which no mask opts out of, put its hold in doubt above.
+                // What is found then is the run's while one is awaited, and it is said so here.
+                if !watch.state().awaits_run() {
+                    continue;
+                }
+                DriveOutcome::Absorbed
             } else if !watch.events().intersects(classes) {
                 // An event whose classes the watch's `events` hold none of drops here, before
                 // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
@@ -201,9 +205,9 @@ impl Engine {
     /// - **Lowering.** `AnchorOk` is `(File, Authoritative)`: one `lstat` has nothing to skip, so
     ///   the engine injects the certificate the wire omits. `SubtreeProven` is `(Dir, authority)`.
     /// - **Kind agreement**, before anything is done with the answer. A response of another kind
-    ///   than the watch's is no observation of its anchor: [`Diagnostic::AnchorKindMismatch`], the
-    ///   burst torn down through the anchor-loss route, `Degraded`. The walker collapses every
-    ///   Dir↔File swap to `Vanished`, so this is a contract floor.
+    ///   than the watch's is no observation of its anchor: [`Diagnostic::AnchorKindMismatch`], and
+    ///   it is taken as `Vanished`, what the walker answers every Dir↔File swap with, so this is a
+    ///   contract floor.
     /// - **The ceiling cell.** An `Undischarged` answer on a [`Denial::Bound`] shape that its bound
     ///   makes the `last` — a closing read's at a reached deadline, a rebase's, which is not read
     ///   again — goes on over what was read: [`narrate_denied`] names each directory it went on
@@ -238,8 +242,6 @@ impl Engine {
             return CertifiedResponse::Degraded;
         };
 
-        // A kind swap is itself evidence the anchor was replaced, so the anchor is lost, and the
-        // watch looks down its path for what holds its name.
         let response_kind = match &answer {
             TreeSnapshot::Dir(_) => ResourceKind::Dir,
             TreeSnapshot::File(_) => ResourceKind::File,
@@ -257,8 +259,7 @@ impl Engine {
                 prior_kind,
                 response_kind,
             });
-            self.lose_anchor(id, out);
-            return CertifiedResponse::Degraded;
+            return CertifiedResponse::Vanished;
         }
 
         // At its ceiling a bounded proof goes on over what was read, naming what it went on without
@@ -685,99 +686,6 @@ impl Engine {
         self.sweep_draining(out);
     }
 
-    /// Discard what `id` holds of its anchor — the one discard, under its two wrappers
-    /// ([`Self::lose_anchor`], [`Self::refuse_anchor`]): the read it has in flight is cancelled,
-    /// its view's claims and its claim on its anchor are let go, its burst ends, and the watch holds
-    /// no anchor, having seen `witness` of its path and come to rest on nothing
-    /// ([`Watch::discard_anchor`]). The baseline stands, for the anchor's return to be measured
-    /// against, and so does its claim above its anchor: the watch stands where it stood.
-    ///
-    /// Returns whether it held an anchor to discard: a second loss said of one anchor in a step
-    /// changes nothing.
-    ///
-    /// A walk's answer reaches this with its slot disarmed already, so the cancel sends nothing
-    /// there; an event's and a refusal's cancels a walk in flight.
-    #[must_use]
-    fn discard_anchor(
-        &mut self, id: WatchId, witness: DescentWitness, out: &mut StepOutput,
-    ) -> bool {
-        let Some(anchor) =
-            self.watches.get(id).filter(|watch| watch.state().holds_anchor()).map(Watch::anchor)
-        else {
-            return false;
-        };
-        self.cancel_owner_probe(id, out);
-        release_view(id, &mut self.tree, &mut self.watches, out);
-        release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
-        self.finish_burst_to_idle(id, out);
-        if let Some(watch) = self.watches.get_mut(id) {
-            watch.discard_anchor(witness);
-        }
-        true
-    }
-
-    /// `watch`'s anchor left its name — an event said so, a bind found another object there, or none,
-    /// or a look found its path no longer reaches it — as what the watch is doing takes it. While
-    /// its run is awaited it is the run's: the command may have made it, so the run absorbs the whole
-    /// subtree ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path,
-    /// a replaced anchor as any change the run made, and a gone one as the loss
-    /// ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss ([`Self::lose_anchor`]).
-    pub(crate) fn depart_anchor(&mut self, watch: WatchId, out: &mut StepOutput) -> DriveOutcome {
-        if self.watches.get(watch).is_some_and(|w| w.state().awaits_run()) {
-            self.owe_whole_subtree(watch);
-            DriveOutcome::Absorbed
-        } else {
-            self.lose_anchor(watch, out);
-            DriveOutcome::Dropped
-        }
-    }
-
-    /// `watch`'s anchor was seen to go — its departure no run takes ([`Self::depart_anchor`]), a
-    /// walk that found nothing at it, a walk's answer of another kind: the discard
-    /// ([`Self::discard_anchor`]), its path seen incomplete, and the watch looks down its path in
-    /// this step's round ([`Self::descend`]).
-    ///
-    /// "Anchor lost" and "anchor not there yet" are one state: a slot's identity is `(parent,
-    /// segment)` and survives delete-and-recreate. Where the watch stands on its anchor's directory
-    /// already, a name not there is believed on its first look, and a replacement on the disk is
-    /// found by it: a file saved by rename never reads `pending`, and no later save's first note
-    /// can meet a watch with no anchor. What the anchor returns with is measured against the baseline
-    /// the loss left, or, where it was never read, against absence ([`Watch::hold_anchor`]).
-    fn lose_anchor(&mut self, watch: WatchId, out: &mut StepOutput) {
-        if self.discard_anchor(watch, DescentWitness::Appeared, out) {
-            out.descents.insert(watch);
-        }
-    }
-
-    /// `watch`'s anchor refused it — its kernel watch, by the slot's answer ([`Self::refuse`]), its
-    /// read, by a walk denied at it, or the look down its path, by a lookup denied on the way
-    /// ([`Self::descend`]) — as what the watch is doing takes it. While its run is awaited it is
-    /// the run's, as a departure is ([`Self::depart_anchor`]): the watch keeps the tree its run was
-    /// decided on, and meets a refusal that still stands once the run's read has answered
-    /// ([`Self::dispatch_rebase`]). Otherwise it is the discard ([`Self::discard_anchor`]), nothing
-    /// seen of its path, of which a refusal says nothing.
-    ///
-    /// Either way the watch is stopped at `refusal`, as one refused the directory it would wait in
-    /// is ([`Self::stop`]): it stands on the directory above the slot it was met at, and where it
-    /// holds no anchor rests on the refusal there, that directory's next change having it look again.
-    /// It does not look now: a look would meet the refusal again, the anchor's watch inside this
-    /// step, its read a walk's round trip on, and a lookup at once. `refusal` is the one of the three
-    /// it was ([`DescentFinding::Refused`], [`DescentFinding::Denied`], [`DescentFinding::Failed`]),
-    /// never an absence: an anchor found absent is lost, and looks at once ([`Self::lose_anchor`]).
-    ///
-    /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
-    /// so nothing it rests on says the denial is the same.
-    pub(crate) fn refuse_anchor(
-        &mut self, watch: WatchId, refusal: DescentFinding, out: &mut StepOutput,
-    ) {
-        if self.watches.get(watch).is_some_and(|w| w.state().awaits_run()) {
-            self.owe_whole_subtree(watch);
-        } else if !self.discard_anchor(watch, DescentWitness::Unobserved, out) {
-            return;
-        }
-        self.stop(watch, refusal, out);
-    }
-
     /// (pre-fire, read) — the walk read all it was sent for, its answer is committed, and the commit
     /// reopened the window as `reopening` says: the burst notes it ([`Engine::note_walk_read`]); a
     /// closing read's verdict follows ([`Self::dispatch_pre_fire_verdict`]), and a look reads on
@@ -868,8 +776,11 @@ impl Engine {
 
     /// (pre-fire, Vanished) — the walk found nothing at `root`.
     ///
-    /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there — the anchor
-    /// is gone: [`Diagnostic::ProbeVanished`], then its loss ([`Self::lose_anchor`]).
+    /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there —
+    /// [`Diagnostic::ProbeVanished`], and the hold is in doubt: in the step's round the watch looks
+    /// down its path for what the name holds ([`Self::descend`]). The walk is one that did not read
+    /// ([`Self::note_walk_unread`]), so where the anchor is found as it was the burst reads again a
+    /// `settle` on.
     ///
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
@@ -885,13 +796,14 @@ impl Engine {
         };
         if root.is_base() {
             out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
-            self.lose_anchor(id, out);
+            out.doubts.insert(id);
+            self.note_walk_unread(id, [], now, out);
         } else {
             let gone = EntryNote::Gone(Arc::from(root.under(watch.path())));
             self.note_walk_read(id, None, now);
             self.note(id, &gone, NoteOrigin::Own, now, out);
-            self.rest_or_close(id, now, out);
         }
+        self.rest_or_close(id, now, out);
     }
 
     /// (pre-fire, Failed) — the two [`ProbeFailure`] classes say different things and take different
@@ -899,13 +811,15 @@ impl Engine {
     ///
     /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
     ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
-    ///   question: [`Diagnostic::ProbeFailed`], then [`Self::refuse_anchor`], not its loss, since
-    ///   an anchor that is still there would be found, read and denied again, a walk's round trip
-    ///   at a time, for as long as it is denied.
+    ///   question: [`Diagnostic::ProbeFailed`], then the anchor is lost to that denial
+    ///   ([`Self::lose_anchor`]), on which the watch rests, and takes no look: an anchor that is
+    ///   still there would be found, read and denied again, a walk's round trip at a time, for as
+    ///   long as it is denied. A read denied at each hold says its lines again at each: the watch
+    ///   held its anchor in between, so nothing it rests on says the denial is the same.
     /// - [`ProbeFailure::Denied`] at a root below the anchor — a directory the walk had cause to
     ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
     ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_unread`]). It says
-    ///   nothing of the anchor, and tearing the anchor down would discard a healthy baseline.
+    ///   nothing of the anchor, and losing the anchor to it would give up a healthy view.
     /// - [`ProbeFailure::Pressure`] — want of a resource: the walk observed nothing.
     ///   [`Diagnostic::ProbeFailed`] on each one — pressure is its own health signal, bounded by
     ///   the deadline, and silence would hide it — and the walk is one that did not read
@@ -925,7 +839,7 @@ impl Engine {
             ProbeFailure::Denied { .. } if root.is_base() => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.refuse_anchor(id, DescentFinding::Denied(watch.anchor()), out);
+                self.lose_anchor(id, DescentFinding::Denied(watch.anchor()), out);
             }
             ProbeFailure::Denied { .. } => {
                 let unread = Arc::from(root.under(watch.path()));
@@ -981,9 +895,9 @@ impl Engine {
     /// (Rebase, Vanished) — the walk found nothing at `root`, the post-fire mirror of
     /// [`Self::dispatch_pre_fire_vanished`].
     ///
-    /// At the anchor — its departure while the command ran was the run's ([`Self::depart_anchor`])
-    /// — the anchor is lost now ([`Self::lose_anchor`]), and its return is measured against the
-    /// baseline the run's end left.
+    /// At the anchor [`Diagnostic::ProbeVanished`], and the hold is in doubt; the read took nothing,
+    /// so the burst is abandoned ([`Engine::abandon_burst`]). What the look finds is measured against
+    /// the baseline the run's end left.
     ///
     /// Below it, the root left its name after the walk was sent: a removal while the command ran
     /// names the listing that held it, which the walk would have been rooted at or above. That is a
@@ -999,7 +913,8 @@ impl Engine {
         };
         if root.is_base() {
             out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
-            self.lose_anchor(id, out);
+            out.doubts.insert(id);
+            self.abandon_burst(id, now, out);
         } else {
             let gone = EntryNote::Gone(Arc::from(root.under(watch.path())));
             self.note(id, &gone, NoteOrigin::Own, now, out);
@@ -1009,8 +924,8 @@ impl Engine {
 
     /// (Rebase, Failed) — the post-fire mirror of [`Self::dispatch_pre_fire_failed`]:
     ///
-    /// - [`ProbeFailure::Denied`] at the anchor: [`Diagnostic::ProbeFailed`], then
-    ///   [`Self::refuse_anchor`], as on [`Self::dispatch_pre_fire_failed`].
+    /// - [`ProbeFailure::Denied`] at the anchor: [`Diagnostic::ProbeFailed`], then the anchor is
+    ///   lost to it ([`Self::lose_anchor`]), as on [`Self::dispatch_pre_fire_failed`].
     /// - [`ProbeFailure::Denied`] at a root below the anchor, whose own `lstat` a directory above
     ///   it refused: the answer an unread walk rooted there gives, taken as that answer is
     ///   ([`Self::dispatch_rebase_unread`], naming the root).
@@ -1028,7 +943,7 @@ impl Engine {
             ProbeFailure::Denied { .. } if root.is_base() => {
                 out.diagnostics
                     .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
-                self.refuse_anchor(id, DescentFinding::Denied(watch.anchor()), out);
+                self.lose_anchor(id, DescentFinding::Denied(watch.anchor()), out);
             }
             ProbeFailure::Denied { .. } => {
                 let unread = Arc::from(root.under(watch.path()));
@@ -1087,10 +1002,9 @@ pub(crate) enum DriveOutcome {
 /// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
 ///   to its own per-route cleanup.
 /// - `Degraded`: the certifier met the breach of a contract no correct sensor breaks and resolved
-///   it, and the caller does nothing: a kind mismatch (the certifier emitted
-///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through the anchor's loss); a commit
-///   that could not reach the walk's root (the burst parked what it owed a read and ended); or an
-///   absent watch at the floor (a gate breach — nothing to tear down).
+///   it, and the caller does nothing: a commit that could not reach the walk's root (the burst parked
+///   what it owed a read and ended); or an absent watch at the floor (a gate breach — nothing to
+///   tear down).
 #[derive(Debug)]
 enum CertifiedResponse {
     Read(Option<WindowReopening>),
@@ -1113,12 +1027,12 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{Baseline, DescentFinding, Resource, TreeSnapshot, WatchState};
+    use crate::model::DescentFinding;
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, asks,
-        first_probe_correlation, probe_requests, seed_to_idle,
+        DEFAULT_EVENTS, Harness, anchor_request, answer_probe, first_probe_correlation,
+        probe_requests,
     };
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
@@ -1127,20 +1041,6 @@ mod tests {
         ResourceKind, StateLabel, WatchRequest,
     };
     use std::time::{Duration, Instant};
-
-    /// `w` on `/`, hearing both classes of its tree's proof, its Seed's read in flight: the engine
-    /// handed over for the pure step, the watch's number, its anchor's slot, and the instant it
-    /// attached at. The pure step takes no look, so a loss of `/` leaves the watch without its anchor
-    /// for the rest of the test.
-    fn engine_with_root_watch() -> (Engine, specter_core::WatchId, ResourceId, Instant) {
-        let mut harness = Harness::new([]);
-        let request = anchor_request("w", "/");
-        harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request });
-        let (watch, now) = (harness.watch("w").id(), harness.now());
-        let engine = harness.into_engine();
-        let resource = engine.watches.get(watch).expect("attached").anchor();
-        (engine, watch, resource, now)
-    }
 
     /// `w` on `/anchor`, which holds `a`, hearing both classes of its tree's proof, its Seed's read
     /// in flight.
@@ -1174,14 +1074,14 @@ mod tests {
 
     // ---- an answer no walker gives its read ----
 
-    /// A listing answering a file anchor's stat is the walker's breach — a stat that finds a
-    /// directory in the file's place answers it gone — loud in a debug build, and in a release one
-    /// the anchor is lost ([`Engine::certify_probe_response`]'s kind guard) rather than the listing
-    /// grafted onto a file's view.
+    /// A listing answering a file anchor's stat is the walker's breach, loud in a debug build: a
+    /// stat that finds a directory in the file's place answers it gone, as which a release one takes
+    /// the listing ([`Engine::certify_probe_response`]'s kind guard) rather than graft it onto a
+    /// file's view.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
-    fn kind_mismatched_response_routes_through_lose_anchor_debug() {
+    fn a_listing_that_answers_a_file_anchors_stat_is_loud_in_debug() {
         let mut harness = Harness::new(["/anchor"]);
         let request = anchor_request("w", "/anchor");
         harness.attach(WatchRequest { events: ClassSet::METADATA, ..request });
@@ -1203,79 +1103,6 @@ mod tests {
     // state-resident `ProbeSlot`, armed only through its owning phase's typed transition, so the
     // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
     // tests are in `model/probe.rs`.
-
-    // ---- an anchor's loss, as the pure step leaves it ----
-
-    /// A Seed's walk that finds nothing at the anchor is its loss: the watch holds no anchor, and
-    /// is sent down its path.
-    #[test]
-    fn a_seeds_walk_that_finds_nothing_at_the_anchor_is_its_loss() {
-        let (mut engine, watch, _resource, now) = engine_with_root_watch();
-        let out = answer_probe(&mut engine, watch, ProbeOutcome::Vanished, now + SETTLE);
-        let live = engine.watches.get(watch).unwrap();
-        assert!(!live.state().holds_anchor());
-        assert!(out.descents.contains(&watch), "it looks down its path in the step's round");
-        assert_eq!(live.baseline(), &Baseline::Unset, "no read set one");
-        assert!(live.view().is_none());
-        let has_diagnostic =
-            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. }));
-        assert!(has_diagnostic);
-    }
-
-    #[test]
-    fn fs_event_removed_at_anchor_active_ends_its_burst() {
-        let (mut engine, watch, root, now) = engine_with_root_watch();
-        let now = seed_to_idle(&mut engine, watch, &dir_snapshot(&[]), now);
-        // Drive a Standard burst: a listing's change, all a directory raises.
-        let _ = engine.dispatch(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            now,
-        );
-        assert!(matches!(engine.watches.get(watch).unwrap().state(), WatchState::Active(_)));
-        // Now Removed at anchor → its loss.
-        let out = engine.dispatch(
-            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-            now,
-        );
-        let live = engine.watches.get(watch).unwrap();
-        assert!(matches!(live.state(), WatchState::Pending(_)), "{:?}", live.state());
-        assert_eq!(
-            live.baseline(),
-            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
-            "baseline kept across the loss",
-        );
-        assert!(live.view().is_none());
-        // No claim leans on the anchor: its watch let go.
-        assert!(!engine.tree.get(root).unwrap().is_claimed());
-        assert!(asks(&engine.tree, &out).contains(&(root, None)), "{:?}", out.asks);
-    }
-
-    /// A departure (Removed/Renamed/Revoked) at the anchor of a watch at rest is its loss: its claim
-    /// on the anchor is let go, so that a later reap releases nothing twice, and its view dropped —
-    /// it refers to a now-vanished slot — while the baseline stays, for the anchor's return to be
-    /// measured against.
-    #[test]
-    fn fs_event_removed_at_anchor_idle_releases_watch_and_keeps_baseline() {
-        let (mut engine, watch, root, now) = engine_with_root_watch();
-        let now = seed_to_idle(&mut engine, watch, &dir_snapshot(&[]), now);
-        assert!(engine.tree.get(root).unwrap().is_claimed());
-        assert!(engine.watches.get(watch).unwrap().view().is_some());
-
-        let _ = engine.dispatch(
-            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-            now,
-        );
-
-        assert!(!engine.tree.get(root).unwrap().is_claimed());
-        let live = engine.watches.get(watch).unwrap();
-        assert!(!live.state().holds_anchor());
-        assert_eq!(
-            live.baseline(),
-            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
-            "baseline kept across the loss",
-        );
-        assert!(live.view().is_none());
-    }
 
     // ---- a note at a slot no watch holds ----
 
@@ -1300,12 +1127,11 @@ mod tests {
 
     // ---------- An anchor's loss, at each origin ----------
     //
-    // Per-origin assertions that every dispatch path that says an anchor lost or refused reaches
-    // `Engine::discard_anchor`, read by the kind the watch holds of its anchor going with it — a
-    // Seed's walk and a Standard one through each pre-fire helper
-    // (`dispatch_pre_fire_{vanished,failed}`), both rebase routes
-    // (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the discard cannot
-    // regress at any one of them without a test failure.
+    // Per-origin assertions that every dispatch path that says an anchor gone or refused comes to
+    // `Engine::lose_anchor`, read by the kind the watch holds of its anchor going with it — a Seed's
+    // walk and a Standard one through each pre-fire helper (`dispatch_pre_fire_{vanished,failed}`),
+    // both rebase routes (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so
+    // the loss cannot regress at any one of them without a test failure.
 
     /// The kind `w`'s watch holds of its anchor.
     fn kind(harness: &Harness) -> Option<ResourceKind> {
@@ -1384,36 +1210,6 @@ mod tests {
         harness.disk_mut().remove("/anchor");
         harness.inject("/anchor", FsEvent::Gone(Departure::Removed));
         assert_eq!(kind(&harness), None, "anchor terminal event must clear the cached anchor kind");
-    }
-
-    /// An anchor lost mid-burst ends the burst: the watch holds no anchor and no claim on it, and
-    /// is sent down its path. A second loss said of it changes nothing: it holds none to discard.
-    #[test]
-    fn an_anchor_lost_mid_burst_ends_its_burst() {
-        let mut harness = seeding();
-        harness.read("w");
-        // Re-enter Active: a write heard at `a` opens a Standard burst, resting for its read.
-        harness.disk_mut().write("/anchor/a", 1);
-        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        let watch = harness.watch("w").id();
-        let mut engine = harness.into_engine();
-        assert!(
-            matches!(engine.watches.get(watch).unwrap().state(), WatchState::Active(_)),
-            "harness pre-condition: watch is Active",
-        );
-
-        let mut out = StepOutput::default();
-        engine.lose_anchor(watch, &mut out);
-
-        let live = engine.watches.get(watch).expect("the watch lives");
-        assert!(matches!(live.state(), WatchState::Pending(_)), "{:?}", live.state());
-        assert!(live.kind().is_none(), "its kind goes with its anchor");
-        assert_eq!(engine.tree.get(live.anchor()).map(Resource::is_claimed), Some(false));
-        assert!(out.descents.contains(&watch));
-
-        let mut again = StepOutput::default();
-        engine.lose_anchor(watch, &mut again);
-        assert!(again.descents.is_empty() && again.asks.is_empty(), "nothing sent or asked");
     }
 
     // ---------- Property tests ----------
@@ -1525,11 +1321,18 @@ mod tests {
             out
         }
 
-        /// [`engine_with_root_watch`], and what its attach left to answer: its Seed's read. Every
-        /// read the actions answer is a walk of the subtree, which a listing answers as a walker
-        /// does.
+        /// `w` on `/`, hearing both classes of its tree's proof: the engine handed over for the pure
+        /// step, the watch's number, its anchor's slot, the instant it attached at, and what its
+        /// attach left to answer: its Seed's read. Every read the actions answer is a walk of the
+        /// subtree, which a listing answers as a walker does. The pure step takes no look, so a
+        /// denied read alone takes `/` from the watch, for the rest of the test.
         fn fresh_engine_with_watch() -> (Engine, specter_core::WatchId, ResourceId, Instant, Last) {
-            let (engine, watch, resource, now) = engine_with_root_watch();
+            let mut harness = Harness::new([]);
+            let request = anchor_request("w", "/");
+            harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request });
+            let (watch, now) = (harness.watch("w").id(), harness.now());
+            let engine = harness.into_engine();
+            let resource = engine.watches.get(watch).expect("attached").anchor();
             let probe = engine.probe_correlation(watch);
             (engine, watch, resource, now, Last { probe, effect: None })
         }

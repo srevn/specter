@@ -26,8 +26,8 @@ pub(crate) enum PriorView {
     /// No view and no baseline: the watch's first read, which its install takes as the baseline.
     /// Everything it shows is what the watch attached over.
     Nothing,
-    /// No view, over a baseline: the anchor appeared, or returned. Every entry is seen for the first
-    /// time.
+    /// No view, over a baseline: the anchor appeared, returned, or took the last one's name. Every
+    /// entry is seen for the first time.
     Absence,
     /// The view there before the commit.
     View(TreeSnapshot),
@@ -122,9 +122,9 @@ fn release_listed(
 }
 
 /// Take `id`'s view and give back every claim under it ([`release_listed`]): the view's entries are
-/// those claims' membership, so the two go together, at the anchor's loss and at the watch's reap.
-/// Nothing where the watch holds no view, or a file's, which lists nothing below its anchor: a second
-/// call finds none.
+/// those claims' membership, so the two go together, with the object the view was read of. Nothing
+/// where the watch holds no view, or a file's, which lists nothing below its anchor: a second call
+/// finds none.
 pub(crate) fn release_view(
     id: WatchId, tree: &mut Tree, watches: &mut Watches, out: &mut StepOutput,
 ) {

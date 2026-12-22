@@ -17,8 +17,8 @@ use std::iter;
 ///   watch's descendant claim: a walk roots at such a directory, and is committed at its slot;
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
-/// - a watch that holds its anchor and claims no watch there: no kernel watch speaks for the tree
-///   it goes on reading;
+/// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
+///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
 /// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
 ///   drained for it;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
@@ -97,6 +97,14 @@ pub fn assert_invariants(engine: &Engine) {
             !watch.state().holds_anchor()
                 || anchor.is_some_and(|a| a.claims().contains_key(&ClaimKey::Anchor(id))),
             "a watch holds its anchor and claims no watch there: {id:?} on {}",
+            watch.path().display(),
+        );
+        // A run keeps a hold whose anchor is away or refused, until its read has answered.
+        assert!(
+            !watch.state().holds_anchor()
+                || watch.post_fire_burst().is_some()
+                || tree.is_bound(watch.anchor()),
+            "a watch holds its anchor, whose slot is unbound: {id:?} on {}",
             watch.path().display(),
         );
     }
@@ -281,6 +289,17 @@ mod tests {
     #[should_panic(expected = "a watch holds its anchor and claims no watch there: ")]
     fn a_held_anchor_its_watch_does_not_claim() {
         let (engine, _) = resting_at_d_w();
+        assert_invariants(&engine);
+    }
+
+    /// A watch that holds its anchor, `/d/w`, before its fire, the slot's watch refused.
+    #[test]
+    #[should_panic(expected = "a watch holds its anchor, whose slot is unbound: ")]
+    fn a_held_anchor_whose_slot_is_unbound() {
+        let (mut engine, watch) = resting_at_d_w();
+        let anchor = engine.watches.get(watch).expect("an attached watch").anchor();
+        let _ = engine.tree.claim(anchor, ClaimKey::Anchor(watch), NO_EVENTS);
+        let _ = engine.tree.refuse(anchor, PRESSURE);
         assert_invariants(&engine);
     }
 

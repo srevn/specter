@@ -74,8 +74,8 @@ impl StepOutput {
     /// its op's owner.
     ///
     /// The upsert silently swallows a `Cancel` when a `Probe` for the same owner lands in the same
-    /// step — an anchor's loss cancels a walk in flight, and the Seed of the replacement the look
-    /// after it finds sends its own. That is sound because probe submission *is* displacement:
+    /// step — an anchor lost cancels a walk in flight, and one found again before the step's round
+    /// ends sends its own. That is sound because probe submission *is* displacement:
     /// `WorkerProber::submit` (specter-sensor) overwrites the owner's expected correlation, so the
     /// superseded walk's late result drops at the pool exactly as an explicitly cancelled one would.
     /// A prober that queued per-owner instead of displacing would need the Cancel preserved — revisit

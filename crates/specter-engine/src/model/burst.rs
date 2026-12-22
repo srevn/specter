@@ -88,8 +88,8 @@ impl EntryNote {
 }
 
 /// The listing that held the entry that left the name `gone`, which a walk reads for it: the name
-/// itself holds nothing to read. A departure noted is never the root's — an anchor's is its loss —
-/// so the name has a parent.
+/// itself holds nothing to read. A departure noted is never an anchor's, which is no entry of its
+/// tree, so the name has a parent.
 fn listing_of(gone: &Arc<Path>) -> Arc<Path> {
     gone.parent().map_or_else(|| Arc::clone(gone), Arc::from)
 }
@@ -597,9 +597,9 @@ pub(crate) enum AwaitVerdict {
 pub(crate) struct WindowOpening {
     pub(crate) at: Instant,
     pub(crate) by: WindowTrigger,
-    /// The entry an event or a bind's finding named, the anchor where it appeared or returned, or
-    /// the first a commit showed of the kind that reopened the window. `None` where no one entry
-    /// opened it: a burst born owing, or told several things at once.
+    /// The entry an event or a bind's finding named, the anchor where the watch holds it for the
+    /// first time, or anew, or the first a commit showed of the kind that reopened the window. `None`
+    /// where no one entry opened it: a burst born owing, or told several things at once.
     pub(crate) path: Option<Arc<Path>>,
 }
 
