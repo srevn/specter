@@ -715,7 +715,7 @@ mod tests {
     use specter_core::{
         ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, EntryPath, FsEvent, FsIdentity,
         LeafEntry, ProbeFailure, ProbeOutcome, ProbeRead, ProofAuthority, ProofObligation,
-        ResourceId, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowTrigger,
+        ResourceId, ResourceKind, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1522,6 +1522,8 @@ mod tests {
             "b's watch speaks for it",
         );
 
+        // No round answers `b`'s ask here: its watch is placed on the directory the view lists.
+        engine.tree.bind(b, ResourceKind::Dir);
         let gone = FsEvent::Gone(Departure::Removed);
         let _ = engine.dispatch(Input::FsEvent { resource: b, event: gone }, Instant::now());
         engine.finish_burst_to_idle(watch, &mut StepOutput::default());

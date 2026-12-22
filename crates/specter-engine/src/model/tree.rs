@@ -186,7 +186,7 @@ impl Tree {
     /// holds that kind until an answer binds it again. No-op for a stale `id`.
     pub(crate) fn bind(&mut self, id: ResourceId, kind: ResourceKind) {
         if let Some(resource) = self.resources.get_mut(id) {
-            resource.kind = kind;
+            resource.kind = Some(kind);
             self.unbound.remove(&id);
         }
     }

@@ -233,8 +233,7 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// it, from where the anchor is the file's name. `Command::current_dir` takes a directory alone.
 ///
 /// The anchor's kind is read here alone, so the directory, the path an entry is said by
-/// ([`render_relative`]) and the event kind cannot part. No Effect's is [`ResourceKind::Unknown`]:
-/// a watch fires on an anchor it holds as a file or a directory, and the arm panics.
+/// ([`render_relative`]) and the event kind cannot part.
 #[must_use]
 pub(crate) fn resolve_cwd(effect: &Effect) -> (&Path, Option<&Path>) {
     let anchor_path: &Path = &effect.anchor_path;
@@ -246,7 +245,6 @@ pub(crate) fn resolve_cwd(effect: &Effect) -> (&Path, Option<&Path>) {
             // in the file itself, and fail there.
             _ => (anchor_path, None),
         },
-        ResourceKind::Unknown => unreachable!("an Effect's anchor is a file or a directory"),
     }
 }
 

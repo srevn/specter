@@ -55,8 +55,7 @@ pub(crate) enum EntryNote {
 
 impl EntryNote {
     /// What `event` at `path` says. A change that holds `structure` is a listing's, for a directory
-    /// registers no other class and a file never that one; any other change is a file's. So a slot
-    /// whose kind is not yet known is noted truly.
+    /// registers no other class and a file never that one; any other change is a file's.
     #[must_use]
     pub(crate) const fn new(path: Arc<Path>, event: FsEvent) -> Self {
         match event {

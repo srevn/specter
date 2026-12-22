@@ -749,10 +749,6 @@ impl Watch {
         self.classification = match kind {
             ResourceKind::Dir => AnchorClassification::Dir { view: None },
             ResourceKind::File => AnchorClassification::File { view: None },
-            ResourceKind::Unknown => {
-                debug_assert!(false, "hold_anchor: a look, a listing and a stat say a kind");
-                AnchorClassification::Unclassified
-            }
         };
         if descent.as_ref().is_none_or(|descent| descent.witness == DescentWitness::Appeared) {
             self.note_appeared();
@@ -2202,17 +2198,6 @@ mod tests {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
         watch.install_view_dir(empty_dir_snapshot());
         let _ = watch.hold_anchor(ResourceKind::Dir);
-    }
-
-    /// `ResourceKind::Unknown` is defensively dead: a look, a listing and a stat each say a file or
-    /// a directory, and a debug build trips the `debug_assert!`.
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "a look, a listing and a stat say a kind")]
-    fn hold_anchor_unknown_kind_is_defensively_dead() {
-        let resource = ResourceId::default();
-        let mut watch = founded(resource);
-        let _ = watch.hold_anchor(ResourceKind::Unknown);
     }
 
     /// A burst is ended by its own edge, never by the anchor's loss: a watch in one is a breach,

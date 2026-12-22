@@ -490,14 +490,7 @@ mod tests {
             ],
             Departure::ALL,
         );
-        assert_words(
-            [
-                (ResourceKind::File, "file"),
-                (ResourceKind::Dir, "dir"),
-                (ResourceKind::Unknown, "unknown"),
-            ],
-            ResourceKind::ALL,
-        );
+        assert_words([(ResourceKind::File, "file"), (ResourceKind::Dir, "dir")], ResourceKind::ALL);
         assert_words(
             [(UnwatchableKind::Symlink, "symlink"), (UnwatchableKind::Special, "special")],
             UnwatchableKind::ALL,

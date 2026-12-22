@@ -416,15 +416,14 @@ const fn entry_kind_from_flags(is_file: bool, is_symlink: bool) -> EntryKind {
 // ResourceKind
 // ---------------------------------------------------------------------------
 
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+/// The kind of an entry a watch is put on. Any other entry's is an [`UnwatchableKind`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ResourceKind {
     File,
     Dir,
-    #[default]
-    Unknown,
 }
 
-crate::words!(ResourceKind { File: "file", Dir: "dir", Unknown: "unknown" });
+crate::words!(ResourceKind { File: "file", Dir: "dir" });
 
 /// An entry no watch is put on, and so no kind of slot: a watch witnesses a regular file's bytes or
 /// a directory's entries, and these hold neither.
@@ -1673,15 +1672,6 @@ mod tests {
             EntryKind::File,
             "is_file dominates is_symlink"
         );
-    }
-
-    mod resource_kind {
-        use super::super::ResourceKind;
-
-        #[test]
-        fn defaults_to_unknown() {
-            assert_eq!(ResourceKind::default(), ResourceKind::Unknown);
-        }
     }
 
     // ---------------------------------------------------------------------------

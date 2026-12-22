@@ -218,9 +218,6 @@ impl ScanConfig {
     /// and `pattern` (a file's whole path — directories are always covered; we descend through them);
     /// `MatchChain` tests the entry's name against its positional component and applies the chain
     /// kind rule (mid-chain must be Dir; the terminus admits any kind).
-    ///
-    /// Any `kind` but `Dir` reads as a file, `ResourceKind::Unknown` among them, as the walker's
-    /// `!is_dir` does.
     #[must_use]
     pub fn accepts(&self, relative: &ScanPath, kind: ResourceKind) -> bool {
         self.accepts_structural(relative)
@@ -275,9 +272,8 @@ impl ScanConfig {
     /// non-dir is out of scope; the terminus admits any kind (a match terminates there regardless).
     ///
     /// One home for both consumers: [`Self::accepts`] passes `kind == Dir`, and the walker calls
-    /// this directly post-`lstat` with the freshly-observed `is_dir` — the two agree because
-    /// `ResourceKind` folds every non-directory (symlinks included) to `File`, so `kind != Dir` ⟺
-    /// `!is_dir` for every kind `accepts` can receive.
+    /// this directly post-`lstat` with the freshly-observed `is_dir`, so a symlink or a special file,
+    /// which is of no [`ResourceKind`], is gated as a file is.
     #[must_use]
     pub fn accepts_kinded(&self, relative: &ScanPath, is_dir: bool) -> bool {
         match self {

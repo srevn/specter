@@ -52,12 +52,17 @@ impl Engine {
     ) {
         // Idempotence + the single pre-dispatch resource resolution. One `tree.get`: a stale id or
         // a slot no claim leans on is a note the kernel queued before the slot's watch was let go
-        // (drop with `EventOnUnwatchedResource`). A live, watched slot yields what the event says,
-        // noted here — pre-dispatch, off the proven-live `&Resource`. Its path is the
-        // staleness-immune historical fact the burst accumulators and the lines need: a later
-        // covering dispatch can reap the slot, so a post-dispatch `path_of` would be fallible exactly
-        // where the obligation must not lose an entry, nor a line its place.
-        let Some(resource) = self.tree.get(id).filter(|resource| resource.is_claimed()) else {
+        // (drop with `EventOnUnwatchedResource`), and a slot with no kind is one no watch was ever
+        // placed on, which no kernel notes. A live, watched slot yields what the event says, noted
+        // here — pre-dispatch, off the proven-live `&Resource`. Its path is the staleness-immune
+        // historical fact the burst accumulators and the lines need: a later covering dispatch can
+        // reap the slot, so a post-dispatch `path_of` would be fallible exactly where the obligation
+        // must not lose an entry, nor a line its place.
+        let Some((resource, resource_kind)) = self
+            .tree
+            .get(id)
+            .and_then(|resource| resource.is_claimed().then_some((resource, resource.kind()?)))
+        else {
             out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
         };
@@ -66,7 +71,6 @@ impl Engine {
         // kind, which gives a departure its class and each covering watch its class of the slot, is
         // read off the live slot too: the departure's own dispatch below can reap it.
         let note = EntryNote::new(Arc::clone(resource.path()), event);
-        let resource_kind = resource.kind();
 
         let classes = match event {
             FsEvent::Changed(classes) => {

@@ -977,9 +977,7 @@ mod tests {
     }
 
     /// A symlink is a non-directory to the kinded gate, so `pattern` applies to it exactly as to a
-    /// regular file. Pins the `accepts_kinded` agreement the walker and the engine's coverage share:
-    /// `ResourceKind` folds symlinks to `File`, so the walker's `!is_dir` and the predicate's `kind
-    /// != Dir` mean the same thing — a non-matching symlink drops, a matching one stays.
+    /// regular file: a non-matching one drops, a matching one stays.
     #[test]
     fn probe_subtree_pattern_applies_to_symlinks() {
         let temp_dir = TempDir::new().unwrap();

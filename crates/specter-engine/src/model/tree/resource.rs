@@ -87,7 +87,7 @@ pub(crate) struct Resource {
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
     /// Read through [`Resource::kind`], and written by [`crate::model::Tree::bind`] alone.
-    pub(super) kind: ResourceKind,
+    pub(super) kind: Option<ResourceKind>,
     /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
     /// the slot for. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
@@ -107,7 +107,7 @@ impl Resource {
             path,
             children: BTreeMap::new(),
             anchored: SmallVec::new(),
-            kind: ResourceKind::Unknown,
+            kind: None,
             claims: BTreeMap::new(),
         }
     }
@@ -150,11 +150,9 @@ impl Resource {
         &self.path
     }
 
-    /// The kind of the object the slot's watch was last placed on. An event at the slot comes from
-    /// a placed watch, so [`ResourceKind::Unknown`], where no watch was, is met by an event stepped
-    /// by hand alone.
+    /// The kind of the object the slot's watch was last placed on; `None` where none was.
     #[must_use]
-    pub(crate) const fn kind(&self) -> ResourceKind {
+    pub(crate) const fn kind(&self) -> Option<ResourceKind> {
         self.kind
     }
 
