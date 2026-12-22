@@ -609,9 +609,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
@@ -733,7 +733,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "specter-actuator"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "compact_str",
  "crossbeam",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "specter-bin"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anstyle",
  "anstyle-query",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "specter-config"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "compact_str",
@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "specter-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "compact_str",
  "globset",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "specter-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "compact_str",
  "proptest",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "specter-sensor"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "compact_str",
  "crossbeam",

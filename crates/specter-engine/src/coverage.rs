@@ -14,13 +14,13 @@
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_watches`], once per delivered
-//! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`is_held`] on **every
-//! natural fire**, where the sweep asks it of the draining watches alone). Engine callers pass
-//! `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and is not hot,
-//! a fresh one ([`crate::WatchAccount::state`]); tests hold a local. The same economy drives the
-//! walk shape: the upward-walking queries collect the target's names once and classify every
-//! candidate watch against the names below its anchor ([`classify`]), rather than walking from the
-//! target to each candidate's anchor again.
+//! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`is_held`] of each
+//! conclusion that would run a command, its deadline not reached, where the sweep asks it of the
+//! draining watches alone). Engine callers pass `Engine.coverage_scratch`, but a watch's account,
+//! which holds the engine shared and is not hot, a fresh one ([`crate::WatchAccount::state`]); tests
+//! hold a local. The same economy drives the walk shape: the upward-walking queries collect the
+//! target's names once and classify every candidate watch against the names below its anchor
+//! ([`classify`]), rather than walking from the target to each candidate's anchor again.
 
 use crate::model::{OrphanRun, Tree, Watch, Watches};
 use smallvec::SmallVec;
@@ -158,9 +158,9 @@ pub(crate) fn covering_watches(
 /// move can desynchronise it.
 ///
 /// **Watch-major scan, never subtree-major** (`O(watches × depth)`, not `O(covered slots)`): this
-/// consult is hot — `Engine::conclude` runs it on **every** natural fire — and a walk of the Tree's
-/// subtree would visit every covered Resource slot beneath the anchor (under a mask that hears files,
-/// every covered *file* slot) even where no watch sits below.
+/// consult is hot, and a walk of the Tree's subtree would visit every covered Resource slot beneath
+/// the anchor (under a mask that hears files, every covered *file* slot) even where no watch sits
+/// below.
 pub(crate) fn holding_descendants<'a>(
     tree: &'a Tree, watches: &'a Watches, ancestor: &'a Watch,
     mut scratch: impl BorrowMut<ScanPath>,
