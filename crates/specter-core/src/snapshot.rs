@@ -33,10 +33,8 @@
 //!   hash.
 //! - Both hashes are computed **eagerly at construction** and stored as plain `u128` fields. The
 //!   walker pays SipHash-2-4 on its worker thread (parallel pool); the engine driver reads the field
-//!   via a `const fn` accessor. Eager construction collapses the prior `OnceLock<u128>` cache
-//!   discipline (manual `Clone` / `PartialEq` / `Debug` impls, `with_cached_hash` poisoning hazard)
-//!   into a function-of-data invariant: `leaf_hash(l) == hash_leaf(l.fields)` and `dir_hash(d) ==
-//!   hash_dir(d.fields)` hold by construction, not by convention.
+//!   via a `const fn` accessor. So `leaf_hash(l) == hash_leaf(l.fields)` and `dir_hash(d) ==
+//!   hash_dir(d.fields)` hold by construction, not by convention, and no cache is there to go stale.
 //! - 128-bit width (`siphasher::sip128`): pair-comparison space at scale (`O(levels × bursts ×
 //!   watches)`) makes 64-bit collision probability uncomfortable; 128 bits is astronomically safe.
 //! - `FsIdentity` folds into a digest only via [`crate::inode::encode_into`] (`inode` then `device`,
@@ -3155,7 +3153,7 @@ mod tests {
     fn diff_all_created_covered_dir_emits_recursive_entries_depth_first_lex() {
         // Structure: root/{a (Dir, covered)/{b.rs}, c.rs}. Expected depth-first pre-order in
         // `created`: "a", "a/b.rs", "c.rs" (coincides with flat lex for this fixture; the divergent
-        // case is pinned by `diff_dir_pair_created_is_depth_first_preorder_not_flat_lex`).
+        // case is pinned by `created_is_depth_first_preorder_not_flat_lex`).
         let mut inner = BTreeMap::new();
         inner.insert(name("b.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0)));
         let inner_snapshot = make_dir(metadata(1, 7, 0), inner);

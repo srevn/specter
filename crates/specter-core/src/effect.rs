@@ -53,8 +53,8 @@ pub struct Effect {
 /// shape; shared identity/payload stays flat on [`Effect`].
 #[derive(Clone, Debug)]
 pub enum EffectTarget {
-    /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff the program needs a
-    /// diff-derived placeholder and a baseline existed.
+    /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff the program reads a
+    /// diff-derived placeholder ([`crate::SpawnSpec::needs_diff`]).
     Subtree { diff: Option<Arc<Diff>> },
     /// Per-stable-file fire, on the file at `relative` under the anchor: `target_path` is its path
     /// there. `diff` is mandatory: the type guarantees the `PerStableFile ⇒ needs_diff` invariant.

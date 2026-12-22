@@ -12,8 +12,8 @@
 //! `T`, each at its slot — and holds it against the matches the dynamic watch holds, `M`
 //! ([`crate::model::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers for
 //! it, and closes. It reads the whole set, not a commit's diff, which names only what the tree did,
-//! so a cold Seed's first enumeration, a Standard burst, a recovery and a forced ceiling are one
-//! idempotent reconciliation.
+//! so a cold Seed's first enumeration, an event's burst, an anchor's return and a forced ceiling
+//! are one idempotent reconciliation.
 //!
 //! A miss enters as its dynamic watch's miss (`MintState::miss`) in a [`Branch`] that stood, and as
 //! an enumeration in one that opened. The rule reads the dynamic watch and the baseline, never how
@@ -416,9 +416,8 @@ mod tests {
 
     /// The reconcile's non-Dir-anchor totality arm: with no Dir view (the cold probe hasn't answered
     /// yet — the same shape as an anchor replaced by a file), reconcile walks no termini and mints
-    /// nothing; the recovery machinery owns whatever replaced the anchor. An early-returned pass is
-    /// **not** an enumeration — the template's enumeration stays open, so its first real walk still
-    /// mints enumerations, not a storm of appearances.
+    /// nothing. An early-returned pass is **not** an enumeration — the template's enumeration stays
+    /// open, so its first real walk still mints enumerations, not a storm of appearances.
     #[test]
     fn reconcile_without_dir_view_mints_nothing() {
         let mut harness = Harness::new(["/srv/"]);

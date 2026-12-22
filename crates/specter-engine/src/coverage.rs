@@ -107,8 +107,7 @@ fn classify(
 /// stands on — so events at it do pass the head guard and would otherwise dispatch here. An event
 /// at a slot such a watch stands on, or is anchored at, sends it down its path instead
 /// ([`crate::Engine::reobserve`], [`crate::Engine::depart`]). Filtering here makes the routing
-/// contract explicit: covering-watch dispatch (Standard burst, anchor terminal event) only sees
-/// watches that hold their anchor.
+/// contract explicit: covering-watch dispatch only sees watches that hold their anchor.
 #[must_use]
 pub(crate) fn covering_watches(
     tree: &Tree, watches: &Watches, target: ResourceId, target_kind: ResourceKind,

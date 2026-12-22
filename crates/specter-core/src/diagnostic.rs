@@ -43,7 +43,7 @@ pub enum BurstHelper {
     Note,
     /// `Engine::transition_to_batching` — the burst rests until its next read.
     TransitionToBatching,
-    /// `Engine::transition_to_verifying` — Batching/Draining → Verifying.
+    /// `Engine::transition_to_verifying` — any phase before the fire → Verifying: a read is sent.
     TransitionToVerifying,
     /// `Engine::transition_to_draining` — Verifying → Draining.
     TransitionToDraining,

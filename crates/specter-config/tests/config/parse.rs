@@ -404,7 +404,7 @@ fn action_without_variant_is_rejected() {
 
 /// Nested conditional inside `then` lowers recursively — each nesting level produces its own
 /// predicate op with edges patched to the right surrounding context. Pinned to detect off-by-one
-/// drift in [`crate::action::lower_actions`] under nested input.
+/// drift in `action::lower_action` under nested input.
 ///
 /// Shape for outer-when=outer, outer-then=[inner-when, inner-then=[y]]:
 ///

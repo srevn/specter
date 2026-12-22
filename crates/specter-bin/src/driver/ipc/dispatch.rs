@@ -46,8 +46,8 @@ use std::time::{Duration, Instant};
 ///
 /// **Not a policy cap.** An `absorb` window covers a replication transfer — seconds to hours — so
 /// ten years is unreachable by operator intent, yet leaves >50× headroom below the tightest `Instant`
-/// representation (a u64-nanosecond monotonic counter overflows ~584 years past its epoch).
-/// `parse_duration` (CLI) and the engine impose no cap by design; this is the lone overflow guard.
+/// representation (a u64-nanosecond monotonic counter overflows ~584 years past its epoch). The CLI's
+/// `--for` and the engine impose no cap by design; this is the lone overflow guard.
 const MAX_ABSORB_WINDOW: Duration = Duration::from_hours(10 * 365 * 24);
 
 impl<W: FsWatcher> EngineDriver<W> {

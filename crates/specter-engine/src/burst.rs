@@ -916,11 +916,11 @@ mod tests {
 
     #[test]
     fn transition_to_verifying_on_file_anchor_reads_its_lstat() {
-        // File-anchored watch: a Standard burst's walk roots at the anchor itself, not the parent
-        // dir. The walk rule reads a File-kind anchor whole before any path-LCA resolution. This
-        // test pins that through the emission path — rooting past the anchor would route the probe
-        // outside the watch's coverage and (downstream) wholesale-replace `Watch::view` with a Dir
-        // snapshot at the parent.
+        // File-anchored watch: a closing read's walk roots at the anchor itself, not the parent dir.
+        // The walk rule reads a File-kind anchor whole before any path-LCA resolution. This test
+        // pins that through the emission path — rooting past the anchor would route the probe outside
+        // the watch's coverage and (downstream) wholesale-replace `Watch::view` with a Dir snapshot
+        // at the parent.
         let (mut engine, watch, file_anchor) = engine_with_file_anchor();
         let (file_anchor_path, now) = (rpath(&engine, file_anchor), Instant::now());
         tell(&mut engine, watch, &EntryNote::File(file_anchor_path), now);
@@ -928,12 +928,11 @@ mod tests {
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
-        let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
+        let request = probe_requests(&probe_out).next().expect("a probe emitted");
         let anchor_path = engine.tree.path_of(file_anchor).expect("anchor path resolves");
         assert!(
             matches!(request.read, ProbeRead::AnchorFile) && request.anchor_path == anchor_path,
-            "Standard burst on a File-anchored watch must emit a file's lstat at the anchor's \
-             path: {request:?}",
+            "a closing read of a file anchor is its lstat, at the anchor's path: {request:?}",
         );
     }
 
@@ -964,7 +963,7 @@ mod tests {
                 assert!(has(&root_path), "an ancestor's chain is not filtered out");
                 assert_eq!(chains.iter().count(), 3, "exactly what it was told, no more");
             }
-            other => panic!("a Standard burst's closing read reads chains; got {other:?}"),
+            other => panic!("a closing read reads chains; got {other:?}"),
         }
     }
 
@@ -1055,25 +1054,25 @@ mod tests {
     }
 
     #[test]
-    fn transition_to_verifying_standard_uses_lowest_common_ancestor() {
+    fn a_closing_read_roots_at_the_lowest_common_ancestor_of_what_it_was_told() {
         let (mut engine, watch, _, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
-        // Standard burst told two siblings → component-LCA of `/root/a` + `/root/b` is `/root`,
-        // resolving to the anchor.
+        // Told two siblings → component-LCA of `/root/a` + `/root/b` is `/root`, resolving to the
+        // anchor.
         tell(&mut engine, watch, &EntryNote::Listing(path_a), now);
         tell(&mut engine, watch, &EntryNote::Listing(path_b), now);
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
-        let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
+        let request = probe_requests(&probe_out).next().expect("a probe emitted");
         let ProbeRead::Subtree(SubtreeWalk { root, obligation, .. }) = &request.read else {
-            panic!("Standard burst on Dir-anchored watch must emit a walk; got {request:?}");
+            panic!("a closing read of a directory anchor is a walk; got {request:?}");
         };
         assert_eq!(*root, EntryPath::BASE, "sibling component-LCA resolves to the anchor");
         let ProofObligation::Chains(chains) = obligation else {
-            panic!("Standard burst obligation must be Chains; got {obligation:?}");
+            panic!("a closing read reads chains; got {obligation:?}");
         };
         assert_eq!(chains.iter().count(), 2);
     }
@@ -1085,7 +1084,7 @@ mod tests {
         // told of one deep child. Both halves are needed — `Chains` alone takes every off-chain frame
         // whose mtime held from the view unread, and a root below the anchor leaves what lies outside
         // it unread. (The control that hears both classes reads chains:
-        // `transition_to_verifying_standard_uses_lowest_common_ancestor`.)
+        // `a_closing_read_roots_at_the_lowest_common_ancestor_of_what_it_was_told`.)
         let (mut engine, watch, _, a, _b) = engine_with_two_children_masked(NO_EVENTS);
         let (now, path_a) = (Instant::now(), rpath(&engine, a));
         tell(&mut engine, watch, &EntryNote::Listing(path_a), now);
@@ -1093,7 +1092,7 @@ mod tests {
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
-        let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
+        let request = probe_requests(&probe_out).next().expect("a probe emitted");
         let ProbeRead::Subtree(SubtreeWalk { root, obligation, .. }) = &request.read else {
             panic!("expected a walk; got {request:?}");
         };
