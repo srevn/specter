@@ -7,13 +7,14 @@
 //! — [`Watches::insert`], [`Watches::remove`] and [`Watches::note_orphan_completion`] — and
 //! [`Watches::anchored_at`] is its one reader.
 
+use crate::model::anchor::WatchState;
 use crate::model::burst::{
     ActiveBurst, AwaitVerdict, PreFireBurst, Reach, Run, RunEnd, StableReason,
 };
 use crate::model::probe::ProbeSlot;
 use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
 use crate::model::tree::Tree;
-use crate::model::watch::{Watch, WatchState};
+use crate::model::watch::Watch;
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, EntryPath, ProofObligation, ResourceId, ResourceKind, SettleSpec,
@@ -457,11 +458,13 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::{OrphanVerdict, Watches};
-    use crate::model::burst::{EntryNotes, PathScope, PreFireBurst, Reach, RunEnd, StableReason};
+    use crate::model::anchor::{DescentFinding, WatchState};
+    use crate::model::burst::{PreFireBurst, Reach, RunEnd, StableReason};
+    use crate::model::debt::{EntryNotes, PathScope};
     use crate::model::probe::ProbeSlot;
     use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
     use crate::model::tree::Tree;
-    use crate::model::watch::{DescentFinding, Watch, WatchState};
+    use crate::model::watch::Watch;
     use crate::testkit::{
         MAX_SETTLE, SETTLE, anchor_request, awaiting, batching_burst, discovery_request, opened,
         run,

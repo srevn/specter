@@ -5,7 +5,9 @@
 //! private where its own file alone does. What the engine's edge carries is `pub`, and the crate's
 //! root exports it.
 
+mod anchor;
 mod burst;
+mod debt;
 mod probe;
 mod reaction;
 mod snapshot;
@@ -13,17 +15,18 @@ mod tree;
 mod watch;
 mod watches;
 
+pub(crate) use anchor::{DescentFinding, WatchState};
 pub use burst::RunEnd;
 pub(crate) use burst::{
-    ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFireBurst,
-    PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason,
-    WindowOpening, WindowReopening, quiescence_verdict, reopens,
+    ActiveBurst, AwaitVerdict, Deadline, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
+    QuiescenceVerdict, Reach, Run, StableReason, WindowOpening, quiescence_verdict,
 };
+pub(crate) use debt::{EntryNote, EntryNotes, PathScope, PathSet, WindowReopening, reopens};
 pub(crate) use probe::ProbeSlot;
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(crate) use reaction::{MintNarration, Reaction};
 pub use snapshot::TreeSnapshot;
 pub(crate) use tree::{ClaimKey, Resource, Tree};
 pub use watch::Baseline;
-pub(crate) use watch::{DescentFinding, Watch, WatchState};
+pub(crate) use watch::Watch;
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
