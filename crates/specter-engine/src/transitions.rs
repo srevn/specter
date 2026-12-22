@@ -832,11 +832,11 @@ impl Engine {
     /// moved blind. The burst is abandoned ([`Engine::abandon_burst`]): what its run absorbed is
     /// left owed, and what a forced run left owed, the burst that follows reads again.
     fn dispatch_rebase_unread<'a>(
-        &mut self, id: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
+        &mut self, watch: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
         out: &mut StepOutput,
     ) {
-        self.name_unread(id, unread, out);
-        self.abandon_burst(id, now, out);
+        self.name_unread(watch, unread, out);
+        self.abandon_burst(watch, now, out);
     }
 
     /// (Rebase, Vanished) — the walk found nothing at `root`, the post-fire mirror of

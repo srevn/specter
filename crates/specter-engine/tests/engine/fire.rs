@@ -501,7 +501,7 @@ fn an_anchor_replaced_while_the_read_after_its_run_is_in_flight_is_held_and_run_
 }
 
 /// An overflow while the command runs is the run's: the run absorbs the whole subtree, so the read
-/// after it reads the whole subtree, and the burst ends on that read, owing nothing more.
+/// after it reads the whole subtree, and the burst ends on that read, nothing more owed.
 #[test]
 fn an_overflow_while_the_command_runs_is_the_runs() {
     let (mut harness, fired) = running();
@@ -812,11 +812,11 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_
 }
 
 /// A read after the run that could not read ends as one that read does where a change was said while
-/// it read: a burst restarts, told what was said, and owing what its run absorbed. No event will
-/// say what it owes, so its window opens as it starts, by a surprise at no one entry, and not where
+/// it read: a burst restarts, told what was said, and what the run absorbed is owed. No event will
+/// say what is owed, so its window opens as it starts, by a surprise at no one entry, and not where
 /// and when the change was said.
 #[test]
-fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed() {
+fn an_unread_rebase_told_something_restarts_a_burst_over_what_its_run_absorbed() {
     let mut harness = rebasing();
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
@@ -837,7 +837,7 @@ fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed(
 }
 
 /// A read after the run that lacked a resource is one that could not read: the want said once, and
-/// what its run absorbed owed by the burst it restarts.
+/// what its run absorbed owed still, for the burst that follows to read.
 #[test]
 fn a_rebase_that_lacked_a_resource_leaves_what_its_run_absorbed() {
     let mut harness = rebasing();

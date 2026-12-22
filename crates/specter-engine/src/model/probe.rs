@@ -53,9 +53,9 @@ pub(crate) struct ProbeSlot {
 ///
 /// Every enclosing carrier (`PreFirePhase`, `PostFirePhase`, `PreFireBurst`, `PostFireBurst`,
 /// `WatchState`, …) reaches this guard through auto drop-glue, *not* its own `impl Drop`: partial
-/// moves out of those carriers (draining a sibling field at burst-end) depend on the absence of an
-/// explicit `Drop` (E0509). An `impl Drop` anywhere up the tree would both break those moves and be
-/// redundant — drop-glue already propagates this tripwire.
+/// moves out of those carriers ([`crate::model::Watch::into_orphan_run`]) depend on the absence of
+/// an explicit `Drop` (E0509). An `impl Drop` anywhere up the tree would both break those moves and
+/// be redundant — drop-glue already propagates this tripwire.
 impl Drop for ProbeSlot {
     fn drop(&mut self) {
         let Some(correlation) = &self.inner else {

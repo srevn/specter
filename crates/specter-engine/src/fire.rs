@@ -27,10 +27,10 @@ impl Engine {
     /// - otherwise it is handed the difference ([`Self::emit`]): the burst awaits its run, or pins
     ///   where none started.
     ///
-    /// Held in `Draining`, the burst still owes all it read. Otherwise it ends here, and first
-    /// discharges what its conclusion proved ([`crate::model::ViewDebt::discharge`]): the fire takes
-    /// its place, or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and it ends,
-    /// another born on what is owed still ([`Self::end_burst`]).
+    /// While it is held in `Draining` all it read is owed still. Otherwise it ends here, and what
+    /// its conclusion proved is discharged first ([`crate::model::ViewDebt::discharge`]): the fire
+    /// takes its place, or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and it
+    /// ends, another born on what is owed still ([`Self::end_burst`]).
     pub(crate) fn conclude(
         &mut self, id: WatchId, reason: &StableReason, now: Instant, out: &mut StepOutput,
     ) {

@@ -43,7 +43,7 @@ pub const SETTLE_SPEC: SettleSpec = SettleSpec { settle: SETTLE, max_settle: MAX
 /// announced is a surprise its window reopens for.
 pub const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 /// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
-/// so a closing read reads the chains of what its burst was told and owes.
+/// so a closing read reads the chains of what was said and what is owed.
 pub const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 /// A watch refused for want of a descriptor: `EMFILE`, 24 on every supported kernel, written as a
 /// number since the engine keeps no `libc`.

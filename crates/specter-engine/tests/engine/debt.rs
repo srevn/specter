@@ -39,7 +39,7 @@ fn abandoned() -> (Harness, StepOutput) {
 /// opens a fresh burst, whose closing read reads the owed `a` chain beside its own, and whose answer,
 /// the obstruction healed, runs the change the abandoned burst witnessed.
 #[test]
-fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
+fn what_an_abandoned_burst_left_owed_rides_the_next_bursts_read_and_runs() {
     let (mut harness, abandon) = abandoned();
     let watch = harness.watch("test").id();
     let locked = LossyPath::from(Path::new("/src/locked"));

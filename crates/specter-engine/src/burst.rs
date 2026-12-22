@@ -58,9 +58,8 @@ impl Engine {
     ///
     /// A gate stops at the burst's side of the fire. The ends of a burst ([`Self::end_burst`],
     /// [`Self::abandon_burst`]) bypass it, and so does each edge a caller takes itself through
-    /// [`crate::model::Watches::write_burst`]: that caller — an overflow's snapshot, a probe response
-    /// the gate routed, a conclusion — already proved the state, so a routing diagnostic there would
-    /// be spurious, and an edge that finds no burst it is of writes nothing.
+    /// [`crate::model::Watches::write_burst`]: that caller has proved the state, so a routing
+    /// diagnostic there would be spurious, and an edge that finds no burst it is of writes nothing.
     fn require(&self, id: WatchId, helper: BurstHelper, out: &mut StepOutput) -> bool {
         let Some(watch) = self.watches.get(id) else {
             return false;
@@ -77,8 +76,8 @@ impl Engine {
         false
     }
 
-    /// Nothing `id` read vouches for its tree — it has read none of it, or an overflow lost word of
-    /// it — so it reads the whole subtree at once, and at every later closing read
+    /// Nothing `watch` read vouches for its tree — it has read none of it, or an overflow lost word
+    /// of it — so it reads the whole subtree at once, and at every later closing read
     /// ([`HeldAnchor::renew_burst`]): silence before that read proves nothing, so a `settle` spent
     /// waiting for it is a wait no reader needs. A run that is awaited is no burst to renew: what
     /// would send one here waits for the read after it. `asked` is what asks for quiet, where
@@ -88,38 +87,41 @@ impl Engine {
     /// (a slow disk, NFS), its answer is the burst's last, and a run it forces is told by what opened
     /// the window.
     pub(crate) fn read_whole_subtree(
-        &mut self, id: WatchId, asked: Option<WindowOrigin>, now: Instant, out: &mut StepOutput,
+        &mut self, watch: WatchId, asked: Option<WindowOrigin>, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require(id, BurstHelper::ReadWholeSubtree, out) {
+        if !self.require(watch, BurstHelper::ReadWholeSubtree, out) {
             return;
         }
         // A walk in flight may have read before the loss, or another tree. No wire `Cancel` goes:
         // the read sent here supersedes it at the prober, which holds one expectation per owner.
-        let _ = self.take_owner_probe(id);
-        self.watches.write_burst(id, |held, spec| held.renew_burst(asked, now, spec));
+        let _ = self.take_owner_probe(watch);
+        self.watches.write_burst(watch, |held, spec| held.renew_burst(asked, now, spec));
         // The read goes at once, over the rest the burst was born to or was in.
-        self.transition_to_verifying(id, Reach::Close, now, out);
+        self.transition_to_verifying(watch, Reach::Close, now, out);
     }
 
-    /// `note` is told to `id`, from `origin`, for its next read ([`HeldAnchor::note`]). At rest over
-    /// nothing read, its first read given up, the watch has no view for a look to stand on: it reads
-    /// the whole subtree at once, asked for quiet where the note says ([`Self::read_whole_subtree`]).
+    /// `note` is told to `watch`, from `origin`, for its next read ([`HeldAnchor::note`]). At rest
+    /// over nothing read, its first read given up, the watch has no view for a look to stand on: it
+    /// reads the whole subtree at once, asked for quiet where the note says
+    /// ([`Self::read_whole_subtree`]).
     ///
     /// A watch without its anchor is told nothing. An event's dispatch filters it at the source,
     /// and a bind compares a view, which a held anchor alone has: the gate says such a breach. Each
     /// caller narrates its own cause.
     pub(crate) fn note(
-        &mut self, id: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
+        &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
     ) {
-        if !self.require(id, BurstHelper::Note, out) {
+        if !self.require(watch, BurstHelper::Note, out) {
             return;
         }
-        match self.watches.get(id).and_then(Watch::held).map(|held| (held.burst(), held.view())) {
-            Some((None, None)) => self.read_whole_subtree(id, Some(note.into()), now, out),
-            Some(_) | None => {
-                self.watches.write_burst(id, |held, spec| held.note(note, origin, now, spec));
-            }
+        if let Some(held) = self.watches.get(watch).and_then(Watch::held)
+            && held.burst().is_none()
+            && held.view().is_none()
+        {
+            self.read_whole_subtree(watch, Some(note.into()), now, out);
+        } else {
+            self.watches.write_burst(watch, |held, spec| held.note(note, origin, now, spec));
         }
     }
 
@@ -274,12 +276,12 @@ impl Engine {
     /// each command is bounded by its own deadline, where it runs, and a run ends at its last
     /// completion alone.
     pub(crate) fn transition_to_awaiting(
-        &mut self, id: WatchId, run: Run, reason: &StableReason, out: &mut StepOutput,
+        &mut self, watch: WatchId, run: Run, reason: &StableReason, out: &mut StepOutput,
     ) {
-        if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
+        if !self.require(watch, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
-        self.watches.write_burst(id, |held, _| held.fire_burst(run, reason));
+        self.watches.write_burst(watch, |held, _| held.fire_burst(run, reason));
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
@@ -356,23 +358,23 @@ impl Engine {
     /// **Its read is consumed first.** The burst drops here, and a slot dropped armed panics
     /// ([`ProbeSlot`]): a response disarms it before it is dispatched ([`Self::on_probe_response`]),
     /// and an awaited run holds none.
-    pub(crate) fn end_burst(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
+    pub(crate) fn end_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
-            self.probe_correlation(id).is_none(),
-            "end_burst: its read still in flight (watch = {id:?})",
+            self.probe_correlation(watch).is_none(),
+            "end_burst: its read still in flight (watch = {watch:?})",
         );
-        self.watches.write_burst(id, |held, spec| held.end_burst(now, spec));
+        self.watches.write_burst(watch, |held, spec| held.end_burst(now, spec));
         self.sweep_draining(out);
     }
 
     /// The burst ends over a walk that read nothing into the view ([`HeldAnchor::abandon_burst`]),
     /// as [`Self::end_burst`] ends one: its contract on the read is this one's.
-    pub(crate) fn abandon_burst(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
+    pub(crate) fn abandon_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
-            self.probe_correlation(id).is_none(),
-            "abandon_burst: its read still in flight (watch = {id:?})",
+            self.probe_correlation(watch).is_none(),
+            "abandon_burst: its read still in flight (watch = {watch:?})",
         );
-        self.watches.write_burst(id, |held, spec| held.abandon_burst(now, spec));
+        self.watches.write_burst(watch, |held, spec| held.abandon_burst(now, spec));
         self.sweep_draining(out);
     }
 }
@@ -478,8 +480,8 @@ mod tests {
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     /// A mask that announces both classes of a subtree's proof, so a closing read reads the chains
-    /// of what the burst was told and owes, rooted at their listed ancestor — the shape the root
-    /// and chains pins below lock. A mask that misses a class opts into [`NO_EVENTS`] explicitly.
+    /// of what was said and what is owed, rooted at their listed ancestor — the shape the root and
+    /// chains pins below lock. A mask that misses a class opts into [`NO_EVENTS`] explicitly.
     const EVENTS_COMPLETE: ClassSet = ClassSet::SUBTREE_CHANGES;
 
     /// `w` on `anchor`, attached through a harness over a disk that holds it, the engine handed over
@@ -560,6 +562,11 @@ mod tests {
         Arc::clone(engine.tree.get(resource).expect("live resource").path())
     }
 
+    /// An event says `note` to `watch` at `now`.
+    fn tell(engine: &mut Engine, watch: WatchId, note: &EntryNote, now: Instant) {
+        engine.note(watch, note, NoteOrigin::Event, now, &mut StepOutput::default());
+    }
+
     /// What `watch`'s view is owed.
     fn debt(engine: &Engine, watch: WatchId) -> &ViewDebt {
         engine.watches.get(watch).and_then(Watch::held).map(HeldAnchor::debt).expect("an anchor")
@@ -602,13 +609,7 @@ mod tests {
         {
             let (mut engine, watch) = engine_with_watch();
             let mut out = StepOutput::default();
-            engine.note(
-                watch,
-                &EntryNote::File(path("/anchor/a")),
-                NoteOrigin::Event,
-                t0,
-                &mut out,
-            );
+            tell(&mut engine, watch, &EntryNote::File(path("/anchor/a")), t0);
             engine.transition_to_verifying(watch, Reach::Close, t0, &mut out);
 
             engine.read_whole_subtree(watch, asks, t1, &mut out);
@@ -651,16 +652,9 @@ mod tests {
     #[test]
     fn transition_to_verifying_mints_correlation_and_emits_probe() {
         let (mut engine, watch) = engine_with_watch();
-        let mut out = StepOutput::default();
         let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&resource_path)),
-            NoteOrigin::Event,
-            Instant::now(),
-            &mut out,
-        );
+        tell(&mut engine, watch, &EntryNote::Listing(resource_path), Instant::now());
         let mut out = StepOutput::default();
 
         engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
@@ -685,28 +679,10 @@ mod tests {
         let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (root_path, path_a, path_b) =
             (rpath(&engine, root), rpath(&engine, a), rpath(&engine, b));
-        let (t0, mut out) = (Instant::now(), StepOutput::default());
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_a)),
-            NoteOrigin::Event,
-            t0,
-            &mut out,
-        );
-        engine.note(
-            watch,
-            &EntryNote::File(Arc::from(root_path.join("f"))),
-            NoteOrigin::Event,
-            t0,
-            &mut out,
-        );
-        engine.note(
-            watch,
-            &EntryNote::Gone(Arc::from(path_b.join("x"))),
-            NoteOrigin::Event,
-            t0,
-            &mut out,
-        );
+        let t0 = Instant::now();
+        tell(&mut engine, watch, &EntryNote::Listing(Arc::clone(&path_a)), t0);
+        tell(&mut engine, watch, &EntryNote::File(Arc::from(root_path.join("f"))), t0);
+        tell(&mut engine, watch, &EntryNote::Gone(Arc::from(path_b.join("x"))), t0);
 
         let out = engine.dispatch(Input::Due, t0);
         match &probe_requests(&out).next().expect("a probe emitted").read {
@@ -729,14 +705,7 @@ mod tests {
             ("b", covered(dir_snapshot(&[]))),
         ]);
         let _ = crate::testkit::answer_probe(&mut engine, watch, proven(view), t0 + cost);
-        let mut out = StepOutput::default();
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_a)),
-            NoteOrigin::Event,
-            t0 + cost,
-            &mut out,
-        );
+        tell(&mut engine, watch, &EntryNote::Listing(path_a), t0 + cost);
         assert_eq!(engine.next_due(), Some(t0 + cost + cost * 20), "its rest, then a look");
         let _ = engine.cancel_all_probes();
     }
@@ -761,21 +730,9 @@ mod tests {
         let (mut engine, watch, root, _) =
             engine_listing(SubtreeScan::builder().build(), view(0), &["a", "b"]);
         let root_path = rpath(&engine, root);
-        let (t0, mut out) = (Instant::now(), StepOutput::default());
-        engine.note(
-            watch,
-            &EntryNote::File(Arc::from(root_path.join("a/f"))),
-            NoteOrigin::Event,
-            t0,
-            &mut out,
-        );
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::from(root_path.join("b"))),
-            NoteOrigin::Event,
-            t0,
-            &mut out,
-        );
+        let t0 = Instant::now();
+        tell(&mut engine, watch, &EntryNote::File(Arc::from(root_path.join("a/f"))), t0);
+        tell(&mut engine, watch, &EntryNote::Listing(Arc::from(root_path.join("b"))), t0);
         let _ = engine.dispatch(Input::Due, t0);
         let _ = crate::testkit::answer_probe(&mut engine, watch, proven(dir_snapshot(&[])), t0);
 
@@ -791,8 +748,8 @@ mod tests {
     #[test]
     fn a_look_answered_at_a_reached_deadline_is_followed_by_the_closing_read() {
         let (mut engine, watch, _root, a, _b) = engine_with_two_children();
-        let (t0, mut out) = (Instant::now(), StepOutput::default());
-        engine.note(watch, &EntryNote::Listing(rpath(&engine, a)), NoteOrigin::Event, t0, &mut out);
+        let (t0, path_a) = (Instant::now(), rpath(&engine, a));
+        tell(&mut engine, watch, &EntryNote::Listing(path_a), t0);
         let _ = engine.dispatch(Input::Due, t0);
         let reached = t0 + MAX_SETTLE;
         let _ = engine.dispatch(Input::Due, reached);
@@ -823,14 +780,8 @@ mod tests {
         let wanting = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
         for answer in [unread, wanting] {
             let (mut engine, watch, _root, a, _b) = engine_with_two_children();
-            let (t0, mut out) = (Instant::now(), StepOutput::default());
-            engine.note(
-                watch,
-                &EntryNote::Listing(rpath(&engine, a)),
-                NoteOrigin::Event,
-                t0,
-                &mut out,
-            );
+            let (t0, path_a) = (Instant::now(), rpath(&engine, a));
+            tell(&mut engine, watch, &EntryNote::Listing(path_a), t0);
             let _ = engine.dispatch(Input::Due, t0);
             let reached = t0 + MAX_SETTLE;
             let _ = engine.dispatch(Input::Due, reached);
@@ -866,7 +817,7 @@ mod tests {
         let read = |engine: &mut Engine| {
             engine.watches.write_burst(watch, |held, _| held.note_walk_read(None, now));
         };
-        engine.note(watch, &EntryNote::Listing(root_path), NoteOrigin::Event, now, &mut out);
+        tell(&mut engine, watch, &EntryNote::Listing(root_path), now);
         engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
         let _ = engine.take_owner_probe(watch);
         engine.watches.write_burst(watch, |held, spec| held.note_walk_unread(now, spec));
@@ -909,24 +860,16 @@ mod tests {
     #[test]
     fn event_storm_during_batching_does_not_amplify_settle() {
         let (mut engine, watch) = engine_with_watch();
-        let mut out = StepOutput::default();
         let resource = engine.watches.get(watch).unwrap().anchor();
         let file: Arc<Path> = Arc::from(rpath(&engine, resource).join("f"));
         let t0 = Instant::now();
-        engine.note(watch, &EntryNote::File(Arc::clone(&file)), NoteOrigin::Event, t0, &mut out);
+        tell(&mut engine, watch, &EntryNote::File(Arc::clone(&file)), t0);
 
         // Ten notes at 5 ms intervals, inside the window the burst opened on.
         let mut last_event = t0;
         for index in 1..=10 {
             last_event = t0 + Duration::from_millis(5 * index);
-            let mut out = StepOutput::default();
-            engine.note(
-                watch,
-                &EntryNote::File(Arc::clone(&file)),
-                NoteOrigin::Event,
-                last_event,
-                &mut out,
-            );
+            tell(&mut engine, watch, &EntryNote::File(Arc::clone(&file)), last_event);
         }
 
         let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
@@ -970,13 +913,7 @@ mod tests {
         let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
 
-        engine.note(
-            watch,
-            &EntryNote::Listing(resource_path),
-            NoteOrigin::Event,
-            now + SETTLE,
-            &mut out,
-        );
+        tell(&mut engine, watch, &EntryNote::Listing(resource_path), now + SETTLE);
         let _ = engine.take_owner_probe(watch);
         engine.transition_to_batching(watch, &mut out);
         assert_eq!(deadline(&engine), armed, "no note and no rest moves it");
@@ -1056,7 +993,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // A closing read: where it roots over what its burst was told and owes, and what it reads afresh
+    // A closing read: where it roots over what was said and what is owed, and what it reads afresh
     // there.
     // ---------------------------------------------------------------------------
 
@@ -1068,15 +1005,8 @@ mod tests {
         // outside the watch's coverage and (downstream) wholesale-replace `Watch::view` with a Dir
         // snapshot at the parent.
         let (mut engine, watch, file_anchor) = engine_with_file_anchor();
-        let mut start_out = StepOutput::default();
         let (file_anchor_path, now) = (rpath(&engine, file_anchor), Instant::now());
-        engine.note(
-            watch,
-            &EntryNote::File(file_anchor_path),
-            NoteOrigin::Event,
-            now,
-            &mut start_out,
-        );
+        tell(&mut engine, watch, &EntryNote::File(file_anchor_path), now);
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
@@ -1101,28 +1031,9 @@ mod tests {
         let (root_path, path_a, path_b) =
             (rpath(&engine, root), rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
-        let mut out = StepOutput::default();
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_a)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&root_path)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_b)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
+        tell(&mut engine, watch, &EntryNote::Listing(Arc::clone(&path_a)), now);
+        tell(&mut engine, watch, &EntryNote::Listing(Arc::clone(&root_path)), now);
+        tell(&mut engine, watch, &EntryNote::Listing(Arc::clone(&path_b)), now);
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
@@ -1147,8 +1058,8 @@ mod tests {
     fn closing_read(
         engine: &mut Engine, watch: WatchId, trigger: &EntryNote,
     ) -> (EntryPath, Vec<Arc<Path>>) {
-        let (now, mut out) = (Instant::now(), StepOutput::default());
-        engine.note(watch, trigger, NoteOrigin::Event, now, &mut out);
+        let now = Instant::now();
+        tell(engine, watch, trigger, now);
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
         let read = match &probe_requests(&probe_out).next().expect("a probe emitted").read {
@@ -1181,10 +1092,10 @@ mod tests {
         let [path_a, path_f, path_b] = [0, 1, 2].map(|slot| rpath(&engine, slots[slot]));
         let (now, mut out) = (Instant::now(), StepOutput::default());
         let told = |path: &Arc<Path>| EntryNote::Listing(Arc::clone(path));
-        engine.note(watch, &told(&path_a), NoteOrigin::Event, now, &mut out);
+        tell(&mut engine, watch, &told(&path_a), now);
         engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
         let _ = crate::testkit::answer_probe(&mut engine, watch, proven(grown(5)), now);
-        engine.note(watch, &told(&path_b), NoteOrigin::Event, now, &mut out);
+        tell(&mut engine, watch, &told(&path_b), now);
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
@@ -1238,21 +1149,8 @@ mod tests {
         let now = Instant::now();
         // Standard burst told two siblings → component-LCA of `/root/a` + `/root/b` is `/root`,
         // resolving to the anchor.
-        let mut out = StepOutput::default();
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_a)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_b)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
+        tell(&mut engine, watch, &EntryNote::Listing(path_a), now);
+        tell(&mut engine, watch, &EntryNote::Listing(path_b), now);
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
@@ -1278,16 +1176,8 @@ mod tests {
         // it unread. (The control that hears both classes reads chains:
         // `transition_to_verifying_standard_uses_lowest_common_ancestor`.)
         let (mut engine, watch, _, a, _b) = engine_with_two_children_masked(NO_EVENTS);
-        let path_a = rpath(&engine, a);
-        let now = Instant::now();
-        let mut out = StepOutput::default();
-        engine.note(
-            watch,
-            &EntryNote::Listing(Arc::clone(&path_a)),
-            NoteOrigin::Event,
-            now,
-            &mut out,
-        );
+        let (now, path_a) = (Instant::now(), rpath(&engine, a));
+        tell(&mut engine, watch, &EntryNote::Listing(path_a), now);
 
         let mut probe_out = StepOutput::default();
         engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);

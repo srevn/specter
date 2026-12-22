@@ -94,7 +94,7 @@ impl PathSet {
 
     /// Whether `path` is held.
     #[must_use]
-    pub(crate) fn contains(&self, path: &Path) -> bool {
+    pub(super) fn contains(&self, path: &Path) -> bool {
         self.0.contains(path)
     }
 
@@ -200,10 +200,10 @@ impl EntryNotes {
 
 /// Some paths of a subtree, or the whole of it.
 ///
-/// A view owes them a read by every closing read ([`ViewDebt::owed`]), each path's chain read afresh;
-/// a run that failed them owes them a run, the baseline keeping their state
-/// ([`crate::model::burst::PostFireBurst::failed`]), and one that absorbed them owes them a fold,
-/// its rebase reading them ([`crate::model::burst::PostFireBurst::absorbed`]).
+/// What a walk is sent to read, and what is owed: a read, by every closing read, each path's chain
+/// read afresh ([`ViewDebt::owed`]); a run, where one failed it, the baseline keeping its state
+/// ([`crate::model::burst::PostFireBurst::failed`]); a fold, where one absorbed it, its rebase
+/// reading it ([`crate::model::burst::PostFireBurst::absorbed`]).
 #[derive(Clone, Debug)]
 pub(crate) enum PathScope {
     Paths(PathSet),
@@ -241,7 +241,7 @@ impl PathScope {
 
     /// Nothing held.
     #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         matches!(self, Self::Paths(paths) if paths.is_empty())
     }
 }
@@ -262,10 +262,11 @@ pub(crate) struct ViewDebt {
     covered: EntryNotes,
     /// What every closing read reads beside what was said, until a conclusion proves it
     /// ([`Self::discharge`]): all that walks covered, what a commit showed that no event announced,
-    /// what a burst that gave up was told, and the whole subtree where the view is not to be stood
-    /// on — none yet, or one in doubt since an overflow. A directory a commit shows for the first
-    /// time is not owed: its walk read it whole, and it then stands as any listing of the view does,
-    /// on its watches and on the read of what no watch speaks for ([`Self::closing_read`]).
+    /// what a burst that gave up was told, what was said under a run that did not absorb it or whose
+    /// read could not take it, and the whole subtree where the view is not to be stood on — none
+    /// yet, or one in doubt since an overflow. A directory a commit shows for the first time is not
+    /// owed: its walk read it whole, and it then stands as any listing of the view does, on its
+    /// watches and on the read of what no watch speaks for ([`Self::closing_read`]).
     owed: PathScope,
     /// The directories walks had cause to read and could not, since a closing read last read all it
     /// was sent for: each is named once a burst, as it joins. A look leaves them: it is not sent
@@ -458,12 +459,12 @@ impl ViewDebt {
         let mut sort = Sort::new(self, diff, base);
         // A break only ends the sort early: what it tallied is the answer either way.
         let _ = sort.check(diff, prior, answer, proof);
-        let Sort { reopening, owed, .. } = sort;
+        let Sort { reopening, surprises, .. } = sort;
         let origin = reopening.map(|(by, relative)| WindowOrigin {
             by,
             path: Some(LossyPath::from(&*relative.under(base))),
         });
-        self.owed.extend(owed.into_iter().collect());
+        self.owed.extend(surprises.into_iter().collect());
         origin
     }
 }
@@ -480,13 +481,13 @@ struct Sort<'a> {
     created: BTreeSet<&'a str>,
     /// The directories the diff renamed, from their new path to their old.
     moved: BTreeMap<&'a str, &'a EntryPath>,
-    /// What the view owes every later closing read.
-    owes: &'a PathScope,
+    /// What is owed already, whatever the diff shows.
+    owed: &'a PathScope,
     /// By what the window reopens, and the entry of the first difference of that kind.
     reopening: Option<(WindowTrigger, &'a EntryPath)>,
     /// What nothing announced, as found: made a set once, where it joins what is owed, for one path
     /// inserted at a time is a search apiece.
-    owed: Vec<Arc<Path>>,
+    surprises: Vec<Arc<Path>>,
 }
 
 impl<'a> Sort<'a> {
@@ -505,9 +506,9 @@ impl<'a> Sort<'a> {
                 .filter(|rename| rename.to.kind == EntryKind::Dir)
                 .map(|rename| (rename.to.relative.as_str(), &rename.from.relative))
                 .collect(),
-            owes: &debt.owed,
+            owed: &debt.owed,
             reopening: None,
-            owed: Vec::new(),
+            surprises: Vec::new(),
         }
     }
 
@@ -633,7 +634,7 @@ impl<'a> Sort<'a> {
 
     /// A difference at `relative` nothing announced: the window reopens by a surprise, there where
     /// no surprise reopened it before, and `owed` — the path of `relative`, or of the directory that
-    /// held it — is owed a read. A view that owes the whole subtree owes it already, so nothing is
+    /// held it — is owed a read. Where the whole subtree is owed it is owed already, so nothing is
     /// added, and the sort is settled: no difference after a surprise can move it.
     fn reopen_by_surprise(
         &mut self, relative: &'a EntryPath, owed: Cow<'_, Path>,
@@ -641,9 +642,9 @@ impl<'a> Sort<'a> {
         if !matches!(self.reopening, Some((WindowTrigger::Surprise, _))) {
             self.reopening = Some((WindowTrigger::Surprise, relative));
         }
-        match self.owes {
+        match self.owed {
             PathScope::Paths(_) => {
-                self.owed.push(Arc::from(owed));
+                self.surprises.push(Arc::from(owed));
                 ControlFlow::Continue(())
             }
             PathScope::Whole => ControlFlow::Break(()),
@@ -712,7 +713,7 @@ mod tests {
         Arc::from(Path::new(path))
     }
 
-    /// A view that owes `owed` and was told `notes`, no walk sent for them.
+    /// The debt of a view owed `owed` and told `notes`, no walk sent for them.
     fn owing(owed: PathScope, notes: &[EntryNote]) -> ViewDebt {
         let mut debt = ViewDebt { owed, ..ViewDebt::new() };
         for note in notes {
@@ -742,8 +743,8 @@ mod tests {
     }
 
     /// What a walk was sent for is owed once it read, at the chain it read for each, and is named
-    /// again where it read nothing: a departure as the departure it was, which owes a look. What a
-    /// walk displaced by another was sent for is the other's.
+    /// again where it read nothing: a departure as the departure it was, which is owed a look. What
+    /// a walk displaced by another was sent for is the other's.
     #[test]
     fn what_a_walk_covered_is_owed_once_it_read_and_named_again_where_it_did_not() {
         let covering = || {
@@ -863,8 +864,8 @@ mod tests {
         type Reopening = (WindowOrigin, Vec<Arc<Path>>);
 
         /// What the sort makes of `/w` read as `prior` and then as `answer`, on a shape whose proof
-        /// holds `proof`, of a view that owes `owed` and was told `told`: before the walk was sent
-        /// and while it ran alike.
+        /// holds `proof`, of a view owed `owed` and told `told`: before the walk was sent and while
+        /// it ran alike.
         fn sorted_on(
             proof: ClassSet, owed: &PathScope, prior: &[(&str, ChildEntry)],
             answer: &[(&str, ChildEntry)], told: impl IntoIterator<Item = EntryNote>,
@@ -903,7 +904,7 @@ mod tests {
             (WindowOrigin { by: WindowTrigger::Event, path }, Vec::new())
         }
 
-        /// Reopened by a surprise, at the entry `relative`, owing `owed`.
+        /// Reopened by a surprise, at the entry `relative`, which adds `owed` to what is owed.
         fn by_a_surprise(relative: &str, owed: &[&str]) -> Reopening {
             let path = Some(at(relative).into());
             let owed = owed.iter().map(|owed_relative| at(owed_relative)).collect();
@@ -1137,10 +1138,10 @@ mod tests {
             assert_eq!(sorted(&prior, &answer, []), Some(by_a_surprise("f", &["f"])));
         }
 
-        /// A view that owes the whole subtree owes every entry already: what nothing announced
-        /// reopens the window by a surprise and adds nothing, where a view owing paths owes each.
+        /// Where the whole subtree is owed every entry is owed already: what nothing announced
+        /// reopens the window by a surprise and adds nothing, where it adds each to paths owed.
         #[test]
-        fn a_view_owing_the_whole_subtree_owes_no_path_more() {
+        fn a_view_owed_the_whole_subtree_is_owed_no_path_more() {
             let prior = [("f", file(2, 1)), ("g", file(3, 1))];
             let answer = [("f", file(2, 2)), ("g", file(3, 2))];
             let owing =

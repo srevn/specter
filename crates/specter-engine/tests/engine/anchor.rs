@@ -490,8 +490,8 @@ fn a_closing_read_whose_root_is_gone_at_a_reached_deadline_is_followed_at_once()
 }
 
 /// A read whose root below the anchor may not be read could not read that directory: it is named
-/// once, read again a window later, and at the deadline the burst's evidence is set aside, the
-/// directory named again; the watch neither parks nor lets a watch go.
+/// once, read again a window later, and at the deadline the burst gives up, the directory named
+/// again; the watch neither parks nor lets a watch go.
 #[test]
 fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() {
     let mut harness = walking_below_the_anchor();
@@ -526,7 +526,7 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
         first_unread: root,
     };
     assert!(last.diagnostics.contains(&ceiling), "{:?}", last.diagnostics);
-    assert_eq!(harness.watcher().held(), held, "set aside, not parked: nothing let go");
+    assert_eq!(harness.watcher().held(), held, "given up, not parked: nothing let go");
 }
 
 /// `w` on `/w`, whose view lists `d/f`: its run over a write at `f`, the command having written `f`

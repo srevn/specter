@@ -66,7 +66,7 @@ impl NonEmptyPathSet {
 /// since its earlier listing may stand on that listing unread.
 ///
 /// - [`Self::Chains`] — the root→leaf chains of the paths the walk was sent for: what events named,
-///   what its burst owes, what no watch speaks for; off them, the event stream vouches for what an
+///   what is owed a read, what no watch speaks for; off them, the event stream vouches for what an
 ///   unmoved directory holds.
 /// - [`Self::WholeSubtree`] — every directory, where nothing vouches for an unmoved one: a walk with
 ///   no prior to trust or past a loss of events, or one whose events cannot witness an in-place write

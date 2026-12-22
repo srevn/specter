@@ -220,10 +220,13 @@ impl WatchState {
 /// and another object under the name takes its place, its burst alone standing ([`Self::replace`]).
 /// The baseline is no part of it ([`crate::model::Baseline`]).
 ///
-/// The burst says when the tree is read and the debt what is owed a read, so what moves either is
-/// an edge of this. Outside the model they are reached through [`crate::model::Watches::write_burst`]
-/// alone, so a watch is always filed by the burst it holds. An edge of one side of the fire that
-/// finds no burst there writes nothing.
+/// The burst says when the tree is read and the debt what is owed a read. An edge that moves the
+/// burst's phase, or an instant it is due at, is one of this, reached outside the model through
+/// [`crate::model::Watches::write_burst`] alone, so a watch is always filed by the burst it holds.
+/// An edge of one side of the fire that finds no burst there writes nothing. The watch's own edges
+/// write here too, reached as the watch is ([`crate::model::Watches::get_mut`]), which files nothing,
+/// and move neither: they install a view, sort a commit, count a completion and consume a read's
+/// slot.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(super) view: AnchorView,
@@ -400,9 +403,10 @@ impl HeldAnchor {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it was sent for
     /// is owed every later closing read, and the window opens at `now` where its commit asked, by
-    /// `origin` ([`ViewDebt::sort`]). A look paces the next read ([`PreFireBurst::pace`]). A closing
-    /// read was sent for every directory no walk could read — they are its own chains, which an
-    /// unread walk named again — so none is unread, and one that closes again is named again.
+    /// `origin` ([`crate::Engine::sort_commit`]). A look paces the next read
+    /// ([`PreFireBurst::pace`]). A closing read was sent for every directory no walk could read —
+    /// they are its own chains, which an unread walk named again — so none is unread, and one that
+    /// closes again is named again.
     pub(crate) fn note_walk_read(&mut self, origin: Option<WindowOrigin>, now: Instant) {
         let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self else {
             return;
@@ -847,7 +851,7 @@ mod tests {
         }
     }
 
-    /// A burst that ends over what was said alone leaves another in its place, told it, owing nothing
+    /// A burst that ends over what was said alone leaves another in its place, told it, nothing owed,
     /// and bounded from its own birth: its window where the last thing said opened one, closing a
     /// settle after; and at its birth, by an event at no one entry, where nothing did, as past a
     /// run, for no window crosses one. Where nothing was said the watch rests.
@@ -887,11 +891,11 @@ mod tests {
         assert!(held.burst().is_none(), "nothing was said");
     }
 
-    /// No event will announce what is owed: a burst that ends owing leaves another whose window opens
-    /// at its birth by a surprise, at no one entry, wherever the last was. A watch at rest ends no
-    /// burst, whatever it owes.
+    /// No event will announce what is owed: a burst that ends over any of it leaves another whose
+    /// window opens at its birth by a surprise, at no one entry, wherever the last was. A watch at
+    /// rest ends no burst, whatever is owed.
     #[test]
-    fn a_burst_that_ends_owing_leaves_another_whose_window_opens_at_its_birth() {
+    fn a_burst_that_ends_over_what_is_owed_leaves_another_whose_window_opens_at_its_birth() {
         let said_at = Instant::now();
         let now = said_at + SETTLE / 2;
         let mut held = proving();
@@ -904,7 +908,7 @@ mod tests {
         assert_eq!(paths(held.debt().owed()), [Path::new("/w/c1")]);
 
         held.abandon_burst(now, SETTLE_SPEC);
-        assert!(!held.debt().is_empty(), "fixture: at rest, owing");
+        assert!(!held.debt().is_empty(), "fixture: at rest over what is owed");
         held.end_burst(now, SETTLE_SPEC);
         assert!(held.burst().is_none());
     }

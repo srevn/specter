@@ -21,7 +21,7 @@ const LOOK_REST: u32 = 20;
 /// One fire cycle, split by the fire-transition boundary.
 ///
 /// A burst is born of a watch that holds its anchor, which rests again as it ends. It says when the
-/// tree is read; what a read is of, the view owes, whatever the burst does
+/// tree is read; what of the tree is owed a read stands beside the view, whatever the burst does
 /// ([`crate::model::ViewDebt`]). So the fire transition (`Verifying → Awaiting`) puts a
 /// [`PostFireBurst`] in a [`PreFireBurst`]'s place and carries nothing across: every field of the
 /// first is an instant or a phase with no reader past it.
@@ -115,8 +115,8 @@ pub(crate) enum Reach {
     /// Its answer is committed and sorted, and never folded: it shows new entries, so they are
     /// watched and timed, and its "no difference" proves nothing.
     Look,
-    /// The read a window closes on: all that events said, all that the view owes, all that no watch
-    /// speaks for. Its answer is folded.
+    /// The read a window closes on: all that events said, all that is owed, all that no watch speaks
+    /// for. Its answer is folded.
     Close,
 }
 
@@ -141,7 +141,7 @@ pub(crate) enum NoteOrigin {
 ///
 /// **What is said while its commands run** may be their own write. A run a quiet tree started absorbs
 /// it ([`Self::absorbed`]), and the rebase folds it. One the deadline forced started on a tree still
-/// moving, so it absorbs nothing: the view owes what was said, and the rebase folds nothing.
+/// moving, so it absorbs nothing: what was said is owed, and the rebase folds nothing.
 ///
 /// A forced run is read after all the same, for all its commands may have written, heard or not,
 /// before the next burst's time begins. Were any of it first found in that burst's own time, it would
@@ -160,8 +160,8 @@ pub(crate) struct PostFireBurst {
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
     /// answered — each as the chain a walk reads for it ([`crate::model::EntryNote`]); the whole
     /// subtree where an overflow met the run, or its anchor left its name or refused it. Owed a fold:
-    /// the rebase reads it, and the baseline moves over it; where the rebase could not read, the
-    /// view owes it. `None` where the deadline forced the run: the view owes it from the start.
+    /// the rebase reads it, and the baseline moves over it; where the rebase could not read, it is
+    /// owed a read. `None` where the deadline forced the run: what was said is owed one at once.
     pub(super) absorbed: Option<PathScope>,
     /// When the first change came that the run does not absorb, one that would have woken a watch
     /// at rest: it wakes the burst that follows ([`PreFireBurst::woken`]), however long the run and
@@ -309,7 +309,8 @@ pub(crate) struct WindowOpening {
     pub(crate) at: Instant,
     /// At the entry an event or a bind's finding named, the anchor where the watch holds it for the
     /// first time, or anew, or the first a commit showed of the kind that reopened the window; at
-    /// none where no one entry opened it: a burst born owing, or told several things at once.
+    /// none where no one entry opened it: a burst born over what is owed, or told several things at
+    /// once.
     pub(crate) origin: WindowOrigin,
 }
 
@@ -503,7 +504,7 @@ impl PostFireBurst {
     /// says whether it absorbs ([`Self::absorbed`]). `run` holds at least one Effect, so a post-fire
     /// burst is born awaiting a completion, having failed nothing and absorbed nothing yet.
     #[must_use]
-    pub(crate) fn new(run: Run, reason: &StableReason) -> Self {
+    pub(super) fn new(run: Run, reason: &StableReason) -> Self {
         Self {
             phase: PostFirePhase::Awaiting(run),
             failed: PathScope::default(),

@@ -114,8 +114,8 @@ fn a_directory_created_and_filled_structure_only() {
 }
 
 /// `d/f` made with `d` at 1000, a byte, and filled a byte every 400 ms to 3400. The look at 1000 is
-/// `d`'s first read, after which no burst owes it, and `f` holds no watch on this mask: the closing
-/// read of the whole tree is all that reads it again, so the run waits for `f` to stop.
+/// `d`'s first read, after which it is owed no other, and `f` holds no watch on this mask: the
+/// closing read of the whole tree is all that reads it again, so the run waits for `f` to stop.
 #[test]
 fn a_file_filled_in_a_directory_first_seen_structure_only() {
     watch(STRUCTURE)
