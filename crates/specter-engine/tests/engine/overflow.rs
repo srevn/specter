@@ -7,7 +7,7 @@
 use super::{chains, path, reads_whole, undischarged, unreadable};
 use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, Sample, StateAccount, StateLabel, WatchFailure,
-    WatchRequest,
+    WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Input, StepOutput};
@@ -45,6 +45,32 @@ fn an_overflow_reseeds_a_watch_at_rest() {
     };
     assert_eq!(burst.opened, None, "nothing asked it for quiet");
     assert!(reads_whole(&harness, "w"), "{:?}", harness.request("w"));
+}
+
+/// A file whose write's note the overflow lost is found changed by the reseed's read, and nothing
+/// announced it: its writer may be at it still. The watch asks for quiet there, by a surprise, and
+/// runs once a later read finds the file as this one left it.
+#[test]
+fn a_file_an_overflow_finds_changed_waits_for_its_quiet() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("f", "/w/f"));
+    harness.read("f");
+    harness.disk_mut().write("/w/f", 1);
+    harness.step(Input::SensorOverflow);
+
+    harness.read("f");
+
+    let StateAccount::Batching { burst, .. } = harness.watch("f").state(harness.now()) else {
+        panic!("it asks for quiet: {:?}", harness.watch("f").state(harness.now()))
+    };
+    let opened = WindowAccount {
+        quiet_ms: 0,
+        opened_by: WindowTrigger::Surprise,
+        opened_path: Some(path("/w/f")),
+    };
+    assert_eq!(burst.opened, Some(opened));
+    let fired = harness.conclude("f");
+    assert_eq!(fired.effects().len(), 1, "it runs once quiet: {:?}", fired.diagnostics);
 }
 
 /// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and its
