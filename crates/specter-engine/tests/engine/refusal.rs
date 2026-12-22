@@ -6,10 +6,11 @@ use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
 use specter_core::{
     ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
-    StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
+    ProbeFailure, ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome,
+    WatchRefusal,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Disk, Harness, PRESSURE, SETTLE, anchor_request, watches,
+    DEFAULT_EVENTS, Disk, Harness, MAX_SETTLE, PRESSURE, SETTLE, anchor_request, watches,
 };
 use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;
@@ -97,6 +98,27 @@ fn a_watch_back_from_a_refusal_waits_for_quiet_over_an_emptied_directory_too() {
         let fired = harness.conclude("d");
         assert_eq!(fired.effects().len(), 1, "{:?}", fired.diagnostics);
     }
+}
+
+/// A watch whose first read gave up, and whose anchor is then refused its watch, owes nothing of
+/// the anchor it lost: back, it starts from what it finds, its first read its baseline, asking for
+/// no quiet first. Here the refusal meets it at rest, another watch's wider claim asking.
+#[test]
+fn a_watch_that_never_read_starts_from_what_it_finds_back_from_a_refusal() {
+    let mut harness = Harness::new(["/p/d/f"]);
+    harness.attach(request("d", "/p/d", DEFAULT_EVENTS));
+    harness.advance(MAX_SETTLE);
+    harness.answer("d", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
+    assert_eq!(harness.watch("d").label(), StateLabel::Idle, "fixture: its first read gave up");
+    harness.refuse_next("/p/d", PRESSURE);
+    harness.attach(request("wider", "/p/d", DEFAULT_EVENTS | ClassSet::METADATA));
+    assert_eq!(harness.watch("d").label(), StateLabel::Parked, "fixture: refused at rest");
+    harness.disk_mut().create("/p/beside");
+    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    harness.read("d");
+
+    assert_eq!(harness.watch("d").label(), StateLabel::Idle);
 }
 
 /// One refusal at an anchor two watches hold purges each one's claim, a line each, and both rest on

@@ -121,10 +121,10 @@ fn release_listed(
     }
 }
 
-/// Take `id`'s view and give back every claim under it ([`release_listed`]): the view's entries are
-/// those claims' membership, so the two go together, with the object the view was read of. Nothing
-/// where the watch holds no view, or a file's, which lists nothing below its anchor: a second call
-/// finds none.
+/// Take `id`'s view, and what was said and owed of it ([`Watch::take_view`]), and give back every
+/// claim under it ([`release_listed`]): the view's entries are those claims' membership, so the two
+/// go together, with the object the view was read of. No claim is given back where the watch holds
+/// no view, or a file's, which lists nothing below its anchor: a second call finds none.
 pub(crate) fn release_view(
     id: WatchId, tree: &mut Tree, watches: &mut Watches, out: &mut StepOutput,
 ) {

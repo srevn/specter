@@ -91,14 +91,14 @@ impl Engine {
     /// ([`PathScope::Whole`]): silence before that read proves nothing, so a `settle` spent waiting
     /// for it is a wait no reader needs.
     ///
-    /// A burst before its fire stands, with what it was told, its window, its deadline and its fold
-    /// latch: neither a loss of word nor another tree under the name says when it was last asked
-    /// for quiet. At rest one is born for the read, a Seed, and in place of a run's read in flight,
-    /// which goes with the tree it was sent for: while the run is awaited, what would send one here
-    /// waits for that read. `asked` is the entry that asks for quiet, where one does: the window
-    /// opens there at `now`, by an event. A Seed's opens at no one entry where evidence an earlier
-    /// burst parked is all that asks, and stays closed where nothing does, so that Seed concludes
-    /// on its first fully read answer.
+    /// A burst before its fire stands, its window, its deadline and its fold latch with it: neither
+    /// a loss of word nor another tree under the name says when it was last asked for quiet. At rest
+    /// one is born for the read, a Seed, and in place of a run's read in flight, which goes with
+    /// the tree it was sent for: while the run is awaited, what would send one here waits for that
+    /// read. `asked` is the entry that asks for quiet, where one does: the window opens there at
+    /// `now`, by an event. A Seed's opens at no one entry where evidence an earlier burst parked is
+    /// all that asks, and stays closed where nothing does, so that Seed concludes on its first fully
+    /// read answer.
     ///
     /// The deadline bounds that read as it bounds the window: reached while the read is in flight
     /// (a slow disk, NFS), its answer is the burst's last, and a run it forces is told by what opened

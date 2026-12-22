@@ -1119,6 +1119,17 @@ impl PreFireBurst {
         }
     }
 
+    /// The object at the anchor is gone, and what was said of it with it: what the burst was told,
+    /// what its walk in flight was sent for, and the directories it could not read. What takes the
+    /// name is owed whole ([`crate::Engine::read_whole_subtree`]); the burst's times stand.
+    pub(super) fn forget(&mut self) {
+        self.named = EntryNotes::default();
+        self.unread = PathSet::new();
+        if let PreFirePhase::Verifying { covers, .. } = &mut self.phase {
+            *covers = EntryNotes::default();
+        }
+    }
+
     /// The burst concluded on its walk's answer, and its run is held back.
     pub(super) fn drain(&mut self) {
         // A conclusion is a walk's answer's, so the phase it leaves is `Verifying`. `Draining` holds

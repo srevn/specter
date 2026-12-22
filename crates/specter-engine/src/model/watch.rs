@@ -488,9 +488,9 @@ pub(crate) struct Watch {
     /// drained by [`Self::take_standing_obligation`] at every pre-fire burst birth, which owes it:
     /// every closing read of the next burst reads it, and what that burst is told of it again is
     /// its own announcement. Every park ends its burst and every constructor drains, so it is
-    /// non-empty only between a parking terminal and the next burst's birth. Outlives anchor loss
-    /// deliberately: what was parked testifies to witnessed-but-unfired activity, so it rightly asks
-    /// the recovery Seed for quiet.
+    /// non-empty only between a parking terminal and the next burst's birth. It is owed of the object
+    /// at the anchor, and goes with that object's view ([`Self::take_view`]): what takes the name
+    /// is read whole.
     ///
     /// **Recovery rides the next signal, never a poll.** A parked residue still never fires if no
     /// in-mask event ever arrives again — parking converts "lost forever" into "lost until the next
@@ -1131,10 +1131,7 @@ impl Watch {
     }
 
     /// Drain the standing obligation, leaving it empty — called at every pre-fire burst birth, whose
-    /// burst owes it. Draining into a Seed is a semantic feature, not defensive padding: what was
-    /// parked is the witnessed-activity testimony that opens a post-loss recovery Seed's window at
-    /// its birth, so it proves quiet before it concludes — a genuinely cold attach has nothing parked
-    /// by construction (fresh watch).
+    /// burst owes it.
     #[must_use]
     pub(crate) fn take_standing_obligation(&mut self) -> PathScope {
         std::mem::take(&mut self.standing_obligation)
@@ -1248,8 +1245,14 @@ impl Watch {
         }
     }
 
-    /// Take the live view, leaving the baseline untouched.
+    /// Take the live view, the object it was read of gone from the anchor, and forget what was said
+    /// and owed of that object, whether it was read or not: what a burst that gave up parked, and
+    /// what one before its fire was told ([`PreFireBurst::forget`]). The baseline stands.
     pub(crate) fn take_view(&mut self) -> Option<TreeSnapshot> {
+        self.standing_obligation = PathScope::default();
+        if let Some(burst) = self.pre_fire_burst_mut() {
+            burst.forget();
+        }
         match &mut self.classification {
             AnchorClassification::Dir { view } => view.take().map(TreeSnapshot::Dir),
             AnchorClassification::File { view } => view.take().map(TreeSnapshot::File),

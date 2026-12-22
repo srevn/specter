@@ -4,7 +4,7 @@
 //! the baseline the watch keeps. A read rooted below the anchor that finds its root gone or denied
 //! loses nothing.
 
-use super::{lifted, path, reads_in_ms, request, said, unreadable};
+use super::{lifted, path, reads_in_ms, request, said, undischarged, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
@@ -299,6 +299,47 @@ fn a_file_placed_anew_under_an_unread_anchor_is_held_as_one_that_appeared() {
     assert_ne!(harness.request("first").correlation, unread, "its read is sent again");
     let fired = harness.conclude("first");
     assert_eq!(fired.effects().len(), 1, "it runs once: {:?}", fired.diagnostics);
+}
+
+/// What a watch was told of its anchor, and which of its directories no read could read, go with
+/// the object they were of, replaced as the burst rests or as its read is out. The one that takes
+/// the name is read whole, its own unread directory named for it; and a write heard in it, that read
+/// not taken, waits for the closing read, no listing of the last object asking for a look before
+/// it. `beside`, on the same anchor, reads the new one, so the write is heard.
+#[test]
+fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
+    for reading in [false, true] {
+        let mut harness = Harness::new(["/v/w/f"]);
+        for name in ["w", "beside"] {
+            harness.attach(request(name, "/v/w", DEFAULT_EVENTS));
+            harness.read(name);
+        }
+        harness.disk_mut().create("/v/w/a/");
+        harness.inject("/v/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.advance_to_read("w");
+        harness.answer("w", undischarged(&harness, harness.request("w"), ["/v/w/a"]));
+        if reading {
+            harness.advance_to_read("w");
+        }
+        harness.disk_mut().rename("/v/w", "/v/old");
+        for made in ["/v/w/", "/v/w/f", "/v/w/a/"] {
+            harness.disk_mut().create(made);
+        }
+
+        harness.inject("/v/w", FsEvent::Gone(Departure::Renamed));
+
+        let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+            panic!("it reads the new one: {:?}", harness.watch("w").state(harness.now()))
+        };
+        assert_eq!(burst.unread.count, 0, "reading {reading}: {:?}", burst.unread);
+        harness.read("beside");
+        let read = harness.answer("w", undischarged(&harness, harness.request("w"), ["/v/w/a"]));
+        assert_eq!(unreadable(&read), [path("/v/w/a")], "reading {reading}");
+        harness.advance(SETTLE / 5);
+        harness.disk_mut().write("/v/w/f", 1);
+        harness.inject("/v/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        assert_eq!(reads_in_ms(&harness, "w"), 100, "reading {reading}: a settle on");
+    }
 }
 
 /// A departure told of a held anchor that never left its name, as a note raised by a registration

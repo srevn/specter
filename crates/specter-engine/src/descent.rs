@@ -180,11 +180,12 @@ impl Engine {
     /// of the one it held. The watch holds it, and reads it whole at once
     /// ([`Self::read_whole_subtree`]): a burst before its fire stands, its deadline and its fold
     /// latch with it, for a replaced anchor is a change like another. What it had read of the last
-    /// object goes, the claims under it let go. One that waited comes to stand on its anchor's
-    /// directory, where it has one ([`Self::stand`]), and where it had come to rest
-    /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read. While
-    /// its run is awaited the finding waits for the read after it, which is then of the whole subtree
-    /// ([`Self::owe_whole_subtree`]), and none of this is done.
+    /// object goes, the claims under it let go, and what was said and owed of that object with it
+    /// ([`release_view`]). One that waited comes to stand on its anchor's directory, where it has
+    /// one ([`Self::stand`]), and where it had come to rest [`Diagnostic::PendingPathMaterialized`]
+    /// says its wait lifted, with the word it read. While its run is awaited the finding waits for
+    /// the read after it, which is then of the whole subtree ([`Self::owe_whole_subtree`]), and none
+    /// of this is done.
     ///
     /// What it sees for the first time asks it for quiet, at the anchor, whether that appeared,
     /// returned or took the last one's name. A baseline never set is a first hold over a path never
@@ -224,11 +225,11 @@ impl Engine {
     }
 
     /// `id`'s anchor is not there, or refused it, as `finding` says: the watch gives up all it held
-    /// of it — the read in flight, cancelled, its view's claims and its claim on the anchor, let
-    /// go, and its burst, ended with the quiet it waited for — or, where it held none, its claim
-    /// that awaited the answer. The baseline stands, for the anchor's return to be measured against.
-    /// While its run is awaited the finding waits, as at a hold ([`Self::hold_anchor`]), and the
-    /// watch gives up nothing.
+    /// of it — the read in flight, cancelled, its view, what it owed a read and the claims under
+    /// it, let go ([`release_view`]), its claim on the anchor, and its burst, ended with the quiet
+    /// it waited for — or, where it held none, its claim that awaited the answer. The baseline
+    /// stands, for the anchor's return to be measured against. While its run is awaited the finding
+    /// waits, as at a hold ([`Self::hold_anchor`]), and the watch gives up nothing.
     ///
     /// Either way it is stopped at `finding` ([`Self::stop`]): where it holds its anchor still, that
     /// moves where it stands alone.
