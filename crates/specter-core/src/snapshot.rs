@@ -468,13 +468,13 @@ impl TryFrom<EntryKind> for ResourceKind {
 ///   [`Diff::all_created`], [`Diff::all_deleted`]), so its watch gives it no Tree slot and never
 ///   asks for a watch the kernel would refuse on a directory the process may not read.
 ///
-/// Within a watch — whose scan shape and depth bounds are fixed for its life, and whose cross-fs
-/// identity bifurcates through `fs_id` rather than this variant — one identity changes variant one
-/// way only: `Denied` → `Covered`, a branch that opened. Between a listed variant and `Uncovered` a
-/// change would need a gate the config froze, and `Covered` → `Denied` would be a walk denied a
-/// directory it held a listing of, where that listing stands in. An entry the shape filters
-/// (`exclude`, a chain's positional match) is absent from the parent's `entries` map — no variant
-/// applies.
+/// Within a watch, whose scan shape is fixed for its life, one directory at one path is `Uncovered`
+/// in every listing or in none, for the gates that refuse a level read its depth and its device. It
+/// turns from `Denied` to `Covered` where its branch opened, and from `Covered` to `Denied` where
+/// it closed as a directory above it was replaced: the walk finds its earlier listing by name and
+/// identity from its root down ([`PriorDir`]), and there finds none to stand in. An entry the shape
+/// filters (`exclude`, a chain's positional match) is absent from the parent's `entries` map — no
+/// variant applies.
 ///
 /// Subtree mtime is **not** stored on `DirChild` — the canonical mtime lives at
 /// `Covered(_).root_metadata.mtime` and is consumed by the walker's mtime-skip directly off the
@@ -1018,20 +1018,22 @@ fn names(relative: &Path) -> Option<Vec<&str>> {
 // diff_dir_pair / diff_leaf
 // ---------------------------------------------------------------------------
 
-/// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at one directory, an anchor or a walk's
-/// root below it: what `new` shows over `old`.
+/// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at one path, an anchor's or a walk's
+/// root's below it: what `new` shows over `old`.
 ///
 /// Each entry it lists lies below their root, by one name or more: the root's own entry,
 /// [`EntryPath::BASE`], is a file anchor's alone ([`diff_leaf`]).
 ///
-/// Walks in lock-step, pruning equal-`dir_hash` subtrees. Each output list is in **stable depth-first
-/// pre-order**: `BTreeMap` iteration (lexicographic within a directory) then fixed recursion, so a
-/// directory entry is immediately followed by its whole subtree, before the directory's lexical
-/// siblings: [`EntryPath`]'s order. Deterministic and replay-stable (`Diff: PartialEq`) but **not**
-/// a flat lexicographic sort of `parent/child` paths: the two diverge whenever a sibling sorts
-/// between a directory and its children (`d.txt` between `d` and `d/file`, since `/` = 0x2F sorts
-/// after `.` = 0x2E). `renamed` is in old-side traversal order, not sorted by `from` (see
-/// `pair_renames`).
+/// Walks in lock-step, pruning equal-`dir_hash` subtrees: what both trees hold under one path is
+/// compared there, whichever directory holds it on each side. A directory put in another's place is
+/// deleted and created, and a file carried across into it under its own name is neither: modified
+/// where its bytes moved, or not listed. Each output list is in **stable depth-first pre-order**:
+/// `BTreeMap` iteration (lexicographic within a directory) then fixed recursion, so a directory entry
+/// is immediately followed by the entries of its subtree, before the directory's lexical siblings:
+/// [`EntryPath`]'s order. Deterministic and replay-stable (`Diff: PartialEq`) but **not** a flat
+/// lexicographic sort of `parent/child` paths: the two diverge whenever a sibling sorts between a
+/// directory and its children (`d.txt` between `d` and `d/file`, since `/` = 0x2F sorts after `.` =
+/// 0x2E). `renamed` is in old-side traversal order, not sorted by `from` (see `pair_renames`).
 ///
 /// Cross-level rename detection: the per-level walk stages what each side alone holds as `created`
 /// and `deleted`, and a `pair_renames` post-pass then pairs the two across the whole walk into
@@ -1085,8 +1087,8 @@ impl EntryRef {
     }
 }
 
-/// Stage into `out` what `new` shows over `old`, the two listings of the directory at `parent`, whose
-/// hashes differ: each caller compares them first.
+/// Stage into `out` what `new` shows over `old`, the two listings at `parent`, of one directory or
+/// of one and another in its place, whose hashes differ: each caller compares them first.
 fn collect_dir_pair(old: &DirSnapshot, new: &DirSnapshot, parent: &EntryPath, out: &mut Diff) {
     let mut old_entries = old.entries.iter().peekable();
     let mut new_entries = new.entries.iter().peekable();
@@ -1122,12 +1124,27 @@ fn collect_dir_pair(old: &DirSnapshot, new: &DirSnapshot, parent: &EntryPath, ou
     }
 }
 
+/// Stage into `out` what `new` shows over `old`, what the two listings at `parent` hold under `name`.
 fn diff_same_name(
     name: &CompactString, old: &ChildEntry, new: &ChildEntry, parent: &EntryPath, out: &mut Diff,
 ) {
     // Each arm that needs the entry's path composes it: composed here it would be built for every
     // name the two listings share, and most hold what they held.
     match (old, new) {
+        // Where the hashes agree so do the identities, for each folds its own.
+        (
+            ChildEntry::Dir(DirChild::Covered(old_listing)),
+            ChildEntry::Dir(DirChild::Covered(new_listing)),
+        ) => {
+            if old_listing.dir_hash() != new_listing.dir_hash() {
+                let relative = parent.child(name);
+                if old.fs_id() != new.fs_id() {
+                    out.deleted.push(EntryRef::new(relative.clone(), old));
+                    out.created.push(EntryRef::new(relative.clone(), new));
+                }
+                collect_dir_pair(old_listing, new_listing, &relative, out);
+            }
+        }
         (ChildEntry::Leaf(old_leaf), ChildEntry::Leaf(new_leaf))
             if old_leaf.fs_id == new_leaf.fs_id && old_leaf.kind() == new_leaf.kind() =>
         {
@@ -1135,67 +1152,25 @@ fn diff_same_name(
                 out.modified.push(EntryRef::new(parent.child(name), new));
             }
         }
-        (ChildEntry::Dir(old_dir), ChildEntry::Dir(new_dir))
-            if old_dir.fs_id() == new_dir.fs_id() =>
-        {
-            match (old_dir, new_dir) {
-                (DirChild::Covered(old_listing), DirChild::Covered(new_listing)) => {
-                    if old_listing.dir_hash() != new_listing.dir_hash() {
-                        collect_dir_pair(old_listing, new_listing, &parent.child(name), out);
-                    }
-                }
-                (DirChild::Uncovered(_), DirChild::Uncovered(_))
-                | (DirChild::Denied(_), DirChild::Denied(_)) => {
-                    // Neither side observed beyond the identity (a boundary, or a directory still
-                    // denied): no delta.
-                }
-                (DirChild::Denied(_), DirChild::Covered(_)) => {
-                    // The branch opened — the one same-fs_id flip that occurs. It stages as replaced,
-                    // and the denied side contributes nothing, so the directory and its listing
-                    // surface as created, which installs its watch through the ordinary path.
-                    stage_replaced(parent, name, old, new, out);
-                }
-                _ => {
-                    // Every other same-fs_id flip is unreachable. Between a listed variant and
-                    // `Uncovered` it would need a gate the config froze (a watch's `max_depth` is
-                    // fixed for its life, and a crossing of devices changes `fs_id`); `Covered` →
-                    // `Denied` would be a walk denied a directory it held a listing of, where that
-                    // listing stands in.
-                    //
-                    // Degrade, don't abort: a panic here stalls the single-threaded engine driver
-                    // for a compounding routing breach. Release stages the name as replaced,
-                    // surfacing the dropped coverage delta rather than silently leaking Tree watches.
-                    debug_assert!(
-                        false,
-                        "diff_same_name: a same-fs_id coverage flip other than \
-                         (Denied, Covered) is unreachable — the shape's gates \
-                         are config-frozen, and a listing stands in for its own \
-                         denied directory",
-                    );
-                    stage_replaced(parent, name, old, new, out);
-                }
-            }
+        // One boundary, of which neither side holds more than its identity.
+        (
+            ChildEntry::Dir(DirChild::Uncovered(old_fs_id)),
+            ChildEntry::Dir(DirChild::Uncovered(new_fs_id)),
+        ) if old_fs_id == new_fs_id => {}
+        // Another object at the name, by its identity, or by its kind where the kernel gave a freed
+        // number to a new entry. Or a directory one side alone lists, which comes or goes whole,
+        // its own entry with its listing: its watch is asked for, or let go, by the list it is in.
+        _ => {
+            stage(parent, name, old, &mut out.deleted);
+            stage(parent, name, new, &mut out.created);
         }
-        // The name holds another object, by its identity, or by its kind where the kernel gave a
-        // freed number to a new entry.
-        _ => stage_replaced(parent, name, old, new, out),
     }
 }
 
-/// A name whose entity changed between the two snapshots, staged on each side: what it held may have
-/// moved to another name, and what it holds come from one, as [`pair_renames`] finds.
-fn stage_replaced(
-    parent: &EntryPath, name: &CompactString, old: &ChildEntry, new: &ChildEntry, out: &mut Diff,
-) {
-    stage(parent, name, old, &mut out.deleted);
-    stage(parent, name, new, &mut out.created);
-}
-
 /// Stage `entry`, the entry `name` of the directory at `parent`, on one side of a diff, then every
-/// entry of the listing beneath it — the one primitive every staged entry passes through, and so
-/// the one gate that keeps a denied directory out of every diff. Depth-first pre-order: an entry
-/// precedes its subtree, and each level is lex-ordered by its `BTreeMap`. The output is a flat Diff
-/// for the Effect API, which does not care about reap order.
+/// entry of the listing beneath it: the one gate that keeps a denied directory out of every diff.
+/// Depth-first pre-order: an entry precedes its subtree, and each level is lex-ordered by its
+/// `BTreeMap`. The output is a flat Diff for the Effect API, which does not care about reap order.
 fn stage(
     parent: &EntryPath, name: &CompactString, entry: &ChildEntry,
     staged: &mut SmallVec<[EntryRef; 4]>,
@@ -2212,31 +2187,6 @@ mod tests {
             )
         }
 
-        /// Same-name `"dir"` whose coverage flips Covered→Uncovered at the **same** `fs_id`. The
-        /// matching `fs_id` makes `diff_same_name` reach its unreachable-flip arm; the Covered side
-        /// carries one child so the outer `dir_hash` differs (Covered-non-empty vs Uncovered) and
-        /// the walk descends into `"dir"` instead of short-circuiting at the root. Constructor-level
-        /// only — the walker's config-frozen / fs_id-changing gates make this state unreachable on
-        /// a real probe.
-        fn coverage_flip_same_fs_id_pair() -> (Arc<DirSnapshot>, Arc<DirSnapshot>) {
-            let inner = make_dir(
-                metadata(1, 500, 0),
-                BTreeMap::from_iter([(
-                    name("k"),
-                    ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 77, 0)),
-                )]),
-            );
-            let old = make_dir(
-                metadata(1, 1, 0),
-                BTreeMap::from_iter([(name("dir"), dir(500, 0, Some(inner)))]),
-            );
-            let new = make_dir(
-                metadata(2, 1, 0),
-                BTreeMap::from_iter([(name("dir"), dir(500, 0, None))]),
-            );
-            (old, new)
-        }
-
         #[test]
         fn self_is_empty() {
             let snapshot = make_dir(metadata(1, 1, 0), BTreeMap::new());
@@ -2720,37 +2670,63 @@ mod tests {
             assert!(diff.renamed.is_empty());
         }
 
-        /// A coverage flip at one identity is unreachable: loud in a debug build, and in a release
-        /// build the name staged as replaced.
+        /// A directory in another's place is deleted and created, and what the two hold is compared
+        /// by name: a file or a directory carried across is not listed, one written on the way is
+        /// modified, and what the first alone held went as what the second alone holds came.
         #[test]
-        #[cfg_attr(
-            debug_assertions,
-            should_panic(
-                expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
-            )
-        )]
-        fn a_coverage_flip_at_one_identity_is_loud_in_debug_and_stages_as_replaced() {
-            let (old, new) = coverage_flip_same_fs_id_pair();
+        fn a_directory_in_anothers_place_is_compared_name_by_name() {
+            let file = |inode, size| ChildEntry::Leaf(leaf(EntryKind::File, size, 1, inode, 0));
+            let placed = |inode, written, (at, own)| {
+                let entries = [
+                    (name("carried"), file(10, 1)),
+                    (name("sub"), listed(11)),
+                    (name("written"), file(12, written)),
+                    (name(at), own),
+                ];
+                let listing = make_dir(metadata(1, inode, 0), BTreeMap::from_iter(entries));
+                holding(Some(dir(inode, 0, Some(listing))), 1)
+            };
+            let old = placed(2, 1, ("left", file(13, 1)));
+            let new = placed(3, 2, ("made", file(14, 1)));
+
             let diff = diff_dir_pair(&old, &new);
-            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-            // Conservative over-approximation: the flipped slot plus the Covered side's observed
-            // descendants surface as Deleted; the Uncovered side contributes only the slot (no
-            // descendants were observed). Never collapses to a Rename, never aborts.
-            assert_eq!(deleted, vec!["dir", "dir/k"]);
-            assert_eq!(created, vec!["dir"]);
-            assert!(diff.renamed.is_empty(), "coverage flip must not collapse to a Rename");
+
+            assert_eq!(relative_paths(&diff.deleted), ["d", "d/left"]);
+            assert_eq!(relative_paths(&diff.created), ["d", "d/made"]);
+            assert_eq!(relative_paths(&diff.modified), ["d/written"]);
+            assert!(diff.renamed.is_empty(), "{diff:?}");
+        }
+
+        /// A boundary is its identity alone: the same one is no difference, and another is deleted
+        /// and created. So is a directory the other side lists, with what that listing holds, though
+        /// it is one object at one path: its two halves are no rename.
+        #[test]
+        fn a_boundary_is_no_difference_to_itself_alone() {
+            let boundary = |inode| dir(inode, 0, None);
+            let rows = [
+                (boundary(5), boundary(5), &[][..], &[][..]),
+                (boundary(5), boundary(6), &["d"], &["d"]),
+                (listed(5), boundary(5), &["d", "d/k"], &["d"]),
+                (boundary(5), listed(5), &["d"], &["d", "d/k"]),
+            ];
+            for (old, new, deleted, created) in rows {
+                let diff = diff_dir_pair(&holding(Some(old), 1), &holding(Some(new), 2));
+                assert_eq!(relative_paths(&diff.deleted), deleted, "{diff:?}");
+                assert_eq!(relative_paths(&diff.created), created, "{diff:?}");
+                assert!(diff.renamed.is_empty(), "{diff:?}");
+            }
         }
 
         /// A denied directory never enters a diff: at one name, a pair holding a denied entry diffs
         /// exactly as it would with that side absent. The other side stages as usual — the branch
-        /// that opened, a denied directory replaced, a directory or a leaf replaced by a denied one
-        /// — and a denied directory that appears, goes, or stays denied stages nothing.
+        /// that opened or closed, a denied directory replaced, a directory or a leaf replaced by a
+        /// denied one — and a denied directory that appears, goes, or stays denied stages nothing.
         #[test]
         fn a_denied_entry_diffs_as_an_absent_one() {
             let file = ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 6, 0));
             let pairs = [
                 (Some(denied(5)), Some(listed(5))),
+                (Some(listed(5)), Some(denied(5))),
                 (Some(denied(4)), Some(listed(5))),
                 (Some(denied(4)), Some(dir(5, 0, None))),
                 (Some(denied(4)), Some(file.clone())),
@@ -2772,15 +2748,6 @@ mod tests {
                     "{prior:?} -> {new:?}",
                 );
             }
-        }
-
-        #[cfg(debug_assertions)]
-        #[test]
-        #[should_panic(
-            expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
-        )]
-        fn diff_same_name_listing_turned_denied_trips_debug_assert() {
-            let _ = diff_dir_pair(&holding(Some(listed(5)), 1), &holding(Some(denied(5)), 2));
         }
 
         #[test]
@@ -2985,6 +2952,41 @@ mod tests {
                 let snapshot = make_dir(metadata(1, 1, 0), entries);
                 let diff = diff_dir_pair(&snapshot, &snapshot);
                 prop_assert!(diff.is_empty());
+            }
+
+            /// What the two trees do not both hold, one object under one name, is listed once, on
+            /// the side that holds it, and a directory one side alone lists on each; what they both
+            /// hold is listed where a file's bytes moved, and there alone.
+            #[test]
+            fn prop_lists_once_what_the_two_do_not_both_hold(old in arb_tree(), new in arb_tree()) {
+                let diff = diff_dir_pair(&old, &new);
+                let (old, new) = (entries_of(&old), entries_of(&new));
+                let object = |entry: &&ChildEntry| {
+                    let is_listed = matches!(entry, ChildEntry::Dir(DirChild::Covered(_)));
+                    (entry.kind(), entry.fs_id(), is_listed)
+                };
+                let both =
+                    |path: &EntryPath| old.get(path).map(object) == new.get(path).map(object);
+                let paths = |entries: &[EntryRef]| -> Vec<EntryPath> {
+                    entries.iter().map(|entry| entry.relative.clone()).collect()
+                };
+
+                let (mut gone, mut come) = (paths(&diff.deleted), paths(&diff.created));
+                for Rename { from, to } in &diff.renamed {
+                    prop_assert_eq!((from.kind, from.fs_id), (to.kind, to.fs_id));
+                    prop_assert_ne!(&from.relative, &to.relative);
+                    gone.push(from.relative.clone());
+                    come.push(to.relative.clone());
+                }
+                gone.sort();
+                come.sort();
+                prop_assert!(gone.iter().eq(old.keys().filter(|path| !both(path))), "{:?}", diff);
+                prop_assert!(come.iter().eq(new.keys().filter(|path| !both(path))), "{:?}", diff);
+                let moved = new.iter().filter(|&(path, entry)| {
+                    both(path) && matches!(entry, ChildEntry::Leaf(_)) && old[path] != *entry
+                });
+                let modified = paths(&diff.modified);
+                prop_assert!(modified.iter().eq(moved.map(|(path, _)| path)), "{:?}", diff);
             }
 
             /// Inverse symmetry: diff(a,b).created == diff(b,a).deleted (as segment-and-kind sets,
@@ -3328,6 +3330,46 @@ mod tests {
     fn arb_leaf() -> impl Strategy<Value = LeafEntry> {
         (arb_kind(), 0u64..1024, 0u64..1024, 1u64..1024, 0u64..4)
             .prop_map(|(k, size, mtime_secs, ino, dev)| leaf(k, size, mtime_secs, ino, dev))
+    }
+
+    /// A listing nested up to four deep, of leaves and of directories listed, a boundary or denied,
+    /// their names, identities and sizes so few that two of them hold one object under one name,
+    /// another under one name, and one under two names, at every depth.
+    fn arb_tree() -> impl Strategy<Value = Arc<DirSnapshot>> {
+        const INODES: std::ops::Range<u64> = 1..7;
+        fn listed(entry: BoxedStrategy<ChildEntry>) -> impl Strategy<Value = Arc<DirSnapshot>> {
+            let name = proptest::sample::select(vec!["a", "b", "c"]).prop_map(name);
+            (INODES, proptest::collection::btree_map(name, entry, 0..=3))
+                .prop_map(|(inode, entries)| make_dir(metadata(1, inode, 0), entries))
+        }
+        let entry = prop_oneof![
+            4 => (arb_kind(), 1u64..3, INODES)
+                .prop_map(|(kind, size, inode)| ChildEntry::Leaf(leaf(kind, size, 1, inode, 0))),
+            1 => INODES.prop_map(|inode| dir(inode, 0, None)),
+            1 => INODES.prop_map(denied),
+        ];
+        let entry = entry.prop_recursive(3, 24, 3, |entry| {
+            listed(entry).prop_map(|listing| ChildEntry::Dir(DirChild::Covered(listing)))
+        });
+        listed(entry.boxed())
+    }
+
+    /// Every entry of `listing` a diff may list, by its path: all but a denied directory.
+    fn entries_of(listing: &DirSnapshot) -> BTreeMap<EntryPath, &ChildEntry> {
+        let mut entries = BTreeMap::new();
+        let mut dirs = vec![(EntryPath::BASE, listing)];
+        while let Some((parent, listing)) = dirs.pop() {
+            for (name, entry) in &listing.entries {
+                let relative = parent.child(name);
+                if let ChildEntry::Dir(DirChild::Covered(below)) = entry {
+                    dirs.push((relative.clone(), below));
+                }
+                if !matches!(entry, ChildEntry::Dir(DirChild::Denied(_))) {
+                    entries.insert(relative, entry);
+                }
+            }
+        }
+        entries
     }
 
     fn arb_simple_entries() -> impl Strategy<Value = BTreeMap<CompactString, ChildEntry>> {

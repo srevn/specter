@@ -5,10 +5,10 @@
 //!
 //! Output ordering: each list is in stable depth-first pre-order — `BTreeMap` iteration
 //! (lexicographic within a directory) plus fixed recursion, so a directory entry is immediately
-//! followed by its whole subtree, before the directory's lexical siblings. Deterministic and
-//! replay-stable (`Diff: PartialEq`) but **not** a flat lexicographic sort of `parent/child` paths.
-//! `renamed` follows the old side's (deleted) traversal order, not a sort by `from`. `modified`
-//! carries the *new* entry's `EntryRef` payload (downstream consumers read the new state).
+//! followed by the entries of its subtree, before the directory's lexical siblings. Deterministic
+//! and replay-stable (`Diff: PartialEq`) but **not** a flat lexicographic sort of `parent/child`
+//! paths. `renamed` follows the old side's (deleted) traversal order, not a sort by `from`.
+//! `modified` carries the *new* entry's `EntryRef` payload (downstream consumers read the new state).
 //!
 //! Hardlinks (same inode at several paths) collide in the `fs_id` rename map; later entry wins, a
 //! stated limit.

@@ -91,6 +91,29 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
     assert_eq!(listed(&harness), ["d"], "and is not the view");
 }
 
+/// A directory swapped for another that its file was carried into: the commit asks for the watch of
+/// the directory that took the name, and for no other, for the file under its name is the one the
+/// view held, and its watch stands.
+#[test]
+fn a_file_carried_across_a_directory_swap_keeps_its_watch() {
+    let mut harness = Harness::new(["/w/d/f"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().create("/w/n/");
+    harness.disk_mut().rename("/w/d/f", "/w/n/f");
+    harness.disk_mut().remove("/w/d");
+    harness.disk_mut().rename("/w/n", "/w/d");
+    harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    let asked = harness.watcher().asks().len();
+
+    let fired = harness.conclude("w");
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/d"]);
+    assert_eq!(harness.watcher().watched("/w/d/f"), Some(DEFAULT_EVENTS));
+    assert_eq!(fired.effects().len(), 1, "another directory runs: {:?}", fired.diagnostics);
+}
+
 /// A read that could not read a directory names it at the first answer that meets it, and again only
 /// for one that joins it, until a read of all it was sent for clears the set: a change heard inside
 /// that read keeps the burst from concluding on it, and the directory is named again.
