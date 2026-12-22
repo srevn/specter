@@ -30,7 +30,7 @@ pub use account::{
 };
 pub use diagnostic::{
     AbsorbMode, BurstHelper, ClaimKind, DescentWitness, DetachReason, Diagnostic, DiagnosticTag,
-    ForcedWindow, LossyPath, MintEntry, WatchRef, WatchRefusal, WatchStateDiscriminant,
+    LossyPath, MintEntry, WatchRef, WatchRefusal, WatchStateDiscriminant, WindowOrigin,
     WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};

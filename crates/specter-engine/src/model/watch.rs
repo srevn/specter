@@ -1401,7 +1401,7 @@ mod tests {
 
     /// `watch` holding a post-fire burst whose run failed `failed`.
     fn run_failed(watch: &mut Watch, failed: PathScope) {
-        let mut burst = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
+        let mut burst = batching_burst().into_post_fire(run(1, 1), &StableReason::Natural);
         burst.failed = failed;
         watch.transition_state(WatchState::Active(ActiveBurst::PostFire(Box::new(burst))));
     }
@@ -1547,9 +1547,9 @@ mod tests {
     use super::AbsorbMode;
     use crate::model::burst::{
         ActiveBurst, AwaitVerdict, EntryNote, EntryNotes, PathScope, PostFireBurst, PostFirePhase,
-        PreFireBurst, PreFirePhase, Reach, Residual, StableReason, WindowOpening,
+        PreFireBurst, PreFirePhase, Reach, Residual, StableReason,
     };
-    use crate::testkit::{awaiting, batching_burst, held, path_set, rebasing, run};
+    use crate::testkit::{awaiting, batching_burst, held, opened, path_set, rebasing, run};
     use specter_core::{
         CorrelationId, EffectOutcome, ProbeCorrelation, ProofObligation, WindowTrigger,
     };
@@ -1584,12 +1584,12 @@ mod tests {
             WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst()))),
             WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 PostFirePhase::Awaiting(run(1, 1)),
-                StableReason::Natural,
+                &StableReason::Natural,
                 Residual::default(),
             )))),
             WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 rebasing(),
-                StableReason::Natural,
+                &StableReason::Natural,
                 Residual::default(),
             )))),
         ] {
@@ -1610,11 +1610,7 @@ mod tests {
             watch
         };
         let asked = || PreFireBurst {
-            opened: Some(WindowOpening {
-                at: Instant::now(),
-                by: WindowTrigger::Event,
-                path: None,
-            }),
+            opened: Some(opened(Instant::now(), WindowTrigger::Event)),
             ..batching_burst()
         };
         let absorbing = || {
@@ -1744,7 +1740,7 @@ mod tests {
     fn active_post_fire() -> WatchState {
         WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
             rebasing(),
-            StableReason::Natural,
+            &StableReason::Natural,
             Residual::default(),
         ))))
     }
@@ -1777,7 +1773,7 @@ mod tests {
 
     fn rebasing_post(named: EntryNotes) -> PostFireBurst {
         let residual = Residual { named, ..Residual::default() };
-        PostFireBurst::new(rebasing(), StableReason::Natural, residual)
+        PostFireBurst::new(rebasing(), &StableReason::Natural, residual)
     }
 
     /// The standing-obligation park edge parks what the live burst owes a read, unioned onto what
@@ -1951,11 +1947,7 @@ mod tests {
             "nothing asked a cold read for quiet"
         );
 
-        let asked = crate::model::burst::WindowOpening {
-            at: Instant::now(),
-            by: specter_core::WindowTrigger::Event,
-            path: None,
-        };
+        let asked = opened(Instant::now(), WindowTrigger::Event);
         watch.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
         watch.note_suppressed();
         assert_eq!(spawn_state(&watch).suppressed_count(), 1, "an event asked");
@@ -2270,7 +2262,7 @@ mod tests {
                     obligation: ProofObligation::WholeSubtree,
                     sent: Instant::now(),
                 },
-                StableReason::Natural,
+                &StableReason::Natural,
                 Residual::default(),
             ),
         ))));

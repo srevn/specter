@@ -10,8 +10,8 @@ use crate::output::StepOutput;
 use crate::transitions::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
-    BurstHelper, ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation,
-    SettleSpec, WatchId, WatchStateDiscriminant, WindowTrigger,
+    BurstHelper, ClassSet, Diagnostic, DirSnapshot, EntryPath, LossyPath, NonEmptyPathSet,
+    ProofObligation, SettleSpec, WatchId, WatchStateDiscriminant, WindowOrigin, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -121,8 +121,7 @@ impl Engine {
         let parked = watch.take_standing_obligation();
         let opened = (asked.is_some() || !parked.is_empty()).then_some(WindowOpening {
             at: now,
-            by: WindowTrigger::Event,
-            path: asked,
+            origin: WindowOrigin { by: WindowTrigger::Event, path: asked.map(LossyPath::from) },
         });
         if let Some(burst) = watch.pre_fire_burst_mut() {
             burst.name_covers();
@@ -168,8 +167,10 @@ impl Engine {
         let parked = watch.take_standing_obligation();
         let opened = WindowOpening {
             at: now,
-            by: WindowTrigger::Event,
-            path: Some(Arc::clone(trigger.path())),
+            origin: WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Arc::clone(trigger.path()).into()),
+            },
         };
         let mut named = EntryNotes::default();
         named.note(trigger);
@@ -211,8 +212,10 @@ impl Engine {
                     burst.residual.named.note(note.clone());
                     burst.residual.opened = Some(WindowOpening {
                         at: now,
-                        by: WindowTrigger::Event,
-                        path: Some(Arc::clone(note.path())),
+                        origin: WindowOrigin {
+                            by: WindowTrigger::Event,
+                            path: Some(Arc::clone(note.path()).into()),
+                        },
                     });
                     burst.residual.woken.get_or_insert(now);
                 }
@@ -228,8 +231,10 @@ impl Engine {
         burst.named.note(note.clone());
         burst.opened = Some(WindowOpening {
             at: now,
-            by: WindowTrigger::Event,
-            path: Some(Arc::clone(note.path())),
+            origin: WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Arc::clone(note.path()).into()),
+            },
         });
         let rests_again = match burst.phase() {
             PreFirePhase::Batching { until } => burst.rest(settle).1 < *until,
@@ -257,9 +262,9 @@ impl Engine {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
     /// every later closing read, with what its commit showed that no event announced; the window
-    /// reopens at `now` where the commit asked, by what `reopening` says and at its entry. A look
-    /// holds the burst's next read [`LOOK_REST`] times what it cost, from its answer; a closing read
-    /// clears `unread`, so a directory that closes again is named again.
+    /// reopens at `now` where the commit asked, by what `reopening` says. A look holds the burst's
+    /// next read [`LOOK_REST`] times what it cost, from its answer; a closing read clears `unread`,
+    /// so a directory that closes again is named again.
     pub(crate) fn note_walk_read(
         &mut self, watch: WatchId, reopening: Option<WindowReopening>, now: Instant,
     ) {
@@ -280,9 +285,9 @@ impl Engine {
                 Reach::Close => burst.unread = PathSet::new(),
             }
         }
-        if let Some(WindowReopening { by, owed, path }) = reopening {
+        if let Some(WindowReopening { origin, owed }) = reopening {
             burst.owed.extend(owed);
-            burst.opened = Some(WindowOpening { at: now, by, path: Some(path) });
+            burst.opened = Some(WindowOpening { at: now, origin });
         }
     }
 
@@ -335,7 +340,7 @@ impl Engine {
     /// The burst concluded by `reason`, and ends: what its closing read proved, it owes no more
     /// ([`crate::model::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
     /// burst, either of which carries what is left.
-    pub(crate) fn discharge(&mut self, watch: WatchId, reason: StableReason) {
+    pub(crate) fn discharge(&mut self, watch: WatchId, reason: &StableReason) {
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
             burst.discharge(reason);
         }
@@ -455,7 +460,7 @@ impl Engine {
     /// each command is bounded by its own deadline, where it runs, and a run ends at its last
     /// completion alone.
     pub(crate) fn transition_to_awaiting(
-        &mut self, id: WatchId, run: Run, reason: StableReason, out: &mut StepOutput,
+        &mut self, id: WatchId, run: Run, reason: &StableReason, out: &mut StepOutput,
     ) {
         if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
             return;
@@ -715,7 +720,8 @@ mod tests {
     use specter_core::{
         ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, EntryPath, FsEvent, FsIdentity,
         LeafEntry, ProbeFailure, ProbeOutcome, ProbeRead, ProofAuthority, ProofObligation,
-        ResourceId, ResourceKind, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowTrigger,
+        ResourceId, ResourceKind, SubtreeScan, SubtreeWalk, WatchId, WatchRequest, WindowOrigin,
+        WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -851,7 +857,10 @@ mod tests {
             assert_eq!(burst.deadline(), Deadline::Armed(t0 + MAX_SETTLE), "the same burst");
             assert_eq!(
                 burst.opened,
-                Some(WindowOpening { at, by: WindowTrigger::Event, path: Some(opened) }),
+                Some(WindowOpening {
+                    at,
+                    origin: WindowOrigin { by: WindowTrigger::Event, path: Some(opened.into()) },
+                }),
             );
             let PreFirePhase::Verifying { covers, .. } = burst.phase() else {
                 panic!("it reads at once: {:?}", burst.phase())
@@ -1202,8 +1211,10 @@ mod tests {
             burst.opened,
             Some(WindowOpening {
                 at: last_event,
-                by: WindowTrigger::Event,
-                path: Some(Arc::clone(&file))
+                origin: WindowOrigin {
+                    by: WindowTrigger::Event,
+                    path: Some(Arc::clone(&file).into()),
+                },
             }),
             "the window opened at the most recent note",
         );
@@ -1473,9 +1484,11 @@ mod tests {
         engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
         let _ = engine.take_owner_probe(watch);
         let surprise = WindowReopening {
-            by: WindowTrigger::Surprise,
+            origin: WindowOrigin {
+                by: WindowTrigger::Surprise,
+                path: Some(Arc::clone(&anchor_path).into()),
+            },
             owed: std::iter::once(Arc::clone(&anchor_path)).collect(),
-            path: Arc::clone(&anchor_path),
         };
         engine.note_walk_read(watch, Some(surprise), now);
         engine.note(

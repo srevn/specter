@@ -7,8 +7,8 @@
 use super::{lifted, path, request, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, DiagnosticTag, EffectCompletion,
-    EffectOutcome, EntryKind, ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome,
-    StateAccount, StateLabel, UnwatchableKind, WatchOutcome, WindowAccount, WindowTrigger,
+    EffectOutcome, EntryKind, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateAccount,
+    StateLabel, UnwatchableKind, WatchOutcome, WindowAccount, WindowOrigin, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, ReactionAccount};
@@ -68,7 +68,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         _ => None,
     });
     let anchor = Some(path("/watch/app.log"));
-    assert_eq!(fired, Some(&Some(ForcedWindow { by: WindowTrigger::Event, path: anchor })));
+    assert_eq!(fired, Some(&Some(WindowOrigin { by: WindowTrigger::Event, path: anchor })));
 }
 
 /// An attach over a path that is there finds its anchor before it ever rested: it says no line of

@@ -4,9 +4,11 @@
 use super::{MAX_SETTLE, SETTLE};
 use crate::model::{
     ActiveBurst, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, ProbeSlot, Run,
-    StableReason, WatchState,
+    StableReason, WatchState, WindowOpening,
 };
-use specter_core::{CorrelationId, EntryPath, ProofObligation, SettleSpec};
+use specter_core::{
+    CorrelationId, EntryPath, ProofObligation, SettleSpec, WindowOrigin, WindowTrigger,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,7 +25,7 @@ pub(crate) fn run(first: u64, len: u32) -> Run {
 #[must_use]
 pub(crate) fn awaiting(run: Run) -> WatchState {
     WatchState::Active(ActiveBurst::PostFire(Box::new(
-        batching_burst().into_post_fire(run, StableReason::Natural),
+        batching_burst().into_post_fire(run, &StableReason::Natural),
     )))
 }
 
@@ -62,6 +64,12 @@ pub(crate) fn batching_burst() -> PreFireBurst {
     let spec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
     let named = EntryNotes::default();
     PreFireBurst::new(named, PathScope::default(), None, None, Instant::now(), spec)
+}
+
+/// A window `by` opened at `at`, at no one entry.
+#[must_use]
+pub(crate) const fn opened(at: Instant, by: WindowTrigger) -> WindowOpening {
+    WindowOpening { at, origin: WindowOrigin { by, path: None } }
 }
 
 /// A rebase in flight that no test answers: its slot idle, of its anchor's whole tree.

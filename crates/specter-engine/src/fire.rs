@@ -5,8 +5,8 @@ use crate::Engine;
 use crate::model::{Reaction, Run, RunEnd, StableReason};
 use crate::output::StepOutput;
 use specter_core::{
-    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, ForcedWindow,
-    LossyPath, ResourceKind, WatchId,
+    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, ResourceKind,
+    WatchId,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ impl Engine {
     /// or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and the burst ends
     /// ([`Self::restart_or_finish`]), restarting on it.
     pub(crate) fn conclude(
-        &mut self, id: WatchId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, reason: &StableReason, now: Instant, out: &mut StepOutput,
     ) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
@@ -84,8 +84,8 @@ impl Engine {
     /// the anchor, carrying the diff where its program reads one; a per-file run's one Effect for
     /// each file [`stable_files`] gives, each taking the next number in their order. The diff is
     /// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced
-    /// the conclusion (`reason`), every Effect is told so, and its line says what the deadline cut
-    /// short ([`ForcedWindow`]).
+    /// the conclusion (`reason`), every Effect is told so, and its line says what last opened the
+    /// window the deadline cut short.
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none. A
     /// watch that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
@@ -93,7 +93,7 @@ impl Engine {
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
-        &mut self, id: WatchId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, reason: &StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
         let watch = self.watches.get(id)?;
         // A conclusion hands over a watch that runs: a breach runs nothing, loud in dev, never
@@ -103,15 +103,9 @@ impl Engine {
             return None;
         };
         let spec = &self.watches.parameters(origin).spawn;
-        // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
-        // fire transition drops only after this: its entry is read off the same window.
         let forced = match reason {
             StableReason::Natural => None,
-            StableReason::Forced(by) => {
-                let path =
-                    watch.pre_fire_burst().and_then(|burst| burst.opened.as_ref()?.path.clone());
-                Some(ForcedWindow { by, path: path.map(LossyPath::from) })
-            }
+            StableReason::Forced(origin) => Some(origin.clone()),
         };
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.

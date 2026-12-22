@@ -519,7 +519,7 @@ mod tests {
     mod holding_descendants {
         use super::*;
         use crate::model::WindowOpening;
-        use crate::testkit::batching_burst;
+        use crate::testkit::{batching_burst, opened};
         use specter_core::WindowTrigger;
         use std::time::Instant;
 
@@ -533,7 +533,7 @@ mod tests {
 
         /// What an event asks of a burst: quiet, from now.
         fn asked() -> WindowOpening {
-            WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None }
+            opened(Instant::now(), WindowTrigger::Event)
         }
 
         /// A watch at `resource` under the default scan, holding it as `kind`, driven into a pre-fire

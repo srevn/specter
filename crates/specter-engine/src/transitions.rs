@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, Diagnostic, EffectCompletion, EntryPath, FsEvent,
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
-    ResourceKind, SettleSpec, WatchId, WindowTrigger, diff_leaf,
+    ResourceKind, SettleSpec, WatchId, WindowOrigin, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -310,9 +310,11 @@ impl Engine {
         match &commit.prior {
             PriorView::Nothing => None,
             PriorView::Absence => (!commit.diff.created.is_empty()).then(|| WindowReopening {
-                by: WindowTrigger::Event,
+                origin: WindowOrigin {
+                    by: WindowTrigger::Event,
+                    path: Some(Arc::clone(watch.path()).into()),
+                },
                 owed: PathSet::new(),
-                path: Arc::clone(watch.path()),
             }),
             PriorView::View(prior) => reopens(
                 &commit.diff,
@@ -758,7 +760,7 @@ impl Engine {
             return;
         };
         match quiescence_verdict(authority, burst.deadline(), burst.window(sent, settle)) {
-            QuiescenceVerdict::Stable(reason) => self.conclude(id, reason, now, out),
+            QuiescenceVerdict::Stable(reason) => self.conclude(id, &reason, now, out),
             QuiescenceVerdict::Retry => self.transition_to_batching(id, out),
             QuiescenceVerdict::Abandon { first_unread } => {
                 out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {

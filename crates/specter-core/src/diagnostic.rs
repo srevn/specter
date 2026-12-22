@@ -182,10 +182,9 @@ pub enum WindowTrigger {
 
 crate::words!(WindowTrigger { Event: "event", Surprise: "surprise" });
 
-/// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
-/// window, and at which entry.
+/// What last opened a burst's window, and at which entry: none where no one entry did.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ForcedWindow {
+pub struct WindowOrigin {
     pub by: WindowTrigger,
     pub path: Option<LossyPath>,
 }
@@ -492,13 +491,14 @@ pub enum Diagnostic {
     /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` one — the diagnostic
     /// aggregates the pass so a one-watch-many-files burst is one wire event, not N. `forced` is
-    /// what the burst's deadline cut short where it forced the run; a forced conclusion that runs
-    /// nothing — a view its baseline holds, a fold — says nothing of its deadline.
+    /// what last opened the window the burst's deadline cut short, where it forced the run; a forced
+    /// conclusion that runs nothing — a view its baseline holds, a fold — says nothing of its
+    /// deadline.
     WatchFired {
         #[serde(flatten)]
         watch: WatchRef,
         count: NonZeroU32,
-        forced: Option<ForcedWindow>,
+        forced: Option<WindowOrigin>,
     },
     /// A watch's run ended with `failures.count` of its `commands` failed, the last of them as
     /// `failures.last` says. Said once a run, at its last completion, which need not be a failure's;

@@ -8,8 +8,8 @@ use super::{chains, reads_whole, request, said, undischarged, unreadable};
 use specter_core::testkit::true_program;
 use specter_core::{
     ClassSet, Departure, Diagnostic, DiagnosticTag, EffectCompletion, EffectOutcome, EffectScope,
-    EntryPath, ForcedWindow, FsEvent, LossyPath, SpawnSpec, StateAccount, StateLabel, Termination,
-    WatchRequest, WindowTrigger,
+    EntryPath, FsEvent, LossyPath, SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest,
+    WindowOrigin, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE};
 use specter_engine::{Input, StepOutput};
@@ -91,7 +91,7 @@ fn force_fire_emits_effect_with_forced_true() {
         _ => None,
     });
     let window =
-        ForcedWindow { by: WindowTrigger::Event, path: Some(LossyPath::from(Path::new("/src/a"))) };
+        WindowOrigin { by: WindowTrigger::Event, path: Some(LossyPath::from(Path::new("/src/a"))) };
     assert_eq!(
         cut_short,
         Some(&Some(window)),
@@ -126,7 +126,7 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
-    let window = ForcedWindow {
+    let window = WindowOrigin {
         by: WindowTrigger::Surprise,
         path: Some(LossyPath::from(Path::new("/src/late"))),
     };

@@ -28,8 +28,8 @@
 //! ([`crate::ipc::client::tail::run`] reuses one buffer for the lifetime of the subscription).
 
 use specter_core::{
-    Diagnostic, EffectOutcome, Failures, ForcedWindow, ProbeFailure, Termination, WatchFailure,
-    WatchRef, WatchRefusal,
+    Diagnostic, EffectOutcome, Failures, ProbeFailure, Termination, WatchFailure, WatchRef,
+    WatchRefusal, WindowOrigin,
 };
 use std::fmt::{self, Display, Write as _};
 
@@ -212,7 +212,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         }
         Diagnostic::WatchFired { count, forced, .. } => {
             field(out, styler, "count", count)?;
-            optional_field(out, styler, "forced", forced.as_ref().map(forced_window_token))
+            optional_field(out, styler, "forced", forced.as_ref().map(window_origin_token))
         }
         Diagnostic::RunFailed { commands, failures: Failures { count, last }, .. } => {
             field(out, styler, "commands", commands)?;
@@ -279,10 +279,10 @@ fn outcome_token(outcome: EffectOutcome) -> impl Display {
 
 /// One token, as a line's field takes it: `event(/srv/a/log)`, or the word alone where no one entry
 /// opened the window.
-fn forced_window_token(window: &ForcedWindow) -> impl Display + '_ {
-    fmt::from_fn(move |f| match &window.path {
-        Some(path) => write!(f, "{}({path})", window.by),
-        None => window.by.fmt(f),
+fn window_origin_token(origin: &WindowOrigin) -> impl Display + '_ {
+    fmt::from_fn(move |f| match &origin.path {
+        Some(path) => write!(f, "{}({path})", origin.by),
+        None => origin.by.fmt(f),
     })
 }
 
@@ -294,7 +294,7 @@ mod tests {
     use crate::testkit::{stream_lines, strip_ansi};
     use specter_core::testkit::key;
     use specter_core::{
-        Diagnostic, ForcedWindow, ProbeFailure, ResourceKind, WatchRef, WindowTrigger,
+        Diagnostic, ProbeFailure, ResourceKind, WatchRef, WindowOrigin, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -312,7 +312,7 @@ mod tests {
                 minted_by: None,
             },
             count: NonZeroU32::MIN,
-            forced: Some(ForcedWindow {
+            forced: Some(WindowOrigin {
                 by: WindowTrigger::Event,
                 path: Some(Path::new("/srv/a\t\u{9b}\\b").into()),
             }),

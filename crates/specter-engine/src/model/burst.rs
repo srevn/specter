@@ -5,7 +5,8 @@ use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
     ChildEntry, ClassSet, CorrelationId, Diff, EffectOutcome, EntryKind, EntryPath, EntryRef,
-    Failures, FsEvent, LeafEntry, ProofAuthority, ProofObligation, SettleSpec, WindowTrigger,
+    Failures, FsEvent, LeafEntry, LossyPath, ProofAuthority, ProofObligation, SettleSpec,
+    WindowOrigin, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -573,19 +574,18 @@ pub(crate) enum AwaitVerdict {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct WindowOpening {
     pub(crate) at: Instant,
-    pub(crate) by: WindowTrigger,
-    /// The entry an event or a bind's finding named, the anchor where the watch holds it for the
-    /// first time, or anew, or the first a commit showed of the kind that reopened the window. `None`
-    /// where no one entry opened it: a burst born owing, or told several things at once.
-    pub(crate) path: Option<Arc<Path>>,
+    /// At the entry an event or a bind's finding named, the anchor where the watch holds it for the
+    /// first time, or anew, or the first a commit showed of the kind that reopened the window; at
+    /// none where no one entry opened it: a burst born owing, or told several things at once.
+    pub(crate) origin: WindowOrigin,
 }
 
 /// The window a walk's answer met: closed where it had closed by the time the walk was sent and
 /// nothing reopened it since, open otherwise, by what last opened it ([`PreFireBurst::window`]).
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Window {
+pub(crate) enum Window<'a> {
     Closed,
-    Open(WindowTrigger),
+    Open(&'a WindowOrigin),
 }
 
 /// A burst's bound: the instant it falls at, its birth `max_settle` on. Reached, the next answer of
@@ -600,14 +600,12 @@ pub(crate) enum Deadline {
 /// close.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct WindowReopening {
-    /// A surprise where any difference went unannounced; an event where every one was, and an entry
-    /// was seen for the first time.
-    pub(crate) by: WindowTrigger,
+    /// By a surprise where any difference went unannounced; by an event where every one was, and an
+    /// entry was seen for the first time. At the first difference of that kind, a renamed entry's
+    /// at its new name; at the anchor where the commit was made over no view.
+    pub(crate) origin: WindowOrigin,
     /// What the answer showed that no event announced, each owed a read by every later close.
     pub(crate) owed: PathSet,
-    /// The entry of the first difference of the kind `by` says, a renamed entry at its new name;
-    /// the anchor where the commit was made over no view.
-    pub(crate) path: Arc<Path>,
 }
 
 /// What a commit shows that a burst's window reopens for, against what the burst was told and owes.
@@ -650,8 +648,8 @@ pub(crate) fn reopens(
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.check(diff, prior, answer, proof);
     let (by, relative) = sort.reopening?;
-    let path = Arc::from(relative.under(base));
-    Some(WindowReopening { by, owed: sort.owed.into_iter().collect(), path })
+    let origin = WindowOrigin { by, path: Some(LossyPath::from(&*relative.under(base))) };
+    Some(WindowReopening { origin, owed: sort.owed.into_iter().collect() })
 }
 
 /// [`reopens`]' tally over one diff, its entries' relative paths read under `base`.
@@ -888,10 +886,10 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafE
 
 /// Why a [`QuiescenceVerdict::Stable`] concluded: its window closed, or its deadline cut the window
 /// short, by what last opened it.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) enum StableReason {
     Natural,
-    Forced(WindowTrigger),
+    Forced(WindowOrigin),
 }
 
 /// Verdict of one answer, [`quiescence_verdict`]'s projection of `(certificate × deadline × window)`,
@@ -920,7 +918,7 @@ pub(crate) enum QuiescenceVerdict {
 /// forced by what kept the window open.
 #[must_use]
 pub(crate) fn quiescence_verdict(
-    authority: &ProofAuthority, deadline: Deadline, window: Window,
+    authority: &ProofAuthority, deadline: Deadline, window: Window<'_>,
 ) -> QuiescenceVerdict {
     match (authority, deadline, window) {
         (ProofAuthority::Undischarged { .. }, Deadline::Armed(_), _) => QuiescenceVerdict::Retry,
@@ -933,8 +931,8 @@ pub(crate) fn quiescence_verdict(
         (ProofAuthority::Authoritative, Deadline::Armed(_), Window::Open(_)) => {
             QuiescenceVerdict::Retry
         }
-        (ProofAuthority::Authoritative, Deadline::Reached, Window::Open(by)) => {
-            QuiescenceVerdict::Stable(StableReason::Forced(by))
+        (ProofAuthority::Authoritative, Deadline::Reached, Window::Open(origin)) => {
+            QuiescenceVerdict::Stable(StableReason::Forced(origin.clone()))
         }
     }
 }
@@ -1017,9 +1015,9 @@ impl PreFireBurst {
     /// since; closed otherwise. A walk sent at its window's close whose answer reopened nothing meets
     /// it closed.
     #[must_use]
-    pub(crate) fn window(&self, sent: Instant, settle: Duration) -> Window {
+    pub(crate) fn window(&self, sent: Instant, settle: Duration) -> Window<'_> {
         match &self.opened {
-            Some(WindowOpening { at, by, .. }) if *at + settle > sent => Window::Open(*by),
+            Some(WindowOpening { at, origin }) if *at + settle > sent => Window::Open(origin),
             Some(_) | None => Window::Closed,
         }
     }
@@ -1113,9 +1111,10 @@ impl PreFireBurst {
     /// read found motion no event had said ([`WindowTrigger::Surprise`]) and the deadline cut its
     /// window short — nothing will announce the next motion there, so it stays owed, for the burst
     /// it restarts.
-    pub(crate) fn discharge(&mut self, reason: StableReason) {
-        if reason != StableReason::Forced(WindowTrigger::Surprise) {
-            self.owed = PathScope::default();
+    pub(crate) fn discharge(&mut self, reason: &StableReason) {
+        match reason {
+            StableReason::Forced(WindowOrigin { by: WindowTrigger::Surprise, .. }) => {}
+            StableReason::Natural | StableReason::Forced(_) => self.owed = PathScope::default(),
         }
     }
 
@@ -1147,7 +1146,7 @@ impl PreFireBurst {
     ///
     /// `run` holds at least one Effect, so a post-fire burst is born awaiting a completion.
     #[must_use]
-    pub(crate) fn into_post_fire(mut self, run: Run, reason: StableReason) -> PostFireBurst {
+    pub(crate) fn into_post_fire(mut self, run: Run, reason: &StableReason) -> PostFireBurst {
         PostFireBurst::new(
             PostFirePhase::Awaiting(run),
             reason,
@@ -1179,7 +1178,7 @@ impl PostFireBurst {
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
     pub(super) const fn new(
-        phase: PostFirePhase, reason: StableReason, residual: Residual,
+        phase: PostFirePhase, reason: &StableReason, residual: Residual,
     ) -> Self {
         Self {
             phase,
@@ -1346,9 +1345,15 @@ impl Residual {
         let Self { named, mut owed, opened, woken } = self;
         owed.union(parked);
         let opened = if owed.is_empty() {
-            opened.unwrap_or(WindowOpening { at: now, by: WindowTrigger::Event, path: None })
+            opened.unwrap_or(WindowOpening {
+                at: now,
+                origin: WindowOrigin { by: WindowTrigger::Event, path: None },
+            })
         } else {
-            WindowOpening { at: now, by: WindowTrigger::Surprise, path: None }
+            WindowOpening {
+                at: now,
+                origin: WindowOrigin { by: WindowTrigger::Surprise, path: None },
+            }
         };
         PreFireBurst::new(named, owed, Some(opened), woken, now, spec)
     }
@@ -1413,9 +1418,11 @@ mod tests {
     use super::{
         AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet, PostFireBurst,
         PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd, StableReason,
-        Window, WindowOpening, WindowTrigger, quiescence_verdict,
+        Window, WindowOpening, WindowOrigin, WindowTrigger, quiescence_verdict,
     };
-    use crate::testkit::{MAX_SETTLE, SETTLE, batching_burst, held, path_set, rebasing, run};
+    use crate::testkit::{
+        MAX_SETTLE, SETTLE, batching_burst, held, opened, path_set, rebasing, run,
+    };
     use specter_core::testkit::entry_path;
     use specter_core::{CorrelationId, EffectOutcome, ProofAuthority, SettleSpec, Termination};
     use std::num::NonZeroU32;
@@ -1425,6 +1432,11 @@ mod tests {
 
     /// What the cells' bursts are timed by.
     const SPEC: SettleSpec = SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE };
+
+    /// The reason of a forced conclusion whose window `by` last opened, at no one entry.
+    fn forced(by: WindowTrigger) -> StableReason {
+        StableReason::Forced(opened(Instant::now(), by).origin)
+    }
 
     fn non_zero(count: u32) -> NonZeroU32 {
         NonZeroU32::new(count).expect("a count of commands is never zero")
@@ -1440,7 +1452,8 @@ mod tests {
             ["b/denied", "a/denied"].into_iter().map(|p| Arc::from(Path::new(p))).collect(),
         );
         let (armed, reached) = (Deadline::Armed(Instant::now()), Deadline::Reached);
-        let open = Window::Open(WindowTrigger::Surprise);
+        let origin = opened(Instant::now(), WindowTrigger::Surprise).origin;
+        let open = Window::Open(&origin);
         for window in [Window::Closed, open] {
             assert_eq!(quiescence_verdict(&undischarged, armed, window), QuiescenceVerdict::Retry);
             assert_eq!(
@@ -1458,7 +1471,7 @@ mod tests {
         assert_eq!(quiescence_verdict(&read, armed, open), QuiescenceVerdict::Retry);
         assert_eq!(
             quiescence_verdict(&read, reached, open),
-            QuiescenceVerdict::Stable(StableReason::Forced(WindowTrigger::Surprise)),
+            QuiescenceVerdict::Stable(forced(WindowTrigger::Surprise)),
         );
     }
 
@@ -1470,7 +1483,7 @@ mod tests {
     fn a_run_counts_to_its_end() {
         let run = run(5, 3);
         assert_eq!((run.len(), run.outstanding()), (non_zero(3), 3));
-        let mut burst = batching_burst().into_post_fire(run, StableReason::Natural);
+        let mut burst = batching_burst().into_post_fire(run, &StableReason::Natural);
         let mut complete = |number, outcome| {
             burst.note_effect_completion(CorrelationId::from(number), outcome, Path::new("/w"))
         };
@@ -1496,7 +1509,7 @@ mod tests {
         let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
         let files = ["", "a", "d/b"].map(entry_path).into();
         let run = Run::with_files(CorrelationId::from(5), files).expect("three files");
-        let mut per_file = batching_burst().into_post_fire(run, StableReason::Natural);
+        let mut per_file = batching_burst().into_post_fire(run, &StableReason::Natural);
         for (number, outcome) in [(5, failed), (9, failed), (6, EffectOutcome::Ok), (7, failed)] {
             let _ = per_file.note_effect_completion(CorrelationId::from(number), outcome, base);
         }
@@ -1506,7 +1519,7 @@ mod tests {
         assert_eq!(held(paths), [Path::new("/w"), Path::new("/w/d/b")]);
 
         let run = Run::new(CorrelationId::from(1));
-        let mut subtree = batching_burst().into_post_fire(run, StableReason::Natural);
+        let mut subtree = batching_burst().into_post_fire(run, &StableReason::Natural);
         let _ = subtree.note_effect_completion(CorrelationId::from(1), failed, base);
         assert!(matches!(subtree.failed, PathScope::Whole));
     }
@@ -1514,7 +1527,7 @@ mod tests {
     /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
     fn note_effect_completion_on_rebasing_is_unawaited() {
-        let mut burst = PostFireBurst::new(rebasing(), StableReason::Natural, Residual::default());
+        let mut burst = PostFireBurst::new(rebasing(), &StableReason::Natural, Residual::default());
         assert_eq!(
             burst.note_effect_completion(
                 CorrelationId::from(1),
@@ -1534,8 +1547,8 @@ mod tests {
         let at = |path: &str| Arc::from(Path::new(path));
         let chains = ["/w/d", "/w/f", "/w/g"].map(Path::new);
         let now = Instant::now();
-        for reason in [StableReason::Natural, StableReason::Forced(WindowTrigger::Event)] {
-            let mut burst = batching_burst().into_post_fire(run(1, 1), reason);
+        for reason in [StableReason::Natural, forced(WindowTrigger::Event)] {
+            let mut burst = batching_burst().into_post_fire(run(1, 1), &reason);
             assert_eq!(burst.absorbed.is_some(), reason == StableReason::Natural, "{reason:?}");
             burst.owe(&EntryNote::Listing(at("/w/d")), now);
             burst.owe(&EntryNote::File(at("/w/f")), now);
@@ -1555,8 +1568,8 @@ mod tests {
     /// run that left none of the three reads nothing.
     #[test]
     fn the_rebase_reads_what_was_said_what_the_residual_owes_and_what_is_unwatched() {
-        for reason in [StableReason::Natural, StableReason::Forced(WindowTrigger::Event)] {
-            let mut burst = batching_burst().into_post_fire(run(1, 1), reason);
+        for reason in [StableReason::Natural, forced(WindowTrigger::Event)] {
+            let mut burst = batching_burst().into_post_fire(run(1, 1), &reason);
             burst.residual.named = files_said(&["named"]);
             assert!(burst.rebase(PathScope::default).is_empty(), "{reason:?}: a name is not read");
 
@@ -1573,15 +1586,15 @@ mod tests {
     #[test]
     fn the_rebase_reads_the_whole_subtree_where_any_of_its_terms_is_whole() {
         let unasked = || -> PathScope { panic!("the whole subtree is owed already") };
-        let mut absorbed = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
+        let mut absorbed = batching_burst().into_post_fire(run(1, 1), &StableReason::Natural);
         absorbed.owe_whole(None);
         assert!(matches!(absorbed.rebase(unasked), PathScope::Whole));
-        let mut owed = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
+        let mut owed = batching_burst().into_post_fire(run(1, 1), &StableReason::Natural);
         owed.residual.owed = PathScope::Whole;
         assert!(matches!(owed.rebase(unasked), PathScope::Whole));
         assert!(matches!(
             batching_burst()
-                .into_post_fire(run(1, 1), StableReason::Natural)
+                .into_post_fire(run(1, 1), &StableReason::Natural)
                 .rebase(|| PathScope::Whole),
             PathScope::Whole
         ));
@@ -1625,7 +1638,7 @@ mod tests {
         let born = Instant::now();
         let mut burst = batching_burst();
         burst.next_read = born;
-        burst.opened = Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None });
+        burst.opened = Some(opened(born, WindowTrigger::Event));
         assert_eq!(burst.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
 
         burst.named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
@@ -1646,7 +1659,7 @@ mod tests {
         let born = Instant::now();
         let mut named = EntryNotes::default();
         named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
-        let opened = WindowOpening { at: born, by: WindowTrigger::Event, path: None };
+        let opened = opened(born, WindowTrigger::Event);
 
         let burst = PreFireBurst::new(named, PathScope::default(), Some(opened), None, born, SPEC);
 
@@ -1670,10 +1683,7 @@ mod tests {
         );
         assert_eq!(held(&burst.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
         assert!(burst.owed.is_empty());
-        assert_eq!(
-            burst.opened,
-            Some(WindowOpening { at: now, by: WindowTrigger::Event, path: None })
-        );
+        assert_eq!(burst.opened, Some(opened(now, WindowTrigger::Event)));
     }
 
     /// Where the residual's window opened — a forced conclusion's own, or the last thing said after
@@ -1683,8 +1693,10 @@ mod tests {
         let born = Instant::now();
         let said = WindowOpening {
             at: born,
-            by: WindowTrigger::Event,
-            path: Some(Arc::from(Path::new("/w/c1"))),
+            origin: WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Path::new("/w/c1").into()),
+            },
         };
         let now = born + SETTLE / 2;
         let burst = Residual {
@@ -1705,8 +1717,10 @@ mod tests {
         let born = Instant::now();
         let said = WindowOpening {
             at: born,
-            by: WindowTrigger::Event,
-            path: Some(Arc::from(Path::new("/w/c2"))),
+            origin: WindowOrigin {
+                by: WindowTrigger::Event,
+                path: Some(Path::new("/w/c2").into()),
+            },
         };
         let now = born + SETTLE / 2;
         let owing = Residual {
@@ -1718,19 +1732,13 @@ mod tests {
         assert!(
             matches!(&owing.owed, PathScope::Paths(owed) if held(owed) == [Path::new("/w/c1")])
         );
-        assert_eq!(
-            owing.opened,
-            Some(WindowOpening { at: now, by: WindowTrigger::Surprise, path: None })
-        );
+        assert_eq!(owing.opened, Some(opened(now, WindowTrigger::Surprise)));
 
         let parked =
             Residual { named: files_said(&["c2"]), opened: Some(said), ..Residual::default() }
                 .into_pre_fire(PathScope::Whole, now, SPEC);
         assert!(matches!(parked.owed, PathScope::Whole), "it owes what was parked");
-        assert_eq!(
-            parked.opened,
-            Some(WindowOpening { at: now, by: WindowTrigger::Surprise, path: None })
-        );
+        assert_eq!(parked.opened, Some(opened(now, WindowTrigger::Surprise)));
         assert_eq!(held(&parked.named.files), [Path::new("/w/c2")], "and is told what was said");
     }
 
@@ -1740,13 +1748,13 @@ mod tests {
     fn a_conclusion_discharges_what_it_owes_but_where_a_surprise_forced_it() {
         for (reason, still_owed) in [
             (StableReason::Natural, false),
-            (StableReason::Forced(WindowTrigger::Event), false),
-            (StableReason::Forced(WindowTrigger::Surprise), true),
+            (forced(WindowTrigger::Event), false),
+            (forced(WindowTrigger::Surprise), true),
         ] {
             let mut burst = batching_burst();
             burst.named = files_said(&["c1"]);
             burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
-            burst.discharge(reason);
+            burst.discharge(&reason);
             assert_eq!(!burst.owed.is_empty(), still_owed, "{reason:?}");
             assert_eq!(held(&burst.named.files), [Path::new("/w/c1")], "{reason:?}");
         }
@@ -1758,9 +1766,8 @@ mod tests {
         let mut burst = batching_burst();
         burst.named = files_said(&["c1"]);
         burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
-        burst.opened =
-            Some(WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None });
-        let fired = burst.into_post_fire(run(1, 1), StableReason::Natural);
+        burst.opened = Some(opened(Instant::now(), WindowTrigger::Event));
+        let fired = burst.into_post_fire(run(1, 1), &StableReason::Natural);
         assert_eq!(held(&fired.residual.named.files), [Path::new("/w/c1")]);
         assert!(matches!(
             &fired.residual.owed,
@@ -1775,7 +1782,7 @@ mod tests {
     #[test]
     fn the_rebase_keeps_what_failed_and_every_path_the_residual_holds() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
+        let mut burst = batching_burst().into_post_fire(run(1, 1), &StableReason::Natural);
         burst.failed = PathScope::Paths(path_set(&["/w/failed"]));
         burst.residual.named.note(EntryNote::Listing(at("/w/d")));
         burst.residual.named.note(EntryNote::File(at("/w/f")));
@@ -1797,8 +1804,8 @@ mod tests {
             "a residual owing the whole subtree keeps it"
         );
 
-        let forced = StableReason::Forced(WindowTrigger::Event);
-        let mut burst = batching_burst().into_post_fire(run(1, 1), forced);
+        let forced = forced(WindowTrigger::Event);
+        let mut burst = batching_burst().into_post_fire(run(1, 1), &forced);
         assert!(burst.kept().is_empty(), "a forced run's input is folded as any run's is");
         burst.phase = rebasing();
         assert!(matches!(*burst.kept(), PathScope::Whole), "and nothing its rebase reads");
@@ -1808,7 +1815,7 @@ mod tests {
     /// of `/w`.
     mod reopens {
         use super::super::{
-            EntryNote, EntryNotes, PathScope, WindowReopening, WindowTrigger, reopens,
+            EntryNote, EntryNotes, PathScope, WindowOrigin, WindowReopening, WindowTrigger, reopens,
         };
         use crate::model::snapshot::TreeSnapshot;
         use compact_str::CompactString;
@@ -1883,18 +1890,19 @@ mod tests {
         /// Reopened by an event, at the entry `relative`.
         fn by_an_event(relative: &str) -> WindowReopening {
             WindowReopening {
-                by: WindowTrigger::Event,
+                origin: WindowOrigin { by: WindowTrigger::Event, path: Some(at(relative).into()) },
                 owed: super::PathSet::new(),
-                path: at(relative),
             }
         }
 
         /// Reopened by a surprise, at the entry `relative`, owing `owed`.
         fn by_a_surprise(relative: &str, owed: &[&str]) -> WindowReopening {
             WindowReopening {
-                by: WindowTrigger::Surprise,
+                origin: WindowOrigin {
+                    by: WindowTrigger::Surprise,
+                    path: Some(at(relative).into()),
+                },
                 owed: owed.iter().map(|owed_relative| at(owed_relative)).collect(),
-                path: at(relative),
             }
         }
 

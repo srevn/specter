@@ -282,8 +282,8 @@ fn burst_account(burst: &PreFireBurst, settle: Duration, now: Instant) -> BurstA
     BurstAccount {
         opened: burst.opened.as_ref().map(|opened| WindowAccount {
             quiet_ms: millis(now.saturating_duration_since(opened.at)),
-            opened_by: opened.by,
-            opened_path: opened.path.as_ref().map(|path| Arc::clone(path).into()),
+            opened_by: opened.origin.by,
+            opened_path: opened.origin.path.clone(),
         }),
         window_ms: millis(settle),
         deadline_in_ms: match burst.deadline() {

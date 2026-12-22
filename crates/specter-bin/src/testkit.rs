@@ -13,10 +13,10 @@ use specter_config::Config;
 use specter_core::testkit::key;
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
-    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
-    LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination,
+    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent, LossyPath,
+    MintEntry, ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination,
     UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchRefusal, WatchStateDiscriminant,
-    WindowTrigger,
+    WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -544,7 +544,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::WatchFired {
                 watch: reference("watch@/srv/c", 151, Some(159)),
                 count: NonZeroU32::new(3).expect("three"),
-                forced: Some(ForcedWindow {
+                forced: Some(WindowOrigin {
                     by: WindowTrigger::Surprise,
                     path: Some(path(b"/srv/c/name.part\xe9")),
                 }),
@@ -573,7 +573,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::WatchFired {
                 watch: reference("watch@/srv/c", 151, Some(159)),
                 count: NonZeroU32::new(3).expect("three"),
-                forced: Some(ForcedWindow { by: WindowTrigger::Surprise, path: None }),
+                forced: Some(WindowOrigin { by: WindowTrigger::Surprise, path: None }),
             },
             json!({
                 "diag": "watch_fired", "level": "info",

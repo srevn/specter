@@ -17,7 +17,7 @@ pub mod harness;
 pub mod invariants;
 
 #[cfg(test)]
-pub(crate) use burst::{awaiting, batching_burst, held, path_set, rebasing, run};
+pub(crate) use burst::{awaiting, batching_burst, held, opened, path_set, rebasing, run};
 #[cfg(test)]
 pub(crate) use dispatch::{
     answer_probe, asks, first_probe_correlation, probe_requests, probes, seed_to_idle_with,
