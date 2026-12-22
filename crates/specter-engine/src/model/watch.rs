@@ -227,11 +227,23 @@ impl WatchState {
     }
 
     /// Whether the watch awaits its run, a command of it still out ([`Self::outstanding`]). Until
-    /// its last completion the watch gives up nothing: what is found of its anchor meanwhile is the
-    /// run's.
+    /// its last completion the watch gives up nothing: what is found of its anchor meanwhile waits
+    /// for the read after the run.
     #[must_use]
     pub(crate) const fn awaits_run(&self) -> bool {
         self.outstanding().is_some()
+    }
+
+    /// Whether the run the watch awaits absorbs what is said while its commands run, as one the
+    /// deadline forced does not ([`PostFireBurst::absorbed`]).
+    #[must_use]
+    pub(crate) const fn absorbs(&self) -> bool {
+        match self {
+            Self::Active(ActiveBurst::PostFire(burst)) => {
+                matches!(burst.phase, PostFirePhase::Awaiting(_)) && burst.absorbed.is_some()
+            }
+            Self::Active(ActiveBurst::PreFire(_)) | Self::Idle | Self::Pending(_) => false,
+        }
     }
 
     /// The correlation of this state's read in flight, or `None` where it holds none. A total
@@ -1431,7 +1443,7 @@ mod tests {
 
     /// `watch` holding a post-fire burst whose run failed `failed`.
     fn run_failed(watch: &mut Watch, failed: PathScope) {
-        let mut burst = batching_burst().into_post_fire(run(1, 1));
+        let mut burst = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
         burst.failed = failed;
         watch.transition_state(WatchState::Active(ActiveBurst::PostFire(Box::new(burst))));
     }
@@ -1577,7 +1589,7 @@ mod tests {
     use super::{AbsorbMode, AbsorbWindow};
     use crate::model::burst::{
         ActiveBurst, AwaitVerdict, EntryNote, EntryNotes, PathScope, PostFireBurst, PostFirePhase,
-        PreFireBurst, PreFirePhase, Reach, Residual, WindowOpening,
+        PreFireBurst, PreFirePhase, Reach, Residual, StableReason, WindowOpening,
     };
     use crate::testkit::{awaiting, batching_burst, held, path_set, rebasing, run};
     use specter_core::{
@@ -1614,10 +1626,12 @@ mod tests {
             WatchState::Active(ActiveBurst::PreFire(Box::new(batching_burst()))),
             WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 PostFirePhase::Awaiting(run(1, 1)),
+                StableReason::Natural,
                 Residual::default(),
             )))),
             WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 rebasing(),
+                StableReason::Natural,
                 Residual::default(),
             )))),
         ] {
@@ -1772,6 +1786,7 @@ mod tests {
     fn active_post_fire() -> WatchState {
         WatchState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
             rebasing(),
+            StableReason::Natural,
             Residual::default(),
         ))))
     }
@@ -1804,7 +1819,7 @@ mod tests {
 
     fn rebasing_post(named: EntryNotes) -> PostFireBurst {
         let residual = Residual { named, ..Residual::default() };
-        PostFireBurst::new(rebasing(), residual)
+        PostFireBurst::new(rebasing(), StableReason::Natural, residual)
     }
 
     /// The standing-obligation park edge parks what the live burst owes a read, unioned onto what
@@ -1864,13 +1879,14 @@ mod tests {
         let mut residual = EntryNotes::default();
         residual.note(EntryNote::File(at("/w/c2")));
         let mut burst = rebasing_post(residual);
-        burst.absorb(&EntryNote::File(at("/w/c6")));
+        burst.owe(&EntryNote::File(at("/w/c6")));
         watch.transition_state(WatchState::Active(ActiveBurst::PostFire(Box::new(burst))));
         watch.park_burst_evidence();
         assert!(
-            watch
-                .post_fire_burst()
-                .is_some_and(|burst| burst.absorbed.is_empty() && !burst.residual.is_empty()),
+            watch.post_fire_burst().is_some_and(|burst| {
+                burst.absorbed.as_ref().is_some_and(PathScope::is_empty)
+                    && !burst.residual.is_empty()
+            }),
             "what the run absorbed is taken; the residual stays for the burst a rebase restarts",
         );
         let drained = watch.take_standing_obligation();
@@ -2367,6 +2383,7 @@ mod tests {
                     obligation: ProofObligation::WholeSubtree,
                     sent: Instant::now(),
                 },
+                StableReason::Natural,
                 Residual::default(),
             ),
         ))));

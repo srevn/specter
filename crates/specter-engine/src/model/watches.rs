@@ -7,7 +7,9 @@
 //! — [`Watches::insert`], [`Watches::remove`] and [`Watches::note_orphan_completion`] — and
 //! [`Watches::anchored_at`] is its one reader.
 
-use crate::model::burst::{ActiveBurst, AwaitVerdict, PreFireBurst, Reach, Run, RunEnd};
+use crate::model::burst::{
+    ActiveBurst, AwaitVerdict, PreFireBurst, Reach, Run, RunEnd, StableReason,
+};
 use crate::model::probe::ProbeSlot;
 use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
 use crate::model::tree::Tree;
@@ -235,15 +237,16 @@ impl Watches {
         self.write_burst(id, |watch| watch.pre_fire_burst_mut().map(PreFireBurst::reach_deadline));
     }
 
-    /// `id`'s burst crosses its fire, awaiting `run`: a watch that holds no burst before its fire
-    /// is left as it is, loud in a debug build.
-    pub(crate) fn fire_burst(&mut self, id: WatchId, run: Run) {
+    /// `id`'s burst, concluded by `reason`, crosses its fire, awaiting `run`
+    /// ([`PreFireBurst::into_post_fire`]): a watch that holds no burst before its fire is left as
+    /// it is, loud in a debug build.
+    pub(crate) fn fire_burst(&mut self, id: WatchId, run: Run, reason: StableReason) {
         self.write_burst(id, |watch| {
             watch.map_state(|prior| match prior {
-                WatchState::Active(ActiveBurst::PreFire(burst)) => (
-                    WatchState::Active(ActiveBurst::PostFire(Box::new(burst.into_post_fire(run)))),
-                    Some(()),
-                ),
+                WatchState::Active(ActiveBurst::PreFire(burst)) => {
+                    let fired = burst.into_post_fire(run, reason);
+                    (WatchState::Active(ActiveBurst::PostFire(Box::new(fired))), Some(()))
+                }
                 kept @ (WatchState::Idle
                 | WatchState::Pending(_)
                 | WatchState::Active(ActiveBurst::PostFire(_))) => {
@@ -454,7 +457,9 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::{OrphanVerdict, Watches};
-    use crate::model::burst::{EntryNotes, PathScope, PreFireBurst, Reach, RunEnd, WindowOpening};
+    use crate::model::burst::{
+        EntryNotes, PathScope, PreFireBurst, Reach, RunEnd, StableReason, WindowOpening,
+    };
     use crate::model::probe::ProbeSlot;
     use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
     use crate::model::tree::Tree;
@@ -550,7 +555,7 @@ mod tests {
         let _ = held.hold_anchor(ResourceKind::File);
         let watch = watches.insert(&mut tree, held);
         watches.start_burst(watch, Box::new(batching_burst()));
-        watches.fire_burst(watch, run(1, 1));
+        watches.fire_burst(watch, run(1, 1), StableReason::Natural);
         let reference = watches.get(watch).expect("filed").reference(watch);
 
         watches.remove(&mut tree, watch);
@@ -577,7 +582,7 @@ mod tests {
         let _ = held.hold_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, held);
         watches.start_burst(watch, Box::new(batching_burst()));
-        watches.fire_burst(watch, run(5, 2));
+        watches.fire_burst(watch, run(5, 2), StableReason::Natural);
         let reference = watches.get(watch).expect("filed").reference(watch);
         watches.remove(&mut tree, watch);
         let mut complete = |correlation, outcome| {
@@ -827,7 +832,7 @@ mod tests {
         assert_eq!(filed(&watches), (vec![(t0, watch)], vec![]), "a restart: its rest");
         read(&mut watches);
         watches.drain_burst(watch);
-        watches.fire_burst(watch, run(1, 1));
+        watches.fire_burst(watch, run(1, 1), StableReason::Natural);
         assert_eq!(filed(&watches), (vec![], vec![]), "a fire takes it out of both");
         assert!(watches.finish_burst(watch), "a burst ends past its fire");
         watches.start_burst(watch, born());

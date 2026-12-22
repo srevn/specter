@@ -191,9 +191,12 @@ last successful run left.
 - **While its commands run.** A change in the tree — the command's own, or
   another program's — is absorbed by the run and runs nothing: the watch
   takes the tree as its run left it. A change after the last command ends
-  runs the watch again. A process a command leaves behind (`&`, `nohup`, a
-  daemon) that keeps writing runs the watch again after each run, for as
-  long as it writes.
+  runs the watch again. A run `max_settle` forced absorbs nothing, for the
+  tree was still changing as it started: what the watch hears change while
+  its commands run, their own writes among it, runs it once more when the
+  tree settles. A process a command leaves behind (`&`, `nohup`, a daemon)
+  that keeps writing runs the watch again after each run, for as long as
+  it writes.
 - **Two watches on one tree.** Each reads it, settles and runs for itself.
   Where the commands of both write into it, they run each other: list
   them as one watch's `actions` to run them as one, or `exclude` what

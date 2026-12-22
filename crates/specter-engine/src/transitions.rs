@@ -7,7 +7,7 @@ use crate::coverage::CoverageClass;
 use crate::discovery::narrate_denied;
 use crate::graft::{Commit, PriorView, graft};
 use crate::model::{
-    AwaitVerdict, Deadline, DescentFinding, EntryNote, OrphanVerdict, PathScope, PathSet,
+    AwaitVerdict, Deadline, DescentFinding, EntryNote, OrphanVerdict, PathSet, PostFireBurst,
     PreFirePhase, QuiescenceVerdict, Reach, TreeSnapshot, Watch, WatchState, WindowReopening,
     quiescence_verdict, reopens,
 };
@@ -45,7 +45,7 @@ impl Engine {
     ///      lists but does not descend into — cannot move its proof object, and drops with
     ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
     ///    - What passes drives the burst (`drive_burst`).
-    ///    - By either route, what is told a watch that awaits its run is said absorbed
+    ///    - By either route, what is told a watch whose run absorbs it is said so
     ///      (`EventAbsorbedByRun`).
     pub(crate) fn on_fs_event(
         &mut self, id: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
@@ -142,7 +142,7 @@ impl Engine {
             }
             // Asked past the drive, which takes the engine whole: no event starts a run or ends one.
             if let Some(watch) = self.watches.get(consumer)
-                && watch.state().awaits_run()
+                && watch.state().absorbs()
             {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
                     watch: watch.reference(consumer),
@@ -359,9 +359,9 @@ impl Engine {
     /// post-fire consequence of what the response is. A rebase is not read again, so its answer is
     /// its burst's last, and is lowered at the bound.
     ///
-    /// Where the run absorbed the whole subtree the hold is in doubt once its read has answered,
-    /// read or not: what was found of the anchor while the commands ran was the run's, and its watch
-    /// may stand on an object that left the name.
+    /// Where the whole subtree was owed as its commands ran (`PostFireBurst::owes_whole`) the hold
+    /// is in doubt once the run's read has answered, read or not: what was found of the anchor then
+    /// was left to that read, and its watch may stand on an object that left the name.
     ///
     /// `Read` ⇒ [`Self::dispatch_rebase_read`], `Unread` ⇒ [`Self::dispatch_rebase_unread`].
     /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
@@ -376,7 +376,7 @@ impl Engine {
             .watches
             .get(watch)
             .and_then(Watch::post_fire_burst)
-            .is_some_and(|burst| matches!(burst.absorbed, PathScope::Whole))
+            .is_some_and(PostFireBurst::owes_whole)
         {
             out.doubts.insert(watch);
         }
@@ -572,9 +572,9 @@ impl Engine {
     ///   and owes the whole subtree ([`Engine::owe_whole_subtree`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
     ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
-    ///   so one stepped while the command runs lost only what the run takes, which then absorbs the
-    ///   whole subtree, the read an overflow asks for. A rebase in flight may have read before the
-    ///   loss, so the burst it restarts reads the whole subtree.
+    ///   so one stepped while the command runs lost only what was said under it, and the read after
+    ///   the run takes the whole subtree, the read an overflow asks for. A rebase in flight may have
+    ///   read before the loss, so the burst it restarts reads the whole subtree.
     /// - **`Idle`, or `Active(_)` still proving its quiet** — it reads the whole subtree at once
     ///   ([`Engine::read_whole_subtree`]), an overflow asking it for no quiet: a burst that stands
     ///   waits its settle out whole.
@@ -858,8 +858,9 @@ impl Engine {
 
     /// (Rebase, read) — the rebase read all it was sent for: a cut of the post-command tree proves
     /// nothing, so it concludes, on every mask. The baseline moves to the post-command tree the
-    /// answer was committed to, but for what the run failed and what the burst it restarts reads
-    /// ([`Engine::rebase_baseline`]), and the burst ends ([`Engine::restart_or_finish`]).
+    /// answer was committed to, but for what the run failed and what the burst it restarts reads,
+    /// and not at all where the deadline forced the run ([`Engine::rebase_baseline`]), and the burst
+    /// ends ([`Engine::restart_or_finish`]).
     fn dispatch_rebase_read(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         self.rebase_baseline(watch);
         self.restart_or_finish(watch, now, out);
@@ -870,7 +871,8 @@ impl Engine {
     /// ([`Diagnostic::QuiescenceUnreadable`]), and nothing where it lacked a resource. Nothing is
     /// committed, and it is not read again: the view stays the tree the fire was decided on, and
     /// the baseline where the run's end left it, never moved blind. The burst is abandoned
-    /// ([`Engine::abandon_burst`]): what its run absorbed is what it parks.
+    /// ([`Engine::abandon_burst`]): what its run absorbed is what it parks, and what a forced run
+    /// left owed, the burst it restarts reads again.
     fn dispatch_rebase_unread<'a>(
         &mut self, id: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
         out: &mut StepOutput,

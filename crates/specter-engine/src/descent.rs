@@ -9,7 +9,8 @@
 //! ([`Engine::reask_anchor`]). Either is held at that ask's answer ([`Engine::hold_anchor`]). Where
 //! a path stops, a watch holds no anchor from then on ([`Engine::lose_anchor`]), and stands on the
 //! directory it stopped in and waits there ([`Engine::stop`]). While its run is awaited what is found
-//! of a watch's anchor is the run's, at both edges, and the watch keeps what it holds.
+//! of a watch's anchor waits, at both edges, for the read after the run, and the watch keeps what
+//! it holds.
 //!
 //! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
 //! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
@@ -177,7 +178,7 @@ impl Engine {
     /// object goes, the claims under it let go. One that waited comes to stand on its anchor's
     /// directory, where it has one ([`Self::stand`]), and where it had come to rest
     /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read. While
-    /// its run is awaited the finding is the run's, which absorbs the whole subtree
+    /// its run is awaited the finding waits for the read after it, which is then of the whole subtree
     /// ([`Self::owe_whole_subtree`]), and none of this is done.
     ///
     /// What it sees for the first time asks it for quiet, at the anchor, whether that appeared,
@@ -221,8 +222,8 @@ impl Engine {
     /// of it — the read in flight, cancelled, its view's claims and its claim on the anchor, let
     /// go, and its burst, ended with the quiet it waited for — or, where it held none, its claim
     /// that awaited the answer. The baseline stands, for the anchor's return to be measured against.
-    /// While its run is awaited the finding is the run's, as at a hold ([`Self::hold_anchor`]), and
-    /// the watch gives up nothing.
+    /// While its run is awaited the finding waits, as at a hold ([`Self::hold_anchor`]), and the
+    /// watch gives up nothing.
     ///
     /// Either way it is stopped at `finding` ([`Self::stop`]): where it holds its anchor still, that
     /// moves where it stands alone.

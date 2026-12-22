@@ -26,12 +26,12 @@ use std::time::{Duration, Instant};
 /// each answer by [`quiescence_verdict`] — the answer's certificate, the burst's [`Deadline`] and
 /// the [`Window`] the answer met.
 ///
-/// **Post-fire** (`Awaiting | Rebasing`): the run, which absorbs what is said while its command runs,
-/// then, where it left anything to read, the rebase — one read of the *post-command* tree
-/// ([`PostFireBurst::rebase`]), a cut that proves nothing and is not read again. What the pre-fire
-/// burst left unproven crosses the fire as the [`Residual`], with no window; it grows by what is
-/// said past the fire that the command cannot have written, and the burst it restarts is born from
-/// it.
+/// **Post-fire** (`Awaiting | Rebasing`): the run, which absorbs what is said while its command runs
+/// unless the deadline forced it, then, where it left anything to read, the rebase — one read of
+/// the *post-command* tree ([`PostFireBurst::rebase`]), a cut that proves nothing and is not read
+/// again. What the pre-fire burst left unproven crosses the fire as the [`Residual`], with no window;
+/// it grows by what is said past the fire that the run does not absorb, and the burst it restarts
+/// is born from it.
 ///
 /// Each side is boxed: a burst is the one large state a watch holds, and holds only while it runs,
 /// so an idle watch is the size of its other states.
@@ -421,6 +421,16 @@ pub(crate) enum Reach {
 /// the boundary as the [`Residual`], with no window — a read taken before the command ran proves
 /// nothing of the tree after it — and no deadline: a post-fire burst is due at nothing.
 ///
+/// **What is said while its commands run** may be their own write. A run a quiet tree started absorbs
+/// it ([`Self::absorbed`]), and the rebase folds it. One the deadline forced started on a tree still
+/// moving, so it absorbs nothing: the burst it restarts owes what was said ([`Self::residual`]),
+/// and the rebase folds nothing.
+///
+/// A forced run is read after all the same, for all its commands may have written, heard or not,
+/// before the next burst's time begins. Were any of it first found in that burst's own time, it would
+/// hold the burst's window open: where a read outlasts `max_settle` its run would be forced in turn,
+/// and each after it, without end, over a tree nothing else writes.
+///
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
 #[derive(Debug)]
@@ -436,13 +446,13 @@ pub(crate) struct PostFireBurst {
     /// answered — each as the chain a walk reads for it ([`EntryNote::chain`]); the whole subtree
     /// where an overflow met the run, or its anchor left its name or refused it. Owed a fold: the
     /// rebase reads it ([`Self::rebase`]), and the baseline moves over it; a rebase that could not
-    /// read parks it.
-    pub(crate) absorbed: PathScope,
+    /// read parks it. `None` where the deadline forced the run: the residual owes it.
+    pub(crate) absorbed: Option<PathScope>,
     /// What the burst it restarts is born from: what the pre-fire burst left unproven, and what is
-    /// said past the fire that the command cannot have written — what the fire's own binds found
-    /// before the command spawned, and anything said once its run is over. What was said while the
-    /// command ran is the run's ([`Self::absorbed`]). The rebase's answer keeps every path it holds
-    /// out of the baseline.
+    /// said past the fire that the run does not absorb — what the fire's own binds found before the
+    /// command spawned, anything said once its run is over, and, of a forced run, all
+    /// [`Self::absorbed`] would hold. The rebase's answer keeps every path it holds out of the
+    /// baseline.
     pub(crate) residual: Residual,
 }
 
@@ -454,8 +464,9 @@ pub(crate) struct PostFireBurst {
 ///
 /// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
 /// what it was sent for and when. An answer that read all it was sent for moves the baseline to the
-/// view, but for what the run failed and what the residual holds; one that could not commits nothing
-/// and parks what the run absorbed. Either ends the burst.
+/// view, but for what the run failed and what the residual holds, and over nothing where the deadline
+/// forced the run; one that could not commits nothing and parks what the run absorbed. Either ends
+/// the burst.
 #[derive(Debug)]
 pub(crate) enum PostFirePhase {
     Awaiting(Run),
@@ -477,8 +488,8 @@ pub(crate) enum PostFirePhase {
 /// A conclusion leaves what it did not prove ([`PreFireBurst::discharge`]): what was said since its
 /// closing read was sent, and all it owes where a read found motion no event had said. A fire carries
 /// that across with no window ([`PreFireBurst::into_post_fire`]), and the post-fire burst adds what
-/// is said that the command cannot have written ([`PostFireBurst::residual`]). A walk that read
-/// nothing leaves nothing: its park holds what it owed.
+/// its run does not absorb ([`PostFireBurst::residual`]). A walk that read nothing leaves nothing:
+/// its park holds what it owed.
 #[derive(Debug, Default)]
 pub(crate) struct Residual {
     pub(crate) named: EntryNotes,
@@ -1154,7 +1165,8 @@ impl PreFireBurst {
         }
     }
 
-    /// Typed move from pre-fire to post-fire — the fire transition.
+    /// Typed move from pre-fire to post-fire — the fire transition, of a burst that concluded by
+    /// `reason`, which says whether its run absorbs ([`PostFireBurst::absorbed`]).
     ///
     /// What the burst leaves crosses as the residual, with no window: a window measures quiet since
     /// a read, and the run stands between this burst's reads and the next. The rest is dropped, by
@@ -1170,7 +1182,7 @@ impl PreFireBurst {
     ///
     /// `run` holds at least one Effect, so a post-fire burst is born awaiting a completion.
     #[must_use]
-    pub(crate) fn into_post_fire(mut self, run: Run) -> PostFireBurst {
+    pub(crate) fn into_post_fire(mut self, run: Run, reason: StableReason) -> PostFireBurst {
         debug_assert!(
             !self.fold_latched.is_latched(),
             "into_post_fire: fold-latched burst must not fire — a latched \
@@ -1179,6 +1191,7 @@ impl PreFireBurst {
         );
         PostFireBurst::new(
             PostFirePhase::Awaiting(run),
+            reason,
             Residual { opened: None, ..self.take_residual() },
         )
     }
@@ -1198,18 +1211,24 @@ fn rest(
 }
 
 impl PostFireBurst {
-    /// Construct a post-fire burst — the single construction seam.
+    /// Construct a post-fire burst — the single construction seam — whose pre-fire burst concluded
+    /// by `reason`, which says whether its run absorbs ([`Self::absorbed`]).
     ///
-    /// Born fresh, always: its run has failed nothing and absorbed nothing, so neither takes a
-    /// parameter — the no-bypass discipline applied to construction.
+    /// Born fresh, always: its run has failed nothing and absorbed nothing yet, so neither set takes
+    /// a parameter — the no-bypass discipline applied to construction.
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
-    pub(super) const fn new(phase: PostFirePhase, residual: Residual) -> Self {
+    pub(super) const fn new(
+        phase: PostFirePhase, reason: StableReason, residual: Residual,
+    ) -> Self {
         Self {
             phase,
             failed: PathScope::Paths(PathSet::new()),
-            absorbed: PathScope::Paths(PathSet::new()),
+            absorbed: match reason {
+                StableReason::Natural => Some(PathScope::Paths(PathSet::new())),
+                StableReason::Forced(_) => None,
+            },
             residual,
         }
     }
@@ -1219,21 +1238,44 @@ impl PostFireBurst {
         &self.phase
     }
 
-    /// The run absorbs what `note` says; the whole subtree holds it already.
-    pub(crate) fn absorb(&mut self, note: &EntryNote) {
-        if let PathScope::Paths(absorbed) = &mut self.absorbed {
-            absorbed.insert(note.chain());
+    /// What `note` says, which the commands may have written, is owed: a fold, by the rebase, where
+    /// the run absorbs it ([`Self::absorbed`]), and a run, by the burst it restarts, where the
+    /// deadline forced this one. The whole subtree holds it already.
+    pub(crate) fn owe(&mut self, note: &EntryNote) {
+        let owed = self.absorbed.as_mut().unwrap_or(&mut self.residual.owed);
+        if let PathScope::Paths(owed) = owed {
+            owed.insert(note.chain());
         }
     }
 
-    /// What the rebase sent now reads afresh: what the run absorbed, all the residual owes, and what
-    /// the view holds that no watch speaks for — asked of `unwatched` only where less than the whole
-    /// subtree is owed already. Empty where the run left nothing to read. What the residual names
-    /// is not read: the burst it restarts is told it, and reads it.
+    /// The whole subtree is owed: while the commands run as what is said then is ([`Self::owe`]);
+    /// once the rebase is in flight, a walk that may have read before the loss, by the burst it
+    /// restarts.
+    pub(crate) fn owe_whole(&mut self) {
+        match (&self.phase, &mut self.absorbed) {
+            (PostFirePhase::Awaiting(_), Some(absorbed)) => *absorbed = PathScope::Whole,
+            (PostFirePhase::Awaiting(_), None) | (PostFirePhase::Rebasing { .. }, _) => {
+                self.residual.owed = PathScope::Whole;
+            }
+        }
+    }
+
+    /// Whether the whole subtree is owed where what is said while the commands run is
+    /// ([`Self::owe_whole`]): so it is wherever anything was found of the anchor then.
+    #[must_use]
+    pub(crate) fn owes_whole(&self) -> bool {
+        matches!(self.absorbed.as_ref().unwrap_or(&self.residual.owed), PathScope::Whole)
+    }
+
+    /// What the rebase sent now reads afresh, after a forced run as after any: what the run absorbed,
+    /// all the residual owes, and what the view holds that no watch speaks for — asked of `unwatched`
+    /// only where less than the whole subtree is owed already. Empty where the run left nothing to
+    /// read. What the residual names is not read: the burst it restarts is told it, and reads it.
     #[must_use]
     pub(crate) fn rebase(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
-        let (PathScope::Paths(absorbed), PathScope::Paths(owed)) =
-            (&self.absorbed, &self.residual.owed)
+        let nothing = PathScope::default();
+        let absorbed = self.absorbed.as_ref().unwrap_or(&nothing);
+        let (PathScope::Paths(absorbed), PathScope::Paths(owed)) = (absorbed, &self.residual.owed)
         else {
             return PathScope::Whole;
         };
@@ -1258,12 +1300,14 @@ impl PostFireBurst {
     /// the run's last completion, what the run failed, the view being the tree the fire was decided
     /// on; at the rebase's answer, also every path the residual holds as it was said — a listing, a
     /// file, a departure, each its own entry — and all it owes: the burst it restarts reads them,
-    /// and runs where they differ.
+    /// and runs where they differ. A forced run's rebase folds nothing: it may find moved what no
+    /// path that was said names.
     #[must_use]
     pub(super) fn kept(&self) -> Cow<'_, PathScope> {
-        match &self.phase {
-            PostFirePhase::Awaiting(_) => Cow::Borrowed(&self.failed),
-            PostFirePhase::Rebasing { .. } => {
+        match (&self.phase, &self.absorbed) {
+            (PostFirePhase::Awaiting(_), _) => Cow::Borrowed(&self.failed),
+            (PostFirePhase::Rebasing { .. }, None) => Cow::Owned(PathScope::Whole),
+            (PostFirePhase::Rebasing { .. }, Some(_)) => {
                 let Residual { named, owed, .. } = &self.residual;
                 let mut kept = self.failed.clone();
                 kept.union(owed.clone());
@@ -1360,9 +1404,9 @@ impl ActiveBurst {
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
     ///   burst was told is not the next one's announcement.
-    /// - `PostFire ⇒` what its run absorbed, taken: the rest its rebase was sent for is read again
-    ///   anyway — what the residual owes by the burst it restarts, what no watch speaks for by every
-    ///   closing read.
+    /// - `PostFire ⇒` what its run absorbed, taken, and nothing where the deadline forced it: the
+    ///   rest its rebase was sent for is read again anyway — what the residual owes by the burst it
+    ///   restarts, what no watch speaks for by every closing read.
     ///
     /// Its one reader is the park edge, which ends the burst at once, so the emptied store never
     /// feeds another read.
@@ -1377,7 +1421,7 @@ impl ActiveBurst {
                 }
                 evidence
             }
-            Self::PostFire(burst) => std::mem::take(&mut burst.absorbed),
+            Self::PostFire(burst) => burst.absorbed.as_mut().map_or_default(std::mem::take),
         }
     }
 
@@ -1470,7 +1514,7 @@ mod tests {
     fn a_run_counts_to_its_end() {
         let run = run(5, 3);
         assert_eq!((run.len(), run.outstanding()), (non_zero(3), 3));
-        let mut burst = batching_burst().into_post_fire(run);
+        let mut burst = batching_burst().into_post_fire(run, StableReason::Natural);
         let mut complete = |number, outcome| {
             burst.note_effect_completion(CorrelationId::from(number), outcome, Path::new("/w"))
         };
@@ -1496,7 +1540,7 @@ mod tests {
         let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
         let files = ["", "a", "d/b"].map(entry_path).into();
         let run = Run::with_files(CorrelationId::from(5), files).expect("three files");
-        let mut per_file = batching_burst().into_post_fire(run);
+        let mut per_file = batching_burst().into_post_fire(run, StableReason::Natural);
         for (number, outcome) in [(5, failed), (9, failed), (6, EffectOutcome::Ok), (7, failed)] {
             let _ = per_file.note_effect_completion(CorrelationId::from(number), outcome, base);
         }
@@ -1506,7 +1550,7 @@ mod tests {
         assert_eq!(held(paths), [Path::new("/w"), Path::new("/w/d/b")]);
 
         let run = Run::new(CorrelationId::from(1));
-        let mut subtree = batching_burst().into_post_fire(run);
+        let mut subtree = batching_burst().into_post_fire(run, StableReason::Natural);
         let _ = subtree.note_effect_completion(CorrelationId::from(1), failed, base);
         assert!(matches!(subtree.failed, PathScope::Whole));
     }
@@ -1514,7 +1558,7 @@ mod tests {
     /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
     fn note_effect_completion_on_rebasing_is_unawaited() {
-        let mut burst = PostFireBurst::new(rebasing(), Residual::default());
+        let mut burst = PostFireBurst::new(rebasing(), StableReason::Natural, Residual::default());
         assert_eq!(
             burst.note_effect_completion(
                 CorrelationId::from(1),
@@ -1525,37 +1569,46 @@ mod tests {
         );
     }
 
-    /// A run absorbs each thing said as the chain a walk reads for it — a listing and a file at their
-    /// own paths, a departure at the listing that held it — and the whole subtree holds any.
+    /// What is said while a run's commands run is owed as the chain a walk reads for it — a listing
+    /// and a file at their own paths, a departure at the listing that held it — and the whole subtree
+    /// holds any. A run a quiet tree started absorbs it; one the deadline forced absorbs nothing,
+    /// and the burst it restarts owes it.
     #[test]
-    fn a_run_absorbs_what_is_said_as_the_chain_a_walk_reads_for_it() {
+    fn what_is_said_under_a_run_is_owed_as_the_chain_a_walk_reads_for_it() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = batching_burst().into_post_fire(run(1, 1));
-        burst.absorb(&EntryNote::Listing(at("/w/d")));
-        burst.absorb(&EntryNote::File(at("/w/f")));
-        burst.absorb(&EntryNote::Gone(at("/w/g/gone")));
         let chains = ["/w/d", "/w/f", "/w/g"].map(Path::new);
-        assert!(matches!(&burst.absorbed, PathScope::Paths(absorbed) if held(absorbed) == chains));
+        for reason in [StableReason::Natural, StableReason::Forced(WindowTrigger::Event)] {
+            let mut burst = batching_burst().into_post_fire(run(1, 1), reason);
+            assert_eq!(burst.absorbed.is_some(), reason == StableReason::Natural, "{reason:?}");
+            burst.owe(&EntryNote::Listing(at("/w/d")));
+            burst.owe(&EntryNote::File(at("/w/f")));
+            burst.owe(&EntryNote::Gone(at("/w/g/gone")));
+            let owed = burst.absorbed.as_ref().unwrap_or(&burst.residual.owed);
+            assert!(matches!(owed, PathScope::Paths(owed) if held(owed) == chains), "{reason:?}");
+            assert_eq!(burst.residual.owed.is_empty(), burst.absorbed.is_some(), "{reason:?}");
 
-        burst.absorbed = PathScope::Whole;
-        burst.absorb(&EntryNote::File(at("/w/f")));
-        assert!(matches!(burst.absorbed, PathScope::Whole));
+            burst.owe_whole();
+            burst.owe(&EntryNote::File(at("/w/f")));
+            assert!(burst.owes_whole(), "{reason:?}");
+        }
     }
 
-    /// The rebase reads what the run absorbed, all the residual owes and what no watch speaks for.
-    /// What the residual names is the restart's to read: a run that left none of the three reads
-    /// nothing.
+    /// The rebase reads what was said while the commands ran, all the residual owes and what no watch
+    /// speaks for, whatever started the run. What the residual names is the restart's to read: a
+    /// run that left none of the three reads nothing.
     #[test]
-    fn the_rebase_reads_what_was_absorbed_what_the_residual_owes_and_what_is_unwatched() {
-        let mut burst = batching_burst().into_post_fire(run(1, 1));
-        burst.residual.named = files_said(&["named"]);
-        assert!(burst.rebase(PathScope::default).is_empty(), "what the residual names is not read");
+    fn the_rebase_reads_what_was_said_what_the_residual_owes_and_what_is_unwatched() {
+        for reason in [StableReason::Natural, StableReason::Forced(WindowTrigger::Event)] {
+            let mut burst = batching_burst().into_post_fire(run(1, 1), reason);
+            burst.residual.named = files_said(&["named"]);
+            assert!(burst.rebase(PathScope::default).is_empty(), "{reason:?}: a name is not read");
 
-        burst.absorb(&EntryNote::File(Arc::from(Path::new("/w/absorbed"))));
-        burst.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
-        let read = burst.rebase(|| PathScope::Paths(path_set(&["/w/unwatched"])));
-        let all = ["/w/absorbed", "/w/owed", "/w/unwatched"].map(Path::new);
-        assert!(matches!(&read, PathScope::Paths(read) if held(read) == all), "{read:?}");
+            burst.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
+            burst.owe(&EntryNote::File(Arc::from(Path::new("/w/said"))));
+            let read = burst.rebase(|| PathScope::Paths(path_set(&["/w/unwatched"])));
+            let all = ["/w/owed", "/w/said", "/w/unwatched"].map(Path::new);
+            assert!(matches!(&read, PathScope::Paths(read) if held(read) == all), "{reason:?}");
+        }
     }
 
     /// The rebase reads the whole subtree where the run absorbed it, where the residual owes it,
@@ -1563,14 +1616,16 @@ mod tests {
     #[test]
     fn the_rebase_reads_the_whole_subtree_where_any_of_its_terms_is_whole() {
         let unasked = || -> PathScope { panic!("the whole subtree is owed already") };
-        let mut absorbed = batching_burst().into_post_fire(run(1, 1));
-        absorbed.absorbed = PathScope::Whole;
+        let mut absorbed = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
+        absorbed.owe_whole();
         assert!(matches!(absorbed.rebase(unasked), PathScope::Whole));
-        let mut owed = batching_burst().into_post_fire(run(1, 1));
+        let mut owed = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
         owed.residual.owed = PathScope::Whole;
         assert!(matches!(owed.rebase(unasked), PathScope::Whole));
         assert!(matches!(
-            batching_burst().into_post_fire(run(1, 1)).rebase(|| PathScope::Whole),
+            batching_burst()
+                .into_post_fire(run(1, 1), StableReason::Natural)
+                .rebase(|| PathScope::Whole),
             PathScope::Whole
         ));
     }
@@ -1748,7 +1803,7 @@ mod tests {
         burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
         burst.opened =
             Some(WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None });
-        let fired = burst.into_post_fire(run(1, 1));
+        let fired = burst.into_post_fire(run(1, 1), StableReason::Natural);
         assert_eq!(held(&fired.residual.named.files), [Path::new("/w/c1")]);
         assert!(matches!(
             &fired.residual.owed,
@@ -1758,11 +1813,12 @@ mod tests {
     }
 
     /// The baseline keeps what the run failed at its last completion, and at the rebase's answer
-    /// every path the residual holds too, as it was said: a departure keeps its own entry.
+    /// every path the residual holds too, as it was said: a departure keeps its own entry. At a
+    /// forced run's rebase it keeps the whole subtree, whatever was said.
     #[test]
     fn the_rebase_keeps_what_failed_and_every_path_the_residual_holds() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = batching_burst().into_post_fire(run(1, 1));
+        let mut burst = batching_burst().into_post_fire(run(1, 1), StableReason::Natural);
         burst.failed = PathScope::Paths(path_set(&["/w/failed"]));
         burst.residual.named.note(EntryNote::Listing(at("/w/d")));
         burst.residual.named.note(EntryNote::File(at("/w/f")));
@@ -1783,6 +1839,12 @@ mod tests {
             matches!(*burst.kept(), PathScope::Whole),
             "a residual owing the whole subtree keeps it"
         );
+
+        let forced = StableReason::Forced(WindowTrigger::Event);
+        let mut burst = batching_burst().into_post_fire(run(1, 1), forced);
+        assert!(burst.kept().is_empty(), "a forced run's input is folded as any run's is");
+        burst.phase = rebasing();
+        assert!(matches!(*burst.kept(), PathScope::Whole), "and nothing its rebase reads");
     }
 
     /// A fold *replaces* the fire, so a latched pre-fire burst must never reach the fire move.
@@ -1795,7 +1857,7 @@ mod tests {
     fn into_post_fire_panics_on_latched_burst_in_debug() {
         let mut burst = batching_burst();
         burst.latch_fold();
-        let _ = burst.into_post_fire(run(1, 1));
+        let _ = burst.into_post_fire(run(1, 1), StableReason::Natural);
     }
 
     /// A restart threads the `absorb` window's birth consult: a window still live folds the burst

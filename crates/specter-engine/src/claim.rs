@@ -254,11 +254,11 @@ impl Engine {
     /// once a claim, by a watch placed anew on the directory it stands on, once a slot on a disk
     /// that stands still, or by its anchor's slot departing, told once until an answer binds that
     /// slot again. Its look then owes two asks at most, its anchor's and its stand's, whose answers
-    /// hold the anchor, lose it, or are its run's, and none puts the hold in doubt again. No answer
-    /// commits a view or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots
-    /// owed as the round starts, whatever the step reaped, and two asks of every slot for every
-    /// watch, between two batches; and as many batches. A writer that moves a watched path under
-    /// its looks that many times inside one step reaches it too.
+    /// hold the anchor, lose it, or wait for its run's end, and none puts the hold in doubt again.
+    /// No answer commits a view or fires. The loop asserts, in debug builds, a bound a spin reaches:
+    /// the slots owed as the round starts, whatever the step reaped, and two asks of every slot for
+    /// every watch, between two batches; and as many batches. A writer that moves a watched path
+    /// under its looks that many times inside one step reaches it too.
     pub(crate) fn answer_watches(
         &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
     ) {

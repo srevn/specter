@@ -298,7 +298,6 @@ fn a_writer_past_max_settle() {
             "
             2 idle
             5002 #1 forced held {big.bin=21 trigger.txt=1} diff c:[trigger.txt] m:[big.bin]
-            5304 idle
             8802 #2 held {big.bin=35 trigger.txt=1} diff m:[big.bin]
             9102 idle
             end: idle; view = disk; reference = disk
@@ -377,7 +376,6 @@ fn the_deadline_inside_a_walk_then_an_append_every_400_ms() {
         2 idle
         5001 #1 forced held {log.txt=9} view {log.txt=8} diff m:[log.txt]
         9303 #2 forced held {log.txt=19} diff m:[log.txt]
-        9605 idle
         12803 #3 held {log.txt=26} diff m:[log.txt]
         13103 idle
         end: idle; view = disk; reference = disk

@@ -1,14 +1,13 @@
 //! A watch's attach and its reads, over a stated disk: what the Seed's first read watches and says,
-//! what a read's answer commits before it is judged and names where it could not read, and the run
-//! a burst's deadline forces.
+//! and what a read's answer commits before it is judged and names where it could not read.
 
 use super::{chains, path, request, undischarged, unreadable};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent,
-    LossyPath, ProbeFailure, ProbeOutcome, ProofAuthority, StateAccount, StateLabel, WindowTrigger,
+    ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProofAuthority,
+    StateAccount, StateLabel,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use specter_engine::{Baseline, Input, TreeSnapshot};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
+use specter_engine::{Baseline, TreeSnapshot};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -157,76 +156,6 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     let authority = ProofAuthority::certify(denied);
     let stood_in = harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
     assert_eq!(unreadable(&stood_in), [path("/w/a")], "named again after a full read");
-}
-
-/// A burst its changes keep from settling past its deadline reads at the deadline, and the read,
-/// meeting its window still open, concludes it forced: its Effect says so.
-#[test]
-fn force_fire_emits_effect_with_forced_true() {
-    let mut harness = Harness::new(["/src/a"]);
-    let mut watch = request("build", "/src", DEFAULT_EVENTS);
-    watch.parameters.settle.max_settle = SETTLE * 2;
-    harness.attach(watch);
-    harness.read("build");
-
-    // A write each half settle, the last a half settle before the deadline.
-    for size in 1..=4 {
-        harness.disk_mut().write("/src/a", size);
-        harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-        harness.advance(SETTLE / 2);
-    }
-    assert!(harness.watch("build").is_probing(), "the deadline sent the read");
-    let fired = harness.read("build");
-
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    assert!(effect.forced, "a forced run's Effect says so");
-    let cut_short = fired.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::WatchFired { forced, .. } => Some(forced),
-        _ => None,
-    });
-    let window =
-        ForcedWindow { by: WindowTrigger::Event, path: Some(LossyPath::from(Path::new("/src/a"))) };
-    assert_eq!(
-        cut_short,
-        Some(&Some(window)),
-        "and its line what the deadline cut short, and where"
-    );
-}
-
-/// A burst its deadline cuts short while a surprise holds its window open — an entry a read showed
-/// that no event had said — names that entry on its run's line, and leaves the listing that showed
-/// it owed to the read after the run, though the run absorbed nothing: nothing will announce the
-/// next motion there.
-#[test]
-fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
-    let mut harness = Harness::new(["/src/"]);
-    // A bound inside the window: the deadline falls before the closing read is due.
-    let mut watch = request("build", "/src", DEFAULT_EVENTS);
-    watch.parameters.settle.max_settle = SETTLE / 2;
-    harness.attach(watch);
-    harness.read("build");
-    harness.disk_mut().create("/src/draft");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.advance(Duration::ZERO);
-    harness.read("build");
-    // `late` is made, and no event says it: the deadline takes the closing read at once.
-    harness.disk_mut().create("/src/late");
-    harness.advance_to_read("build");
-
-    let fired = harness.read("build");
-
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let cut_short = fired.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::WatchFired { forced, .. } => Some(forced),
-        _ => None,
-    });
-    let window = ForcedWindow {
-        by: WindowTrigger::Surprise,
-        path: Some(LossyPath::from(Path::new("/src/late"))),
-    };
-    assert_eq!(cut_short, Some(&Some(window)), "the entry the surprise showed");
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
-    assert_eq!(chains(&harness, "build"), [Path::new("/src")], "the read after the run");
 }
 
 /// Of the entries a look's answer claims, in the step its reached deadline sends the closing read,

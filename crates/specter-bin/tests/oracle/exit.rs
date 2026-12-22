@@ -883,14 +883,14 @@ fn forced(events: ClassSet, count: usize) -> Scenario {
     creates(on(Watch::at("w").events(events).max_settle(4000)), "f", 1000, 300, count)
 }
 
+/// `f15`, made while the forced command runs, is the next run's.
 #[test]
 fn a_forced_fire_the_writer_going_on() {
     forced(DEFAULT, 24).run().pins(
         "
         2 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
-        5304 idle
-        8904 #2 held {f01..f24=1} diff c:[f16..f24]
+        8904 #2 held {f01..f24=1} diff c:[f15..f24]
         9204 idle
         end: idle; view = disk; reference = disk
         ",
@@ -903,8 +903,7 @@ fn a_forced_fire_the_writer_going_on_structure_only() {
         "
         2 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
-        5304 idle
-        8904 #2 held {f01..f24=1} diff c:[f16..f24]
+        8904 #2 held {f01..f24=1} diff c:[f15..f24]
         9206 idle
         end: idle; view = disk; reference = disk
         ",

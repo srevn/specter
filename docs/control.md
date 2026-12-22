@@ -235,9 +235,10 @@ While a window is live, `show <name>` adds an `absorbing until <T>
 (<mode>)` line; the `fires` line's `absorbed: <n>` counts the changes
 windows have taken in. A change made while the watch's command runs is
 absorbed by the run instead, and counted nowhere
-([configuration.md](configuration.md#when-a-watch-runs)). On the `tail`
-stream an arm emits `absorb_armed` and each change taken in emits
-`quiescence_absorbed`.
+([configuration.md](configuration.md#when-a-watch-runs)); where
+`max_settle` forced that run, the window takes the change in if it is
+still open when the run ends. On the `tail` stream an arm emits
+`absorb_armed` and each change taken in emits `quiescence_absorbed`.
 
 On a dynamic watch, `absorb` arms a window on each match it holds when it
 is asked — one `absorb_armed` each — and `show` reports how many are
@@ -391,17 +392,19 @@ it `show` says what the watch waits for.
   `batching`, and `max_settle` reads and runs past the hold.
 - **`awaiting`** — its commands are handed out and not all ended: running,
   waiting their turn behind the watch's earlier ones, or waiting for a
-  place among `--concurrency`'s. `show` says `2 of 5 commands ended`.
-  What changes meanwhile is absorbed by the run. Only the last command's
-  end ends it, each command bounded by its own timeout: where its path is
-  gone or refused meanwhile, the watch waits for it (`pending`, `parked`)
-  only after that. A watch removed meanwhile leaves `list` at once; its
-  commands run on, its `watch_detached` says how many, and a failed one is
-  said by `run_failed`.
+  place among `--concurrency`'s. `show` says `2 of 5 commands ended`. What
+  changes meanwhile is absorbed by the run, or, where `max_settle` forced
+  it, run on next. Only the last command's end ends it, each command
+  bounded by its own timeout: where its path is gone or refused meanwhile,
+  the watch waits for it (`pending`, `parked`) only after that. A watch
+  removed meanwhile leaves `list` at once; its commands run on, its
+  `watch_detached` says how many, and a failed one is said by
+  `run_failed`.
 - **`rebasing`** — one read after the run, of what the run may have
   touched (`reading for 0.01s`); a run that left nothing to read takes
-  none. Then the watch rests, or, where something changed after its
-  commands ended, settles again to run on it.
+  none. Then the watch rests, or settles again to run on what changed
+  after its commands ended, and, where `max_settle` forced the run, while
+  they ran.
 
 ## Output formats
 
@@ -438,7 +441,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `discovery_unsupported_anchor_kind` | warn | A dynamic watch's match at `path` is what no watch is put on (`kind`), and holds none. Said once a dynamic watch. |
 | `effect_complete_for_unknown_watch` | warn | A command's end (`outcome`) that no run awaits, for a watch the daemon no longer holds: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
-| `event_absorbed_by_run` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. |
+| `event_absorbed_by_run` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. A run `max_settle` forced takes nothing in, and says none. |
 | `event_class_dropped` | trace | A change in a class the watch's `events` does not hear; ignored. |
 | `event_no_consumer` | trace | A change at a watched entry no watch needs; ignored. |
 | `event_on_unwatched_resource` | warn | A change at an entry just let go, which it names by a number no screen shows (`resource`); ignored. |
@@ -449,11 +452,11 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |
 | `pending_path_materialized` | info | A watch that waited for its path found it. `prior` is what it read until then, `pending` or `parked`; `witness` says whether the path was seen missing since the watch attached (`appeared`) or never (`unobserved`). What it then runs on is in [configuration.md](configuration.md#when-a-watch-runs). |
 | `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`); it waits for a file or a directory there. |
-| `probe_failed` | warn | A read of a watch's path failed (`failure`): a path that refused it (`denied`) parks the watch; for want of descriptors or memory (`pressure`) it reads again a `settle` later, but for one at `max_settle` and the read after a run, which the next change takes; where the run replaced the watch's own path, the watch reads again at once. |
+| `probe_failed` | warn | A read of a watch's path failed (`failure`): a path that refused it (`denied`) parks the watch; for want of descriptors or memory (`pressure`) it reads again a `settle` later, but for one at `max_settle` and one after a run that leaves the watch at rest, which the next change takes; where the run replaced the watch's own path, the watch reads again at once. |
 | `probe_vanished` | warn | A read found nothing at a watch's path; the watch looks for it at once, and waits where it is not there. |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
-| `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change, or, where the run replaced the watch's own path, again each `settle` as before one. |
+| `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change, or, where the watch settles again at once, each `settle` as before one. |
 | `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), or `internal` (it could not be started or waited on). The watch runs what they were handed again at its next change. |
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |

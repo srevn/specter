@@ -94,11 +94,11 @@ impl Engine {
     /// A burst before its fire stands, with what it was told, its window, its deadline and its fold
     /// latch: neither a loss of word nor another tree under the name says when it was last asked
     /// for quiet. At rest one is born for the read, a Seed, and in place of a run's read in flight,
-    /// which goes with the tree it was sent for: a run awaited absorbs what would send one here.
-    /// `asked` is the entry that asks for quiet, where one does: the window opens there at `now`,
-    /// by an event. A Seed's opens at no one entry where evidence an earlier burst parked is all
-    /// that asks, and stays closed where nothing does, so that Seed concludes on its first fully
-    /// read answer.
+    /// which goes with the tree it was sent for: while the run is awaited, what would send one here
+    /// waits for that read. `asked` is the entry that asks for quiet, where one does: the window
+    /// opens there at `now`, by an event. A Seed's opens at no one entry where evidence an earlier
+    /// burst parked is all that asks, and stays closed where nothing does, so that Seed concludes
+    /// on its first fully read answer.
     ///
     /// The deadline bounds that read as it bounds the window: reached while the read is in flight
     /// (a slow disk, NFS), its answer is the burst's last, and a run it forces is told by what opened
@@ -197,9 +197,9 @@ impl Engine {
     /// until, and one in `Draining` rests again ([`Self::transition_to_batching`]); a resting burst
     /// whose read now falls later keeps that instant, where it rests again.
     ///
-    /// Past its fire what the command may have written is the run's, which absorbs it
-    /// (`PostFireBurst::absorb`) for its rebase to read: an event while the command runs, and
-    /// anything another claim's bind found against the fire-time view, until the rebase answers.
+    /// Past its fire what the command may have written is owed (`PostFireBurst::owe`), a fold where
+    /// the run absorbs it and a run where the deadline forced it: an event while the command runs,
+    /// and anything another claim's bind found against the fire-time view, until the rebase answers.
     /// What the fire's own binds found was answered before the command spawned, so the burst it
     /// restarts is told it, no window opening: no window crosses a run. Once the run is over nothing
     /// is the command's, so what an event says is that burst's too, its window opening at `now`.
@@ -213,7 +213,7 @@ impl Engine {
         if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) {
             match (origin, burst.phase()) {
                 (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
-                    burst.absorb(note);
+                    burst.owe(note);
                 }
                 (NoteOrigin::Own, _) => burst.residual.named.note(note.clone()),
                 (NoteOrigin::Event, PostFirePhase::Rebasing { .. }) => {
@@ -326,10 +326,9 @@ impl Engine {
     }
 
     /// The burst may no longer stand on what it read: before its fire every later closing read of
-    /// it reads the whole subtree ([`PathScope::Whole`]); past it, a run awaited has absorbed the
-    /// whole subtree, which its rebase reads, and where the rebase is in flight, a walk that may
-    /// have read before the loss, the burst it restarts owes it. Field write only — the caller
-    /// decides when that read is taken.
+    /// it reads the whole subtree ([`PathScope::Whole`]); past it, the rebase does, or the burst it
+    /// restarts (`PostFireBurst::owe_whole`). Field write only — the caller decides when that read
+    /// is taken.
     pub(crate) fn owe_whole_subtree(&mut self, id: WatchId) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
@@ -337,10 +336,7 @@ impl Engine {
         if let Some(burst) = watch.pre_fire_burst_mut() {
             burst.owed = PathScope::Whole;
         } else if let Some(burst) = watch.post_fire_burst_mut() {
-            match burst.phase() {
-                PostFirePhase::Awaiting(_) => burst.absorbed = PathScope::Whole,
-                PostFirePhase::Rebasing { .. } => burst.residual.owed = PathScope::Whole,
-            }
+            burst.owe_whole();
         }
     }
 
@@ -459,18 +455,20 @@ impl Engine {
         self.watches.drain_burst(watch);
     }
 
-    /// Phase: `Verifying` → `Awaiting`, the burst crossing its fire
+    /// Phase: `Verifying` → `Awaiting`, the burst, concluded by `reason`, crossing its fire
     /// ([`crate::model::Watches::fire_burst`]).
     ///
     /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed, and
     /// the last routes on ([`Self::on_effect_complete`]). The burst past its fire is due at nothing:
     /// each command is bounded by its own deadline, where it runs, and a run ends at its last
     /// completion alone.
-    pub(crate) fn transition_to_awaiting(&mut self, id: WatchId, run: Run, out: &mut StepOutput) {
+    pub(crate) fn transition_to_awaiting(
+        &mut self, id: WatchId, run: Run, reason: StableReason, out: &mut StepOutput,
+    ) {
         if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
-        self.watches.fire_burst(id, run);
+        self.watches.fire_burst(id, run, reason);
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is

@@ -25,7 +25,7 @@
 //!   writes and the pool's unlink of its diff file are stepped before its completion, as the run's;
 //!   a write made during a walk is stepped before the walk's answer. No order places three things:
 //!   another program's change between the command's exit and the driver taking its completion,
-//!   stepped before the completion and so folded as the run's; on inotify, a close-after-write raised
+//!   stepped before the completion and so taken for the run's; on inotify, a close-after-write raised
 //!   at the last close, by whoever holds the descriptor; and a writer the command left behind.
 //! - **What is due AFTER the sensor's inputs.** A walk's answer meets its burst's deadline armed
 //!   though the deadline fell before the tick: the walk read before it fell, so an answer that finds

@@ -71,7 +71,7 @@ impl Engine {
         };
         self.discharge(id, reason);
         match run {
-            Some(run) => self.transition_to_awaiting(id, run, out),
+            Some(run) => self.transition_to_awaiting(id, run, reason, out),
             None => {
                 self.rebase_baseline(id);
                 self.restart_or_finish(id, now, out);

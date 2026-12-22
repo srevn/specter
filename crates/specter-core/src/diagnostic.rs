@@ -450,7 +450,8 @@ pub enum Diagnostic {
         path: LossyPath,
     },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
-    /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
+    /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed. Not
+    /// said under a run the deadline forced, which absorbs nothing.
     EventAbsorbedByRun {
         #[serde(flatten)]
         watch: WatchRef,
@@ -471,7 +472,7 @@ pub enum Diagnostic {
     /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
     /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
-    /// read.
+    /// read, or leaves what a forced run owes to the burst it restarts, whose reads name it again.
     QuiescenceUnreadable {
         #[serde(flatten)]
         watch: WatchRef,
