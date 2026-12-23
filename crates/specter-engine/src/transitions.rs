@@ -23,8 +23,9 @@ impl Engine {
     /// Dispatch an [`FsEvent`] for `id`.
     ///
     /// Routing:
-    /// 1. Idempotence guard — a slot no claim leans on ⇒ `EventOnUnwatchedResource` + drop: the
-    ///    kernel queued the note before the slot's watch was let go.
+    /// 1. Idempotence guard — a slot that is gone, or that no claim leans on ⇒
+    ///    `EventOnUnwatchedResource` + drop: the kernel queued the note before the slot's watch was
+    ///    let go.
     /// 2. The watches that stand or wait at the slot: a departure is the slot's object leaving its
     ///    name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads
     ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
@@ -45,14 +46,7 @@ impl Engine {
     pub(crate) fn on_fs_event(
         &mut self, id: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
     ) {
-        // Idempotence + the single pre-dispatch resource resolution. One `tree.get`: a stale id or
-        // a slot no claim leans on is a note the kernel queued before the slot's watch was let go
-        // (drop with `EventOnUnwatchedResource`), and a slot with no kind is one no watch was ever
-        // placed on, which no kernel notes. A live, watched slot yields what the event says, noted
-        // here — pre-dispatch, off the proven-live `&Resource`. Its path is the staleness-immune
-        // historical fact the burst accumulators and the lines need: a later covering dispatch can
-        // reap the slot, so a post-dispatch `path_of` would be fallible exactly where the obligation
-        // must not lose an entry, nor a line its place.
+        // A slot with no kind is one no watch was ever placed on, which no kernel notes.
         let Some((resource, resource_kind)) = self
             .tree
             .get(id)
@@ -61,10 +55,7 @@ impl Engine {
             out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
         };
-        // Noted once, the same to every watch the event reaches, off an `Arc::clone` of the slot's
-        // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
-        // kind, which gives a departure its class and each covering watch its class of the slot, is
-        // read off the live slot too: the departure's own dispatch below can reap it.
+        // One value, the same to every watch the event reaches.
         let note = EntryNote::new(Arc::clone(resource.path()), event);
 
         let classes = match event {
@@ -78,8 +69,6 @@ impl Engine {
             }
         };
 
-        // Find covering watches (anchor or any covering ancestor); the event dispatches to each in
-        // encounter order.
         let covering = crate::coverage::covering_watches(
             &self.tree,
             &self.watches,
@@ -98,8 +87,6 @@ impl Engine {
             return;
         }
 
-        // Class-aware routing: per-watch dispatch reads `classes` against the watch's `events`, its
-        // mask.
         for (consumer, class) in covering {
             let Some(watch) = self.watches.get(consumer) else {
                 continue;
@@ -108,9 +95,7 @@ impl Engine {
                 // An anchor's departure, which no mask opts out of, is told already: it put the hold
                 // in doubt above.
                 (FsEvent::Gone(_), _) if watch.anchor() == id => {}
-                // An event whose classes the watch's `events` hold none of drops here, before the
-                // watch is told it — at the anchor as below it: a slot two claims share reports the
-                // classes either registered.
+                // A slot two claims share reports the classes either registered.
                 _ if !watch.events().intersects(classes) => {
                     out.diagnostics.push(Diagnostic::EventClassDropped {
                         watch: watch.reference(consumer),
