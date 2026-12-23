@@ -1,8 +1,8 @@
 //! The engine's read door: a watch, found by its name, and what it says of itself when asked.
 
-use crate::burst::UnwatchedEntries;
 use crate::coverage::{holding_descendants, holding_runs};
 use crate::engine::Engine;
+use crate::watch::read::UnwatchedEntries;
 use crate::watch::state::{ActiveBurst, PostFirePhase, PreFirePhase, WindowOpening};
 use crate::watch::{
     AbsorbWindow, AnchorState, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
@@ -151,7 +151,8 @@ impl<'e> WatchAccount<'e> {
     /// entries, and the entries that hold no kernel watch, counted, the first few named.
     #[must_use]
     pub fn unwatched(self) -> UnwatchedAccount {
-        let UnwatchedEntries { unannounced, entries } = self.engine.unwatched_entries(self.id);
+        let UnwatchedEntries { unannounced, entries } =
+            self.watch.seat.unwatched_entries(self.id, &self.engine.tree);
         UnwatchedAccount {
             unannounced,
             entries: Sample::new(entries, |path| Arc::clone(path).into()),

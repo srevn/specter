@@ -3,7 +3,6 @@
 // `forbid` cannot be lifted at any inner scope, so no unsafe code compiles in the engine.
 #![forbid(unsafe_code)]
 
-mod burst;
 mod claim;
 mod counter;
 mod coverage;

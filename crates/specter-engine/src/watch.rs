@@ -11,26 +11,27 @@
 //! crate's root exports it.
 
 mod account;
+mod conclusion;
+mod read;
 mod state;
+mod turn;
 mod watches;
 
 pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
-    AnchorState, AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, MintNarration,
-    NoteOrigin, PathScope, PreFireBurst, Reach, Reaction, Run, StableReason, ViewDebt, Walk,
-    diff_tree,
+    AnchorState, Deadline, DescentFinding, EntryNote, HeldAnchor, MintNarration, NoteOrigin,
+    PreFireBurst, Reach, Reaction, Run, StableReason, ViewDebt, Walk, diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use smallvec::smallvec;
 use specter_core::{
-    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath, EntryRef,
-    ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest,
-    WatchTarget, WindowOrigin,
+    AbsorbMode, ClassSet, DescentWitness, Diff, EntryPath, EntryRef, ResourceId, ResourceKind,
+    ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest, WatchTarget, WindowOrigin,
 };
 use state::{
-    ActiveBurst, AnchorView, DescentState, MintSpec, MintState, PostFirePhase, SpawnState,
+    ActiveBurst, AnchorView, AwaitVerdict, DescentState, MintSpec, MintState, PathScope, SpawnState,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -75,8 +76,8 @@ enum WatchOrigin {
 
 /// What a step moves of a watch, beside its kind and what that stamps, which its founding wrote.
 ///
-/// Its fields are this module's alone: outside it a watch is moved by the edges here, and by those
-/// of what it holds of its anchor ([`Watches::write_burst`]).
+/// Its fields are this module's alone: outside it a watch is moved by what a step tells it in its
+/// turn ([`crate::Engine::lend`]), and by the edges here.
 #[derive(Debug)]
 pub(crate) struct WatchState {
     /// What it knows of its anchor or holds of it, and what it is doing about it.
@@ -201,38 +202,37 @@ impl Watch {
     /// Who a line about this watch is about, under its number `id`.
     #[must_use]
     pub(crate) fn reference(&self, id: WatchId) -> WatchRef {
-        WatchRef { name: Arc::clone(&self.seat.name), id, minted_by: self.origin.minted_by() }
+        self.seat.reference(id, &self.origin)
     }
 
-    /// What is kept of the watch as it leaves under its number `id`: the run it awaits, at its anchor
-    /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none. Its arms
-    /// are [`HeldAnchor::outstanding`]'s, which the removal's line reads before this keeps the run.
+    /// What is kept of the watch as it leaves under its number `id`: the run it awaits
+    /// ([`HeldAnchor::into_run`]), at its anchor and as the kind it holds of it, said as the watch
+    /// was. Nothing where it awaits none.
     fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
         let Self { seat: Seat { name, anchor, .. }, origin, state } = self;
         let AnchorState::Held(held) = state.anchor else {
             return None;
         };
         let kind = held.kind();
-        match held.burst? {
-            ActiveBurst::PostFire(burst) => match burst.phase {
-                PostFirePhase::Awaiting(run) => {
-                    // Its name moved, where a line's reference clones it ([`Self::reference`]).
-                    let watch = WatchRef { name, id, minted_by: origin.minted_by() };
-                    Some(OrphanRun { watch, anchor, kind, run })
-                }
-                PostFirePhase::Rebasing { .. } => None,
-            },
-            ActiveBurst::PreFire(_) => None,
-        }
+        let run = held.into_run()?;
+        // Its name moved, where a line's reference clones it ([`Seat::reference`]).
+        let watch = WatchRef { name, id, minted_by: origin.minted_by() };
+        Some(OrphanRun { watch, anchor, kind, run })
     }
 }
 
 impl Seat {
+    /// Who a line about its watch is about, under the watch's number `id`: one a dynamic watch
+    /// minted, where `origin` says so.
+    fn reference(&self, id: WatchId, origin: &WatchOrigin) -> WatchRef {
+        WatchRef { name: Arc::clone(&self.name), id, minted_by: origin.minted_by() }
+    }
+
     /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
     /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
     /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
     #[must_use]
-    pub(crate) fn unannounced(&self) -> ClassSet {
+    fn unannounced(&self) -> ClassSet {
         self.scan_config.proof_classes() - self.events
     }
 }
@@ -292,8 +292,8 @@ impl WatchState {
         }
     }
 
-    /// The `&mut` mirror of [`Self::held`], for this module alone: outside it what is held is lent
-    /// by the registry, which files the watch by it ([`Watches::write_burst`]).
+    /// The `&mut` mirror of [`Self::held`], for this module alone: what is held is written in its
+    /// watch's turn, which files the watch by it ([`crate::Engine::lend`]).
     const fn held_mut(&mut self) -> Option<&mut HeldAnchor> {
         match &mut self.anchor {
             AnchorState::Pending(_) => None,
@@ -429,19 +429,13 @@ impl WatchState {
         held.view = AnchorView::Read(tree);
     }
 
-    /// Move the baseline to the view, but for what is kept of it as it moves ([`HeldAnchor::kept`]):
-    /// each path kept keeps the state the baseline holds there, read under `path`, the watch's, and
-    /// the whole subtree kept leaves the baseline as it is.
-    ///
-    /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
-    /// anchor's return keeps what it is measured against until a burst concludes.
+    /// Move the baseline to the view, but for what is kept of it as it moves, each path read under
+    /// `path`, the watch's ([`Baseline::rebase`]).
     pub(crate) fn rebase_baseline(&mut self, path: &Path) {
-        if let AnchorState::Held(held) = &self.anchor
-            && let Some(view) = held.view()
-        {
-            self.baseline.rebase(view, &held.kept(), path);
+        if let AnchorState::Held(held) = &self.anchor {
+            self.baseline.rebase(held, path);
         } else {
-            debug_assert!(false, "rebase_baseline: no view to move the baseline to");
+            debug_assert!(false, "rebase_baseline: no anchor held");
         }
     }
 
@@ -555,34 +549,12 @@ impl WatchState {
         self.prefix.take_if(|prefix| *prefix == resource).is_some()
     }
 
-    /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
-    /// the run the watch awaits ([`HeldAnchor::note_effect_completion`]): [`AwaitVerdict::Unawaited`]
-    /// where it awaits none. What a failed Effect was handed is read under `path`, the watch's.
-    #[must_use]
-    pub(crate) fn note_effect_completion(
-        &mut self, correlation: CorrelationId, outcome: EffectOutcome, path: &Arc<Path>,
-    ) -> AwaitVerdict {
-        self.held_mut().map_or(AwaitVerdict::Unawaited, |held| {
-            held.note_effect_completion(correlation, outcome, path)
-        })
-    }
-
     /// A fire of `count` Effects at `now` ([`SpawnState::record_fired`]): at most once a fire.
     pub(crate) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
         match &mut self.reaction {
             Reaction::Spawn(state) => state.record_fired(count, now),
             Reaction::Mint { .. } => {
                 debug_assert!(false, "record_fired: a dynamic watch runs no command");
-            }
-        }
-    }
-
-    /// Its run ended as `end` at `now` ([`SpawnState::record_ended`]).
-    pub(crate) fn record_ended(&mut self, end: RunEnd, now: Instant) {
-        match &mut self.reaction {
-            Reaction::Spawn(state) => state.record_ended(end, now),
-            Reaction::Mint { .. } => {
-                debug_assert!(false, "record_ended: a dynamic watch runs no command");
             }
         }
     }
@@ -649,21 +621,59 @@ impl WatchState {
 
 #[cfg(test)]
 mod tests {
+    //! What a burst carries, built by hand — a run, a walk, and the paths a read or a run holds —
+    //! for the tests of this module's files; then the unit's own.
+
     use super::{
-        AbsorbMode, AnchorState, AwaitVerdict, Baseline, ClassSet, DescentFinding, HeldAnchor,
-        MintNarration, Reaction, Run, SpawnState, StableReason, TreeSnapshot, Watch, WatchOrigin,
+        AbsorbMode, AnchorState, Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration,
+        PathScope, Reaction, Run, SpawnState, StableReason, TreeSnapshot, Walk, Watch, WatchOrigin,
         WatchState, WindowOrigin,
     };
-    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request, run};
+    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
     use crate::tree::Tree;
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
-        CorrelationId, DescentWitness, EffectOutcome, EntryKind, ProbeFailure, ResourceId,
-        ResourceKind, ScanConfig, StateLabel, SubtreeScan, UnwatchableKind, WatchRequest,
-        WindowTrigger,
+        CorrelationId, DescentWitness, EntryKind, EntryPath, ProbeCorrelation, ProbeFailure,
+        ResourceId, ResourceKind, ScanConfig, StateLabel, SubtreeScan, UnwatchableKind,
+        WatchRequest, WindowTrigger,
     };
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
+
+    /// The per-file run of the `len` Effects whose correlations follow on from `first`, each handed
+    /// a file named by its place.
+    #[must_use]
+    pub(super) fn run(first: u64, len: u32) -> Run {
+        let files = (0..len).map(|place| EntryPath::BASE.child(&place.to_string())).collect();
+        Run::with_files(CorrelationId::from(first), files).expect("a run holds an Effect")
+    }
+
+    /// The [`PathScope`] of `paths` — the canonical fixture for what a view is owed, what a run
+    /// failed or absorbed, and what a walk is sent to read.
+    ///
+    /// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an
+    /// LCA is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI
+    /// and inert in release (the same discipline as
+    /// [`dir_snapshot`](specter_core::testkit::dir_snapshot)'s single-component-name check).
+    #[must_use]
+    pub(super) fn path_scope(paths: &[&str]) -> PathScope {
+        let paths = paths.iter().map(|path| {
+            debug_assert!(
+                path.starts_with('/'),
+                "path_scope: '{path}' must be an absolute path \
+                 (production captures a root-materialised Arc<Path>)",
+            );
+            Arc::from(Path::new(path))
+        });
+        PathScope::Paths(paths.collect())
+    }
+
+    /// A walk rooted at the anchor, sent at `sent`, that no test answers.
+    #[must_use]
+    pub(super) fn walk(sent: Instant) -> Walk {
+        Walk { correlation: ProbeCorrelation::default(), root: EntryPath::BASE, sent }
+    }
 
     /// The fixtures' watch on `/anchor`, at `resource`, as it is founded: holding no anchor.
     fn founded(resource: ResourceId) -> Watch {
@@ -914,27 +924,6 @@ mod tests {
         assert_eq!(watch.state.prefix(), Some(dir));
         assert!(watch.state.leave_prefix(dir));
         assert_eq!(watch.state.prefix(), None);
-    }
-
-    /// A completion counts toward the run the watch awaits, and nowhere else: `Unawaited` without
-    /// its anchor, at rest and before a fire.
-    #[test]
-    fn a_completion_counts_toward_the_run_the_watch_awaits() {
-        let resource = ResourceId::default();
-        let complete = |watch: &mut Watch, minted: u64| {
-            let (correlation, path) = (CorrelationId::from(minted), &watch.seat.path);
-            watch.state.note_effect_completion(correlation, EffectOutcome::Ok, path)
-        };
-
-        assert_eq!(complete(&mut founded(resource), 1), AwaitVerdict::Unawaited);
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        assert_eq!(complete(&mut watch, 1), AwaitVerdict::Unawaited);
-        start(&mut watch, None, Instant::now());
-        assert_eq!(complete(&mut watch, 1), AwaitVerdict::Unawaited);
-
-        fire(&mut watch, run(1, 2));
-        assert_eq!(complete(&mut watch, 1), AwaitVerdict::Decremented);
-        assert!(matches!(complete(&mut watch, 2), AwaitVerdict::Ended(_)));
     }
 
     /// A burst before its fire folds by a window that ends past what woke it: one live then, or one

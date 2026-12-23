@@ -14,11 +14,10 @@ mod snapshot;
 pub(crate) use anchor::{AnchorState, DescentFinding, HeldAnchor};
 pub(super) use anchor::{AnchorView, DescentState};
 pub use burst::RunEnd;
-pub(super) use burst::{ActiveBurst, PostFirePhase, PreFirePhase, WindowOpening};
-pub(crate) use burst::{
-    AwaitVerdict, Deadline, NoteOrigin, PreFireBurst, Reach, Run, StableReason, Walk,
-};
-pub(crate) use debt::{EntryNote, PathScope, ViewDebt};
+pub(super) use burst::{ActiveBurst, AwaitVerdict, PostFirePhase, PreFirePhase, WindowOpening};
+pub(crate) use burst::{Deadline, NoteOrigin, PreFireBurst, Reach, Run, StableReason, Walk};
+pub(super) use debt::PathScope;
+pub(crate) use debt::{EntryNote, ViewDebt};
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(super) use reaction::{DISCOVERY_SETTLE, MintSpec, MintState, SpawnState};
 pub(crate) use reaction::{MintNarration, Reaction};
@@ -69,11 +68,25 @@ impl Baseline {
         }
     }
 
+    /// Move to the view `held` holds, but for what is kept of it as it moves ([`HeldAnchor::kept`]),
+    /// each path read under `base`, the watch's ([`Self::move_to`]). A watch that holds no view has
+    /// nothing to move to: its caller's breach, loud in a debug build, and nothing moves.
+    ///
+    /// Never called on a looping arm: an anchor's return keeps what it is measured against until a
+    /// burst concludes.
+    pub(super) fn rebase(&mut self, held: &HeldAnchor, base: &Path) {
+        let Some(view) = held.view() else {
+            debug_assert!(false, "rebase: no view to move the baseline to");
+            return;
+        };
+        self.move_to(view, &held.kept(), base);
+    }
+
     /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the
     /// whole subtree kept leaves it as it is. A file anchor's leaf is kept or not, whole; a
     /// directory's paths are put back by [`specter_core::keeping`], over this baseline's listing of
     /// it.
-    pub(super) fn rebase(&mut self, view: &TreeSnapshot, kept: &PathScope, base: &Path) {
+    fn move_to(&mut self, view: &TreeSnapshot, kept: &PathScope, base: &Path) {
         let PathScope::Paths(kept) = kept else {
             return;
         };
@@ -108,7 +121,8 @@ mod tests {
     use super::{
         Baseline, PathScope, PostFirePhase, PreFireBurst, TreeSnapshot, ViewDebt, WindowOpening,
     };
-    use crate::testkit::{SETTLE_SPEC, path_scope, walk};
+    use crate::testkit::SETTLE_SPEC;
+    use crate::watch::tests::{path_scope, walk};
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{EntryKind, WindowOrigin, WindowTrigger};
     use std::path::Path;
@@ -154,7 +168,7 @@ mod tests {
         let rebased = |prior: &Baseline, view: &Baseline, kept: &PathScope| {
             let Baseline::Snapshot(view) = view else { panic!("a view is a tree") };
             let mut baseline = prior.clone();
-            baseline.rebase(view, kept, Path::new("/w"));
+            baseline.move_to(view, kept, Path::new("/w"));
             baseline
         };
         let (prior, view) = (dir(&[("f", 1), ("g", 1)]), dir(&[("f", 2), ("g", 2)]));

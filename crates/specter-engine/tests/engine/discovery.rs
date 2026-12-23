@@ -802,7 +802,8 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
 }
 
 /// A match's watch's run, per file, and a completion of its Effect the engine no longer waits for,
-/// each name the dynamic watch that minted it.
+/// each name the dynamic watch that minted it; a completion that comes once the match's anchor is
+/// gone as one that comes while it holds it.
 #[test]
 fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let mut harness = Harness::new(["/data/x/"]);
@@ -830,13 +831,20 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     harness.step(completion());
-    let late = harness.step(completion());
-    let unawaited = Diagnostic::EffectCompleteUnawaited {
+    let at_rest = harness.step(completion());
+    harness.disk_mut().remove("/data/x");
+    harness.inject("/data/x", FsEvent::Gone(Departure::Removed));
+    assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Pending, "its anchor is gone");
+    let without_its_anchor = harness.step(completion());
+
+    let unawaited = [Diagnostic::EffectCompleteUnawaited {
         watch,
         correlation: effect.correlation,
         outcome: EffectOutcome::Ok,
-    };
-    assert!(late.diagnostics.contains(&unawaited), "{:?}", late.diagnostics);
+    }];
+    for late in [at_rest, without_its_anchor] {
+        assert_eq!(late.diagnostics[..], unawaited);
+    }
 }
 
 /// An `absorb` armed on a dynamic watch arms a window on each match's tree, in the order of their

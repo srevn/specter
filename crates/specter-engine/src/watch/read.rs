@@ -1,0 +1,370 @@
+//! What a watch reads: what it is told for its next read, each read it sends and what that takes,
+//! and the rule a walk's root is chosen by.
+
+use crate::tree::{ClaimKey, Tree};
+use crate::watch::turn::Turn;
+use crate::watch::{EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat};
+use specter_core::{
+    ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation, WatchId,
+    WindowOrigin,
+};
+use std::path::Path;
+use std::sync::Arc;
+
+/// What a watch's view holds that no kernel watch speaks for ([`Seat::unwatched_entries`]): the
+/// classes no kernel watch speaks for at any entry, and the entries whose own watch the Tree holds
+/// unbound.
+#[derive(Debug)]
+pub(super) struct UnwatchedEntries<I> {
+    /// The classes of the shape's proof the mask leaves unannounced ([`Seat::unannounced`]).
+    pub(super) unannounced: ClassSet,
+    /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
+    /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
+    /// another watch's among them, is tested for this watch's claim.
+    pub(super) entries: I,
+}
+
+impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
+    /// What a read takes of it: the whole subtree where the mask leaves a class unannounced, which
+    /// holds every entry, so the entries are never scanned there; each entry's path otherwise.
+    pub(super) fn into_scope(self) -> PathScope {
+        if self.unannounced.is_empty() {
+            PathScope::Paths(self.entries.cloned().collect())
+        } else {
+            PathScope::Whole
+        }
+    }
+}
+
+impl Seat {
+    /// What the view of its watch, numbered `id`, holds that no kernel watch speaks for. Every
+    /// closing read reads it, so an entry no event can name is quiet on two reads that bracket the
+    /// window: the view before it, and the closing read at its end. The read after a run reads it
+    /// too: no event names what such an entry did while the command ran.
+    #[must_use]
+    pub(super) fn unwatched_entries<'t>(
+        &self, id: WatchId, tree: &'t Tree,
+    ) -> UnwatchedEntries<impl Iterator<Item = &'t Arc<Path>>> {
+        let key = ClaimKey::Descendant(id);
+        UnwatchedEntries {
+            unannounced: self.unannounced(),
+            entries: tree.unbound().filter_map(move |slot| {
+                let resource = tree.get(slot)?;
+                resource.claims().contains_key(&key).then_some(resource.path())
+            }),
+        }
+    }
+}
+
+impl HeldAnchor {
+    /// `note` is told to the watch, from `origin`, for its next read ([`Self::take_note`]). At rest
+    /// over nothing read, its first read given up, it has no view for a look to stand on: it reads
+    /// the whole subtree at once, asked for quiet where the note says ([`Self::read_whole_subtree`]).
+    pub(super) fn note(&mut self, note: &EntryNote, origin: NoteOrigin, turn: &mut Turn<'_>) {
+        if self.burst().is_none() && self.view().is_none() {
+            self.read_whole_subtree(Some(note.into()), turn);
+        } else {
+            self.take_note(note, origin, turn.now(), turn.spec());
+        }
+    }
+
+    /// Nothing read vouches for the tree — none of it is read, or an overflow lost word of it — so
+    /// the watch reads the whole subtree at once, and at every later closing read
+    /// ([`Self::renew_burst`]): silence before that read proves nothing, so a `settle` spent waiting
+    /// for it is a wait no reader needs. `asked` is what asks for quiet, where anything does.
+    ///
+    /// The deadline bounds that read as it bounds the window: reached while the read is in flight
+    /// (a slow disk, NFS), its answer is the burst's last, and a run it forces is told by what opened
+    /// the window.
+    pub(super) fn read_whole_subtree(&mut self, asked: Option<WindowOrigin>, turn: &mut Turn<'_>) {
+        self.renew_burst(asked, turn.now(), turn.spec());
+        // The read goes at once, over the rest the burst was born to or was in, and in place of a
+        // walk in flight, which may have read before the loss, or another tree. That one is not
+        // cancelled: the prober expects one answer an owner, the last one asked for.
+        self.send_read(Reach::Close, turn);
+    }
+
+    /// The burst before its fire sends a read of `reach`, in place of any walk in flight, and waits
+    /// for its answer ([`Self::wait_for_read`]). What the read takes is one value
+    /// ([`Self::take_read`]), from which the walk's root and its obligation follow ([`walk`]).
+    pub(super) fn send_read(&mut self, reach: Reach, turn: &mut Turn<'_>) {
+        // Had of the burst before the prober is asked, which takes a walk in place of its owner's
+        // last: one sent past a fire would lose the read that burst waits for.
+        let Some(read) = self.take_read(reach, || turn.unwatched()) else {
+            return;
+        };
+        // A burst is born over something said or owed, and its conclusion alone discharges it: a
+        // read of nothing is a should-never, which degrades to the whole subtree.
+        let (root, obligation) =
+            walk(self.view_dir(), &turn.seat().path, read).unwrap_or_else(|| {
+                debug_assert!(false, "send_read: nothing to read (watch = {:?})", turn.id());
+                (EntryPath::BASE, ProofObligation::WholeSubtree)
+            });
+        let walk = turn.send_walk(self, root, obligation);
+        self.wait_for_read(reach, walk);
+    }
+
+    /// The run is over, and its one read is sent at once, with no event to wait a settle on: what
+    /// the run left to read ([`Self::take_rebase`]), rooted as a closing read is ([`walk`]), for at
+    /// the anchor a run that wrote one file at depth would list every level above it at each exit.
+    /// Where the run left nothing to read the burst ends there ([`Self::end_burst`]), another born
+    /// on what the fire's own binds found.
+    pub(super) fn read_after_run(&mut self, turn: &mut Turn<'_>) {
+        let Some(read) = self.take_rebase(|| turn.unwatched()) else {
+            return;
+        };
+        if let Some((root, obligation)) = walk(self.view_dir(), &turn.seat().path, read) {
+            let walk = turn.send_walk(self, root, obligation);
+            self.wait_for_rebase(walk);
+        } else {
+            self.end_burst(turn.now(), turn.spec());
+        }
+    }
+
+    /// The walk in flight had cause to read each directory of `unread` and could not: each that is
+    /// news to the burst is named ([`Diagnostic::QuiescenceUnreadable`], [`Self::note_unread`]).
+    pub(super) fn name_unread(&mut self, unread: Option<&NonEmptyPathSet>, turn: &mut Turn<'_>) {
+        for dir in unread.into_iter().flat_map(NonEmptyPathSet::iter) {
+            if self.note_unread(dir) {
+                turn.say(Diagnostic::QuiescenceUnreadable {
+                    watch: turn.reference(),
+                    unread: Arc::clone(dir).into(),
+                });
+            }
+        }
+    }
+}
+
+/// Descend `listing` along `below`, a path under the directory it lists, and return the path where
+/// the descent stops: at the first component `listing` does not hold as a directory it read. A walk
+/// rooted there has its prior in `listing`, and its answer grafts — the splice resolves the same
+/// names through the same listings.
+///
+/// A leaf, a boundary and an unlisted name each stop the descent one level up, so every stop moves
+/// the root only *up*: the result is an ancestor-or-equal of `below`.
+fn listed_ancestor(listing: &Arc<DirSnapshot>, below: &Path) -> EntryPath {
+    below
+        .components()
+        .scan(listing, |frame, component| {
+            // A non-UTF-8 component names nothing a listing can hold.
+            let name = component.as_os_str().to_str()?;
+            *frame = frame.find_covered_dir(name)?;
+            Some(name)
+        })
+        .collect()
+}
+
+/// Where a walk sent to read `read` roots, and what it must read afresh there — one value, so the
+/// two cannot diverge — on either side of the fire, over `view`, the listing a watch's view holds
+/// of its anchor, the directory at `base`; `None` where `read` holds nothing:
+///
+/// - The whole subtree owed → the anchor, `WholeSubtree`.
+/// - Nothing to read → `None`, before the listing is asked for: a file anchor's empty read is no
+///   read.
+/// - No listing to stand on → the anchor, `WholeSubtree`. A file anchor's view is a leaf: kqueue
+///   per-file FDs surface events at the file directly, and the walker's
+///   [`specter_core::ProbeRead::AnchorFile`] arm lstat's it, the whole of what the anchor is. A walk
+///   sent over no view — a Seed's, before its first fully read answer — has nothing to root at or
+///   to skip against, so it reads the whole subtree, and says so.
+/// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
+///   the view lists as read ([`listed_ancestor`]); an LCA not under `base` starts no descent.
+///   Graftability is read where it is defined: the response splices into the view at the root, which
+///   takes a read listing at every hop, and the emission ships the root's own listing as the walk's
+///   prior. The descent moves the root only up from the LCA, so no chain is clipped.
+fn walk(
+    view: Option<&Arc<DirSnapshot>>, base: &Path, read: PathScope,
+) -> Option<(EntryPath, ProofObligation)> {
+    let PathScope::Paths(paths) = read else {
+        return Some((EntryPath::BASE, ProofObligation::WholeSubtree));
+    };
+    let chains = NonEmptyPathSet::new(paths.into())?;
+    Some(match view {
+        Some(listing) => (
+            chains
+                .lowest_common_ancestor()
+                .strip_prefix(base)
+                .map_or(EntryPath::BASE, |below| listed_ancestor(listing, below)),
+            ProofObligation::Chains(chains),
+        ),
+        None => (EntryPath::BASE, ProofObligation::WholeSubtree),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Where a walk roots over what it is sent to read, and what it reads afresh there, over the
+    /// listing of `/root` each test builds: paths root at the deepest directory on the way to their
+    /// component-LCA that the listing holds as read, and are read as chains; with no listing, or
+    /// the whole subtree owed, a walk roots at the anchor and reads it whole; nothing to read is no
+    /// walk.
+    mod walk {
+        use crate::watch::PathScope;
+        use crate::watch::read::walk;
+        use crate::watch::tests::path_scope;
+        use specter_core::testkit::{
+            covered, denied, dir_snapshot, dir_snapshot_nested, entry_path,
+        };
+        use specter_core::{DirSnapshot, EntryKind, EntryPath, ProofObligation};
+        use std::path::Path;
+        use std::sync::Arc;
+
+        /// The listing of the two read directories `a` and `b`.
+        fn two_dirs() -> Arc<DirSnapshot> {
+            dir_snapshot_nested(&[
+                ("a", covered(dir_snapshot(&[]))),
+                ("b", covered(dir_snapshot(&[]))),
+            ])
+        }
+
+        /// The walk sent to read `read` over `view`, a listing of `/root`, or none.
+        fn walk_over(
+            view: Option<&Arc<DirSnapshot>>, read: PathScope,
+        ) -> Option<(EntryPath, ProofObligation)> {
+            walk(view, Path::new("/root"), read)
+        }
+
+        /// Where a walk over `paths` roots, under `view`.
+        fn root_of(view: &Arc<DirSnapshot>, paths: &[&str]) -> EntryPath {
+            walk_over(Some(view), path_scope(paths)).expect("paths to read").0
+        }
+
+        #[test]
+        fn over_no_paths_is_no_walk() {
+            // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
+            // takes no read for an empty one either.
+            assert!(walk_over(Some(&two_dirs()), PathScope::default()).is_none());
+            assert!(walk_over(None, PathScope::default()).is_none());
+        }
+
+        #[test]
+        fn one_path_at_the_anchor_roots_at_the_anchor() {
+            // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent
+            // never leaves it.
+            assert_eq!(root_of(&two_dirs(), &["/root"]), EntryPath::BASE);
+        }
+
+        #[test]
+        fn one_deep_path_roots_at_itself() {
+            // One path at a deeper directory the listing holds as read: the lone-path LCA is that
+            // path, and the descent reaches it.
+            assert_eq!(root_of(&two_dirs(), &["/root/a"]), entry_path("a"));
+        }
+
+        #[test]
+        fn a_lone_file_roots_at_its_parent_dir() {
+            // The dominant single-file-edit case: the lone path is a File leaf, so its component-LCA
+            // is the file itself. The listing holds it as a leaf, not as a directory it read, so
+            // the descent stops at the directory that lists it. A walk reads directories — a
+            // File-rooted walk is misread downstream as the anchor's removal.
+            assert_eq!(
+                root_of(&dir_snapshot(&[("f", EntryKind::File, 1)]), &["/root/f"]),
+                EntryPath::BASE,
+                "a lone File leaf roots the walk at the directory that lists it, not at the file",
+            );
+        }
+
+        #[test]
+        fn two_siblings_root_at_their_parent() {
+            // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
+            assert_eq!(root_of(&two_dirs(), &["/root/a", "/root/b"]), EntryPath::BASE);
+        }
+
+        #[test]
+        fn roots_at_a_shared_intermediate_ancestor() {
+            // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
+            // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read;
+            // the descent reaches it — not collapsing to the anchor and not returning either leaf.
+            let view = dir_snapshot_nested(&[(
+                "l1",
+                covered(dir_snapshot_nested(&[(
+                    "l2",
+                    covered(dir_snapshot_nested(&[
+                        ("a", covered(dir_snapshot(&[("x", EntryKind::File, 1)]))),
+                        ("b", covered(dir_snapshot(&[("y", EntryKind::File, 2)]))),
+                    ])),
+                )])),
+            )]);
+            assert_eq!(
+                root_of(&view, &["/root/l1/l2/a/x", "/root/l1/l2/b/y"]),
+                entry_path("l1/l2"),
+                "component-LCA of leaves under a and b is l2",
+            );
+        }
+
+        #[test]
+        fn a_boundary_roots_at_its_parent_dir() {
+            // max_depth = 2: the walker admits the depth-2 Dir `l2` but does not descend into it,
+            // so the listing holds it as a boundary (`Uncovered`); an exempt identity event (`rm`
+            // of the dir, observed through co-located demand) can still name it. The descent stops
+            // above it, at `l1`, whose read observes the boundary's identity. Rooted at `l2` the
+            // commit's splice — unable to look `l2` up as a read directory — would refuse.
+            let view =
+                dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]);
+            assert_eq!(
+                root_of(&view, &["/root/l1/l2"]),
+                entry_path("l1"),
+                "a boundary Dir roots the walk at the directory that lists it",
+            );
+        }
+
+        #[test]
+        fn a_mount_root_roots_at_its_parent_dir() {
+            // A mount inside a recursive subtree watch. The shape descends into `mnt` (no depth
+            // bound) and the engine, whose Tree slots carry no device, watches it, so the mount's
+            // own churn names it; but the walker stopped at the device boundary and listed it
+            // `Uncovered`. The descent reads the listing, not the shape: it stops at the anchor,
+            // which lists `mnt`. A walk rooted at `mnt` would carry no prior and could not graft.
+            assert_eq!(
+                root_of(&dir_snapshot(&[("mnt", EntryKind::Dir, 1)]), &["/root/mnt"]),
+                EntryPath::BASE,
+                "a mount root roots the walk at the directory that lists it",
+            );
+        }
+
+        #[test]
+        fn an_unlisted_path_roots_at_the_nearest_listed_dir() {
+            // `a/c` is a path this watch's listing does not hold: another watch anchored inside the
+            // subtree holds a slot there, and an event at it reaches this watch by scope. The descent
+            // stops at `a`, the deepest directory the listing holds on the way: rooted at `c` the
+            // walk would carry no prior, and the splice could not find `c` in the listing it splices
+            // into.
+            assert_eq!(
+                root_of(&two_dirs(), &["/root/a/c"]),
+                entry_path("a"),
+                "an unlisted path roots the walk at the nearest directory the listing holds",
+            );
+        }
+
+        #[test]
+        fn a_denied_dir_roots_at_its_parent_dir() {
+            // The listing holds `a` denied — the walk could not read it — while another watch
+            // anchored beneath it holds slots there and an event at them reaches this watch by scope.
+            // The descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no
+            // prior to stand on.
+            assert_eq!(
+                root_of(&dir_snapshot_nested(&[("a", denied(1))]), &["/root/a/x"]),
+                EntryPath::BASE,
+                "a denied directory roots the walk at the directory that lists it",
+            );
+        }
+
+        #[test]
+        fn the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
+            // The whole subtree owed reads the anchor whole, whatever its view lists; and so does a
+            // walk with no listing to root at or to skip against: over a file anchor, which is the
+            // whole of what it reads (kqueue per-file FDs surface events at the file directly, and
+            // rooting past it would route the probe outside the watch's coverage), or over an object
+            // none of which is read.
+            let whole = |view, read| {
+                matches!(
+                    walk_over(view, read),
+                    Some((root, ProofObligation::WholeSubtree)) if root.is_base()
+                )
+            };
+            let view = two_dirs();
+            assert!(whole(Some(&view), PathScope::Whole), "a listing, and all of it owed");
+            assert!(whole(None, PathScope::Whole), "no listing, and all of it owed");
+            assert!(whole(None, path_scope(&["/root/a"])), "no listing for the paths to root in");
+        }
+    }
+}

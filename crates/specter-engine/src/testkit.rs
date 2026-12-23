@@ -1,9 +1,8 @@
 //! The engine's test fixtures: [`Harness`], the engine over one stated disk, the requests a test
-//! attaches by, the reader of what a step asks the sensor (`asks`), and what a burst carries
-//! (`burst`).
+//! attaches by, and the reader of what a step asks the sensor (`asks`).
 //!
-//! Gated behind the `testkit` feature; the last two, behind the crate's own test build too, are its
-//! unit tests' alone.
+//! Gated behind the `testkit` feature; the last, behind the crate's own test build too, is its unit
+//! tests' alone.
 //!
 //! Discipline: a fn drives the engine and returns what its caller reads next; it asserts only what
 //! the step it drives must do, so a failure there is a setup bug. [`assert_invariants`] alone asserts
@@ -12,15 +11,11 @@
 
 #[cfg(test)]
 mod asks;
-#[cfg(test)]
-mod burst;
 pub mod harness;
 pub mod invariants;
 
 #[cfg(test)]
 pub(crate) use asks::asks;
-#[cfg(test)]
-pub(crate) use burst::{path_scope, run, walk};
 pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 

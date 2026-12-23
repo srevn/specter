@@ -1,9 +1,11 @@
 //! What a concluded burst does: it runs where its view differs from its baseline, its run said as
-//! it starts and kept as it ends, and pins where it starts no run.
+//! it starts, pins where it starts none, and drains where another's run holds it back, resting once
+//! nothing does.
 
 use crate::Engine;
 use crate::step::Step;
-use crate::watch::{Reaction, Run, RunEnd, StableReason};
+use crate::watch::{Reaction, Run, StableReason};
+use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, WatchId,
 };
@@ -58,17 +60,17 @@ impl Engine {
                         &mut self.coverage_scratch,
                     )
                 {
-                    self.watches.write_burst(id, |held, _| held.drain_burst());
+                    self.write_burst(id, step, |held, _, _| held.drain_burst());
                     return;
                 } else {
                     self.emit(id, reason, step)
                 }
             }
         };
-        self.watches.write_burst(id, |held, _| held.debt_mut().discharge(reason));
+        self.write_burst(id, step, |held, _, _| held.debt_mut().discharge(reason));
         match run {
             Some(run) => {
-                self.watches.write_burst(id, |held, _| held.fire_burst(run, reason));
+                self.write_burst(id, step, |held, _, _| held.fire_burst(run, reason));
             }
             None => {
                 self.rebase_baseline(id);
@@ -87,8 +89,8 @@ impl Engine {
     ///
     /// Returns the [`Run`] of the Effects the step then runs, or `None` where it runs none. A watch
     /// that ran is counted ([`crate::watch::WatchState::record_fired`]) and narrated once
-    /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends at
-    /// [`Self::end_run`].
+    /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends as its commands
+    /// do ([`crate::watch::WatchState::on_effect_complete`]).
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) -> Option<Run> {
         let watch = self.watches.get(id)?;
@@ -155,28 +157,41 @@ impl Engine {
         Some(run)
     }
 
-    /// `id`'s run ended as `end`: the watch keeps it ([`crate::watch::WatchState::record_ended`]),
-    /// and a run in which a command failed is a line, [`Diagnostic::RunFailed`]. Its caller counted
-    /// the run's last completion on the watch.
-    pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, step: &mut Step) {
-        let Some(watch) = self.watches.get_mut(id) else {
-            return;
-        };
-        if let Some(failures) = end.failures {
-            step.say(Diagnostic::RunFailed {
-                watch: watch.reference(id),
-                commands: end.commands,
-                failures,
-            });
-        }
-        watch.state.record_ended(end, step.now);
-    }
-
     /// Move `id`'s baseline to its view, but for what is kept of it
     /// ([`crate::watch::WatchState::rebase_baseline`]).
     pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
         if let Some(watch) = self.watches.get_mut(id) {
             watch.state.rebase_baseline(&watch.seat.path);
+        }
+    }
+
+    /// Rest each draining watch ([`crate::watch::Watches::draining`]) that nothing holds
+    /// ([`crate::coverage::is_held`]): it rests for its reconfirm read, taken in this tick or the
+    /// next where its window has closed already. The query is the judge, so a call where no hold
+    /// dropped rests nothing; but it reads every watch for each that drains, which a step that
+    /// dropped none is spared ([`Step::hold_dropped`]).
+    ///
+    /// The query is asked of every draining watch, not of the chain above the watch whose hold
+    /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
+    /// run kept past a watch holds a watch of its name wherever that one stands.
+    pub(crate) fn sweep_draining(&mut self, step: &mut Step) {
+        // Collected before the first rest, which takes a watch of the registry the query reads. A
+        // rest drops no hold: what drained goes on holding those above it.
+        let reconfirm: SmallVec<[WatchId; 4]> = self
+            .watches
+            .draining()
+            .filter(|(_, watch)| {
+                !crate::coverage::is_held(
+                    &self.tree,
+                    &self.watches,
+                    watch,
+                    &mut self.coverage_scratch,
+                )
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for id in reconfirm {
+            self.write_burst(id, step, |held, _, spec| held.rest_burst(spec));
         }
     }
 }

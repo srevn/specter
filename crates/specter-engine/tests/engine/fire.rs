@@ -632,7 +632,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
 
 /// A per-file run of two files is one line counting both, and counts their completions alike, a
 /// failure first, then ends at its last: the watch keeps how its run ended there — two commands,
-/// one failed, as it ended — and not at the failure.
+/// one failed, as it ended — and says the failure there, and nothing at the first.
 #[test]
 fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut harness = Harness::new(["/src/"]);
@@ -659,8 +659,9 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let failed = EffectOutcome::Failed(exited);
     let first = harness.step(Input::EffectComplete(EffectCompletion::new(effect_a, failed)));
     assert!(
-        !first.diagnostics.iter().any(|line| matches!(line, Diagnostic::RunFailed { .. })),
-        "a failure is said with its run's end, not before",
+        first.diagnostics.is_empty(),
+        "nothing is said before the end: {:?}",
+        first.diagnostics
     );
     assert_eq!(harness.watch("fmt").state(harness.now()), awaiting(1));
     assert_eq!(last_run(&harness, "fmt"), None, "a run ends at its last completion");

@@ -179,11 +179,13 @@ mod tests {
     //! but for the two over what the registry files, which it alone writes.
 
     use super::assert_invariants;
+    use crate::step::Step;
     use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request};
     use crate::tree::ClaimKey;
     use crate::watch::Watch;
     use crate::{Engine, Input};
     use specter_core::{ClassSet, FsEvent, ResourceId, WatchId, WatchRequest};
+    use std::time::Instant;
 
     /// `w` on `/d/w`, hearing its listings, at rest over the directory `a` it lists.
     fn resting() -> Harness {
@@ -216,7 +218,8 @@ mod tests {
     /// concluded.
     fn drained(harness: Harness) -> Engine {
         let (mut engine, watch, ..) = engine_of(harness);
-        engine.watches.write_burst(watch, |held, _| held.drain_burst());
+        let mut step = Step::new(Instant::now());
+        engine.write_burst(watch, &mut step, |held, _, _| held.drain_burst());
         engine
     }
 

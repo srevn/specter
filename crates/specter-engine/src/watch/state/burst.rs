@@ -101,7 +101,7 @@ pub(crate) struct Walk {
     pub(crate) correlation: ProbeCorrelation,
     /// Its path under the anchor.
     pub(crate) root: EntryPath,
-    pub(crate) sent: Instant,
+    pub(in crate::watch) sent: Instant,
 }
 
 /// Which read a pre-fire burst rests for, or has in flight.
@@ -116,8 +116,8 @@ pub(crate) enum Reach {
     Close,
 }
 
-/// Who said what a watch is told ([`crate::watch::HeldAnchor::note`]). A burst past its fire parts
-/// on it: what is said while its commands run may be the commands' own write.
+/// Who said what a watch is told ([`crate::watch::HeldAnchor::take_note`]). A burst past its fire
+/// parts on it: what is said while its commands run may be the commands' own write.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum NoteOrigin {
     /// An event: the kernel said it, as it is stepped.
@@ -146,8 +146,8 @@ pub(crate) enum NoteOrigin {
 #[derive(Debug)]
 pub(crate) struct PostFireBurst {
     /// Which phase the burst is in: written at its birth, and as the read after the run is sent
-    /// ([`crate::watch::HeldAnchor::send_rebase`]).
-    pub(in crate::watch) phase: PostFirePhase,
+    /// ([`crate::watch::HeldAnchor::wait_for_rebase`]).
+    pub(super) phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
     /// it ([`crate::watch::HeldAnchor::kept`]).
@@ -473,7 +473,7 @@ impl PostFireBurst {
     /// What the run absorbed; `None` where the deadline forced it, which absorbs nothing — see the
     /// field doc.
     #[must_use]
-    pub(crate) const fn absorbed(&self) -> Option<&PathScope> {
+    pub(super) const fn absorbed(&self) -> Option<&PathScope> {
         self.absorbed.as_ref()
     }
 
@@ -521,9 +521,10 @@ mod tests {
         AwaitVerdict, Deadline, Failures, PathScope, PostFireBurst, PreFireBurst, PreFirePhase,
         Reach, Run, RunEnd, StableReason, ViewDebt,
     };
-    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, run, walk};
+    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC};
     use crate::watch::state::debt::EntryNote;
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
+    use crate::watch::tests::{run, walk};
     use specter_core::testkit::entry_path;
     use specter_core::{CorrelationId, EffectOutcome, Termination, WindowTrigger};
     use std::num::NonZeroU32;

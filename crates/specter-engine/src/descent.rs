@@ -195,7 +195,7 @@ impl Engine {
             return;
         };
         if watch.state.held().is_some_and(HeldAnchor::awaits_run) {
-            self.watches.write_burst(id, |held, _| held.owe_whole(Some(step.now)));
+            self.write_burst(id, step, |held, now, _| held.owe_whole(Some(now)));
             return;
         }
         let ended = watch.state.hold_anchor(kind);
@@ -240,7 +240,7 @@ impl Engine {
         };
         if watch.state.held().is_some_and(HeldAnchor::awaits_run) {
             // It wakes no burst, under a run as at rest: that change begins at the anchor's return.
-            self.watches.write_burst(id, |held, _| held.owe_whole(None));
+            self.write_burst(id, step, |held, _, _| held.owe_whole(None));
         } else {
             let anchor = watch.seat.anchor;
             if let Some(held) = self.watches.lose_anchor(id) {

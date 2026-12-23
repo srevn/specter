@@ -78,7 +78,7 @@ fn listing_of(gone: &Arc<Path>) -> Arc<Path> {
 /// `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every member
 /// shares whatever leading components the first and the last share.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct PathSet(BTreeSet<Arc<Path>>);
+pub(in crate::watch) struct PathSet(BTreeSet<Arc<Path>>);
 
 impl PathSet {
     /// Add `path`, and say whether it was new: a path named again is held once.
@@ -205,7 +205,7 @@ impl EntryNotes {
 /// ([`crate::watch::state::burst::PostFireBurst::failed`]); a fold, where one absorbed it, its rebase
 /// reading it ([`crate::watch::state::burst::PostFireBurst::absorbed`]).
 #[derive(Clone, Debug)]
-pub(crate) enum PathScope {
+pub(in crate::watch) enum PathScope {
     Paths(PathSet),
     Whole,
 }
@@ -313,14 +313,14 @@ impl ViewDebt {
     /// What a look reads: the chains of what it covers, the listings that moved and those that held
     /// what left.
     #[must_use]
-    pub(crate) fn look(&self) -> PathScope {
+    pub(super) fn look(&self) -> PathScope {
         PathScope::Paths(self.named.look_chains().collect())
     }
 
     /// What a closing read reads: every chain named, all that is owed, and what the view holds that
     /// no watch speaks for — asked of `unwatched` only where less than the whole subtree is owed.
     #[must_use]
-    pub(crate) fn closing_read(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
+    pub(super) fn closing_read(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
         let PathScope::Paths(owed) = &self.owed else {
             return PathScope::Whole;
         };
@@ -339,7 +339,7 @@ impl ViewDebt {
     /// `unwatched` as a closing read asks it. Empty where the run left nothing to read. What is named
     /// is not read: the burst that follows reads it.
     #[must_use]
-    pub(crate) fn rebase(
+    pub(super) fn rebase(
         &self, absorbed: Option<&PathScope>, unwatched: impl FnOnce() -> PathScope,
     ) -> PathScope {
         let nothing = PathScope::default();
@@ -392,7 +392,7 @@ impl ViewDebt {
     }
 
     /// A walk had cause to read `dir` and could not; returns whether that is news.
-    pub(crate) fn note_unread(&mut self, dir: &Arc<Path>) -> bool {
+    pub(super) fn note_unread(&mut self, dir: &Arc<Path>) -> bool {
         self.unread.insert(Arc::clone(dir))
     }
 
@@ -703,9 +703,9 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafE
 #[cfg(test)]
 mod tests {
     use super::{EntryNote, PathScope, StableReason, ViewDebt, WindowTrigger};
-    use crate::testkit::path_scope;
     use crate::watch::state::burst::Reach;
     use crate::watch::state::tests::{opened, paths};
+    use crate::watch::tests::path_scope;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -721,26 +721,6 @@ mod tests {
             debt.note(note);
         }
         debt
-    }
-
-    /// A look covers the listings that moved and the entries that left, and reads each at the listing
-    /// it is of; either alone owes it. It leaves the files, whose last state is the closing read's.
-    #[test]
-    fn a_look_covers_the_listings_and_the_departures() {
-        for (note, read) in
-            [(EntryNote::Listing(at("/w/d")), "/w/d"), (EntryNote::Gone(at("/w/g")), "/w")]
-        {
-            let mut debt = owing(PathScope::default(), &[EntryNote::File(at("/w/f"))]);
-            assert!(!debt.owes_look(), "a file owes none");
-            debt.note(&note);
-            assert!(debt.owes_look(), "{note:?}");
-            assert_eq!(paths(&debt.look()), [Path::new(read)]);
-
-            debt.cover(Reach::Look);
-
-            assert!(!debt.owes_look(), "one was sent for it: {note:?}");
-            assert_eq!(paths(&debt.closing_read(PathScope::default)), [Path::new("/w/f")]);
-        }
     }
 
     /// What a walk was sent for is owed once it read, at the chain it read for each, and is named

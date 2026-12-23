@@ -62,7 +62,7 @@ impl Engine {
         // By the holds the step leaves: one let go and taken up again inside it, or cut and made
         // anew by a watch that takes another's place, releases no one.
         if step.hold_dropped {
-            self.sweep_draining();
+            self.sweep_draining(&mut step);
         }
         step.into_output()
     }

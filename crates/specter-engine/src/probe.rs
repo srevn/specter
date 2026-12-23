@@ -1,13 +1,11 @@
-//! The engine's end of the prober: the request a walk is sent with, and what its answer says.
+//! The engine's end of the prober: what a step asks of it, and what a walk's answer says.
 
-use crate::Engine;
 use crate::discovery::narrate_denied;
 use crate::step::Step;
 use crate::watch::{HeldAnchor, PreFireBurst, TreeSnapshot, Walk, Watch};
 use specter_core::{
-    Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead,
-    ProbeRequest, ProofAuthority, ProofObligation, ResourceId, ResourceKind, SubtreeWalk, WatchId,
-    listing_at,
+    Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRequest,
+    ProofAuthority, ResourceId, WatchId,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -31,43 +29,6 @@ impl ProbeOp {
     }
 }
 
-impl Engine {
-    /// `owner`'s walk in flight ([`crate::watch::HeldAnchor::walk`]) is asked of the prober, to read
-    /// `obligation`: a file anchor's `lstat`, or a walk over the view's listing at its root. Every
-    /// launch writes its walk to the phase that waits for it, then calls this, which reads it back:
-    /// one that found no burst to write to asks for nothing, so no walk is out that no burst waits
-    /// for.
-    pub(crate) fn emit_owner_probe(
-        &self, owner: WatchId, obligation: ProofObligation, step: &mut Step,
-    ) {
-        let Some((seat, held, walk)) = self.watches.get(owner).and_then(|watch| {
-            let held = watch.state.held()?;
-            Some((&watch.seat, held, held.walk()?))
-        }) else {
-            return;
-        };
-        step.push_probe_op(ProbeOp::Probe {
-            request: ProbeRequest {
-                owner,
-                correlation: walk.correlation,
-                anchor_path: Arc::clone(&seat.path),
-                read: match held.kind() {
-                    ResourceKind::File => ProbeRead::AnchorFile,
-                    ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
-                        root: walk.root.clone(),
-                        scan_config: Arc::clone(&seat.scan_config),
-                        prior: held
-                            .view_dir()
-                            .and_then(|view| listing_at(view, walk.root.segments()))
-                            .cloned(),
-                        obligation,
-                    }),
-                },
-            },
-        });
-    }
-}
-
 /// What a walk's answer says of its watch's tree, whatever the walk was sent for.
 #[derive(Debug)]
 pub(crate) enum WalkAnswer {
@@ -86,7 +47,7 @@ pub(crate) enum WalkAnswer {
 
 /// What `outcome`, the answer of `walk`, says of the tree `watch` holds as `held`. It says the
 /// answer's own lines and writes nothing: each side of the fire acts on the word
-/// ([`Engine::on_read_answer`], [`Engine::on_rebase_answer`]).
+/// ([`crate::Engine::on_read_answer`], [`crate::Engine::on_rebase_answer`]).
 pub(crate) fn certify_answer(
     id: WatchId, watch: &Watch, held: &HeldAnchor, walk: &Walk, outcome: ProbeOutcome,
     step: &mut Step,
