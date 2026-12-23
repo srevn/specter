@@ -5,10 +5,11 @@
 //! there itself.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
+use specter_core::testkit::true_program;
 use specter_core::{
-    ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, Failures, FsEvent, GlobPattern,
-    Holder, ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
-    WatchRequest, WindowAccount, WindowTrigger,
+    ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, FsEvent,
+    GlobPattern, Holder, ProbeFailure, ProbeOutcome, Sample, SpawnSpec, StateAccount, StateLabel,
+    SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
@@ -412,6 +413,45 @@ fn a_nested_burst_that_gives_up_releases_the_outer_that_drains_for_it() {
 
     assert_eq!(harness.watch("child").label(), StateLabel::Idle);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching);
+}
+
+/// A nested watch that runs a file at a time holds the outer watch by its view alone: its last run
+/// was forced, and the command removed a directory, which no class of its mask announces, so its
+/// baseline keeps what its view lacks. An overflow, the outer's own word of that lost in it, has
+/// both read again, the nested burst asked for quiet by nothing. Its read concludes over a difference
+/// that holds no file, so it starts no run, and its baseline moves to its view: the hold drops there,
+/// before the burst ends, and the outer is released in that step.
+#[test]
+fn a_nested_burst_that_differs_and_starts_no_run_releases_the_outer() {
+    let mut harness = Harness::new(["/o/w/a", "/o/w/d/"]);
+    harness.attach(request("outer", "/o", ClassSet::STRUCTURE));
+    harness.read("outer");
+    // A bound inside the window: the deadline runs it before the closing read is due.
+    let mut inner = request("inner", "/o/w", ClassSet::CONTENT);
+    inner.parameters.settle.max_settle = SETTLE / 2;
+    inner.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
+    harness.attach(inner);
+    harness.read("inner");
+    harness.disk_mut().write("/o/w/a", 1);
+    harness.inject("/o/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.conclude("inner");
+    harness.disk_mut().remove("/o/w/d");
+    harness.end_run("inner", EffectOutcome::Ok);
+    harness.read("inner");
+    assert_eq!(harness.watch("inner").label(), StateLabel::Idle, "fixture: nothing is left owed");
+    harness.step(Input::SensorOverflow);
+    harness.conclude("outer");
+    assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "fixture: it holds the outer");
+    let StateAccount::Verifying { burst, .. } = harness.watch("inner").state(harness.now()) else {
+        panic!("fixture: the inner reads: {:?}", harness.watch("inner").label())
+    };
+    assert_eq!(burst.opened, None, "fixture: nothing asked it for quiet");
+
+    let concluded = harness.read("inner");
+
+    assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
+    assert_eq!(harness.watch("inner").label(), StateLabel::Idle);
+    assert_eq!(harness.watch("outer").label(), StateLabel::Batching);
 }
 
 /// A nested watch whose anchor is replaced goes on holding the outer watch that drains for it: its
