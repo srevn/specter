@@ -4,11 +4,11 @@
 
 use crate::Engine;
 use crate::claim::reask_watch;
-use crate::graft::Commit;
 use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
 use crate::watch::{
-    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach, WatchState,
+    Commit, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach,
+    WatchState,
 };
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId};

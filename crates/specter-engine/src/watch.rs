@@ -12,6 +12,7 @@
 
 mod account;
 mod conclusion;
+mod graft;
 mod path;
 mod read;
 mod state;
@@ -19,10 +20,11 @@ mod turn;
 mod watches;
 
 pub use account::{ReactionAccount, WatchAccount};
+pub(crate) use graft::Commit;
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
     Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach, Reaction,
-    Run, StableReason, Walk, diff_tree,
+    Run, StableReason, Walk,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
@@ -33,8 +35,8 @@ use specter_core::{
     WatchId, WatchParameters, WatchRef, WatchRequest, WatchTarget, WindowOrigin,
 };
 use state::{
-    ActiveBurst, AnchorState, AnchorView, AwaitVerdict, DescentState, MintNarration, MintSpec,
-    MintState, PathScope, SpawnState, ViewDebt, ViewVerdict,
+    ActiveBurst, AnchorState, AwaitVerdict, DescentState, MintNarration, MintSpec, MintState,
+    PathScope, SpawnState, ViewDebt, ViewVerdict, diff_tree,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -63,7 +65,7 @@ pub(crate) struct Seat {
     /// its sharing handle, which a walk's request takes across threads.
     pub(crate) scan_config: Arc<ScanConfig>,
     /// The classes of event it hears its tree by.
-    pub(crate) events: ClassSet,
+    events: ClassSet,
 }
 
 /// Who made a watch, and so whose parameters it runs, or, a dynamic watch's, its matches run
@@ -397,26 +399,6 @@ impl WatchState {
         holds.then(|| held.kind())
     }
 
-    /// Install `tree`, the answer of a read that read all it was sent for, as the view: its one
-    /// writer. A first view, over a baseline never set ([`Baseline::Unset`]), is the baseline too:
-    /// what the watch attached over is never run on.
-    ///
-    /// A walk answers the watch that holds its anchor, and [`crate::probe::certify_answer`] takes a
-    /// tree of another kind for a read that found nothing, before any commit. A view on a watch that
-    /// holds none, or of another kind, is a breach, loud in a debug build: a release one drops the
-    /// first, and holds the anchor as the second was read.
-    pub(crate) fn install_view(&mut self, tree: TreeSnapshot) {
-        let AnchorState::Held(held) = &mut self.anchor else {
-            debug_assert!(false, "install_view: a view on a watch that holds no anchor");
-            return;
-        };
-        debug_assert_eq!(held.kind(), tree.kind(), "install_view: a view of another kind");
-        if matches!(self.baseline, Baseline::Unset) {
-            self.baseline = Baseline::Snapshot(tree.clone());
-        }
-        held.view = AnchorView::Read(tree);
-    }
-
     /// The read after its run is committed: the baseline moves to the view, but for what is kept of
     /// it as it moves ([`Baseline::rebase`]).
     pub(crate) fn rebase_baseline(&mut self, turn: &Turn<'_>) {
@@ -478,7 +460,7 @@ mod tests {
         StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState, WindowOrigin,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
-    use specter_core::testkit::{dir_snapshot, file_leaf};
+    use specter_core::testkit::dir_snapshot;
     use specter_core::{
         AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
         ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowTrigger,
@@ -569,9 +551,13 @@ mod tests {
         held.fire_burst(run, &StableReason::Natural);
     }
 
-    /// A directory that lists the file `a` alone, of identity `inode`.
-    fn listing(inode: u64) -> TreeSnapshot {
-        TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, inode)]))
+    /// The fixtures' watch at rest on a directory, last read as `view` and measured against
+    /// `baseline`.
+    fn read(view: TreeSnapshot, baseline: Baseline) -> Watch {
+        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
+        watch.state.held_mut().expect("it holds its anchor").install_view(view);
+        watch.state.baseline = baseline;
+        watch
     }
 
     /// A watch is founded holding no anchor, having come to rest on nothing and standing nowhere.
@@ -636,53 +622,15 @@ mod tests {
         );
     }
 
-    /// A first view over a baseline never set is the baseline, and a later one leaves it, one of
-    /// another kind too: the anchor returned as that is measured against what it left.
-    #[test]
-    fn a_first_view_is_the_baseline() {
-        let resource = ResourceId::default();
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.state.install_view(listing(1));
-        let first = Baseline::Snapshot(listing(1));
-        assert_eq!(watch.state.baseline(), &first);
-        assert!(!watch.state.differs());
-
-        watch.state.install_view(listing(2));
-        assert_eq!(watch.state.baseline(), &first, "a view stands");
-        assert!(watch.state.differs());
-
-        let mut returned = holding(watch, ResourceKind::File);
-        returned.state.install_view(TreeSnapshot::File(file_leaf(EntryKind::File, 3)));
-        assert_eq!(returned.state.baseline(), &first, "a file took the directory's name");
-        assert!(returned.state.differs());
-    }
-
     /// An anchor that appeared is measured against absence: every entry its view holds is created.
     #[test]
     fn an_appearance_is_measured_against_absence() {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        watch.state.baseline = Baseline::Absent;
         let files = [("a", EntryKind::File, 1), ("b", EntryKind::File, 2)];
-        watch.state.install_view(TreeSnapshot::Dir(dir_snapshot(&files)));
-        assert_eq!(
-            watch.state.baseline(),
-            &Baseline::Absent,
-            "a view over absence is no first read"
-        );
+        let watch = read(TreeSnapshot::Dir(dir_snapshot(&files)), Baseline::Absent);
         assert!(watch.state.differs());
         let diff = watch.state.net_diff();
         let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(created, ["a", "b"]);
-    }
-
-    /// A view of another kind than the anchor's is a breach of its commit, loud in a debug build;
-    /// in a release one the anchor is held as it was read.
-    #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "install_view: a view of another kind"))]
-    fn install_view_of_another_kind_is_loud_in_debug_and_holds_what_was_read() {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::File);
-        watch.state.install_view(listing(1));
-        assert_eq!(watch.state.held().map(HeldAnchor::kind), Some(ResourceKind::Dir));
     }
 
     /// [`WatchState::holds_ancestors_as`], an arm a row: a burst past its fire holds, whatever it
@@ -693,13 +641,10 @@ mod tests {
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
         let subtree = || at_rest(resource, ResourceKind::Dir);
-        // Its reads found each of `inodes` at `a` in turn, the first of them its baseline.
-        let read = |inodes: &[u64]| {
-            let mut watch = subtree();
-            for &inode in inodes {
-                watch.state.install_view(listing(inode));
-            }
-            watch
+        // Its view lists `a` under the first number, its baseline under the second.
+        let measured = |view, baseline| {
+            let listing = |a| TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, a)]));
+            read(listing(view), Baseline::Snapshot(listing(baseline)))
         };
         let chain = || {
             let request = discovery_request("disc", "/srv/*/log");
@@ -713,8 +658,8 @@ mod tests {
         let (dir, file) = (Some(ResourceKind::Dir), Some(ResourceKind::File));
 
         assert_eq!(holds(subtree(), asked), dir, "a burst asked for quiet holds");
-        assert_eq!(holds(read(&[1]), None), None, "a cold one does not");
-        assert_eq!(holds(read(&[1, 2]), None), dir, "one that differs already does");
+        assert_eq!(holds(measured(1, 1), None), None, "a cold one does not");
+        assert_eq!(holds(measured(2, 1), None), dir, "one that differs already does");
         let folding = absorbing(Instant::now() + MAX_SETTLE);
         assert_eq!(holds(folding, asked), None, "a burst that folds runs nothing");
         assert_eq!(holds(chain(), asked), None, "a pattern's burst runs no command");

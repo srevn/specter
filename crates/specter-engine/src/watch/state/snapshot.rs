@@ -41,7 +41,7 @@ impl TreeSnapshot {
     /// Whether it shows no entry: a directory that lists none. A file's own leaf is the one entry
     /// it shows.
     #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         match self {
             Self::File(_) => false,
             Self::Dir(listing) => listing.entries().is_empty(),
@@ -52,7 +52,7 @@ impl TreeSnapshot {
     /// what that was. `None` where it holds no place for it: a name on the way to `root` is no
     /// directory it lists, or `answer` is of the other kind.
     #[must_use]
-    pub(crate) fn splice(&self, root: &EntryPath, answer: &Self) -> Option<(Self, Self)> {
+    pub(in crate::watch) fn splice(&self, root: &EntryPath, answer: &Self) -> Option<(Self, Self)> {
         match (self, answer) {
             (Self::Dir(view), Self::Dir(answer)) => {
                 let (view, prior) = splice(view, root.segments(), Arc::clone(answer))?;
@@ -154,7 +154,7 @@ impl ViewVerdict {
 /// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
 /// the anchor's own leaf at [`specter_core::EntryPath::BASE`].
 #[must_use]
-pub(crate) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
+pub(in crate::watch) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
     match (old, new) {
         (TreeSnapshot::Dir(old), TreeSnapshot::Dir(new)) => diff_dir_pair(old, new),
         (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(old, new),

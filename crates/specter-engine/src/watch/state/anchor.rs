@@ -65,7 +65,7 @@ impl AnchorState {
 /// ([`Self::awaits_run`]). Each is loud in a debug build, and writes nothing.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
-    pub(in crate::watch) view: AnchorView,
+    view: AnchorView,
     /// What of the view is owed a read, whatever the burst does. Boxed, as a burst's sides are: each
     /// run reads every watch for what holds it back ([`crate::coverage::is_held`]), and passes this
     /// by.
@@ -90,6 +90,11 @@ impl HeldAnchor {
         std::mem::replace(self, Self { burst, ..Self::new(kind) })
     }
 
+    /// `tree`, as a read that read all it was sent for leaves it, is the view: its one writer.
+    pub(in crate::watch) fn install_view(&mut self, tree: TreeSnapshot) {
+        self.view = AnchorView::Read(tree);
+    }
+
     /// The anchor's kind: what its kernel watch was put on, then what was read there.
     #[must_use]
     pub(crate) const fn kind(&self) -> ResourceKind {
@@ -101,7 +106,7 @@ impl HeldAnchor {
 
     /// The tree at the anchor as last read whole; `None` where no read has read it.
     #[must_use]
-    pub(crate) const fn view(&self) -> Option<&TreeSnapshot> {
+    pub(in crate::watch) const fn view(&self) -> Option<&TreeSnapshot> {
         match &self.view {
             AnchorView::Unread(_) => None,
             AnchorView::Read(tree) => Some(tree),
@@ -410,7 +415,7 @@ impl HeldAnchor {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it was sent for
     /// is owed every later closing read, and the window opens at `now` where what it shows asks for
-    /// quiet, by `origin` ([`ViewDebt::sort`], [`crate::Engine::hold_view`]). A look paces the next
+    /// quiet, by `origin` ([`ViewDebt::sort`], [`Baseline::note_first_view`]). A look paces the next
     /// read ([`PreFireBurst::pace`]). A closing read was sent for every directory no walk could read
     /// — they are its own chains, which an unread walk named again — so none is unread, and one that
     /// closes again is named again.
@@ -633,12 +638,12 @@ impl HeldAnchor {
 /// The tree at an anchor a watch holds, by whether a read has read it. The anchor's kind is read
 /// off either ([`HeldAnchor::kind`]), so none beside it can disagree.
 #[derive(Debug)]
-pub(in crate::watch) enum AnchorView {
+enum AnchorView {
     /// No read has read it: it is of the kind its kernel watch was put on.
     Unread(ResourceKind),
     /// As the last read that read it whole hands it back. A directory's entries are also the
     /// membership of the claims the watch holds under it, which a view let go gives back by them
-    /// ([`crate::graft::release_view`]).
+    /// ([`HeldAnchor::release_view`]).
     Read(TreeSnapshot),
 }
 

@@ -1,6 +1,6 @@
 //! A watch's way to its anchor: the directory of its path it stands on, what it does with a look
 //! down that path and with news of the watches it claims there, its anchor held and lost by one act
-//! each, and what it rests on where its path stops.
+//! each, what it rests on where its path stops, and all it lets go of as it leaves.
 //!
 //! Without its anchor a watch stands by answers: on the directory it waits in by whichever claim's
 //! answer bound that ([`Prefix::stand`]), and at its anchor by its own, which it asks whoever else's
@@ -279,7 +279,7 @@ impl WatchState {
         match anchor {
             AnchorState::Held(held) if held.awaits_run() => held.owe_whole(Some(turn.now())),
             AnchorState::Held(held) => {
-                turn.release_view(&held.replace(kind));
+                held.replace(kind).release_view(turn);
                 baseline.note_appeared();
                 reaction.note_appeared();
                 held.read_whole_subtree(baseline.appearance(&turn.seat().path), turn);
@@ -323,13 +323,31 @@ impl WatchState {
                 if held.walk().is_some() && !matches!(finding, DescentFinding::Denied(_)) {
                     turn.cancel_walk();
                 }
-                turn.release_view(held);
+                held.release_view(turn);
                 turn.release(turn.seat().anchor, ClaimKey::Anchor);
                 self.anchor = AnchorState::Pending(DescentState::new(DescentWitness::Unobserved));
             }
             AnchorState::Pending(_) => turn.release(turn.seat().anchor, ClaimKey::Anchor),
         }
         self.stop(finding, turn);
+    }
+
+    /// The watch leaves, by a removal: the read it has in flight is cancelled, and each claim it
+    /// holds is let go by its key — its view's, its anchor's, and the one above its anchor, on its
+    /// prefix.
+    pub(crate) fn leave(&self, turn: &mut Turn<'_>) {
+        if let Some(held) = self.held() {
+            if held.walk().is_some() {
+                turn.cancel_walk();
+            }
+            held.release_view(turn);
+        }
+        turn.release(turn.seat().anchor, ClaimKey::Anchor);
+        // No watch leaves inside a step's round, so its claim above its anchor is on its prefix, or
+        // there is none.
+        if let Some(dir) = self.prefix.dir() {
+            turn.release(dir, ClaimKey::Prefix);
+        }
     }
 
     /// The watch is stopped at `finding`: a look down its path met it ([`Self::on_look`]), its anchor

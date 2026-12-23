@@ -1,13 +1,10 @@
 //! `Engine` and its step: one input at a time, every watch the step asks for answered, and every
 //! look it owes taken, through the watcher it is lent before the step hands anything on.
 
-use crate::claim::release_watch;
 use crate::counter::MonotonicCounter;
-use crate::graft::release_view;
 use crate::input::Input;
-use crate::probe::ProbeOp;
 use crate::step::{Step, StepOutput};
-use crate::tree::{ClaimKey, Tree};
+use crate::tree::Tree;
 use crate::watch::{HeldAnchor, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{
@@ -149,12 +146,11 @@ impl Engine {
         id
     }
 
-    /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. The read it
-    /// has in flight is cancelled, each claim it holds is let go by its key — its view's, its
-    /// anchor's, and the one above its anchor, on its prefix — and nothing of it is kept but a run
-    /// it started ([`Watches::remove`]). Its [`Diagnostic::WatchDetached`] says `reason`, and what
-    /// that run has still running; a number the registry does not hold is a breach, loud in a debug
-    /// build, and detaches nothing.
+    /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. It lets go of
+    /// its read and its claims ([`crate::watch::WatchState::leave`]), and nothing of it is kept but
+    /// a run it started ([`Watches::remove`]). Its [`Diagnostic::WatchDetached`] says `reason`, and
+    /// what that run has still running; a number the registry does not hold is a breach, loud in a
+    /// debug build, and detaches nothing.
     ///
     /// **A dynamic watch's matches leave first**, whatever `reason` removed it: each is detached,
     /// under [`DetachReason::TemplateDetached`], while the dynamic watch it reads through stands.
@@ -170,25 +166,13 @@ impl Engine {
             reason,
             running: watch.state.held().and_then(HeldAnchor::outstanding),
         });
-        let (anchor, prefix) = (watch.seat.anchor, watch.state.prefix());
         // Collected before the first detach, which writes the set it is read from.
         let matches: SmallVec<[WatchId; 4]> =
             self.watches.minted(id).map(|(_, watch)| watch).collect();
         for minted in matches {
             self.detach(minted, DetachReason::TemplateDetached, step);
         }
-        // While the registry holds the watch, whose view names the claims under it. No detach runs
-        // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
-        if let Some(held) = self.watches.get(id).and_then(|watch| watch.state.held()) {
-            if held.walk().is_some() {
-                step.push_probe_op(ProbeOp::Cancel { owner: id });
-            }
-            release_view(held, id, anchor, &mut self.tree, step);
-        }
-        release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), step);
-        if let Some(prefix) = prefix {
-            release_watch(&mut self.tree, prefix, ClaimKey::Prefix(id), step);
-        }
+        self.lend(id, step, |state, turn| state.leave(turn));
         // The registry keeps a dynamic watch that still holds a match, which only a cascade above
         // that left one hands it: in a release build it then stands with its claims let go, inert.
         self.watches.remove(&mut self.tree, id);

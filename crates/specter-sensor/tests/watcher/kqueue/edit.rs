@@ -1,9 +1,10 @@
 //! In-place file edit (`echo 'test' > file.txt`) inside a subtree-root watched directory does **not**
 //! bump the parent directory's mtime on APFS / HFS+, so a `STRUCTURE`-only watch on the parent emits
 //! no event. The fix: where the user's events mask hears files (`content`), the engine asks for a
-//! watch on every regular file a read lists (`watched_as` in `crates/specter-engine/src/graft.rs`),
-//! which the watcher registers as a per-file FD. The kernel then emits `NOTE_WRITE` plus
-//! `NOTE_EXTEND` on the file's own FD; the watcher normalizes that to a `content` change.
+//! watch on every regular file a read lists (`watched_as` in
+//! `crates/specter-engine/src/watch/graft.rs`), which the watcher registers as a per-file FD. The
+//! kernel then emits `NOTE_WRITE` plus `NOTE_EXTEND` on the file's own FD; the watcher normalizes
+//! that to a `content` change.
 //!
 //! This test pins the **kernel + watcher + translator** half of the closure: when the watcher
 //! installs both a Dir watch (STRUCTURE) and a per-file watch (CONTENT), an in-place edit fires a

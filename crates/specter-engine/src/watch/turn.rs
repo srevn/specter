@@ -4,18 +4,17 @@
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::counter::MonotonicCounter;
-use crate::graft::release_view;
 use crate::probe::ProbeOp;
 use crate::step::Step;
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::{
-    DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, Walk, Watch,
-    WatchOrigin, WatchState,
+    AnchorState, Commit, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat,
+    TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
 };
 use specter_core::{
     ClassSet, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeRead, ProbeRequest,
     ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef,
-    listing_at,
+    WindowOrigin, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -24,8 +23,9 @@ use std::time::Instant;
 /// What a step lends the watch whose turn it is, beside its state: what of the watch no turn moves,
 /// and what the watch may read and ask of the step.
 ///
-/// Its parts are this file's own, and each verb speaks under the turn's own number: an act names no
-/// claim, no read and no line but its own watch's.
+/// Its parts are this file's own, and each verb that claims, reads or says speaks under the turn's
+/// own number: an act names no claim, no read and no line but its own watch's. A slot is no watch's
+/// own: an act makes one for a claim to stand on, and it goes where nothing holds it.
 #[derive(Debug)]
 pub(crate) struct Turn<'s> {
     id: WatchId,
@@ -97,10 +97,26 @@ impl<'s> Turn<'s> {
         self.step.say(line);
     }
 
-    /// The slots, to be read: a claim of the watch is moved by the verbs below.
+    /// The slots, to be read: one is made and reaped, and a claim of the watch moved, by the verbs
+    /// below.
     #[must_use]
     pub(super) const fn tree(&self) -> &Tree {
         self.tree
+    }
+
+    /// The slot of the entry `name` of `dir`, a directory of the watch's view, made where the Tree
+    /// holds none ([`Tree::ensure_child`]): its caller's to claim, or to hold by a claim below it.
+    /// Panics where the Tree lost `dir`, for no claim has a slot to stand on then.
+    #[track_caller]
+    #[must_use]
+    pub(super) fn ensure_child(&mut self, dir: ResourceId, name: &str) -> ResourceId {
+        self.tree.ensure_child(dir, name).expect("a directory of the view has a live slot")
+    }
+
+    /// `resource`, a slot the watch has let go of, goes where nothing holds it any more; returns
+    /// whether it did ([`Tree::try_reap`]).
+    pub(super) fn try_reap(&mut self, resource: ResourceId) -> bool {
+        self.tree.try_reap(resource)
     }
 
     /// The watch claims `resource`'s watch with `mask`, in the role `key` names ([`claim_watch`]).
@@ -113,11 +129,6 @@ impl<'s> Turn<'s> {
     /// The watch lets go of `resource`'s watch, in the role `key` names ([`release_watch`]).
     pub(super) fn release(&mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey) {
         release_watch(self.tree, resource, key(self.id), self.step);
-    }
-
-    /// The watch lets go of each claim it holds under the view of `held` ([`release_view`]).
-    pub(super) fn release_view(&mut self, held: &HeldAnchor) {
-        release_view(held, self.id, self.seat.anchor, self.tree, self.step);
     }
 
     /// The watch's anchor is asked for again, by no claim ([`reask_watch`]).
@@ -219,6 +230,14 @@ impl Engine {
     }
 
     #[track_caller]
+    #[must_use]
+    pub(crate) fn graft(
+        &mut self, id: WatchId, root: &EntryPath, answer: &TreeSnapshot, step: &mut Step,
+    ) -> Option<Commit> {
+        self.lend_held(id, step, |held, turn| held.graft(root, answer, turn)).flatten()
+    }
+
+    #[track_caller]
     pub(crate) fn send_read(&mut self, id: WatchId, reach: Reach, step: &mut Step) {
         self.lend_held(id, step, |held, turn| held.send_read(reach, turn));
     }
@@ -253,9 +272,24 @@ impl Engine {
     }
 }
 
-/// The same of an anchor's loss, an act of the state whole, for it takes what is held out of it.
-/// Nothing of a number the registry lacks.
+/// The same of an act that takes more of the state than what is held: a first view, which may be
+/// the baseline too, and an anchor's loss, which takes what is held out. Nothing of a number the
+/// registry lacks.
 impl Engine {
+    #[must_use]
+    pub(crate) fn hold_view(
+        &mut self, id: WatchId, answer: TreeSnapshot, step: &mut Step,
+    ) -> Option<WindowOrigin> {
+        self.lend(id, step, |state, turn| {
+            let WatchState { anchor: AnchorState::Held(held), baseline, .. } = state else {
+                debug_assert!(false, "hold_view: no anchor held (watch = {:?})", turn.id());
+                return None;
+            };
+            held.hold_view(answer, baseline, turn)
+        })
+        .flatten()
+    }
+
     pub(crate) fn lose_anchor(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
         self.lend(id, step, |state, turn| state.lose_anchor(finding, turn));
     }
