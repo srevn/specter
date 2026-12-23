@@ -755,21 +755,26 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration, Reaction, SpawnState, Watch,
-        WatchOrigin, WatchState,
+        AbsorbMode, AwaitVerdict, Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration,
+        PathScope, Reaction, SpawnState, Watch, WatchOrigin, WatchState, WindowOrigin,
+        WindowTrigger,
     };
+    use crate::model::burst::{Run, StableReason};
     use crate::model::snapshot::TreeSnapshot;
     use crate::model::tree::Tree;
-    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
-    use compact_str::CompactString;
-    use specter_core::{
-        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, FsIdentity,
-        LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SettleSpec, SpawnSpec,
-        StateLabel, SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
+    use crate::testkit::{
+        MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request, path_scope, run,
     };
-    use std::collections::BTreeMap;
+    use specter_core::testkit::{dir_snapshot, file_leaf};
+    use specter_core::{
+        CorrelationId, DescentWitness, EffectOutcome, EffectScope, EntryKind, ProbeFailure,
+        ResourceId, ResourceKind, ScanConfig, SettleSpec, SpawnSpec, StateLabel, SubtreeScan,
+        UnwatchableKind, WatchParameters, WatchRequest,
+    };
+    use std::num::NonZeroU32;
+    use std::path::Path;
     use std::sync::Arc;
-    use std::time::{Instant, UNIX_EPOCH};
+    use std::time::Instant;
 
     /// The fixtures' watch on `/anchor`, at `resource`, as it is founded: holding no anchor.
     fn founded(resource: ResourceId) -> Watch {
@@ -791,9 +796,22 @@ mod tests {
         watch
     }
 
-    /// `watch`, which holds its anchor, is in `burst` from now on.
-    fn start(watch: &mut Watch, burst: ActiveBurst) {
-        watch.held_mut().expect("it holds its anchor").burst = Some(burst);
+    /// `watch`, which holds its anchor, is in a burst before its fire, to read its tree whole from
+    /// `now` ([`HeldAnchor::renew_burst`]): its window opened there by `asked`, if by anything.
+    fn start(watch: &mut Watch, asked: Option<WindowTrigger>, now: Instant) {
+        let asked = asked.map(|by| WindowOrigin { by, path: None });
+        watch.held_mut().expect("it holds its anchor").renew_burst(asked, now, SETTLE_SPEC);
+    }
+
+    /// `watch`, which holds its anchor, awaits `run`, which a quiet tree started.
+    fn fire(watch: &mut Watch, run: Run) {
+        start(watch, None, Instant::now());
+        watch.held_mut().expect("it holds its anchor").fire_burst(run, &StableReason::Natural);
+    }
+
+    /// A directory that lists the file `a` alone, of identity `inode`.
+    fn listing(inode: u64) -> TreeSnapshot {
+        TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, inode)]))
     }
 
     /// A watch is founded holding no anchor, having come to rest on nothing and standing nowhere.
@@ -856,138 +874,74 @@ mod tests {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // the baseline: its first view, its moves, absence
-    // -----------------------------------------------------------------------
-
-    /// A file of `size` bytes whose identity is `inode`.
-    fn file(size: u64, inode: u64) -> ChildEntry {
-        ChildEntry::Leaf(LeafEntry::synthetic(
-            EntryKind::File,
-            size,
-            UNIX_EPOCH,
-            FsIdentity::synthetic(inode, 0),
-        ))
-    }
-
-    /// A listing of the directory whose identity is 1.
-    fn listing<'a>(entries: impl IntoIterator<Item = (&'a str, ChildEntry)>) -> Arc<DirSnapshot> {
-        Arc::new(DirSnapshot::new(
-            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
-            entries.into_iter().map(|(name, entry)| (CompactString::new(name), entry)).collect(),
-        ))
-    }
-
     /// A first view over a baseline never set is the baseline; a later one moves it only through a
     /// rebase.
     #[test]
     fn a_first_view_is_the_baseline() {
         let resource = ResourceId::default();
         let mut watch = at_rest(resource, ResourceKind::Dir);
-        let first = TreeSnapshot::Dir(listing([("a", file(1, 10))]));
-        watch.install_view(first.clone());
-        let first = Baseline::Snapshot(first);
+        watch.install_view(listing(1));
+        let first = Baseline::Snapshot(listing(1));
         assert_eq!(watch.baseline(), &first);
         assert!(!watch.differs());
 
-        let second = TreeSnapshot::Dir(listing([("a", file(2, 10))]));
-        watch.install_view(second.clone());
+        watch.install_view(listing(2));
         assert_eq!(watch.baseline(), &first, "a view stands");
         assert!(watch.differs());
 
         watch.rebase_baseline();
-        assert_eq!(watch.baseline(), &Baseline::Snapshot(second));
+        assert_eq!(watch.baseline(), &Baseline::Snapshot(listing(2)));
         assert!(!watch.differs());
     }
 
-    /// `watch` holding a post-fire burst whose run failed `failed`.
-    fn run_failed(watch: &mut Watch, failed: PathScope) {
-        let fired = PostFireBurst::new(run(1, 1), &StableReason::Natural);
-        start(watch, ActiveBurst::PostFire(Box::new(PostFireBurst { failed, ..fired })));
-    }
-
-    /// A run that failed whole leaves the baseline as it is; one that failed for a file keeps that
-    /// file's state, and the rest of the baseline moves to the view.
+    /// A rebase moves the baseline to the view, but for what is kept: a file at the state the
+    /// baseline holds there, or out of one that is absence; and the whole of it, where the whole
+    /// subtree is kept, or the anchor itself over absence or a file's leaf.
     #[test]
-    fn rebase_baseline_keeps_what_the_run_failed() {
-        let leaf = |size, inode| {
-            ChildEntry::Leaf(LeafEntry::synthetic(
-                EntryKind::File,
-                size,
-                UNIX_EPOCH,
-                FsIdentity::synthetic(inode, 0),
-            ))
+    fn a_rebase_keeps_the_state_of_each_path_kept() {
+        let dir = |files: &[(&str, u64)]| {
+            let files: Vec<_> =
+                files.iter().map(|&(name, inode)| (name, EntryKind::File, inode)).collect();
+            Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&files)))
         };
-        let listing = |f, g| {
-            Arc::new(DirSnapshot::new(
-                DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
-                BTreeMap::from_iter([(CompactString::new("f"), f), (CompactString::new("g"), g)]),
-            ))
+        let leaf =
+            |inode| Baseline::Snapshot(TreeSnapshot::File(file_leaf(EntryKind::File, inode)));
+        // `prior` moved to the tree of `view`, but for `kept`.
+        let rebased = |prior: &Baseline, view: &Baseline, kept: &PathScope| {
+            let Baseline::Snapshot(view) = view else { panic!("a view is a tree") };
+            let mut baseline = prior.clone();
+            baseline.rebase(view, kept, Path::new("/w"));
+            baseline
         };
-        let resource = ResourceId::default();
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.install_view(TreeSnapshot::Dir(listing(leaf(1, 10), leaf(1, 11))));
-        watch.install_view(TreeSnapshot::Dir(listing(leaf(2, 10), leaf(2, 11))));
+        let (prior, view) = (dir(&[("f", 1), ("g", 1)]), dir(&[("f", 2), ("g", 2)]));
+        let (file, anchor) = (path_scope(&["/w/f"]), path_scope(&["/w"]));
 
-        run_failed(&mut watch, PathScope::Whole);
-        watch.rebase_baseline();
-        assert_eq!(
-            watch.baseline_dir().expect("a baseline").entries(),
-            listing(leaf(1, 10), leaf(1, 11)).entries(),
-            "a run that failed whole leaves the baseline",
-        );
+        assert_eq!(rebased(&prior, &view, &PathScope::Whole), prior, "the whole subtree is kept");
+        let moved = dir(&[("f", 1), ("g", 2)]);
+        assert_eq!(rebased(&prior, &view, &file), moved, "`f` keeps its state, `g` moves");
+        let moved = dir(&[("g", 2)]);
+        assert_eq!(rebased(&Baseline::Absent, &view, &file), moved, "`f` alone stays out");
+        let absent = rebased(&Baseline::Absent, &view, &anchor);
+        assert_eq!(absent, Baseline::Absent, "the anchor is kept over absence");
 
-        run_failed(&mut watch, path_scope(&["/anchor/f"]));
-        watch.rebase_baseline();
-        assert_eq!(
-            watch.baseline_dir().expect("a baseline").entries(),
-            listing(leaf(1, 10), leaf(2, 11)).entries(),
-            "`f` keeps its state, `g` moves to the view",
-        );
+        assert_eq!(rebased(&leaf(1), &leaf(2), &anchor), leaf(1), "a file anchor's own path");
+        let elsewhere = path_scope(&["/elsewhere"]);
+        assert_eq!(rebased(&leaf(1), &leaf(2), &elsewhere), leaf(2), "it keys nothing here");
     }
 
-    /// A file anchor's leaf is kept where its own path is, and moves to the view where it is not.
-    #[test]
-    fn rebase_baseline_keeps_a_file_anchors_leaf_whole() {
-        let leaf = |size| {
-            LeafEntry::synthetic(EntryKind::File, size, UNIX_EPOCH, FsIdentity::synthetic(10, 0))
-        };
-        let resource = ResourceId::default();
-        let mut watch = at_rest(resource, ResourceKind::File);
-        watch.install_view(TreeSnapshot::File(leaf(1)));
-        watch.install_view(TreeSnapshot::File(leaf(2)));
-
-        run_failed(&mut watch, path_scope(&["/anchor"]));
-        watch.rebase_baseline();
-        let kept = Baseline::Snapshot(TreeSnapshot::File(leaf(1)));
-        assert_eq!(watch.baseline(), &kept, "its own path, kept");
-
-        run_failed(&mut watch, path_scope(&["/elsewhere"]));
-        watch.rebase_baseline();
-        let moved = Baseline::Snapshot(TreeSnapshot::File(leaf(2)));
-        assert_eq!(watch.baseline(), &moved, "a path elsewhere keys nothing");
-    }
-
-    /// An anchor seen to appear is measured against absence: every entry its view holds is created,
-    /// and a run that failed for a file keeps that file out; the anchor itself kept leaves absence.
+    /// An anchor seen to appear is measured against absence: every entry its view holds is created.
     #[test]
     fn an_appearance_is_measured_against_absence() {
         let mut watch = founded(ResourceId::default());
         watch.note_incomplete();
         let _ = watch.hold_anchor(ResourceKind::Dir);
-        watch.install_view(TreeSnapshot::Dir(listing([("a", file(1, 10)), ("b", file(1, 11))])));
+        let files = [("a", EntryKind::File, 1), ("b", EntryKind::File, 2)];
+        watch.install_view(TreeSnapshot::Dir(dir_snapshot(&files)));
         assert_eq!(watch.baseline(), &Baseline::Absent, "a view over absence is no first read");
         assert!(watch.differs());
         let diff = watch.net_diff();
         let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(created, ["a", "b"]);
-
-        run_failed(&mut watch, path_scope(&["/anchor"]));
-        watch.rebase_baseline();
-        assert_eq!(watch.baseline(), &Baseline::Absent, "the anchor kept over absence");
-        run_failed(&mut watch, path_scope(&["/anchor/a"]));
-        watch.rebase_baseline();
-        assert_eq!(watch.baseline_dir().map(|l| l.entries().len()), Some(1), "`a` alone stays out");
     }
 
     /// A view of another kind than the anchor's is a breach of its commit, loud in a debug build;
@@ -996,26 +950,8 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "install_view: a view of another kind"))]
     fn install_view_of_another_kind_is_loud_in_debug_and_holds_what_was_read() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::File);
-        watch.install_view(TreeSnapshot::Dir(listing([])));
+        watch.install_view(listing(1));
         assert_eq!(watch.held().map(HeldAnchor::kind), Some(ResourceKind::Dir));
-    }
-
-    // -----------------------------------------------------------------------
-    // what holds a covering watch back
-    // -----------------------------------------------------------------------
-
-    use super::AbsorbMode;
-    use crate::model::burst::{
-        ActiveBurst, AwaitVerdict, PostFireBurst, PreFireBurst, Run, StableReason,
-    };
-    use crate::model::debt::PathScope;
-    use crate::testkit::{batching_burst, opened, path_scope, run};
-    use specter_core::{CorrelationId, EffectOutcome, WindowTrigger};
-    use std::num::NonZeroU32;
-
-    /// A burst past its fire, awaiting `run`, which a quiet tree started.
-    fn awaiting(run: Run) -> ActiveBurst {
-        ActiveBurst::PostFire(Box::new(PostFireBurst::new(run, &StableReason::Natural)))
     }
 
     /// [`Watch::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
@@ -1025,11 +961,11 @@ mod tests {
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
         let subtree = || at_rest(resource, ResourceKind::Dir);
-        // Its reads found `a` at each of `sizes` in turn, the first of them its baseline.
-        let read = |sizes: &[u64]| {
+        // Its reads found each of `inodes` at `a` in turn, the first of them its baseline.
+        let read = |inodes: &[u64]| {
             let mut watch = subtree();
-            for &size in sizes {
-                watch.install_view(TreeSnapshot::Dir(listing([("a", file(size, 10))])));
+            for &inode in inodes {
+                watch.install_view(listing(inode));
             }
             watch
         };
@@ -1038,33 +974,27 @@ mod tests {
             let _ = watch.hold_anchor(ResourceKind::Dir);
             watch
         };
-        let asked = || PreFireBurst {
-            opened: Some(opened(Instant::now(), WindowTrigger::Event)),
-            ..batching_burst()
-        };
         let absorbing = || {
             let mut watch = subtree();
             watch.arm_absorb(Instant::now() + MAX_SETTLE, AbsorbMode::ConsumeOnFirst);
             watch
         };
-        let pre_fire = |burst: PreFireBurst| ActiveBurst::PreFire(Box::new(burst));
-        let holds = |mut watch: Watch, burst| {
-            start(&mut watch, burst);
+        let holds = |mut watch: Watch, asked| {
+            start(&mut watch, asked, Instant::now());
             watch.holds_ancestors()
         };
+        let asked = Some(WindowTrigger::Event);
 
-        assert!(holds(subtree(), awaiting(run(1, 1))), "a run in flight holds");
-        assert!(holds(subtree(), pre_fire(asked())), "a burst asked for quiet holds");
-        assert!(!holds(read(&[1]), pre_fire(batching_burst())), "a cold one does not");
-        assert!(holds(read(&[1, 2]), pre_fire(batching_burst())), "one that differs already does");
-        assert!(!holds(absorbing(), pre_fire(asked())), "a burst that folds runs nothing");
-        assert!(!holds(chain(), pre_fire(asked())), "a pattern's burst runs no command");
+        assert!(holds(subtree(), asked), "a burst asked for quiet holds");
+        assert!(!holds(read(&[1]), None), "a cold one does not");
+        assert!(holds(read(&[1, 2]), None), "one that differs already does");
+        assert!(!holds(absorbing(), asked), "a burst that folds runs nothing");
+        assert!(!holds(chain(), asked), "a pattern's burst runs no command");
         assert!(!subtree().holds_ancestors(), "a watch at rest holds no one");
+        let mut fired = subtree();
+        fire(&mut fired, run(1, 1));
+        assert!(fired.holds_ancestors(), "a run in flight holds");
     }
-
-    // -----------------------------------------------------------------------
-    // a watch without its anchor: what it rests on, what it has seen, where it stands
-    // -----------------------------------------------------------------------
 
     /// What a watch came to rest on is written once: the same finding again is no news, another is,
     /// and a watch that holds its anchor rests on nothing.
@@ -1123,14 +1053,6 @@ mod tests {
         assert_eq!(watch.prefix(), None);
     }
 
-    // -----------------------------------------------------------------------
-    // what it holds of its anchor: its burst's run, a hold and a loss
-    // -----------------------------------------------------------------------
-
-    fn batching() -> ActiveBurst {
-        ActiveBurst::PreFire(Box::new(batching_burst()))
-    }
-
     /// A completion counts toward the run the watch awaits, and nowhere else: `Unawaited` without
     /// its anchor, at rest and before a fire.
     #[test]
@@ -1143,10 +1065,10 @@ mod tests {
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
         let _ = watch.hold_anchor(ResourceKind::Dir);
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
-        start(&mut watch, batching());
+        start(&mut watch, None, Instant::now());
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
 
-        start(&mut watch, awaiting(run(1, 2)));
+        fire(&mut watch, run(1, 2));
         assert_eq!(
             watch.note_effect_completion(correlation(1), outcome),
             AwaitVerdict::Decremented
@@ -1157,10 +1079,6 @@ mod tests {
         ));
     }
 
-    // -----------------------------------------------------------------------
-    // absorb window: what it takes in, and what a fold leaves of it
-    // -----------------------------------------------------------------------
-
     /// A burst before its fire folds by a window that ends past what woke it: one live then, or one
     /// armed since, were it of no width. One woken as its window ends runs, as one with no window
     /// does; and a watch at rest, or past its fire, has no burst to fold.
@@ -1169,27 +1087,28 @@ mod tests {
         let before = Instant::now();
         let armed = before + SETTLE;
         let ends = armed + SETTLE;
-        let folds = |burst: Option<ActiveBurst>, expiry: Option<Instant>| {
+        let absorbing = |expiry: Option<Instant>| {
             let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-            watch.held_mut().expect("at rest").burst = burst;
             if let Some(expiry) = expiry {
                 watch.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
             }
+            watch
+        };
+        let folds = |woken, expiry| {
+            let mut watch = absorbing(expiry);
+            start(&mut watch, None, woken);
             watch.folds()
         };
-        let woken = |woken| {
-            let burst = PreFireBurst { woken, ..batching_burst() };
-            Some(ActiveBurst::PreFire(Box::new(burst)))
-        };
 
-        assert!(folds(woken(armed), Some(ends)), "woken inside it");
-        assert!(folds(woken(before), Some(ends)), "met by its arming");
-        assert!(folds(woken(before), Some(armed)), "met by one of no width");
-        assert!(!folds(woken(ends), Some(ends)), "woken as it ends");
-        assert!(!folds(woken(armed), None), "no window");
-        for burst in [None, Some(awaiting(run(1, 1)))] {
-            assert!(!folds(burst, Some(ends)), "no burst before its fire");
-        }
+        assert!(folds(armed, Some(ends)), "woken inside it");
+        assert!(folds(before, Some(ends)), "met by its arming");
+        assert!(folds(before, Some(armed)), "met by one of no width");
+        assert!(!folds(ends, Some(ends)), "woken as it ends");
+        assert!(!folds(armed, None), "no window");
+        let mut watch = absorbing(Some(ends));
+        assert!(!watch.folds(), "at rest");
+        fire(&mut watch, run(1, 1));
+        assert!(!watch.folds(), "past its fire");
     }
 
     /// `note_absorb_fold` bumps `absorb_count` **unconditionally** (the fold happened), then retires
@@ -1198,7 +1117,7 @@ mod tests {
     #[test]
     fn note_absorb_fold_bumps_count_and_consumes_only_consume_on_first() {
         let resource = ResourceId::default();
-        let base = std::time::Instant::now();
+        let base = Instant::now();
 
         // ConsumeOnFirst: count bumps, window retires.
         let mut consume = at_rest(resource, ResourceKind::Dir);
@@ -1232,21 +1151,12 @@ mod tests {
     /// else: a cold read's pin asked nothing.
     #[test]
     fn note_suppressed_counts_only_a_burst_asked_for_quiet() {
-        let resource = ResourceId::default();
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        start(&mut watch, batching());
-        watch.note_suppressed();
-        assert_eq!(
-            spawn_state(&watch).suppressed_count(),
-            0,
-            "nothing asked a cold read for quiet"
-        );
-
-        let asked = Some(opened(Instant::now(), WindowTrigger::Event));
-        let burst = PreFireBurst { opened: asked, ..batching_burst() };
-        start(&mut watch, ActiveBurst::PreFire(Box::new(burst)));
-        watch.note_suppressed();
-        assert_eq!(spawn_state(&watch).suppressed_count(), 1, "an event asked");
+        for (asked, counted) in [(None, 0), (Some(WindowTrigger::Event), 1)] {
+            let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
+            start(&mut watch, asked, Instant::now());
+            watch.note_suppressed();
+            assert_eq!(spawn_state(&watch).suppressed_count(), counted, "asked by {asked:?}");
+        }
     }
 
     /// A watch sits as the request that founded it, and as no request with one of its axes moved: a
@@ -1385,12 +1295,11 @@ mod tests {
         let resource = tree.ensure_child(dir, "a").expect("a live /");
         let mut watch = at_rest(resource, ResourceKind::Dir);
         watch.replace_prefix(dir);
-        let tree = TreeSnapshot::Dir(listing([("a", file(1, 10))]));
-        watch.install_view(tree.clone());
-        let kept = Baseline::Snapshot(tree.clone());
+        watch.install_view(listing(1));
+        let kept = Baseline::Snapshot(listing(1));
 
         let lost = watch.lose_anchor().expect("it held its anchor");
-        assert_eq!(lost.view(), Some(&tree), "handed back");
+        assert_eq!(lost.view(), Some(&listing(1)), "handed back");
         assert!(watch.held().is_none());
         assert_eq!(watch.state().finding(), None, "it has come to rest on nothing");
         assert_eq!(watch.prefix(), Some(dir), "it stands where it stood");
@@ -1401,9 +1310,7 @@ mod tests {
             panic!("it held no anchor");
         };
         assert_eq!(ended.witness(), DescentWitness::Unobserved, "a loss sees nothing of its path");
-        let leaf =
-            LeafEntry::synthetic(EntryKind::File, 0, UNIX_EPOCH, FsIdentity::synthetic(0, 0));
-        watch.install_view(TreeSnapshot::File(leaf));
+        watch.install_view(TreeSnapshot::File(file_leaf(EntryKind::File, 2)));
         assert_eq!(watch.baseline(), &kept, "the return is no first read");
         assert!(watch.differs());
         let diff = watch.net_diff();
@@ -1451,7 +1358,7 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "lose_anchor: the watch awaits its run"))]
     fn lose_anchor_on_a_watch_that_awaits_its_run_is_loud_in_debug_and_leaves_it() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        start(&mut watch, awaiting(run(1, 1)));
+        fire(&mut watch, run(1, 1));
         assert!(watch.lose_anchor().is_none());
         assert!(watch.state().awaits_run(), "its run stands");
     }
