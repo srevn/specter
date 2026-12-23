@@ -71,7 +71,7 @@ pub(crate) struct PreFireBurst {
 ///
 /// `Batching` holds the instant the burst rests until, `Verifying` the walk in flight. `Draining`
 /// holds nothing: its exit is a fresh query over the live tree
-/// ([`crate::model::Watch::holds_ancestors`]), asked where a hold can drop
+/// ([`crate::model::Watch::holds_ancestors`]), asked as a step ends in which a hold may have dropped
 /// ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {

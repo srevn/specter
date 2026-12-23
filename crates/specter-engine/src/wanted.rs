@@ -9,8 +9,7 @@ use specter_core::{DetachReason, Diagnostic, WatchId, WatchSet};
 impl Engine {
     /// Bring the watches requests made to `wanted`: what is held and is not wanted as it sits leaves,
     /// then each request is held as asked or attaches. A match follows its dynamic watch and is no
-    /// part of either pass. Once the set stands, what a leaver held back or stood between is rested
-    /// ([`Self::sweep_draining`]).
+    /// part of either pass.
     ///
     /// Each leaver's `watch_detached`, with what follows from it, is said in the names' order; then
     /// each `watch_rebound` or `watch_attached`, in the names' order. A replaced watch's two lines
@@ -46,8 +45,5 @@ impl Engine {
                 None => self.attach(request, out),
             }
         }
-        // After the arrivals, which drop no hold: one standing where a leaver stood keeps what
-        // drained through it held.
-        self.sweep_draining(out);
     }
 }

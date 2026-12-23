@@ -282,7 +282,8 @@ impl Engine {
     /// Rest each draining watch ([`crate::model::Watches::draining`]) that nothing holds
     /// ([`crate::coverage::is_held`]): it rests for its reconfirm read, taken in this tick or the
     /// next where its window has closed already. The query is the judge, so a call where no hold
-    /// dropped rests nothing.
+    /// dropped rests nothing; but it reads every watch for each that drains, which a step that
+    /// dropped none is spared ([`StepOutput::hold_dropped`]).
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
@@ -311,20 +312,19 @@ impl Engine {
     /// in its place where its view is owed anything still, and the watch rests otherwise
     /// ([`HeldAnchor::end_burst`]).
     ///
-    /// Either may drop a hold — a watch at rest holds no one, nor does a burst an `absorb` takes in
-    /// ([`Watch::holds_ancestors`]) — so the draining watches are swept once it stands
-    /// ([`Self::sweep_draining`]). No claim is released or installed. The burst born rests for its
-    /// first read, settle-debounced and deadline-bounded as any, so it cannot livelock.
+    /// Either may drop a hold: a watch at rest holds no one, nor does a burst an `absorb` takes in
+    /// ([`Watch::holds_ancestors`]). No claim is released or installed. The burst born rests for
+    /// its first read, settle-debounced and deadline-bounded as any, so it cannot livelock.
     pub(crate) fn end_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         self.watches.write_burst(watch, |held, spec| held.end_burst(now, spec));
-        self.sweep_draining(out);
+        out.hold_dropped = true;
     }
 
     /// The burst ends over a walk that read nothing into the view ([`HeldAnchor::abandon_burst`]),
     /// as [`Self::end_burst`] ends one.
     pub(crate) fn abandon_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         self.watches.write_burst(watch, |held, spec| held.abandon_burst(now, spec));
-        self.sweep_draining(out);
+        out.hold_dropped = true;
     }
 }
 

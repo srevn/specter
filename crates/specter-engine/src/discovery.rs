@@ -240,8 +240,6 @@ impl Engine {
 
     /// Detach each match `template` holds that `matches` certifies absent, in slot order, under
     /// [`DetachReason::MatchVanished`], which its detach says: the pass says no line of it besides.
-    /// A hold a detach here drops is swept once the pass is done, where the conclusion that runs it
-    /// ends its burst ([`Engine::end_burst`]).
     fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
         // Collected before the first detach, which writes the set it is read from.
         let vanished: SmallVec<[WatchId; 4]> = self

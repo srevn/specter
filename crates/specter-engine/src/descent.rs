@@ -201,6 +201,10 @@ impl Engine {
         match ended {
             WatchState::Held(last) => {
                 release_view(&last, id, watch.anchor(), &mut self.tree, out);
+                // What it held back it may hold no longer: a scan may refuse the file that took a
+                // directory's name, and a burst an `absorb` takes in, born in place of a run's read,
+                // runs nothing.
+                out.hold_dropped = true;
             }
             WatchState::Pending(descent) => {
                 if descent.finding().is_some() {
@@ -216,18 +220,15 @@ impl Engine {
             }
         }
         self.read_whole_subtree(id, asked, now, out);
-        // What it held back it may hold no longer: a scan may refuse the file that took a directory's
-        // name, and a burst an `absorb` takes in, born in place of a run's read, runs nothing.
-        self.sweep_draining(out);
     }
 
     /// `id`'s anchor is not there, or refused it, as `finding` says: the watch gives up all it held
     /// of it ([`crate::model::Watches::lose_anchor`]). The read in flight is cancelled and the claims
-    /// under its view are let go ([`release_view`]); its burst ends, with the quiet it waited for,
-    /// and what drained for it is rested ([`Self::sweep_draining`]). Its claim on the anchor goes
-    /// too, or, where it held none, the one that awaited the answer. The baseline stands, for the
-    /// anchor's return to be measured against. While its run is awaited the finding waits, as at a
-    /// hold ([`Self::hold_anchor`]), and the watch gives up nothing.
+    /// under its view are let go ([`release_view`]); its burst ends, with the quiet it waited for
+    /// and the hold it kept on those above it. Its claim on the anchor goes too, or, where it held
+    /// none, the one that awaited the answer. The baseline stands, for the anchor's return to be
+    /// measured against. While its run is awaited the finding waits, as at a hold
+    /// ([`Self::hold_anchor`]), and the watch gives up nothing.
     ///
     /// Either way it is stopped at `finding` ([`Self::stop`]): where it holds its anchor still, that
     /// moves where it stands alone.
@@ -248,9 +249,7 @@ impl Engine {
                     out.push_probe_op(ProbeOp::Cancel { owner: id });
                 }
                 release_view(&held, id, anchor, &mut self.tree, out);
-                if held.burst().is_some() {
-                    self.sweep_draining(out);
-                }
+                out.hold_dropped |= held.burst().is_some();
             }
             release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
         }

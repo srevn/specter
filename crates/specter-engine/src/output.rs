@@ -11,6 +11,8 @@
 //!   that look down their paths once no ask is left, a watch once a set however many handlers send
 //!   it — to find its anchor, or to say whether it still holds it. The round takes both whole, a
 //!   batch, so no output [`crate::Engine::step`] hands on holds one either.
+//! - **`hold_dropped`** — no stream but a level of the step's own, as `asks` is the round's: raised
+//!   wherever a hold can drop, and read once, as the step ends ([`crate::Engine::step`]).
 //! - **`probe_ops`** — private `BTreeMap<WatchId, ProbeOp>`. Order is intrinsic to the [`WatchId`]
 //!   key; sealed structurally — a per-owner last-writer-wins upsert ([`StepOutput::push_probe_op`])
 //!   makes "at most one op per owner, in owner order" unrepresentable to violate.
@@ -52,6 +54,10 @@ pub struct StepOutput {
     /// The watches that hold their anchor, in doubt that they still do, that look down their paths
     /// once no ask is left.
     pub(crate) doubts: BTreeSet<WatchId>,
+    /// Whether a hold may have dropped: a watch that held another's run back, or stood between the
+    /// two, may do so no longer, or a run kept past its watch has ended. As the step ends what drains
+    /// is then asked again what holds it ([`crate::Engine::sweep_draining`]).
+    pub(crate) hold_dropped: bool,
     probe_ops: BTreeMap<WatchId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,

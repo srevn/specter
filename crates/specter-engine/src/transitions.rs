@@ -384,9 +384,9 @@ impl Engine {
     ///
     /// A run kept past its watch has no baseline, so what a failed command was handed joins nothing.
     /// Its last completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and
-    /// that nothing of the watch is left ([`Diagnostic::WatchReaped`]), and rests what it held
-    /// ([`Engine::sweep_draining`]). A completion neither a watch nor a kept run awaits is said by
-    /// its number alone ([`Diagnostic::EffectCompleteForUnknownWatch`]).
+    /// that nothing of the watch is left ([`Diagnostic::WatchReaped`]), and drops what it held. A
+    /// completion neither a watch nor a kept run awaits is said by its number alone
+    /// ([`Diagnostic::EffectCompleteForUnknownWatch`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
@@ -429,7 +429,7 @@ impl Engine {
                             });
                         }
                         out.diagnostics.push(Diagnostic::WatchReaped { watch });
-                        self.sweep_draining(out);
+                        out.hold_dropped = true;
                     }
                     OrphanVerdict::Unawaited => {
                         out.diagnostics.push(Diagnostic::EffectCompleteForUnknownWatch {
@@ -512,8 +512,7 @@ impl Engine {
     ///
     /// A burst before its fire folds by a window armed as it goes on ([`Watch::folds`]): the
     /// replication's events may open a burst before the signal arrives. It then holds nothing back
-    /// ([`Watch::holds_ancestors`]): the draining watches are swept once the arms are done
-    /// ([`Self::sweep_draining`]). A stale `watch`, or a dynamic watch that holds no match, arms
+    /// ([`Watch::holds_ancestors`]). A stale `watch`, or a dynamic watch that holds no match, arms
     /// nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail`
     /// sees every arm, not only the eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
     pub(crate) fn on_arm_absorb(
@@ -534,8 +533,8 @@ impl Engine {
             };
             watch.arm_absorb(expiry, mode);
             out.diagnostics.push(Diagnostic::AbsorbArmed { watch: watch.reference(id), mode });
+            out.hold_dropped = true;
         }
-        self.sweep_draining(out);
     }
 
     /// True iff the watch's pre-fire burst has reached its deadline ([`Deadline::Reached`]): its

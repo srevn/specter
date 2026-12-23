@@ -52,17 +52,24 @@ impl Engine {
     /// answer handled, and every watch without its anchor looks down its path through it, until
     /// neither is left. So no later input is stepped by an engine that holds a watch the sensor
     /// refused, and a walk a step sends beside a held anchor's ask the sensor then refuses never
-    /// leaves: the refusal's cancel leaves in its place.
+    /// leaves: the refusal's cancel leaves in its place. Last, where a hold may have dropped in it,
+    /// each draining watch that nothing holds any more is rested for its reconfirm read.
     #[must_use]
     pub fn step(&mut self, input: Input, now: Instant, watcher: &mut impl Watcher) -> StepOutput {
         let mut out = self.dispatch(input, now);
         self.answer_watches(watcher, now, &mut out);
+        // By the holds the step leaves: one let go and taken up again inside it, or cut and made
+        // anew by a watch that takes another's place, releases no one.
+        if out.hold_dropped {
+            self.sweep_draining(&mut out);
+        }
         out
     }
 
     /// The pure step: `input` at `now`, deterministic and total, with no call out. What it hands
     /// back holds the slots it owes the sensor a word on and the watches it sends down their paths,
-    /// left in it for the round ([`Self::answer_watches`]).
+    /// left in it for the round ([`Self::answer_watches`]), and whether a hold may have dropped,
+    /// for the step's end ([`Self::step`]).
     #[must_use]
     pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> StepOutput {
         let mut out = StepOutput::default();
@@ -175,9 +182,6 @@ impl Engine {
     /// that run has still running; a number the registry does not hold is a breach, loud in a debug
     /// build, and detaches nothing.
     ///
-    /// Its caller rests what the removal no longer holds once its removals are done
-    /// ([`Self::sweep_draining`]): a watch that drained for this one, or through it.
-    ///
     /// **A dynamic watch's matches leave first**, whatever `reason` removed it: each is detached,
     /// under [`DetachReason::TemplateDetached`], while the dynamic watch it reads through stands.
     /// No other watch leaves, so a caller may collect the watches it detaches before the first.
@@ -214,6 +218,8 @@ impl Engine {
         // The registry keeps a dynamic watch that still holds a match, which only a cascade above
         // that left one hands it: in a release build it then stands with its claims let go, inert.
         self.watches.remove(&mut self.tree, id);
+        // One at rest too: it held no one itself, and another's hold may have passed through it.
+        out.hold_dropped = true;
     }
 
     /// When the engine is next due: the earliest instant a burst acts at with nothing said to it,

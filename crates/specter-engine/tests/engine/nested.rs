@@ -349,6 +349,42 @@ fn a_nested_watch_whose_anchor_is_replaced_goes_on_holding_the_outer_that_drains
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "a is held still");
 }
 
+/// A nested watch whose directory is replaced under its command, and again under the read after it:
+/// that read's answer ends its burst, and the look the step then takes finds the second directory,
+/// which it holds anew and asks for quiet. It lets go and takes hold inside one step, and what drains
+/// is rested by the holds a step leaves, so the outer watch drains on, sent for no read. The watch
+/// between them is parked, so nothing of the replacements wakes it to hold the outer itself.
+#[test]
+fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held() {
+    let mut harness = Harness::new(["/src/f", "/src/mid/foo/g"]);
+    harness.step(watches(between(NO_EVENTS)));
+    harness.answer("b", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    for name in ["a", "p"] {
+        harness.read(name);
+    }
+    for file in ["/src/f", "/src/mid/foo/g"] {
+        harness.disk_mut().write(file, 1);
+        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+    }
+    harness.advance_to_read("a");
+    harness.read("a");
+    let fired = harness.read("p");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    assert_eq!(harness.watch("a").label(), StateLabel::Draining, "fixture: p's run holds it");
+    harness.disk_mut().remove("/src/mid/foo");
+    harness.disk_mut().create("/src/mid/foo/");
+    harness.inject("/src/mid/foo", FsEvent::Gone(Departure::Removed));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let read = harness.disk().probe(harness.request("p"));
+    harness.disk_mut().remove("/src/mid/foo");
+    harness.disk_mut().create("/src/mid/foo/");
+
+    harness.answer("p", read);
+
+    assert_eq!(harness.watch("p").label(), StateLabel::Verifying, "p holds the second directory");
+    assert_eq!(harness.watch("a").label(), StateLabel::Draining, "a is held through it");
+}
+
 /// A nested watch on a directory holds the outer watch through a watch between them that takes files
 /// by a pattern. A file put at that directory's name, which the pattern refuses, is the nested
 /// watch's to hold, its burst going on over it, and the outer is released: nothing in its tree holds
@@ -481,9 +517,8 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
 }
 
 /// A watch draining for a nested watch through a match between them is released by the pass that
-/// reaps the match: the pass runs in its dynamic watch's burst, whose end releases every draining
-/// watch nothing holds. The match's loss alone releases nothing, its watch waiting for its anchor a
-/// hop still. `outer` lists two levels, so it covers `inner` through the match alone, and hears its
+/// reaps the match. The match's loss alone releases nothing, its watch waiting for its anchor a hop
+/// still. `outer` lists two levels, so it covers `inner` through the match alone, and hears its
 /// files' content alone, so neither the departure nor the listing wakes it.
 #[test]
 fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
@@ -516,7 +551,7 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
 
     assert!(harness.engine().watch("dyn@/p/m/in").is_none(), "the pass reaps the match");
     harness.advance(Duration::ZERO);
-    assert_eq!(read_ms(&harness, "outer"), 0, "dyn's end releases outer");
+    assert_eq!(read_ms(&harness, "outer"), 0, "the match's reap releases outer");
 }
 
 /// The child runs, and is removed while its command runs: its run is kept past it, said running at
@@ -633,14 +668,15 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
 }
 
 /// `w` on `/p/w` runs, and is removed while its command runs. A watch attached then under its name
-/// waits for that command, held by its run, said removed, through the sweep of its set stepped again,
-/// and released at the run's end: at `w`'s place, and at `/p`, whose scan covers it, where the run
-/// holds it once, by its name and by its place. One of another name at `w`'s place runs beside it.
-/// Each hears its files' content.
+/// waits for that command, held by its run, said removed, through the sweep that follows another
+/// watch's removal, and released at the run's end: at `w`'s place, and at `/p`, whose scan covers
+/// it, where the run holds it once, by its name and by its place. One of another name at `w`'s place
+/// runs beside it. Each hears its files' content.
 #[test]
 fn a_watch_attached_under_the_name_of_a_run_still_out_waits_for_it() {
     for (name, anchor, held) in [("w", "/p/w", true), ("v", "/p/w", false), ("w", "/p", true)] {
         let mut harness = Harness::new(["/p/w/f", "/p/w/g"]);
+        harness.attach(request("elsewhere", "/q", NO_EVENTS));
         harness.attach(request("w", "/p/w", ClassSet::CONTENT));
         harness.read("w");
         harness.disk_mut().write("/p/w/f", 1);
@@ -663,7 +699,7 @@ fn a_watch_attached_under_the_name_of_a_run_still_out_waits_for_it() {
             (false, StateAccount::Awaiting { .. }) => continue,
             (_, other) => panic!("{name} on {anchor}: {other:?}"),
         }
-        harness.step(watches([request(name, anchor, ClassSet::CONTENT)]));
+        harness.detach("elsewhere");
         assert_eq!(harness.watch(name).label(), StateLabel::Draining, "a sweep keeps {name} held");
         harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
         harness.advance(Duration::ZERO);

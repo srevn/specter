@@ -19,8 +19,8 @@ use std::iter;
 ///   on, and the Tree joins the slot's from its segments;
 /// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
 ///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
-/// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
-///   drained for it;
+/// - a draining watch that nothing holds (`is_held`): a step in which a hold drops rests what drained
+///   for it as it ends;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
 ///   drains, or whose bursts filed as due (`Watches::due`) are not each at the instant its watch's
 ///   state says (`WatchState::due`): the edges that write a burst file its watch by it, and a watch
