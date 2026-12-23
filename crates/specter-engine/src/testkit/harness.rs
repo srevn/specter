@@ -144,7 +144,7 @@ impl Harness {
         assert_eq!(
             watches
                 .iter()
-                .filter_map(|(id, watch)| Some((id, watch.held()?.walk()?.correlation)))
+                .filter_map(|(id, watch)| Some((id, watch.state.held()?.walk()?.correlation)))
                 .collect::<Vec<_>>(),
             self.reads.iter().map(|(&id, read)| (id, read.correlation)).collect::<Vec<_>>(),
             "the reads the engine waits for are not those in flight",
@@ -152,7 +152,7 @@ impl Harness {
         assert_eq!(
             watches
                 .iter()
-                .filter_map(|(id, watch)| watch.state().awaits_run().then_some(id))
+                .filter_map(|(id, watch)| watch.state.held()?.awaits_run().then_some(id))
                 .chain(watches.orphan_runs().map(|run| run.watch.id))
                 .collect::<BTreeSet<_>>(),
             self.effects.iter().map(|effect| effect.watch).collect(),

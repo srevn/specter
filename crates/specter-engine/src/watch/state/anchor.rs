@@ -9,11 +9,12 @@ use crate::watch::state::burst::{
 use crate::watch::state::debt::{EntryNote, PathScope, ViewDebt};
 use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
-    DescentWitness, ProbeFailure, ResourceId, ResourceKind, SettleSpec, StateLabel,
+    DescentWitness, DirSnapshot, ProbeFailure, ResourceId, ResourceKind, SettleSpec, StateLabel,
     UnwatchableKind, WindowOrigin, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Whether a watch holds its anchor, with what it knows of it or holds of it.
@@ -45,104 +46,6 @@ impl AnchorState {
                     PostFirePhase::Rebasing { .. } => StateLabel::Rebasing,
                 },
             },
-        }
-    }
-
-    /// Whether the watch holds its anchor.
-    #[must_use]
-    pub(crate) const fn holds_anchor(&self) -> bool {
-        matches!(self, Self::Held(_))
-    }
-
-    /// What stopped the watch's path where it last came to rest; `None` where it has not, or holds
-    /// its anchor.
-    #[must_use]
-    pub(crate) const fn finding(&self) -> Option<DescentFinding> {
-        match self {
-            Self::Pending(descent) => descent.finding,
-            Self::Held(_) => None,
-        }
-    }
-
-    /// The burst the watch is in; `None` where it rests, or holds no anchor.
-    #[must_use]
-    pub(in crate::watch) const fn burst(&self) -> Option<&ActiveBurst> {
-        match self {
-            Self::Pending(_) => None,
-            Self::Held(held) => held.burst(),
-        }
-    }
-
-    /// The `&mut` mirror of [`Self::burst`], for the watch's edges that write inside its burst.
-    pub(in crate::watch) const fn burst_mut(&mut self) -> Option<&mut ActiveBurst> {
-        match self {
-            Self::Pending(_) => None,
-            Self::Held(held) => held.burst.as_mut(),
-        }
-    }
-
-    /// True iff the watch's burst is held in `Draining`.
-    #[must_use]
-    pub(crate) const fn is_draining(&self) -> bool {
-        match self.burst() {
-            Some(ActiveBurst::PreFire(burst)) => matches!(burst.phase, PreFirePhase::Draining),
-            Some(ActiveBurst::PostFire(_)) | None => false,
-        }
-    }
-
-    /// When the watch's burst before its fire is next due ([`crate::watch::PreFireBurst::due`]);
-    /// never past it, nor where it is in none.
-    #[must_use]
-    pub(crate) fn due(&self) -> Option<Instant> {
-        match self.burst()? {
-            ActiveBurst::PreFire(burst) => burst.due(),
-            ActiveBurst::PostFire(_) => None,
-        }
-    }
-
-    /// True iff the watch's burst is past its conclusion: held in `Draining`, where it concluded
-    /// and holds its fire back, or past its fire.
-    #[must_use]
-    pub(crate) const fn has_concluded(&self) -> bool {
-        match self.burst() {
-            Some(ActiveBurst::PreFire(burst)) => matches!(burst.phase, PreFirePhase::Draining),
-            Some(ActiveBurst::PostFire(_)) => true,
-            None => false,
-        }
-    }
-
-    /// How many commands of the run the watch awaits have not ended; `None` where it awaits none. A
-    /// removal leaves them running, in the run [`crate::watch::Watch::into_orphan_run`] keeps by
-    /// these arms. An awaited run has one out: its last completion moves its burst on in the step
-    /// that counts it ([`crate::watch::state::burst::Run::outstanding`]).
-    #[must_use]
-    pub(crate) const fn outstanding(&self) -> Option<NonZeroU32> {
-        match self.burst() {
-            Some(ActiveBurst::PostFire(burst)) => match &burst.phase {
-                PostFirePhase::Awaiting(run) => NonZeroU32::new(run.outstanding()),
-                PostFirePhase::Rebasing { .. } => None,
-            },
-            Some(ActiveBurst::PreFire(_)) | None => None,
-        }
-    }
-
-    /// Whether the watch awaits its run, a command of it still out ([`Self::outstanding`]). Until
-    /// its last completion the watch gives up nothing: what is found of its anchor meanwhile waits
-    /// for the read after the run.
-    #[must_use]
-    pub(crate) const fn awaits_run(&self) -> bool {
-        self.outstanding().is_some()
-    }
-
-    /// Whether the run the watch awaits absorbs what is said while its commands run, as one the
-    /// deadline forced does not ([`PostFireBurst::absorbed`]).
-    #[must_use]
-    pub(crate) const fn absorbs(&self) -> bool {
-        match self.burst() {
-            Some(ActiveBurst::PostFire(burst)) => {
-                matches!(burst.phase, PostFirePhase::Awaiting(_)) && burst.absorbed.is_some()
-            }
-            Some(ActiveBurst::PreFire(_)) | None => false,
         }
     }
 }
@@ -217,10 +120,95 @@ impl HeldAnchor {
         &mut self.debt
     }
 
+    /// The view's listing, where it is a directory's.
+    #[must_use]
+    pub(crate) const fn view_dir(&self) -> Option<&Arc<DirSnapshot>> {
+        match &self.view {
+            AnchorView::Read(TreeSnapshot::Dir(listing)) => Some(listing),
+            AnchorView::Read(TreeSnapshot::File(_)) | AnchorView::Unread(_) => None,
+        }
+    }
+
     /// The burst the watch is in; `None` where it rests.
     #[must_use]
     pub(crate) const fn burst(&self) -> Option<&ActiveBurst> {
         self.burst.as_ref()
+    }
+
+    /// Its burst, where it is in one before its fire.
+    #[must_use]
+    pub(crate) const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
+        match &self.burst {
+            Some(ActiveBurst::PreFire(burst)) => Some(burst),
+            Some(ActiveBurst::PostFire(_)) | None => None,
+        }
+    }
+
+    /// Its burst, where it is in one past its fire.
+    #[must_use]
+    pub(crate) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
+        match &self.burst {
+            Some(ActiveBurst::PostFire(burst)) => Some(burst),
+            Some(ActiveBurst::PreFire(_)) | None => None,
+        }
+    }
+
+    /// True iff its burst is held in `Draining`.
+    #[must_use]
+    pub(crate) const fn is_draining(&self) -> bool {
+        match &self.burst {
+            Some(ActiveBurst::PreFire(burst)) => matches!(burst.phase, PreFirePhase::Draining),
+            Some(ActiveBurst::PostFire(_)) | None => false,
+        }
+    }
+
+    /// When its burst before its fire is next due ([`PreFireBurst::due`]); never past it, nor where
+    /// the watch is in none.
+    #[must_use]
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.pre_fire_burst()?.due()
+    }
+
+    /// True iff its burst is past its conclusion: held in `Draining`, where it concluded and holds
+    /// its fire back, or past its fire.
+    #[must_use]
+    pub(crate) const fn has_concluded(&self) -> bool {
+        self.is_draining() || self.post_fire_burst().is_some()
+    }
+
+    /// How many commands of the run the watch awaits have not ended; `None` where it awaits none. A
+    /// removal leaves them running, in the run [`crate::watch::Watch::into_orphan_run`] keeps by
+    /// these arms. An awaited run has one out: its last completion moves its burst on in the step
+    /// that counts it ([`Run::outstanding`]).
+    #[must_use]
+    pub(crate) const fn outstanding(&self) -> Option<NonZeroU32> {
+        match &self.burst {
+            Some(ActiveBurst::PostFire(burst)) => match &burst.phase {
+                PostFirePhase::Awaiting(run) => NonZeroU32::new(run.outstanding()),
+                PostFirePhase::Rebasing { .. } => None,
+            },
+            Some(ActiveBurst::PreFire(_)) | None => None,
+        }
+    }
+
+    /// Whether the watch awaits its run, a command of it still out ([`Self::outstanding`]). Until
+    /// its last completion the watch gives up nothing: what is found of its anchor meanwhile waits
+    /// for the read after the run.
+    #[must_use]
+    pub(crate) const fn awaits_run(&self) -> bool {
+        self.outstanding().is_some()
+    }
+
+    /// Whether the run the watch awaits absorbs what is said while its commands run, as one the
+    /// deadline forced does not ([`PostFireBurst::absorbed`]).
+    #[must_use]
+    pub(crate) const fn absorbs(&self) -> bool {
+        match &self.burst {
+            Some(ActiveBurst::PostFire(burst)) => {
+                matches!(burst.phase, PostFirePhase::Awaiting(_)) && burst.absorbed.is_some()
+            }
+            Some(ActiveBurst::PreFire(_)) | None => false,
+        }
     }
 
     /// The walk in flight, in the phase that waits for it: `Verifying` before a fire, `Rebasing`
@@ -479,9 +467,9 @@ impl HeldAnchor {
         }
     }
 
-    /// What the baseline keeps where it moves now ([`crate::watch::Watch::rebase_baseline`]). At a
-    /// pin, nothing. At the run's last completion, what the run failed, the view being the tree the
-    /// fire was decided on. At the answer of the read after it, also every path the view is owed,
+    /// What the baseline keeps where it moves now ([`crate::watch::WatchState::rebase_baseline`]).
+    /// At a pin, nothing. At the run's last completion, what the run failed, the view being the tree
+    /// the fire was decided on. At the answer of the read after it, also every path the view is owed,
     /// and each entry as it was said — a listing, a file, a departure its own: the burst that follows
     /// reads them, and runs where they differ. A forced run's read folds nothing: it may find moved
     /// what no path that was said names.
@@ -661,31 +649,17 @@ impl DescentFinding {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AnchorState, DescentState, HeldAnchor, NoteOrigin, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, StableReason, WindowOpening,
+        ActiveBurst, HeldAnchor, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst,
+        PreFirePhase, Reach, StableReason, WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, path_scope, run, walk};
     use crate::watch::state::burst::Deadline;
     use crate::watch::state::debt::{EntryNote, PathScope};
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
-    use specter_core::{DescentWitness, ResourceKind, WindowTrigger};
+    use specter_core::{ResourceKind, WindowTrigger};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
-
-    fn pending() -> AnchorState {
-        AnchorState::Pending(DescentState::new(DescentWitness::Unobserved))
-    }
-
-    /// At rest over a directory nothing has read.
-    fn resting() -> AnchorState {
-        AnchorState::Held(HeldAnchor::new(ResourceKind::Dir))
-    }
-
-    /// [`resting`]'s watch, in `burst`.
-    fn in_burst(burst: ActiveBurst) -> AnchorState {
-        AnchorState::Held(HeldAnchor { burst: Some(burst), ..HeldAnchor::new(ResourceKind::Dir) })
-    }
 
     /// A burst before its fire, in `phase`.
     fn pre_fire(phase: PreFirePhase) -> ActiveBurst {
@@ -702,16 +676,16 @@ mod tests {
     #[test]
     fn is_draining_is_true_only_in_draining() {
         let verifying = PreFirePhase::Verifying { reach: Reach::Close, walk: walk(Instant::now()) };
-        assert!(in_burst(pre_fire(PreFirePhase::Draining)).is_draining());
-        for state in [
-            pending(),
-            resting(),
-            in_burst(ActiveBurst::PreFire(Box::new(batching_burst()))),
-            in_burst(pre_fire(verifying)),
-            in_burst(post_fire(PostFirePhase::Awaiting(run(1, 1)))),
-            in_burst(post_fire(rebasing())),
+        for (burst, draining) in [
+            (Some(pre_fire(PreFirePhase::Draining)), true),
+            (None, false),
+            (Some(ActiveBurst::PreFire(Box::new(batching_burst()))), false),
+            (Some(pre_fire(verifying)), false),
+            (Some(post_fire(PostFirePhase::Awaiting(run(1, 1)))), false),
+            (Some(post_fire(rebasing())), false),
         ] {
-            assert!(!state.is_draining(), "expected !is_draining for {state:?}");
+            let held = HeldAnchor { burst, ..HeldAnchor::new(ResourceKind::Dir) };
+            assert_eq!(held.is_draining(), draining, "{held:?}");
         }
     }
 

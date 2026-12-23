@@ -36,7 +36,7 @@
 use crate::Engine;
 use crate::step::Step;
 use crate::tree::{ClaimKey, Resource, Tree};
-use crate::watch::{DescentFinding, EntryNote, NoteOrigin, TreeSnapshot};
+use crate::watch::{DescentFinding, EntryNote, HeldAnchor, NoteOrigin, TreeSnapshot};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
@@ -143,7 +143,7 @@ impl Engine {
     fn anchored_without_claim(&self, resource: ResourceId) -> impl Iterator<Item = WatchId> + '_ {
         let claims = self.tree.get(resource).map(Resource::claims);
         self.watches.anchored_at(&self.tree, resource).filter_map(move |(id, watch)| {
-            (!watch.state().holds_anchor()
+            (!watch.state.holds_anchor()
                 && !claims.is_some_and(|c| c.contains_key(&ClaimKey::Anchor(id))))
             .then_some(id)
         })
@@ -167,14 +167,14 @@ impl Engine {
                     let Some(watch) = self.watches.get(id) else {
                         continue;
                     };
-                    let anchor = watch.anchor();
-                    if !watch.state().holds_anchor() {
+                    let anchor = watch.seat.anchor;
+                    if !watch.state.holds_anchor() {
                         step.descents.insert(id);
                     } else if self.tree.is_bound(anchor) {
                         if self.tree.parent(anchor) != Some(resource) {
                             step.doubts.insert(id);
                         }
-                    } else if watch.state().awaits_run() {
+                    } else if watch.state.held().is_some_and(HeldAnchor::awaits_run) {
                         // The read after the run puts the hold in doubt as it answers. Asked for
                         // before that, the anchor would be compared with the tree the run was decided
                         // on, and the command's own writes run on.
@@ -216,11 +216,11 @@ impl Engine {
                     let Some(watch) = self.watches.get_mut(id) else {
                         continue;
                     };
-                    watch.leave_prefix(resource);
-                    if watch.state().holds_anchor() {
+                    watch.state.leave_prefix(resource);
+                    if watch.state.holds_anchor() {
                         step.doubts.insert(id);
                     } else {
-                        watch.note_incomplete();
+                        watch.state.note_incomplete();
                         step.descents.insert(id);
                     }
                 }
@@ -322,10 +322,10 @@ impl Engine {
                     let Some(watch) = self.watches.get(id) else {
                         continue;
                     };
-                    if !watch.state().holds_anchor()
-                        || watch.post_fire_burst().is_none()
+                    if watch.state.held().is_none_or(|held| {
+                        held.post_fire_burst().is_none()
                             && self.view_verdict(id, resource, bound) == Some(ViewVerdict::Other)
-                    {
+                    }) {
                         self.hold_anchor(id, bound.kind(), step);
                     }
                 }
@@ -333,8 +333,8 @@ impl Engine {
                     let Some(watch) = self.watches.get(id) else {
                         continue;
                     };
-                    if watch.prefix() != Some(resource) {
-                        if !watch.state().holds_anchor() {
+                    if watch.state.prefix() != Some(resource) {
+                        if !watch.state.holds_anchor() {
                             step.descents.insert(id);
                         }
                         self.move_prefix(id, resource, step);
@@ -378,14 +378,14 @@ impl Engine {
                     let Some(watch) = self.watches.get(id) else {
                         continue;
                     };
-                    if watch.prefix() != Some(resource) {
-                        if !watch.state().holds_anchor() {
+                    if watch.state.prefix() != Some(resource) {
+                        if !watch.state.holds_anchor() {
                             step.descents.insert(id);
                         }
                         self.move_prefix(id, resource, step);
-                    } else if watch.state().holds_anchor() {
+                    } else if watch.state.holds_anchor() {
                         step.doubts.insert(id);
-                    } else if watch.state().finding().is_some_and(|f| !f.is_refusal()) {
+                    } else if watch.state.finding().is_some_and(|f| !f.is_refusal()) {
                         step.descents.insert(id);
                     }
                 }
@@ -426,7 +426,7 @@ impl Engine {
                     let Some(watch) = self.watches.get_mut(id) else {
                         continue;
                     };
-                    if watch.leave_prefix(resource) && watch.state().holds_anchor() {
+                    if watch.state.leave_prefix(resource) && watch.state.holds_anchor() {
                         step.doubts.insert(id);
                     } else {
                         self.stop(id, DescentFinding::Absent(resource), step);
@@ -468,8 +468,7 @@ impl Engine {
             match claim {
                 ClaimKey::Anchor(id) => {
                     if let Some(watch) = self.watches.get(id)
-                        && watch.state().holds_anchor()
-                        && !watch.state().awaits_run()
+                        && watch.state.held().is_some_and(|held| !held.awaits_run())
                     {
                         step.say(Diagnostic::WatchClaimPurged {
                             watch: watch.reference(id),
@@ -483,7 +482,7 @@ impl Engine {
                 ClaimKey::Prefix(id) => {
                     release_watch(&mut self.tree, resource, claim, step);
                     if let Some(watch) = self.watches.get_mut(id)
-                        && watch.leave_prefix(resource)
+                        && watch.state.leave_prefix(resource)
                     {
                         step.say(Diagnostic::WatchClaimPurged {
                             watch: watch.reference(id),
@@ -524,14 +523,15 @@ impl Engine {
         &self, id: WatchId, resource: ResourceId, bound: &EntryStat,
     ) -> Option<ViewVerdict> {
         let watch = self.watches.get(id)?;
-        let names = self.tree.names_between(watch.anchor(), resource)?;
+        let names = self.tree.names_between(watch.seat.anchor, resource)?;
+        let held = watch.state.held()?;
         let Some((name, above)) = names.split_last() else {
-            return Some(match watch.view()? {
+            return Some(match held.view()? {
                 TreeSnapshot::File(leaf) => ViewVerdict::leaf(leaf, bound),
                 TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_metadata(), bound),
             });
         };
-        Some(match listing_at(watch.view_dir()?, above.iter().copied())?.entries().get(*name)? {
+        Some(match listing_at(held.view_dir()?, above.iter().copied())?.entries().get(*name)? {
             ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
             ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
                 ViewVerdict::dir(entry_listing.root_metadata(), bound)

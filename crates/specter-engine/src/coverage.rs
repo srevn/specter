@@ -128,10 +128,10 @@ pub(crate) fn covering_watches(
     let mut anchor = target;
     loop {
         for (id, watch) in watches.anchored_at(tree, anchor) {
-            if !watch.state().holds_anchor() {
+            if !watch.state.holds_anchor() {
                 continue;
             }
-            let class = classify(watch.scan_config(), &names, target_kind, scratch);
+            let class = classify(&watch.seat.scan_config, &names, target_kind, scratch);
             if !matches!(class, CoverageClass::Outside) {
                 covering.push((id, class));
             }
@@ -148,9 +148,9 @@ pub(crate) fn covering_watches(
 }
 
 /// Each watch anchored strictly below `ancestor` that holds its covering ancestors
-/// ([`Watch::holds_ancestors`]) **and** has `ancestor` on its chain ([`chain_reaches`]): what holds
-/// `ancestor`'s fire back. `scratch` is the caller's, borrowed where it keeps one, or owned by the
-/// iterator.
+/// ([`crate::watch::WatchState::holds_ancestors_as`]) **and** has `ancestor` on its chain
+/// ([`chain_reaches`]): what holds `ancestor`'s fire back. `scratch` is the caller's, borrowed where
+/// it keeps one, or owned by the iterator.
 ///
 /// A derived, never-cached query over the chain — **not** the raw Tree subtree and **not** whether
 /// `ancestor` covers a holder directly (a cover is not transitive: an intermediate broader watch
@@ -171,18 +171,17 @@ pub(crate) fn holding_descendants<'a>(
         // above the watch's own anchor, so `ancestor` and its co-anchors fail it — which spares a
         // holder outside `ancestor`'s tree the climb's scans; and only then the climb, the costliest
         // term, from the anchor as its watch holds it.
-        watch.holds_ancestors()
-            && tree.ancestors(watch.anchor()).any(|above| above == ancestor.anchor())
-            && watch.held().is_some_and(|held| {
-                chain_reaches(
+        watch.state.holds_ancestors_as().is_some_and(|kind| {
+            tree.ancestors(watch.seat.anchor).any(|above| above == ancestor.seat.anchor)
+                && chain_reaches(
                     tree,
                     watches,
-                    watch.anchor(),
-                    held.kind(),
+                    watch.seat.anchor,
+                    kind,
                     ancestor,
                     scratch.borrow_mut(),
                 )
-            })
+        })
     })
 }
 
@@ -196,10 +195,10 @@ pub(crate) fn holding_runs<'a>(
     mut scratch: impl BorrowMut<ScanPath>,
 ) -> impl Iterator<Item = &'a OrphanRun> {
     watches.orphan_runs().filter(move |run| {
-        if run.watch.name == *ancestor.name() {
+        if run.watch.name == ancestor.seat.name {
             return true;
         }
-        tree.ancestors(run.anchor).any(|above| above == ancestor.anchor())
+        tree.ancestors(run.anchor).any(|above| above == ancestor.seat.anchor)
             && chain_reaches(tree, watches, run.anchor, run.kind, ancestor, scratch.borrow_mut())
     })
 }
@@ -239,9 +238,9 @@ fn chain_reaches(
             return false;
         };
         names.push(name);
-        if above == ancestor.anchor() {
+        if above == ancestor.seat.anchor {
             return !matches!(
-                classify(ancestor.scan_config(), &names, kind, scratch),
+                classify(&ancestor.seat.scan_config, &names, kind, scratch),
                 CoverageClass::Outside
             );
         }
@@ -249,7 +248,7 @@ fn chain_reaches(
         // reach.
         if watches.anchored_at(tree, above).any(|(_, anchored)| {
             !matches!(
-                classify(anchored.scan_config(), &names, kind, scratch),
+                classify(&anchored.seat.scan_config, &names, kind, scratch),
                 CoverageClass::Outside
             )
         }) {
@@ -442,7 +441,7 @@ mod tests {
             let [whole, listed, denied] =
                 ["whole", "listed", "denied"].map(|name| harness.watch(name).id());
             let Engine { tree, watches, .. } = harness.engine();
-            let x = watches.get(denied).expect("attached").anchor();
+            let x = watches.get(denied).expect("attached").seat.anchor;
             let d = tree.parent(x).expect("a slot below /p");
             let covering = |slot| {
                 covering_watches(tree, watches, slot, ResourceKind::Dir, &mut ScanPath::default())
@@ -570,7 +569,7 @@ mod tests {
             let Engine { tree, watches, .. } = harness.engine();
             let ancestor = watches.get(harness.watch(ancestor).id()).expect("attached");
             holding_descendants(tree, watches, ancestor, ScanPath::default())
-                .map(|(_, holder)| &**holder.name())
+                .map(|(_, holder)| &*holder.seat.name)
                 .collect()
         }
 

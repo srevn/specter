@@ -3,6 +3,7 @@
 use crate::Engine;
 use crate::coverage::is_held;
 use crate::tree::{ClaimKey, Resource};
+use crate::watch::HeldAnchor;
 use specter_core::{ChildEntry, DirChild, ResourceId, ScanPath, listing_at};
 use std::collections::BTreeSet;
 use std::iter;
@@ -21,13 +22,13 @@ use std::iter;
 ///   its path again;
 /// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
 ///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
-/// - a draining watch whose burst runs nothing (`Watch::holds_ancestors`): what drains has a run
-///   held back, and an `absorb` rests the watch whose burst it takes in;
+/// - a draining watch whose burst runs nothing (`WatchState::holds_ancestors_as`): what drains has
+///   a run held back, and an `absorb` rests the watch whose burst it takes in;
 /// - a draining watch that nothing holds (`is_held`): a step in which a hold drops rests what drained
 ///   for it as it ends;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
 ///   drains, or whose bursts filed as due (`Watches::due`) are not each at the instant its watch's
-///   state says (`AnchorState::due`): the edges that write a burst file its watch by it, and a watch
+///   state says (`HeldAnchor::due`): the edges that write a burst file its watch by it, and a watch
 ///   or a burst assigned whole through `Watches::get_mut` files nothing;
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
 ///   or run kept past one, and no slot below it that one of them holds; a refusal that stands on it
@@ -50,12 +51,14 @@ pub fn assert_invariants(engine: &Engine) {
             assert!(
                 match key {
                     ClaimKey::Anchor(_) => {
-                        holder.state().holds_anchor() && holder.anchor() == id
+                        holder.state.holds_anchor() && holder.seat.anchor == id
                     }
-                    ClaimKey::Prefix(_) => holder.prefix() == Some(id),
+                    ClaimKey::Prefix(_) => holder.state.prefix() == Some(id),
                     ClaimKey::Descendant(_) => holder
-                        .view_dir()
-                        .zip(tree.names_between(holder.anchor(), id))
+                        .state
+                        .held()
+                        .and_then(HeldAnchor::view_dir)
+                        .zip(tree.names_between(holder.seat.anchor, id))
                         .and_then(|(view, names)| {
                             let (name, above) = names.split_last()?;
                             listing_at(view, above.iter().copied())?.entries().get(*name)
@@ -70,8 +73,8 @@ pub fn assert_invariants(engine: &Engine) {
         // The view and the Tree descended together from the anchor, each read directory by its slot
         // under its parent's.
         let key = ClaimKey::Descendant(id);
-        let mut dirs: Vec<_> =
-            watch.view_dir().map(|view| (watch.anchor(), view)).into_iter().collect();
+        let view = watch.state.held().and_then(HeldAnchor::view_dir);
+        let mut dirs: Vec<_> = view.map(|view| (watch.seat.anchor, view)).into_iter().collect();
         while let Some((dir, listing)) = dirs.pop() {
             for (name, entry) in listing.entries() {
                 let ChildEntry::Dir(DirChild::Covered(below)) = entry else {
@@ -91,49 +94,51 @@ pub fn assert_invariants(engine: &Engine) {
         }
     }
     for (id, watch) in watches.iter() {
-        let anchor = tree.get(watch.anchor());
+        let anchor = tree.get(watch.seat.anchor);
         assert!(
-            anchor.is_some_and(|anchor| anchor.path().as_os_str() == watch.path().as_os_str()),
+            anchor.is_some_and(|anchor| anchor.path().as_os_str() == watch.seat.path.as_os_str()),
             "a watch's path is not its anchor's: {id:?} on {}",
-            watch.path().display(),
+            watch.seat.path.display(),
         );
         assert!(
-            watch.prefix().is_none_or(|dir| {
+            watch.state.prefix().is_none_or(|dir| {
                 tree.get(dir).is_some_and(|dir| dir.claims().contains_key(&ClaimKey::Prefix(id)))
             }),
             "a watch stands on a directory it claims no watch on: {id:?} on {}",
-            watch.path().display(),
+            watch.seat.path.display(),
         );
         assert!(
-            !watch.state().holds_anchor()
+            !watch.state.holds_anchor()
                 || anchor.is_some_and(|a| a.claims().contains_key(&ClaimKey::Anchor(id))),
             "a watch holds its anchor and claims no watch there: {id:?} on {}",
-            watch.path().display(),
+            watch.seat.path.display(),
         );
         // A run keeps a hold whose anchor is away or refused, until its read has answered.
         assert!(
-            !watch.state().holds_anchor()
-                || watch.post_fire_burst().is_some()
-                || tree.is_bound(watch.anchor()),
+            watch.state.held().is_none_or(|held| {
+                held.post_fire_burst().is_some() || tree.is_bound(watch.seat.anchor)
+            }),
             "a watch holds its anchor, whose slot is unbound: {id:?} on {}",
-            watch.path().display(),
+            watch.seat.path.display(),
         );
     }
     // Read off every watch's state, never the registry's set: a rule that read the set would pass a
     // writer that forgot it.
-    let draining: Vec<_> =
-        watches.iter().filter(|(_, watch)| watch.state().is_draining()).collect();
+    let draining: Vec<_> = watches
+        .iter()
+        .filter(|(_, watch)| watch.state.held().is_some_and(HeldAnchor::is_draining))
+        .collect();
     let mut scratch = ScanPath::default();
     for (id, watch) in &draining {
         assert!(
-            watch.holds_ancestors(),
+            watch.state.holds_ancestors_as().is_some(),
             "a watch drains for a run it will not start: {id:?} on {}",
-            watch.path().display(),
+            watch.seat.path.display(),
         );
         assert!(
             is_held(tree, watches, watch, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
-            watch.path().display(),
+            watch.seat.path.display(),
         );
     }
     assert_eq!(
@@ -142,7 +147,7 @@ pub fn assert_invariants(engine: &Engine) {
         "the watches filed as draining are not those that drain",
     );
     let due: BTreeSet<_> =
-        watches.iter().filter_map(|(id, watch)| Some((watch.state().due()?, id))).collect();
+        watches.iter().filter_map(|(id, watch)| Some((watch.state.held()?.due()?, id))).collect();
     assert_eq!(
         watches.due(),
         &due,
@@ -155,7 +160,7 @@ pub fn assert_invariants(engine: &Engine) {
         .bound()
         .chain(tree.unbound())
         .filter(|&id| tree.get(id).is_some_and(Resource::is_claimed))
-        .chain(watches.iter().map(|(_, watch)| watch.anchor()))
+        .chain(watches.iter().map(|(_, watch)| watch.seat.anchor))
         .chain(watches.orphan_runs().map(|run| run.anchor))
         .filter(|&id| tree.get(id).is_some())
         .flat_map(|id| iter::once(id).chain(tree.ancestors(id)))

@@ -17,8 +17,8 @@ impl Engine {
     /// baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
-    ///   ([`crate::watch::Watch::note_suppressed`]);
-    /// - a burst an `absorb` window takes in ([`crate::watch::Watch::folds`]) folds,
+    ///   ([`crate::watch::WatchState::note_suppressed`]);
+    /// - a burst an `absorb` window takes in ([`crate::watch::WatchState::folds`]) folds,
     ///   [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst that
     ///   would have run;
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
@@ -35,19 +35,19 @@ impl Engine {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let run = match watch.reaction() {
+        let run = match watch.state.reaction() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             Reaction::Mint { .. } => {
                 self.reconcile_matches(id, step);
                 None
             }
-            Reaction::Spawn { .. } => {
-                if !watch.differs() {
-                    watch.note_suppressed();
+            Reaction::Spawn(_) => {
+                if !watch.state.differs() {
+                    watch.state.note_suppressed();
                     None
-                } else if watch.folds() {
+                } else if watch.state.folds() {
                     step.say(Diagnostic::QuiescenceAbsorbed { watch: watch.reference(id) });
-                    watch.note_absorb_fold();
+                    watch.state.note_absorb_fold();
                     None
                 } else if !self.is_deadline_reached(id)
                     && let Some(ancestor) = self.watches.get(id)
@@ -78,36 +78,40 @@ impl Engine {
     }
 
     /// Hand `id`, a watch that runs, the view's difference from its baseline
-    /// ([`crate::watch::Watch::net_diff`]), by the scope of what it runs: a subtree's one Effect at
-    /// the anchor, carrying the diff where its program reads one; a per-file run's one Effect for
-    /// each file [`stable_files`] gives, each taking the next number in their order. The diff is
-    /// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced
-    /// the conclusion (`reason`), every Effect is told so, and its line says what last opened the
-    /// window the deadline cut short.
+    /// ([`crate::watch::WatchState::net_diff`]), by the scope of what it runs: a subtree's one Effect
+    /// at the anchor, carrying the diff where its program reads one; a per-file run's one Effect
+    /// for each file [`stable_files`] gives, each taking the next number in their order. The diff
+    /// is built where an Effect first reads it and shared through one `Arc`. Where the deadline
+    /// forced the conclusion (`reason`), every Effect is told so, and its line says what last opened
+    /// the window the deadline cut short.
     ///
     /// Returns the [`Run`] of the Effects the step then runs, or `None` where it runs none. A watch
-    /// that ran is counted ([`crate::watch::Watch::record_fired`]) and narrated once
+    /// that ran is counted ([`crate::watch::WatchState::record_fired`]) and narrated once
     /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends at
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) -> Option<Run> {
         let watch = self.watches.get(id)?;
         // A conclusion hands over a watch that runs: a breach runs nothing, loud in dev, never
-        // daemon-fatal in release.
-        let Reaction::Spawn { origin, .. } = watch.reaction() else {
+        // daemon-fatal in release. Asked before its parameters are, for a dynamic watch has some
+        // too, its matches' to run.
+        let Reaction::Spawn(_) = watch.state.reaction() else {
             debug_assert!(false, "emit reached a dynamic watch (watch = {id:?})");
             return None;
         };
-        let spec = &self.watches.parameters(origin).spawn;
+        let spec = &self.watches.parameters(watch).spawn;
         let forced = match reason {
             StableReason::Natural => None,
             StableReason::Forced(origin) => Some(origin.clone()),
         };
-        let anchor_kind = watch.held()?.kind();
+        let anchor_kind = watch.state.held()?.kind();
         // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
-        let exclude =
-            watch.scan_config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
-        let diff = LazyCell::new(|| Arc::new(watch.net_diff()));
+        let exclude = watch
+            .seat
+            .scan_config
+            .subtree()
+            .map_or_default(|scan| Arc::clone(scan.exclude_globs()));
+        let diff = LazyCell::new(|| Arc::new(watch.state.net_diff()));
         // Each Effect takes the next correlation, in its run's order, so the run's nth is `first`
         // plus n.
         let first = self.effect_correlations.upcoming();
@@ -115,9 +119,9 @@ impl Engine {
             watch: id,
             correlation,
             forced: forced.is_some(),
-            watch_name: Arc::clone(watch.name()),
+            watch_name: Arc::clone(&watch.seat.name),
             program: Arc::clone(spec.program()),
-            anchor_path: Arc::clone(watch.path()),
+            anchor_path: Arc::clone(&watch.seat.path),
             anchor_kind,
             exclude: Arc::clone(&exclude),
             target,
@@ -146,14 +150,14 @@ impl Engine {
         };
         step.say(Diagnostic::WatchFired { watch: watch.reference(id), count: run.len(), forced });
         if let Some(watch) = self.watches.get_mut(id) {
-            watch.record_fired(run.len(), step.now);
+            watch.state.record_fired(run.len(), step.now);
         }
         Some(run)
     }
 
-    /// `id`'s run ended as `end`: the watch keeps it ([`crate::watch::Watch::record_ended`]), and a
-    /// run in which a command failed is a line, [`Diagnostic::RunFailed`]. Its caller counted the
-    /// run's last completion on the watch.
+    /// `id`'s run ended as `end`: the watch keeps it ([`crate::watch::WatchState::record_ended`]),
+    /// and a run in which a command failed is a line, [`Diagnostic::RunFailed`]. Its caller counted
+    /// the run's last completion on the watch.
     pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
@@ -165,14 +169,14 @@ impl Engine {
                 failures,
             });
         }
-        watch.record_ended(end, step.now);
+        watch.state.record_ended(end, step.now);
     }
 
     /// Move `id`'s baseline to its view, but for what is kept of it
-    /// ([`crate::watch::Watch::rebase_baseline`]).
+    /// ([`crate::watch::WatchState::rebase_baseline`]).
     pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
         if let Some(watch) = self.watches.get_mut(id) {
-            watch.rebase_baseline();
+            watch.state.rebase_baseline(&watch.seat.path);
         }
     }
 }

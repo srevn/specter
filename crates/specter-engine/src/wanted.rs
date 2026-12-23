@@ -20,7 +20,7 @@ impl Engine {
         let leavers: SmallVec<[(WatchId, DetachReason); 4]> = self
             .watches
             .requested()
-            .filter_map(|(id, watch)| match wanted.get(watch.name()) {
+            .filter_map(|(id, watch)| match wanted.get(&watch.seat.name) {
                 None => Some((id, DetachReason::Removed)),
                 Some(request) if watch.sits_as(request) => None,
                 Some(_) => Some((id, DetachReason::Replaced)),
@@ -35,9 +35,7 @@ impl Engine {
                 // only a dynamic watch's matches: what still holds the name sits as asked, and runs
                 // what the request says.
                 Some(id) => {
-                    if let Some(watch) = self.watches.get_mut(id)
-                        && watch.rebind(&request.parameters)
-                    {
+                    if let Some(watch) = self.watches.rebind(id, &request.parameters) {
                         step.say(Diagnostic::WatchRebound { watch: watch.reference(id) });
                     }
                 }

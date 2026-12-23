@@ -5,8 +5,8 @@
 //! `Mint`). It fires attachments and detachments, never Effects, so nothing here writes burst state
 //! or meets the Draining gate: the burst leaves through the ordinary silent seal. What it mints comes
 //! and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed
-//! where its anchor appeared ([`crate::watch::Watch::hold_anchor`]); its matches leave before it
-//! does ([`Engine::detach`]).
+//! where its anchor appeared ([`crate::watch::WatchState::hold_anchor`]); its matches leave before
+//! it does ([`Engine::detach`]).
 //!
 //! A pass reads the view once, beside the Tree and the baseline, into a [`MatchSet`] — the matches
 //! `T`, each at its slot — and holds it against the matches the dynamic watch holds, `M`
@@ -30,7 +30,7 @@
 use crate::Engine;
 use crate::step::Step;
 use crate::tree::Tree;
-use crate::watch::{MintNarration, Reaction};
+use crate::watch::{HeldAnchor, MintNarration, Reaction};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
@@ -196,7 +196,7 @@ impl Engine {
             return;
         };
         let (Some(chain), Reaction::Mint { state, .. }) =
-            (watch.scan_config().match_chain(), watch.reaction())
+            (watch.seat.scan_config.match_chain(), watch.state.reaction())
         else {
             debug_assert!(
                 false,
@@ -204,16 +204,16 @@ impl Engine {
             );
             return;
         };
-        let Some(root) = watch.view_dir() else {
+        let Some(root) = watch.state.held().and_then(HeldAnchor::view_dir) else {
             return;
         };
         let miss = state.miss();
         let matches = MatchSet::resolve(
             &mut self.tree,
-            watch.anchor(),
+            watch.seat.anchor,
             root,
             // The seal that follows rebases the baseline onto `root`; until then it is the prior.
-            PriorDir::root(watch.baseline_dir(), root.root_metadata().fs_id()),
+            PriorDir::root(watch.state.baseline().dir(), root.root_metadata().fs_id()),
             chain.terminus_depth(),
         );
         for &matched in &matches.matched {
@@ -266,7 +266,7 @@ impl Engine {
             return;
         };
         if let Some(skipped) = &matches.unsupported
-            && watch.narrate_once(MintNarration::UnsupportedAnchorKind)
+            && watch.state.narrate_once(MintNarration::UnsupportedAnchorKind)
         {
             step.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
                 watch: watch.reference(template),
@@ -274,13 +274,15 @@ impl Engine {
                 kind: skipped.kind,
             });
         }
-        if count > FANOUT_WARNING_THRESHOLD && watch.narrate_once(MintNarration::FanoutThreshold) {
+        if count > FANOUT_WARNING_THRESHOLD
+            && watch.state.narrate_once(MintNarration::FanoutThreshold)
+        {
             step.say(Diagnostic::DiscoveryFanoutThreshold {
                 watch: watch.reference(template),
                 count,
             });
         }
-        watch.close_enumeration();
+        watch.state.close_enumeration();
     }
 }
 

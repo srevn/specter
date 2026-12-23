@@ -15,8 +15,8 @@
 //! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
 //! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
 //! when it starts. It converges from wherever the watch stands, so nothing of a look is kept between
-//! steps: only where the watch stands ([`Watch::prefix`]), what it came to rest on
-//! ([`DescentFinding`]) and whether it has seen its path incomplete
+//! steps: only where the watch stands ([`crate::watch::WatchState::prefix`]), what it came to rest
+//! on ([`DescentFinding`]) and whether it has seen its path incomplete
 //! ([`specter_core::DescentWitness`]).
 
 use crate::Engine;
@@ -25,7 +25,7 @@ use crate::graft::release_view;
 use crate::probe::ProbeOp;
 use crate::step::Step;
 use crate::tree::ClaimKey;
-use crate::watch::{AnchorState, DescentFinding, Watch};
+use crate::watch::{AnchorState, DescentFinding, HeldAnchor};
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
@@ -64,7 +64,7 @@ impl Engine {
         let mut seen = BTreeMap::new();
         for watch in doubts {
             let Some(anchor) =
-                self.watches.get(watch).filter(|w| w.state().holds_anchor()).map(Watch::anchor)
+                self.watches.get(watch).filter(|w| w.state.holds_anchor()).map(|w| w.seat.anchor)
             else {
                 continue;
             };
@@ -87,7 +87,7 @@ impl Engine {
         }
         for watch in descents {
             let Some(anchor) =
-                self.watches.get(watch).filter(|w| !w.state().holds_anchor()).map(Watch::anchor)
+                self.watches.get(watch).filter(|w| !w.state.holds_anchor()).map(|w| w.seat.anchor)
             else {
                 continue;
             };
@@ -144,7 +144,8 @@ impl Engine {
     /// answer holds it, as the kind its stat says, or loses the claim to an absence or a refusal
     /// ([`Self::on_watch_outcome`]).
     pub(crate) fn claim_anchor(&mut self, watch: WatchId, step: &mut Step) {
-        let Some((anchor, events)) = self.watches.get(watch).map(|w| (w.anchor(), w.events()))
+        let Some((anchor, events)) =
+            self.watches.get(watch).map(|w| (w.seat.anchor, w.seat.events))
         else {
             return;
         };
@@ -162,7 +163,8 @@ impl Engine {
     /// at each change of the one above it, and at each save of the anchor; but a watch the news took
     /// its stand from asks its anchor's directory whatever that last answered, as at its first hold.
     fn reask_anchor(&mut self, watch: WatchId, step: &mut Step) {
-        let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
+        let Some((anchor, prefix)) =
+            self.watches.get(watch).map(|w| (w.seat.anchor, w.state.prefix()))
         else {
             return;
         };
@@ -179,27 +181,28 @@ impl Engine {
     /// `id`'s anchor's watch is on an object the watch has not read, of `kind`, as its slot's answer
     /// found it ([`Self::on_watch_outcome`]): the anchor it waited for, or another under the name
     /// of the one it held. The watch holds it, and reads it whole at once, asked for quiet where it
-    /// appeared ([`Self::read_whole_subtree`], [`Watch::appearance`]): a burst before its fire
-    /// stands, its deadline and what woke it as they were, for a replaced anchor is a change like
-    /// another. What else it held of the last object goes ([`Watch::hold_anchor`]), the claims under
-    /// its view let go ([`release_view`]). One that waited comes to stand on its anchor's directory,
-    /// where it has one ([`Self::stand`]), and where it had come to rest
-    /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read. While
-    /// its run is awaited the finding waits for the read after it, which is then of the whole subtree
+    /// appeared ([`Self::read_whole_subtree`], [`crate::watch::Baseline::appearance`]): a burst
+    /// before its fire stands, its deadline and what woke it as they were, for a replaced anchor is
+    /// a change like another. What else it held of the last object goes
+    /// ([`crate::watch::WatchState::hold_anchor`]), the claims under its view let go
+    /// ([`release_view`]). One that waited comes to stand on its anchor's directory, where it has
+    /// one ([`Self::stand`]), and where it had come to rest [`Diagnostic::PendingPathMaterialized`]
+    /// says its wait lifted, with the word it read. While its run is awaited the finding waits for
+    /// the read after it, which is then of the whole subtree
     /// ([`crate::watch::HeldAnchor::owe_whole`]), and none of this is done.
     pub(crate) fn hold_anchor(&mut self, id: WatchId, kind: ResourceKind, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        if watch.state().awaits_run() {
+        if watch.state.held().is_some_and(HeldAnchor::awaits_run) {
             self.watches.write_burst(id, |held, _| held.owe_whole(Some(step.now)));
             return;
         }
-        let ended = watch.hold_anchor(kind);
-        let asked = watch.appearance();
+        let ended = watch.state.hold_anchor(kind);
+        let asked = watch.state.baseline().appearance(&watch.seat.path);
         match ended {
             AnchorState::Held(last) => {
-                release_view(&last, id, watch.anchor(), &mut self.tree, step);
+                release_view(&last, id, watch.seat.anchor, &mut self.tree, step);
                 // What it held back it may hold no longer: a scan may refuse the file that took a
                 // directory's name, and a burst an `absorb` takes in, born in place of a run's read,
                 // runs nothing.
@@ -213,7 +216,7 @@ impl Engine {
                         witness: descent.witness(),
                     });
                 }
-                if let Some(dir) = self.tree.parent(watch.anchor()) {
+                if let Some(dir) = self.tree.parent(watch.seat.anchor) {
                     self.stand(id, dir, step);
                 }
             }
@@ -235,11 +238,11 @@ impl Engine {
         let Some(watch) = self.watches.get(id) else {
             return;
         };
-        if watch.state().awaits_run() {
+        if watch.state.held().is_some_and(HeldAnchor::awaits_run) {
             // It wakes no burst, under a run as at rest: that change begins at the anchor's return.
             self.watches.write_burst(id, |held, _| held.owe_whole(None));
         } else {
-            let anchor = watch.anchor();
+            let anchor = watch.seat.anchor;
             if let Some(held) = self.watches.lose_anchor(id) {
                 // A denial is the answer of the read it denied, which is out no more.
                 if held.walk().is_some() && !matches!(finding, DescentFinding::Denied(_)) {
@@ -267,7 +270,7 @@ impl Engine {
         if !finding.is_refusal()
             && let Some(watch) = self.watches.get_mut(id)
         {
-            watch.note_incomplete();
+            watch.state.note_incomplete();
         }
         if let Some(dir) = self.tree.parent(finding.resource())
             && !self.stand(id, dir, step)
@@ -302,7 +305,7 @@ impl Engine {
         let Some(watch) = self.watches.get(id) else {
             return false;
         };
-        if watch.prefix() == Some(dir) {
+        if watch.state.prefix() == Some(dir) {
             return true;
         }
         claim_watch(&mut self.tree, dir, ClaimKey::Prefix(id), ClassSet::STRUCTURE, step);
@@ -316,26 +319,27 @@ impl Engine {
     /// `watch` comes to stand on `dir`, which its claim holds and an answer bound: its prefix moves
     /// there, and its claim on the directory it leaves is let go.
     pub(crate) fn move_prefix(&mut self, watch: WatchId, dir: ResourceId, step: &mut Step) {
-        let Some(left) = self.watches.get_mut(watch).and_then(|w| w.replace_prefix(dir)) else {
+        let Some(left) = self.watches.get_mut(watch).and_then(|w| w.state.replace_prefix(dir))
+        else {
             return;
         };
         release_watch(&mut self.tree, left, ClaimKey::Prefix(watch), step);
     }
 
     /// `id` comes to rest on `finding`, standing where it does: the one writer of what a watch
-    /// without its anchor rests on ([`Watch::wait_on`]), which says a line where that is news and
-    /// nothing where the watch rested on it already. A watch that holds its anchor rests on nothing:
-    /// a stop moves where it stands, and no more.
+    /// without its anchor rests on ([`crate::watch::WatchState::wait_on`]), which says a line where
+    /// that is news and nothing where the watch rested on it already. A watch that holds its anchor
+    /// rests on nothing: a stop moves where it stands, and no more.
     fn wait(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        if !watch.wait_on(finding) {
+        if !watch.state.wait_on(finding) {
             return;
         }
         // The directory it stands on is a slot of its path, which its anchor's holds live: a miss
         // says nothing, rather than that it stands on none.
-        let prefix = match watch.prefix().map(|prefix| self.tree.path_of(prefix)) {
+        let prefix = match watch.state.prefix().map(|prefix| self.tree.path_of(prefix)) {
             Some(Some(path)) => Some(LossyPath::from(path)),
             Some(None) => return,
             None => None,

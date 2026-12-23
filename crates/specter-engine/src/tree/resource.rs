@@ -31,9 +31,9 @@ pub(crate) enum ClaimKey {
     /// the answer that holds it — inside a step's round alone. Mask is `Watch.events`.
     Anchor(WatchId),
     /// A directory of the watch's path above its anchor: the one it stands on
-    /// ([`crate::watch::Watch::prefix`]), where it waits for the path below or hears its anchor's
-    /// name come and go; or one it would stand on, awaiting the answer that says so — inside a step's
-    /// round alone. Mask is `STRUCTURE`.
+    /// ([`crate::watch::WatchState::prefix`]), where it waits for the path below or hears its
+    /// anchor's name come and go; or one it would stand on, awaiting the answer that says so — inside
+    /// a step's round alone. Mask is `STRUCTURE`.
     Prefix(WatchId),
     /// The watch's view lists the entry at this Resource, below its anchor, and the commit that
     /// showed it asked for this slot's watch. Mask is `Watch.events`, or no class for a mount point,

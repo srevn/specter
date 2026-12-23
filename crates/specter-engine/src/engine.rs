@@ -8,7 +8,7 @@ use crate::input::Input;
 use crate::probe::ProbeOp;
 use crate::step::{Step, StepOutput};
 use crate::tree::{ClaimKey, Tree};
-use crate::watch::{Watch, Watches};
+use crate::watch::{HeldAnchor, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
@@ -133,7 +133,7 @@ impl Engine {
             );
             return;
         };
-        let path = Arc::clone(watch.path());
+        let path = Arc::clone(&watch.seat.path);
         let id = self.register(watch, step);
         self.claim_anchor(id, step);
         step.say(Diagnostic::DiscoveryMinted { watch: reference, path: path.into(), kind, entry });
@@ -175,9 +175,9 @@ impl Engine {
         step.say(Diagnostic::WatchDetached {
             watch: watch.reference(id),
             reason,
-            running: watch.state().outstanding(),
+            running: watch.state.held().and_then(HeldAnchor::outstanding),
         });
-        let (anchor, prefix) = (watch.anchor(), watch.prefix());
+        let (anchor, prefix) = (watch.seat.anchor, watch.state.prefix());
         // Collected before the first detach, which writes the set it is read from.
         let matches: SmallVec<[WatchId; 4]> =
             self.watches.minted(id).map(|(_, watch)| watch).collect();
@@ -186,7 +186,7 @@ impl Engine {
         }
         // While the registry holds the watch, whose view names the claims under it. No detach runs
         // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
-        if let Some(held) = self.watches.get(id).and_then(Watch::held) {
+        if let Some(held) = self.watches.get(id).and_then(|watch| watch.state.held()) {
             if held.walk().is_some() {
                 step.push_probe_op(ProbeOp::Cancel { owner: id });
             }

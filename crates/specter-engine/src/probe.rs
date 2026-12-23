@@ -40,9 +40,9 @@ impl Engine {
     pub(crate) fn emit_owner_probe(
         &self, owner: WatchId, obligation: ProofObligation, step: &mut Step,
     ) {
-        let Some((watch, held, walk)) = self.watches.get(owner).and_then(|watch| {
-            let held = watch.held()?;
-            Some((watch, held, held.walk()?))
+        let Some((seat, held, walk)) = self.watches.get(owner).and_then(|watch| {
+            let held = watch.state.held()?;
+            Some((&watch.seat, held, held.walk()?))
         }) else {
             return;
         };
@@ -50,13 +50,13 @@ impl Engine {
             request: ProbeRequest {
                 owner,
                 correlation: walk.correlation,
-                anchor_path: Arc::clone(watch.path()),
+                anchor_path: Arc::clone(&seat.path),
                 read: match held.kind() {
                     ResourceKind::File => ProbeRead::AnchorFile,
                     ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
                         root: walk.root.clone(),
-                        scan_config: Arc::clone(watch.scan_config()),
-                        prior: watch
+                        scan_config: Arc::clone(&seat.scan_config),
+                        prior: held
                             .view_dir()
                             .and_then(|view| listing_at(view, walk.root.segments()))
                             .cloned(),
@@ -103,17 +103,17 @@ pub(crate) fn certify_answer(
             return WalkAnswer::Vanished;
         }
         // An `rm -rf` racing the walk: the anchor stands, and no line is said.
-        ProbeOutcome::Vanished => return WalkAnswer::Gone(Arc::from(root.under(watch.path()))),
+        ProbeOutcome::Vanished => return WalkAnswer::Gone(Arc::from(root.under(&watch.seat.path))),
         // The root is a directory the walk had cause to read and could not, as one its certificate
         // names is. Taken for the anchor's, a refusal there would give up a healthy view.
         ProbeOutcome::Failed(ProbeFailure::Denied { .. }) if !root.is_base() => {
-            let unread = BTreeSet::from([Arc::from(root.under(watch.path()))]);
+            let unread = BTreeSet::from([Arc::from(root.under(&watch.seat.path))]);
             return WalkAnswer::Unread(NonEmptyPathSet::new(unread));
         }
         ProbeOutcome::Failed(failure) => {
             step.say(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
             return match failure {
-                ProbeFailure::Denied { .. } => WalkAnswer::Denied(watch.anchor()),
+                ProbeFailure::Denied { .. } => WalkAnswer::Denied(watch.seat.anchor),
                 ProbeFailure::Pressure { .. } => WalkAnswer::Unread(None),
             };
         }
@@ -139,8 +139,8 @@ pub(crate) fn certify_answer(
         // At its ceiling a bounded proof goes on over what was read, naming what it went on without
         // before the pass that follows.
         ProofAuthority::Undischarged { denied }
-            if watch.scan_config().denial() == Denial::Bound
-                && watch.pre_fire_burst().is_some_and(PreFireBurst::reads_last) =>
+            if watch.seat.scan_config.denial() == Denial::Bound
+                && held.pre_fire_burst().is_some_and(PreFireBurst::reads_last) =>
         {
             narrate_denied(&watch.reference(id), &denied, step);
             WalkAnswer::Read(root.clone(), tree)

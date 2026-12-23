@@ -1,5 +1,5 @@
-//! The unit: one watch — what the operator asked of a tree, where it stands, what the daemon knows
-//! of that tree, and what it is doing about it.
+//! The unit: one watch — what the operator asked of a tree, and where; whose parameters it runs;
+//! and what the daemon knows of that tree, and is doing about it.
 //!
 //! A watch is founded at its anchor's slot, by one attach or one mint ([`Watch::requested`],
 //! [`Watch::minted`]), and filed under its number by the registry ([`Watches`]). The values it moves
@@ -27,441 +27,266 @@ use smallvec::smallvec;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath, EntryRef,
     ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest,
-    WatchTarget, WindowOrigin, WindowTrigger,
+    WatchTarget, WindowOrigin,
 };
 use state::{
-    ActiveBurst, AnchorView, DescentState, MintSpec, MintState, PostFireBurst, PostFirePhase,
-    SpawnState, WatchOrigin,
+    ActiveBurst, AnchorView, DescentState, MintSpec, MintState, PostFirePhase, SpawnState,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// One watch: what the operator asked of a tree, where it stands, what the daemon knows of that tree,
-/// and what it is doing about it.
-///
-/// What was asked is written at its founding alone, but for the parameters an edit rebinds
-/// ([`Self::rebind`]). What it does at a conclusion, and what that keeps — what its runs left, its
-/// `absorb` window, the bursts it decided with no run — is its reaction's ([`Reaction`]).
+/// One watch, in three parts by who writes each: its founding, an edit, and the steps that reach it.
 #[derive(Debug)]
 pub(crate) struct Watch {
+    pub(crate) seat: Seat,
+    origin: WatchOrigin,
+    pub(crate) state: WatchState,
+}
+
+/// What was asked of a watch, and the slot it was founded at. Written at its founding alone: an edit
+/// of any of it replaces the watch ([`Watch::sits_as`]).
+#[derive(Debug)]
+pub(crate) struct Seat {
     /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
-    name: Arc<str>,
-    /// The scan its tree is read under, behind its sharing handle: a subtree's where it runs, a
-    /// chain's where it mints.
-    scan_config: Arc<ScanConfig>,
+    pub(crate) name: Arc<str>,
+    /// The path it is on: its request's, a match's terminus's.
+    pub(crate) path: Arc<Path>,
+    /// The Tree's slot of that path, which records the watch ([`crate::tree::Tree::anchored`]).
+    pub(crate) anchor: ResourceId,
+    /// The scan its tree is read under, a subtree's where it runs, a chain's where it mints: behind
+    /// its sharing handle, which a walk's request takes across threads.
+    pub(crate) scan_config: Arc<ScanConfig>,
     /// The classes of event it hears its tree by.
-    events: ClassSet,
-    /// What it does when its tree settles, and what that keeps: the one discriminant of its kind.
-    reaction: Reaction,
-    /// The path it is on, written at its founding alone with its anchor, that path's slot.
-    path: Arc<Path>,
-    /// The Tree slot its stability machine anchors at, where it was founded.
-    ///
-    /// **Write-once**, at its founding: re-assigning this would desynchronise the anchor slot's
-    /// record of the watch ([`crate::tree::Tree::anchored`]) and every reader of [`Self::anchor`].
-    /// The invariant is held by encapsulation — module-private with no setter — matching the
-    /// discipline on [`Self::scan_config`], frozen the same way.
-    anchor: ResourceId,
+    pub(crate) events: ClassSet,
+}
+
+/// Who made a watch, and so whose parameters it runs, or, a dynamic watch's, its matches run
+/// ([`Watches::parameters`]).
+#[derive(Debug)]
+enum WatchOrigin {
+    /// A request, whose parameters are the watch's own. An edit replaces them in place
+    /// ([`Watches::rebind`]).
+    Declared(WatchParameters),
+    /// The dynamic watch numbered `template`, whose parameters it runs, read through it.
+    Minted { template: WatchId },
+}
+
+/// What a step moves of a watch, beside its kind and what that stamps, which its founding wrote.
+///
+/// Its fields are this module's alone: outside it a watch is moved by the edges here, and by those
+/// of what it holds of its anchor ([`Watches::write_burst`]).
+#[derive(Debug)]
+pub(crate) struct WatchState {
+    /// What it knows of its anchor or holds of it, and what it is doing about it.
+    anchor: AnchorState,
     /// The directory of its path its one claim above its anchor stands on
     /// ([`crate::tree::ClaimKey::Prefix`]): where it waits, or, while it holds its anchor, the
     /// nearest directory above it that bound, by an answer, when it last came to stand. `None` where
     /// its anchor is `/`, and where no directory it would stand on has bound. Written with its
-    /// claim's edge on the Tree, by [`Self::replace_prefix`] and [`Self::leave_prefix`]; a claim
-    /// under its key on any other slot awaits an answer, inside a step's round alone.
+    /// claim's edge on the Tree; a claim under its key on any other slot awaits an answer, inside a
+    /// step's round alone.
     prefix: Option<ResourceId>,
     /// What the view is measured against; it outlives the anchor's loss, which takes the view.
-    /// Written by [`Self::install_view`] (a first view pins it), [`Self::hold_anchor`] and
-    /// [`Self::rebase_baseline`].
     baseline: Baseline,
-    /// What it knows of its anchor and holds of it, and what it is doing about it: its state machine.
-    /// Written by [`Self::hold_anchor`] and [`Self::lose_anchor`], which move it between its two
-    /// sides, and inside either by that side's own edges.
-    state: AnchorState,
+    /// What it does when its tree settles, and what that keeps: the one discriminant of its kind.
+    reaction: Reaction,
 }
 
 impl Watch {
     /// The watch `request` asks for, at `anchor`, the slot of its path: a watch that runs under the
-    /// request's knobs, or, for a pattern, a dynamic watch on its chain that stamps them on each
-    /// match ([`MintSpec`]), its own walk heard by the classes that witness a match set, whatever
-    /// the request says, so settle-window silence witnesses its matches. Nothing but intent stands
-    /// behind a request, so it has seen nothing of its path.
+    /// request's knobs, or, for a pattern, a dynamic watch on its chain, each of whose matches does
+    /// ([`Self::minted`]), its own walk heard by the classes that witness a match set, whatever the
+    /// request says, so settle-window silence witnesses its matches. Nothing but intent stands behind
+    /// a request, so it has seen nothing of its path.
     ///
     /// The request is borrowed, a set keeping it: what the watch keeps of it is cloned.
     #[must_use]
     pub(crate) fn requested(anchor: ResourceId, request: &WatchRequest) -> Self {
         let WatchRequest { name, target, scan, events, parameters } = request;
-        let path = Arc::from(target.path().as_path());
-        match target {
-            WatchTarget::Path(_) => Self::new(
-                Arc::clone(name),
-                Arc::new(ScanConfig::Subtree(scan.clone())),
-                *events,
-                Reaction::Spawn {
-                    origin: WatchOrigin::Declared(parameters.clone()),
-                    state: SpawnState::default(),
-                },
-                path,
-                anchor,
-                DescentWitness::Unobserved,
-            ),
-            WatchTarget::Pattern(pattern) => Self::new(
-                Arc::clone(name),
-                Arc::new(ScanConfig::MatchChain(Arc::clone(&pattern.chain))),
+        let (scan_config, events, reaction) = match target {
+            WatchTarget::Path(_) => {
+                (ScanConfig::Subtree(scan.clone()), *events, Reaction::Spawn(SpawnState::default()))
+            }
+            WatchTarget::Pattern(pattern) => (
+                ScanConfig::MatchChain(Arc::clone(&pattern.chain)),
                 ClassSet::MEMBERSHIP_CHANGES,
                 Reaction::Mint {
-                    spec: MintSpec::new(scan.clone(), *events, parameters.clone()),
+                    spec: MintSpec::new(scan.clone(), *events),
                     state: MintState::default(),
                 },
-                path,
-                anchor,
-                DescentWitness::Unobserved,
             ),
+        };
+        Self {
+            seat: Seat {
+                name: Arc::clone(name),
+                path: Arc::from(target.path().as_path()),
+                anchor,
+                scan_config: Arc::new(scan_config),
+                events,
+            },
+            origin: WatchOrigin::Declared(parameters.clone()),
+            state: WatchState::new(reaction, DescentWitness::Unobserved),
         }
     }
 
     /// The match `dynamic`, the dynamic watch numbered `template`, mints at `anchor`, the slot of
     /// `path`, having seen `witness` of its path: named for `dynamic` and `path`, holding the scan
-    /// and the mask `dynamic` stamps, and running the parameters it stamps, through it. `None` where
-    /// `dynamic` mints nothing.
+    /// and the mask `dynamic` stamps, and running its parameters, through it. `None` where `dynamic`
+    /// mints nothing.
     ///
     /// The one constructor that names a dynamic watch, so a watch's origin is the engine's to write,
-    /// never a request's.
+    /// never a request's; and what it founds runs, so no match mints, and a removal's cascade is
+    /// one deep.
     #[must_use]
     pub(crate) fn minted(
         template: WatchId, dynamic: &Self, anchor: ResourceId, path: Arc<Path>,
         witness: DescentWitness,
     ) -> Option<Self> {
-        let Reaction::Mint { spec, .. } = &dynamic.reaction else {
+        let Reaction::Mint { spec, .. } = &dynamic.state.reaction else {
             return None;
         };
-        // `<template_name>@<path>`: config validation reserves `@`, so no request's name is a
-        // match's, and the first `@` parts the dynamic watch's name from the path — no two matches
-        // are named alike.
-        Some(Self::new(
-            Arc::from(format!("{}@{}", dynamic.name, path.display())),
-            Arc::clone(spec.scan_config()),
-            spec.events(),
-            Reaction::Spawn {
-                origin: WatchOrigin::Minted { template },
-                state: SpawnState::default(),
+        Some(Self {
+            seat: Seat {
+                // `<template_name>@<path>`: config validation reserves `@`, so no request's name is
+                // a match's, and the first `@` parts the dynamic watch's name from the path — no
+                // two matches are named alike.
+                name: Arc::from(format!("{}@{}", dynamic.seat.name, path.display())),
+                path,
+                anchor,
+                scan_config: Arc::clone(spec.scan_config()),
+                events: spec.events(),
             },
-            path,
-            anchor,
-            witness,
-        ))
-    }
-
-    /// A watch on `path`, at `anchor`, that holds no anchor and has not looked for it, having seen
-    /// `witness` of its path: no view, a baseline never set, no prefix, nothing owed.
-    const fn new(
-        name: Arc<str>, scan_config: Arc<ScanConfig>, events: ClassSet, reaction: Reaction,
-        path: Arc<Path>, anchor: ResourceId, witness: DescentWitness,
-    ) -> Self {
-        Self {
-            name,
-            scan_config,
-            events,
-            reaction,
-            path,
-            anchor,
-            prefix: None,
-            baseline: Baseline::Unset,
-            state: AnchorState::Pending(DescentState::new(witness)),
-        }
+            origin: WatchOrigin::Minted { template },
+            state: WatchState::new(Reaction::Spawn(SpawnState::default()), witness),
+        })
     }
 
     /// Whether it sits where `request` asks: at its path, and on the seat [`Self::requested`] founds
     /// from `request` — its kind of watch, and the scan its tree is read under and the mask it hears
     /// it by, or, a dynamic watch's, its chain and the scan and the mask it stamps. Neither its name
     /// nor its parameters are compared: its caller found it by its name, and an edit of its
-    /// parameters rebinds it ([`Self::rebind`]).
+    /// parameters rebinds it ([`Watches::rebind`]).
     #[must_use]
     pub(crate) fn sits_as(&self, request: &WatchRequest) -> bool {
         // Whole, so a field a request gains is sorted before it compiles.
         let WatchRequest { name: _, target, scan, events, parameters: _ } = request;
+        let Self { seat, origin, state } = self;
         // Each is spelled once, by `AttachPath`, so the bytes compare.
-        if self.path.as_os_str() != target.path().as_str() {
+        if seat.path.as_os_str() != target.path().as_str() {
             return false;
         }
-        match (target, &self.reaction) {
-            (WatchTarget::Path(_), Reaction::Spawn { origin: WatchOrigin::Declared(_), .. }) => {
-                self.scan_config.subtree() == Some(scan) && self.events == *events
+        match (target, origin, &state.reaction) {
+            (WatchTarget::Path(_), WatchOrigin::Declared(_), Reaction::Spawn(_)) => {
+                seat.scan_config.subtree() == Some(scan) && seat.events == *events
             }
-            (WatchTarget::Pattern(pattern), Reaction::Mint { spec, .. }) => {
-                self.scan_config.match_chain() == Some(&pattern.chain)
+            (
+                WatchTarget::Pattern(pattern),
+                WatchOrigin::Declared(_),
+                Reaction::Mint { spec, .. },
+            ) => {
+                seat.scan_config.match_chain() == Some(&pattern.chain)
                     && spec.scan_config().subtree() == Some(scan)
                     && spec.events() == *events
             }
             // A request names no dynamic watch, so it asks for no match; and it edits no watch's
             // kind in place.
-            (
-                WatchTarget::Path(_),
-                Reaction::Spawn { origin: WatchOrigin::Minted { .. }, .. } | Reaction::Mint { .. },
-            )
-            | (WatchTarget::Pattern(_), Reaction::Spawn { .. }) => false,
+            (_, WatchOrigin::Minted { .. }, _)
+            | (WatchTarget::Path(_), _, Reaction::Mint { .. })
+            | (WatchTarget::Pattern(_), _, Reaction::Spawn(_)) => false,
         }
-    }
-
-    /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
-    #[must_use]
-    pub(crate) const fn name(&self) -> &Arc<str> {
-        &self.name
-    }
-
-    /// The scan its tree is read under, written at its founding, behind its sharing handle: the probe
-    /// emission ships it cross-thread on a walk's request as a refcount bump, and every other reader
-    /// borrows the scan through it for the named scope predicates (`accepts*` / `descends_into`
-    /// coverage reads, the witness-class requirement), never destructuring the shape.
-    #[must_use]
-    pub(crate) const fn scan_config(&self) -> &Arc<ScanConfig> {
-        &self.scan_config
-    }
-
-    /// The classes of event it hears its tree by, written at its founding.
-    #[must_use]
-    pub(crate) const fn events(&self) -> ClassSet {
-        self.events
-    }
-
-    /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
-    /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
-    /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
-    /// The composition of its scan and its mask; it holds no shape knowledge itself. Not `const`:
-    /// reads the shape through [`Self::scan_config`]'s `Arc` deref.
-    #[must_use]
-    pub(crate) fn unannounced(&self) -> ClassSet {
-        self.scan_config().proof_classes() - self.events()
-    }
-
-    /// What it does when its tree settles, and what that keeps.
-    #[must_use]
-    pub(crate) const fn reaction(&self) -> &Reaction {
-        &self.reaction
-    }
-
-    /// The dynamic watch that minted it; `None` for a watch a request declared. Written once, at
-    /// [`Self::minted`]: the registry files it among that watch's matches ([`Watches::minted`]).
-    #[must_use]
-    const fn minted_by(&self) -> Option<WatchId> {
-        self.reaction.minted_by()
     }
 
     /// Who a line about this watch is about, under its number `id`.
     #[must_use]
     pub(crate) fn reference(&self, id: WatchId) -> WatchRef {
-        WatchRef { name: Arc::clone(&self.name), id, minted_by: self.minted_by() }
+        WatchRef { name: Arc::clone(&self.seat.name), id, minted_by: self.origin.minted_by() }
     }
 
-    /// Have it run `parameters`: a watch a request declared takes them as its own, and a dynamic
-    /// watch as what it stamps, which each of its matches reads through it. Returns whether they
-    /// moved: `false` where it runs them already.
-    ///
-    /// **Preserves** all else: its name, which its caller found it by, and its origin, which
-    /// parameters carry nothing to change; what it reads its tree under, so each match a dynamic
-    /// watch holds reads its tree as it did; what its runs left, recorded under its name, which a
-    /// program swap leaves; and a dynamic watch's enumeration, so a match that appears after the
-    /// edit is still an appearance.
-    ///
-    /// **Replaces** the [`WatchParameters`] wholesale. The sealed [`specter_core::SpawnSpec`] carries
-    /// `needs_diff` pre-derived at [`specter_core::SpawnSpec::new`], so there is no recompute here
-    /// to forget. A match holds none of its own: one handed here is a breach, loud in a debug build,
-    /// and moves nothing.
-    #[must_use]
-    pub(crate) fn rebind(&mut self, parameters: &WatchParameters) -> bool {
-        self.reaction.rebind(parameters)
-    }
-
-    /// Install `tree`, the answer of a read that read all it was sent for, as the view: its one
-    /// writer. A first view, over a baseline never set ([`Baseline::Unset`]), is the baseline too:
-    /// what the watch attached over is never run on.
-    ///
-    /// A walk answers the watch that holds its anchor, and [`crate::probe::certify_answer`] takes a
-    /// tree of another kind for a read that found nothing, before any commit. A view on a watch that
-    /// holds none, or of another kind, is a breach, loud in a debug build: a release one drops the
-    /// first, and holds the anchor as the second was read.
-    pub(crate) fn install_view(&mut self, tree: TreeSnapshot) {
-        let AnchorState::Held(held) = &mut self.state else {
-            debug_assert!(false, "install_view: a view on a watch that holds no anchor");
-            return;
-        };
-        debug_assert_eq!(held.kind(), tree.kind(), "install_view: a view of another kind");
-        if matches!(self.baseline, Baseline::Unset) {
-            self.baseline = Baseline::Snapshot(tree.clone());
-        }
-        held.view = AnchorView::Read(tree);
-    }
-
-    /// Move the baseline to the view, but for what is kept of it as it moves ([`HeldAnchor::kept`]):
-    /// each path kept keeps the state the baseline holds there, read under the watch's path, and
-    /// the whole subtree kept leaves the baseline as it is.
-    ///
-    /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
-    /// anchor's return keeps what it is measured against until a burst concludes.
-    pub(crate) fn rebase_baseline(&mut self) {
-        if let AnchorState::Held(held) = &self.state
-            && let Some(view) = held.view()
-        {
-            self.baseline.rebase(view, &held.kept(), &self.path);
-        } else {
-            debug_assert!(false, "rebase_baseline: no view to move the baseline to");
-        }
-    }
-
-    /// Sort what a commit at its walk's `root` shows ([`ViewDebt::sort`]): `diff`, between `prior`,
-    /// the view there before the commit, and `answer`. Its entries are read under the watch's path,
-    /// in the classes its shape's proof holds.
-    pub(crate) fn sort_diff(
-        &mut self, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot, answer: &TreeSnapshot,
-    ) -> Option<WindowOrigin> {
-        let AnchorState::Held(held) = &mut self.state else {
+    /// What is kept of the watch as it leaves under its number `id`: the run it awaits, at its anchor
+    /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none. Its arms
+    /// are [`HeldAnchor::outstanding`]'s, which the removal's line reads before this keeps the run.
+    fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
+        let Self { seat: Seat { name, anchor, .. }, origin, state } = self;
+        let AnchorState::Held(held) = state.anchor else {
             return None;
         };
-        held.debt.sort(
-            diff,
-            &root.under(&self.path),
-            prior,
-            answer,
-            self.scan_config.proof_classes(),
-        )
-    }
-
-    /// Hold what its anchor's watch was found on, an object of `kind` it has read nothing of: the
-    /// one it waited for, or another under the name of the one it held, whose burst, if it is in
-    /// one, stands ([`HeldAnchor::replace`]). It appeared where its path was seen incomplete or
-    /// another object held the name ([`Self::note_appeared`]). Hands back what the hold ends: the
-    /// wait, what the watch had come to rest on and seen of its path; or what it held of the last
-    /// object, its burst out of it, the claims under whose view are the caller's to let go. Inverse
-    /// of [`Self::lose_anchor`].
-    pub(crate) fn hold_anchor(&mut self, kind: ResourceKind) -> AnchorState {
-        match &mut self.state {
-            AnchorState::Held(held) => {
-                let last = held.replace(kind);
-                self.note_appeared();
-                AnchorState::Held(last)
-            }
-            AnchorState::Pending(descent) => {
-                if descent.witness == DescentWitness::Appeared {
-                    self.note_appeared();
+        let kind = held.kind();
+        match held.burst? {
+            ActiveBurst::PostFire(burst) => match burst.phase {
+                PostFirePhase::Awaiting(run) => {
+                    // Its name moved, where a line's reference clones it ([`Self::reference`]).
+                    let watch = WatchRef { name, id, minted_by: origin.minted_by() };
+                    Some(OrphanRun { watch, anchor, kind, run })
                 }
-                std::mem::replace(&mut self.state, AnchorState::Held(HeldAnchor::new(kind)))
-            }
+                PostFirePhase::Rebasing { .. } => None,
+            },
+            ActiveBurst::PreFire(_) => None,
         }
     }
+}
 
-    /// The anchor it holds appeared: a baseline never set is absence ([`Baseline::Absent`]), so all
-    /// the anchor holds is new, and a dynamic watch holds a certified set, the empty one, so a match
-    /// its pass finds in a branch that stood appeared ([`MintState::close_enumeration`]). A baseline
-    /// that was set stands: an anchor that returns is measured against what it left.
-    fn note_appeared(&mut self) {
-        if matches!(self.baseline, Baseline::Unset) {
-            self.baseline = Baseline::Absent;
-        }
-        // Its pass could not read this off its Seed: a cold Seed an event interrupts has its window
-        // opened too.
-        if let Reaction::Mint { state, .. } = &mut self.reaction {
-            state.close_enumeration();
-        }
-    }
-
-    /// What asks for quiet where the watch sees what is at its anchor for the first time: the
-    /// anchor's appearance, an event there, whether it appeared, returned or took the last one's
-    /// name. `None` where the baseline was never set, its path never seen incomplete: what a watch
-    /// attached over is never run on.
+impl Seat {
+    /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
+    /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
+    /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
     #[must_use]
-    pub(crate) fn appearance(&self) -> Option<WindowOrigin> {
-        match self.baseline {
-            Baseline::Unset => None,
-            Baseline::Absent | Baseline::Snapshot(_) => Some(WindowOrigin {
-                by: WindowTrigger::Event,
-                path: Some(Arc::clone(&self.path).into()),
-            }),
-        }
+    pub(crate) fn unannounced(&self) -> ClassSet {
+        self.scan_config.proof_classes() - self.events
     }
+}
 
-    /// Hold the anchor no longer, having seen nothing of its path and come to rest on nothing. Hands
-    /// back all it held of it, the burst it was in with it; `None` where it held none, which leaves
-    /// it as it is, with what it rests on and has seen of its path. The baseline stands, for the
-    /// anchor's return to be measured against, and so does the prefix: the watch stands where it
-    /// stood. Inverse of [`Self::hold_anchor`], and the registry's to call, which files the watch
-    /// by it ([`Watches::lose_anchor`]).
-    ///
-    /// While its run is awaited a watch gives up nothing ([`AnchorState::awaits_run`]): asked then,
-    /// it is left as it is, a breach, loud in a debug build.
-    fn lose_anchor(&mut self) -> Option<HeldAnchor> {
-        if self.state.awaits_run() {
-            debug_assert!(false, "lose_anchor: the watch awaits its run");
-            return None;
-        }
-        let descent = DescentState::new(DescentWitness::Unobserved);
-        match std::mem::replace(&mut self.state, AnchorState::Pending(descent)) {
-            AnchorState::Held(held) => Some(held),
-            kept @ AnchorState::Pending(_) => {
-                self.state = kept;
-                None
-            }
-        }
-    }
-
-    /// The watch comes to rest on `finding`; returns whether that is news, and writes it where it
-    /// is: `false` where it rested on `finding` already, and where it holds its anchor, which rests
-    /// on nothing.
-    pub(crate) fn wait_on(&mut self, finding: DescentFinding) -> bool {
-        match &mut self.state {
-            AnchorState::Pending(descent) => descent.finding.replace(finding) != Some(finding),
-            AnchorState::Held(_) => false,
-        }
-    }
-
-    /// Its path was seen incomplete: an anchor it finds from now on appeared. Nothing where it holds
-    /// its anchor.
-    pub(crate) const fn note_incomplete(&mut self) {
-        if let AnchorState::Pending(descent) = &mut self.state {
-            descent.witness = DescentWitness::Appeared;
-        }
-    }
-
-    /// The path it is on: its request's, a match's terminus's.
+impl WatchOrigin {
+    /// The dynamic watch that minted its watch; `None` for one a request declared.
     #[must_use]
-    pub(crate) const fn path(&self) -> &Arc<Path> {
-        &self.path
+    const fn minted_by(&self) -> Option<WatchId> {
+        match self {
+            Self::Declared(_) => None,
+            Self::Minted { template } => Some(*template),
+        }
     }
 
-    /// The Tree slot this watch anchors at, where it was founded. Write-once; see the field rustdoc
-    /// for the load-bearing invariant.
+    /// [`Watches::rebind`]'s write: the watch's own parameters are `parameters` from now on; returns
+    /// whether they moved. A match has none of its own: one asked here is a breach, loud in a debug
+    /// build, and moves nothing.
     #[must_use]
-    pub(crate) const fn anchor(&self) -> ResourceId {
-        self.anchor
+    fn rebind(&mut self, parameters: &WatchParameters) -> bool {
+        let Self::Declared(own) = self else {
+            debug_assert!(false, "a rebind is handed a match, which runs its dynamic watch's");
+            return false;
+        };
+        // By value: a program lowered again is equal by its ops, one shared by its pointer first.
+        if *own == *parameters {
+            return false;
+        }
+        own.clone_from(parameters);
+        true
+    }
+}
+
+impl WatchState {
+    /// The state of a watch that does as `reaction` says, holds no anchor and has not looked for
+    /// it, having seen `witness` of its path: no view, a baseline never set, no prefix, nothing owed.
+    const fn new(reaction: Reaction, witness: DescentWitness) -> Self {
+        Self {
+            anchor: AnchorState::Pending(DescentState::new(witness)),
+            prefix: None,
+            baseline: Baseline::Unset,
+            reaction,
+        }
     }
 
-    /// The directory of its path its claim above its anchor stands on.
+    /// Whether the watch holds its anchor.
     #[must_use]
-    pub(crate) const fn prefix(&self) -> Option<ResourceId> {
-        self.prefix
-    }
-
-    /// It stands on `dir` from now on; returns the directory it leaves, for its claim there to be
-    /// let go: none where it stood on `dir` already, or on none.
-    pub(crate) fn replace_prefix(&mut self, dir: ResourceId) -> Option<ResourceId> {
-        self.prefix.replace(dir).filter(|left| *left != dir)
-    }
-
-    /// It stands on `resource` no longer, where it did; returns whether it did.
-    pub(crate) fn leave_prefix(&mut self, resource: ResourceId) -> bool {
-        self.prefix.take_if(|prefix| *prefix == resource).is_some()
-    }
-
-    /// Borrow the state machine: the read path of every `&self` [`AnchorState`] projection.
-    #[must_use]
-    pub(crate) const fn state(&self) -> &AnchorState {
-        &self.state
+    pub(crate) const fn holds_anchor(&self) -> bool {
+        self.held().is_some()
     }
 
     /// What it holds of its anchor; `None` while it holds none.
     #[must_use]
     pub(crate) const fn held(&self) -> Option<&HeldAnchor> {
-        match &self.state {
+        match &self.anchor {
             AnchorState::Pending(_) => None,
             AnchorState::Held(held) => Some(held),
         }
@@ -470,64 +295,45 @@ impl Watch {
     /// The `&mut` mirror of [`Self::held`], for this module alone: outside it what is held is lent
     /// by the registry, which files the watch by it ([`Watches::write_burst`]).
     const fn held_mut(&mut self) -> Option<&mut HeldAnchor> {
-        match &mut self.state {
+        match &mut self.anchor {
             AnchorState::Pending(_) => None,
             AnchorState::Held(held) => Some(held),
         }
     }
 
-    /// Its burst, where it is in one before its fire.
+    /// The tree at its anchor as last read whole ([`HeldAnchor::view`]); `None` too while it holds
+    /// none.
     #[must_use]
-    pub(crate) const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
-        match self.state.burst() {
-            Some(ActiveBurst::PreFire(burst)) => Some(burst),
-            Some(ActiveBurst::PostFire(_)) | None => None,
+    pub(crate) fn view(&self) -> Option<&TreeSnapshot> {
+        self.held()?.view()
+    }
+
+    /// What stopped the watch's path where it last came to rest; `None` where it has not, or holds
+    /// its anchor.
+    #[must_use]
+    pub(crate) const fn finding(&self) -> Option<DescentFinding> {
+        match &self.anchor {
+            AnchorState::Pending(descent) => descent.finding(),
+            AnchorState::Held(_) => None,
         }
     }
 
-    /// Its burst, where it is in one past its fire.
+    /// The directory of its path its claim above its anchor stands on.
     #[must_use]
-    pub(crate) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
-        match self.state.burst() {
-            Some(ActiveBurst::PostFire(burst)) => Some(burst),
-            Some(ActiveBurst::PreFire(_)) | None => None,
-        }
-    }
-
-    /// Whether this watch holds its covering ancestors' fire back: its burst runs a command, or may.
-    /// Past its fire it does, whatever fired it, until the burst ends. Before its fire it does where
-    /// what it concludes can run one: it is a watch that runs ([`Reaction::Spawn`]), no `absorb`
-    /// takes the burst in ([`Self::folds`]), and something asked it for quiet
-    /// ([`PreFireBurst::opened`]) or its view differs from its baseline already ([`Self::differs`]),
-    /// as a failed run leaves it: such a burst runs though its read shows nothing new. A cold read,
-    /// a first one or one over the tree the baseline holds, is neither, and holds no one.
-    #[must_use]
-    pub(crate) fn holds_ancestors(&self) -> bool {
-        match self.state.burst() {
-            Some(ActiveBurst::PostFire(_)) => true,
-            Some(ActiveBurst::PreFire(burst)) => {
-                matches!(self.reaction, Reaction::Spawn { .. })
-                    && (burst.opened.is_some() || self.differs())
-                    && !self.folds()
-            }
-            None => false,
-        }
+    pub(crate) const fn prefix(&self) -> Option<ResourceId> {
+        self.prefix
     }
 
     /// The baseline ([`Baseline`]).
     #[must_use]
-    const fn baseline(&self) -> &Baseline {
+    pub(crate) const fn baseline(&self) -> &Baseline {
         &self.baseline
     }
 
-    /// Borrow the baseline's listing where it is a directory's — discovery's prior, symmetric with
-    /// [`Self::view_dir`].
+    /// What the watch does when its tree settles, and what that keeps.
     #[must_use]
-    pub(crate) const fn baseline_dir(&self) -> Option<&Arc<specter_core::DirSnapshot>> {
-        match &self.baseline {
-            Baseline::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
-            Baseline::Snapshot(TreeSnapshot::File(_)) | Baseline::Absent | Baseline::Unset => None,
-        }
+    pub(crate) const fn reaction(&self) -> &Reaction {
+        &self.reaction
     }
 
     /// Whether the view differs from the baseline: from absence always, from a tree by hash. A view
@@ -559,32 +365,206 @@ impl Watch {
         }
     }
 
-    /// The tree at its anchor as last read whole ([`HeldAnchor::view`]); `None` too while it holds
-    /// none.
+    /// Whether its burst before its fire folds where it would run: its `absorb` window ends past
+    /// what woke that burst ([`PreFireBurst::woken`]), whether the window was live then or was armed
+    /// since, as the burst went on. The burst may outlast the window: what began inside it is taken
+    /// in whole.
     #[must_use]
-    pub(crate) fn view(&self) -> Option<&TreeSnapshot> {
-        self.held()?.view()
+    pub(crate) fn folds(&self) -> bool {
+        self.held()
+            .and_then(HeldAnchor::pre_fire_burst)
+            .is_some_and(|burst| self.absorb_window_if_live(burst.woken).is_some())
     }
 
-    /// The view's listing, where it is a directory's.
+    /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
+    /// dynamic watch, which runs nothing, holds none.
     #[must_use]
-    pub(crate) fn view_dir(&self) -> Option<&Arc<specter_core::DirSnapshot>> {
-        match self.view()? {
-            TreeSnapshot::Dir(listing) => Some(listing),
-            TreeSnapshot::File(_) => None,
+    fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
+        match &self.reaction {
+            Reaction::Spawn(state) => state.absorb_window_if_live(at),
+            Reaction::Mint { .. } => None,
         }
+    }
+
+    /// The kind of anchor the watch holds its covering ancestors' fire back as, by which the scans
+    /// above read its place; `None` where it holds no one. It holds them where its burst runs a
+    /// command, or may. Past its fire it does, whatever fired it, until the burst ends. Before its
+    /// fire it does where what it concludes can run one: it is a watch that runs
+    /// ([`Reaction::Spawn`]), no `absorb` takes the burst in ([`Self::folds`]), and something asked
+    /// it for quiet ([`PreFireBurst::opened`]) or its view differs from its baseline already
+    /// ([`Self::differs`]), as a failed run leaves it: such a burst runs though its read shows
+    /// nothing new. A cold read, a first one or one over the tree the baseline holds, is neither,
+    /// and holds no one.
+    #[must_use]
+    pub(crate) fn holds_ancestors_as(&self) -> Option<ResourceKind> {
+        let held = self.held()?;
+        let holds = match held.burst()? {
+            ActiveBurst::PostFire(_) => true,
+            ActiveBurst::PreFire(burst) => {
+                matches!(self.reaction, Reaction::Spawn(_))
+                    && (burst.opened.is_some() || self.differs())
+                    && !self.folds()
+            }
+        };
+        holds.then(|| held.kind())
+    }
+
+    /// Install `tree`, the answer of a read that read all it was sent for, as the view: its one
+    /// writer. A first view, over a baseline never set ([`Baseline::Unset`]), is the baseline too:
+    /// what the watch attached over is never run on.
+    ///
+    /// A walk answers the watch that holds its anchor, and [`crate::probe::certify_answer`] takes a
+    /// tree of another kind for a read that found nothing, before any commit. A view on a watch that
+    /// holds none, or of another kind, is a breach, loud in a debug build: a release one drops the
+    /// first, and holds the anchor as the second was read.
+    pub(crate) fn install_view(&mut self, tree: TreeSnapshot) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "install_view: a view on a watch that holds no anchor");
+            return;
+        };
+        debug_assert_eq!(held.kind(), tree.kind(), "install_view: a view of another kind");
+        if matches!(self.baseline, Baseline::Unset) {
+            self.baseline = Baseline::Snapshot(tree.clone());
+        }
+        held.view = AnchorView::Read(tree);
+    }
+
+    /// Move the baseline to the view, but for what is kept of it as it moves ([`HeldAnchor::kept`]):
+    /// each path kept keeps the state the baseline holds there, read under `path`, the watch's, and
+    /// the whole subtree kept leaves the baseline as it is.
+    ///
+    /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
+    /// anchor's return keeps what it is measured against until a burst concludes.
+    pub(crate) fn rebase_baseline(&mut self, path: &Path) {
+        if let AnchorState::Held(held) = &self.anchor
+            && let Some(view) = held.view()
+        {
+            self.baseline.rebase(view, &held.kept(), path);
+        } else {
+            debug_assert!(false, "rebase_baseline: no view to move the baseline to");
+        }
+    }
+
+    /// Sort what a commit at its walk's `root` shows ([`ViewDebt::sort`]): `diff`, between `prior`,
+    /// the view there before the commit, and `answer`. Its entries are read under the path of `seat`,
+    /// the watch's, in the classes its shape's proof holds.
+    pub(crate) fn sort_diff(
+        &mut self, seat: &Seat, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot,
+        answer: &TreeSnapshot,
+    ) -> Option<WindowOrigin> {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            return None;
+        };
+        held.debt.sort(
+            diff,
+            &root.under(&seat.path),
+            prior,
+            answer,
+            seat.scan_config.proof_classes(),
+        )
+    }
+
+    /// Hold what its anchor's watch was found on, an object of `kind` it has read nothing of: the
+    /// one it waited for, or another under the name of the one it held, whose burst, if it is in
+    /// one, stands ([`HeldAnchor::replace`]). It appeared where its path was seen incomplete or
+    /// another object held the name ([`Self::note_appeared`]). Hands back what the hold ends: the
+    /// wait, what the watch had come to rest on and seen of its path; or what it held of the last
+    /// object, its burst out of it, the claims under whose view are the caller's to let go. Inverse
+    /// of [`Self::lose_anchor`].
+    pub(crate) fn hold_anchor(&mut self, kind: ResourceKind) -> AnchorState {
+        match &mut self.anchor {
+            AnchorState::Held(held) => {
+                let last = held.replace(kind);
+                self.note_appeared();
+                AnchorState::Held(last)
+            }
+            AnchorState::Pending(descent) => {
+                if descent.witness == DescentWitness::Appeared {
+                    self.note_appeared();
+                }
+                std::mem::replace(&mut self.anchor, AnchorState::Held(HeldAnchor::new(kind)))
+            }
+        }
+    }
+
+    /// The anchor it holds appeared: a baseline never set is absence ([`Baseline::Absent`]), so all
+    /// the anchor holds is new, and a dynamic watch holds a certified set, the empty one, so a match
+    /// its pass finds in a branch that stood appeared ([`MintState::close_enumeration`]). A baseline
+    /// that was set stands: an anchor that returns is measured against what it left.
+    fn note_appeared(&mut self) {
+        if matches!(self.baseline, Baseline::Unset) {
+            self.baseline = Baseline::Absent;
+        }
+        // Its pass could not read this off its Seed: a cold Seed an event interrupts has its window
+        // opened too.
+        if let Reaction::Mint { state, .. } = &mut self.reaction {
+            state.close_enumeration();
+        }
+    }
+
+    /// Hold the anchor no longer, having seen nothing of its path and come to rest on nothing. Hands
+    /// back all it held of it, the burst it was in with it; `None` where it held none, which leaves
+    /// it as it is, with what it rests on and has seen of its path. The baseline stands, for the
+    /// anchor's return to be measured against, and so does the prefix: the watch stands where it
+    /// stood. Inverse of [`Self::hold_anchor`], and the registry's to call, which files the watch
+    /// by it ([`Watches::lose_anchor`]).
+    ///
+    /// While its run is awaited a watch gives up nothing ([`HeldAnchor::awaits_run`]): asked then,
+    /// it is left as it is, a breach, loud in a debug build.
+    fn lose_anchor(&mut self) -> Option<HeldAnchor> {
+        if self.held().is_some_and(HeldAnchor::awaits_run) {
+            debug_assert!(false, "lose_anchor: the watch awaits its run");
+            return None;
+        }
+        let descent = DescentState::new(DescentWitness::Unobserved);
+        match std::mem::replace(&mut self.anchor, AnchorState::Pending(descent)) {
+            AnchorState::Held(held) => Some(held),
+            kept @ AnchorState::Pending(_) => {
+                self.anchor = kept;
+                None
+            }
+        }
+    }
+
+    /// The watch comes to rest on `finding`; returns whether that is news, and writes it where it
+    /// is: `false` where it rested on `finding` already, and where it holds its anchor, which rests
+    /// on nothing.
+    pub(crate) fn wait_on(&mut self, finding: DescentFinding) -> bool {
+        match &mut self.anchor {
+            AnchorState::Pending(descent) => descent.finding.replace(finding) != Some(finding),
+            AnchorState::Held(_) => false,
+        }
+    }
+
+    /// Its path was seen incomplete: an anchor it finds from now on appeared. Nothing where it holds
+    /// its anchor.
+    pub(crate) const fn note_incomplete(&mut self) {
+        if let AnchorState::Pending(descent) = &mut self.anchor {
+            descent.witness = DescentWitness::Appeared;
+        }
+    }
+
+    /// It stands on `dir` from now on; returns the directory it leaves, for its claim there to be
+    /// let go: none where it stood on `dir` already, or on none.
+    pub(crate) fn replace_prefix(&mut self, dir: ResourceId) -> Option<ResourceId> {
+        self.prefix.replace(dir).filter(|left| *left != dir)
+    }
+
+    /// It stands on `resource` no longer, where it did; returns whether it did.
+    pub(crate) fn leave_prefix(&mut self, resource: ResourceId) -> bool {
+        self.prefix.take_if(|prefix| *prefix == resource).is_some()
     }
 
     /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
     /// the run the watch awaits, whose [`Run`] is the count's one writer: [`AwaitVerdict::Unawaited`]
-    /// where it awaits none. What a failed Effect was handed is read under the watch's path.
+    /// where it awaits none. What a failed Effect was handed is read under `path`, the watch's.
     #[must_use]
     pub(crate) fn note_effect_completion(
-        &mut self, correlation: CorrelationId, outcome: EffectOutcome,
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome, path: &Arc<Path>,
     ) -> AwaitVerdict {
-        match self.state.burst_mut() {
+        match self.held_mut().and_then(|held| held.burst.as_mut()) {
             Some(ActiveBurst::PostFire(burst)) => {
-                burst.note_effect_completion(correlation, outcome, &self.path)
+                burst.note_effect_completion(correlation, outcome, path)
             }
             Some(ActiveBurst::PreFire(_)) | None => AwaitVerdict::Unawaited,
         }
@@ -593,7 +573,7 @@ impl Watch {
     /// A fire of `count` Effects at `now` ([`SpawnState::record_fired`]): at most once a fire.
     pub(crate) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
         match &mut self.reaction {
-            Reaction::Spawn { state, .. } => state.record_fired(count, now),
+            Reaction::Spawn(state) => state.record_fired(count, now),
             Reaction::Mint { .. } => {
                 debug_assert!(false, "record_fired: a dynamic watch runs no command");
             }
@@ -603,7 +583,7 @@ impl Watch {
     /// Its run ended as `end` at `now` ([`SpawnState::record_ended`]).
     pub(crate) fn record_ended(&mut self, end: RunEnd, now: Instant) {
         match &mut self.reaction {
-            Reaction::Spawn { state, .. } => state.record_ended(end, now),
+            Reaction::Spawn(state) => state.record_ended(end, now),
             Reaction::Mint { .. } => {
                 debug_assert!(false, "record_ended: a dynamic watch runs no command");
             }
@@ -616,7 +596,7 @@ impl Watch {
     /// debug build.
     pub(crate) fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
         match &mut self.reaction {
-            Reaction::Spawn { state, .. } => state.arm_absorb(expiry, mode),
+            Reaction::Spawn(state) => state.arm_absorb(expiry, mode),
             Reaction::Mint { .. } => {
                 debug_assert!(false, "arm_absorb: a dynamic watch runs no command");
             }
@@ -626,39 +606,21 @@ impl Watch {
     /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
     pub(crate) fn note_absorb_fold(&mut self) {
         match &mut self.reaction {
-            Reaction::Spawn { state, .. } => state.note_absorb_fold(),
+            Reaction::Spawn(state) => state.note_absorb_fold(),
             Reaction::Mint { .. } => {
                 debug_assert!(false, "note_absorb_fold: a dynamic watch runs no command");
             }
         }
     }
 
-    /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
-    /// dynamic watch, which runs nothing, holds none.
-    #[must_use]
-    fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
-        match &self.reaction {
-            Reaction::Spawn { state, .. } => state.absorb_window_if_live(at),
-            Reaction::Mint { .. } => None,
-        }
-    }
-
-    /// Whether its burst before its fire folds where it would run: its `absorb` window ends past
-    /// what woke that burst ([`PreFireBurst::woken`]), whether the window was live then or was armed
-    /// since, as the burst went on. The burst may outlast the window: what began inside it is taken
-    /// in whole.
-    #[must_use]
-    pub(crate) fn folds(&self) -> bool {
-        self.pre_fire_burst().is_some_and(|burst| self.absorb_window_if_live(burst.woken).is_some())
-    }
-
     /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
     /// — an event, an appearance, what an earlier burst left owed — count it. A first read's pin
     /// and a reseed over an unchanged tree asked nothing, and count nothing.
     pub(crate) fn note_suppressed(&mut self) {
-        if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some()) {
+        let burst = self.held().and_then(HeldAnchor::pre_fire_burst);
+        if burst.is_some_and(|burst| burst.opened.is_some()) {
             match &mut self.reaction {
-                Reaction::Spawn { state, .. } => state.note_suppressed(),
+                Reaction::Spawn(state) => state.note_suppressed(),
                 Reaction::Mint { .. } => {
                     debug_assert!(false, "note_suppressed: a dynamic watch runs no command");
                 }
@@ -670,7 +632,7 @@ impl Watch {
     pub(crate) fn narrate_once(&mut self, what: MintNarration) -> bool {
         match &mut self.reaction {
             Reaction::Mint { state, .. } => state.narrate_once(what),
-            Reaction::Spawn { .. } => {
+            Reaction::Spawn(_) => {
                 debug_assert!(false, "narrate_once: a watch that runs mints nothing");
                 false
             }
@@ -681,31 +643,9 @@ impl Watch {
     pub(crate) fn close_enumeration(&mut self) {
         match &mut self.reaction {
             Reaction::Mint { state, .. } => state.close_enumeration(),
-            Reaction::Spawn { .. } => {
+            Reaction::Spawn(_) => {
                 debug_assert!(false, "close_enumeration: a watch that runs mints nothing");
             }
-        }
-    }
-
-    /// What is kept of the watch as it leaves under its number `id`: the run it awaits, at its anchor
-    /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none. Its arms
-    /// are [`AnchorState::outstanding`]'s, which the removal's line reads before this keeps the run.
-    fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
-        let AnchorState::Held(held) = self.state else {
-            return None;
-        };
-        let kind = held.kind();
-        match held.burst? {
-            ActiveBurst::PostFire(burst) => match burst.phase {
-                PostFirePhase::Awaiting(run) => {
-                    // Its name moved, where a line's reference clones it ([`Self::reference`]).
-                    let watch =
-                        WatchRef { name: self.name, id, minted_by: self.reaction.minted_by() };
-                    Some(OrphanRun { watch, anchor: self.anchor, kind, run })
-                }
-                PostFirePhase::Rebasing { .. } => None,
-            },
-            ActiveBurst::PreFire(_) => None,
         }
     }
 }
@@ -715,17 +655,16 @@ mod tests {
     use super::{
         AbsorbMode, AnchorState, AwaitVerdict, Baseline, ClassSet, DescentFinding, HeldAnchor,
         MintNarration, Reaction, Run, SpawnState, StableReason, TreeSnapshot, Watch, WatchOrigin,
-        WindowOrigin, WindowTrigger,
+        WatchState, WindowOrigin,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request, run};
     use crate::tree::Tree;
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
-        CorrelationId, DescentWitness, EffectOutcome, EffectScope, EntryKind, ProbeFailure,
-        ResourceId, ResourceKind, ScanConfig, SettleSpec, SpawnSpec, StateLabel, SubtreeScan,
-        UnwatchableKind, WatchParameters, WatchRequest,
+        CorrelationId, DescentWitness, EffectOutcome, EntryKind, ProbeFailure, ResourceId,
+        ResourceKind, ScanConfig, StateLabel, SubtreeScan, UnwatchableKind, WatchRequest,
+        WindowTrigger,
     };
-    use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -736,7 +675,7 @@ mod tests {
 
     /// What `watch`, one a request declared, keeps as a watch that runs.
     fn spawn_state(watch: &Watch) -> &SpawnState {
-        let Reaction::Spawn { state, .. } = watch.reaction() else {
+        let Reaction::Spawn(state) = &watch.state.reaction else {
             panic!("a watch a request declared runs");
         };
         state
@@ -744,7 +683,8 @@ mod tests {
 
     /// `watch` at rest, holding its anchor as `kind`, none of it read.
     fn holding(watch: Watch, kind: ResourceKind) -> Watch {
-        Watch { state: AnchorState::Held(HeldAnchor::new(kind)), ..watch }
+        let anchor = AnchorState::Held(HeldAnchor::new(kind));
+        Watch { state: WatchState { anchor, ..watch.state }, ..watch }
     }
 
     /// The fixtures' watch at `resource`, at rest holding its anchor as `kind`.
@@ -756,13 +696,14 @@ mod tests {
     /// `now` ([`HeldAnchor::renew_burst`]): its window opened there by `asked`, if by anything.
     fn start(watch: &mut Watch, asked: Option<WindowTrigger>, now: Instant) {
         let asked = asked.map(|by| WindowOrigin { by, path: None });
-        watch.held_mut().expect("it holds its anchor").renew_burst(asked, now, SETTLE_SPEC);
+        watch.state.held_mut().expect("it holds its anchor").renew_burst(asked, now, SETTLE_SPEC);
     }
 
     /// `watch`, which holds its anchor, awaits `run`, which a quiet tree started.
     fn fire(watch: &mut Watch, run: Run) {
         start(watch, None, Instant::now());
-        watch.held_mut().expect("it holds its anchor").fire_burst(run, &StableReason::Natural);
+        let held = watch.state.held_mut().expect("it holds its anchor");
+        held.fire_burst(run, &StableReason::Natural);
     }
 
     /// A directory that lists the file `a` alone, of identity `inode`.
@@ -775,9 +716,9 @@ mod tests {
     fn a_new_watch_holds_no_anchor() {
         let resource = ResourceId::default();
         let watch = founded(resource);
-        assert!(watch.held().is_none());
-        assert_eq!((watch.state().finding(), watch.prefix()), (None, None));
-        assert_eq!(watch.baseline(), &Baseline::Unset);
+        assert!(watch.state.held().is_none());
+        assert_eq!((watch.state.finding(), watch.state.prefix()), (None, None));
+        assert_eq!(watch.state.baseline(), &Baseline::Unset);
         // It keeps nothing of a run: no window armed, no fold, no fire.
         let state = spawn_state(&watch);
         assert!(state.absorb_window_if_live(Instant::now()).is_none(), "no absorb window");
@@ -787,7 +728,7 @@ mod tests {
         assert_eq!(history.fire_count, 0, "no cumulative fires");
     }
 
-    /// For the `Subtree` shape, [`Watch::unannounced`] is what [`ClassSet::SUBTREE_CHANGES`] holds
+    /// For the `Subtree` shape, [`Seat::unannounced`] is what [`ClassSet::SUBTREE_CHANGES`] holds
     /// beyond the mask: `metadata` is no class of the proof. (The shape dispatch — a `MatchChain`
     /// watch under the identical masks — is pinned by [`unannounced_dispatches_on_scan_shape`].)
     #[test]
@@ -795,7 +736,7 @@ mod tests {
         let resource = ResourceId::default();
         let unannounced = |events| {
             let request = WatchRequest { events, ..anchor_request("w", "/w") };
-            Watch::requested(resource, &request).unannounced()
+            Watch::requested(resource, &request).seat.unannounced()
         };
 
         assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "no class announced");
@@ -824,7 +765,7 @@ mod tests {
         let resource = ResourceId::default();
         let chain = Watch::requested(resource, &discovery_request("disc", "/srv/*/log"));
         assert_eq!(
-            chain.unannounced(),
+            chain.seat.unannounced(),
             ClassSet::EMPTY,
             "STRUCTURE covers MEMBERSHIP_CHANGES — every watch speaks for the match set",
         );
@@ -836,30 +777,34 @@ mod tests {
     fn a_first_view_is_the_baseline() {
         let resource = ResourceId::default();
         let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.install_view(listing(1));
+        watch.state.install_view(listing(1));
         let first = Baseline::Snapshot(listing(1));
-        assert_eq!(watch.baseline(), &first);
-        assert!(!watch.differs());
+        assert_eq!(watch.state.baseline(), &first);
+        assert!(!watch.state.differs());
 
-        watch.install_view(listing(2));
-        assert_eq!(watch.baseline(), &first, "a view stands");
-        assert!(watch.differs());
+        watch.state.install_view(listing(2));
+        assert_eq!(watch.state.baseline(), &first, "a view stands");
+        assert!(watch.state.differs());
 
-        watch.rebase_baseline();
-        assert_eq!(watch.baseline(), &Baseline::Snapshot(listing(2)));
-        assert!(!watch.differs());
+        watch.state.rebase_baseline(&watch.seat.path);
+        assert_eq!(watch.state.baseline(), &Baseline::Snapshot(listing(2)));
+        assert!(!watch.state.differs());
     }
 
     /// An anchor that appeared is measured against absence: every entry its view holds is created.
     #[test]
     fn an_appearance_is_measured_against_absence() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        watch.baseline = Baseline::Absent;
+        watch.state.baseline = Baseline::Absent;
         let files = [("a", EntryKind::File, 1), ("b", EntryKind::File, 2)];
-        watch.install_view(TreeSnapshot::Dir(dir_snapshot(&files)));
-        assert_eq!(watch.baseline(), &Baseline::Absent, "a view over absence is no first read");
-        assert!(watch.differs());
-        let diff = watch.net_diff();
+        watch.state.install_view(TreeSnapshot::Dir(dir_snapshot(&files)));
+        assert_eq!(
+            watch.state.baseline(),
+            &Baseline::Absent,
+            "a view over absence is no first read"
+        );
+        assert!(watch.state.differs());
+        let diff = watch.state.net_diff();
         let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(created, ["a", "b"]);
     }
@@ -870,13 +815,14 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "install_view: a view of another kind"))]
     fn install_view_of_another_kind_is_loud_in_debug_and_holds_what_was_read() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::File);
-        watch.install_view(listing(1));
-        assert_eq!(watch.held().map(HeldAnchor::kind), Some(ResourceKind::Dir));
+        watch.state.install_view(listing(1));
+        assert_eq!(watch.state.held().map(HeldAnchor::kind), Some(ResourceKind::Dir));
     }
 
-    /// [`Watch::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
-    /// before its fire holds where something asked it for quiet, or its view differs from its
-    /// baseline already, but for one that folds and a pattern's; a watch at rest holds no one.
+    /// [`WatchState::holds_ancestors_as`], an arm a row: a burst past its fire holds, whatever it
+    /// is, as the kind of its anchor; one before its fire holds where something asked it for quiet,
+    /// or its view differs from its baseline already, but for one that folds and a pattern's; a watch
+    /// at rest holds no one.
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
@@ -885,7 +831,7 @@ mod tests {
         let read = |inodes: &[u64]| {
             let mut watch = subtree();
             for &inode in inodes {
-                watch.install_view(listing(inode));
+                watch.state.install_view(listing(inode));
             }
             watch
         };
@@ -895,24 +841,25 @@ mod tests {
         };
         let absorbing = || {
             let mut watch = subtree();
-            watch.arm_absorb(Instant::now() + MAX_SETTLE, AbsorbMode::ConsumeOnFirst);
+            watch.state.arm_absorb(Instant::now() + MAX_SETTLE, AbsorbMode::ConsumeOnFirst);
             watch
         };
         let holds = |mut watch: Watch, asked| {
             start(&mut watch, asked, Instant::now());
-            watch.holds_ancestors()
+            watch.state.holds_ancestors_as()
         };
         let asked = Some(WindowTrigger::Event);
+        let (dir, file) = (Some(ResourceKind::Dir), Some(ResourceKind::File));
 
-        assert!(holds(subtree(), asked), "a burst asked for quiet holds");
-        assert!(!holds(read(&[1]), None), "a cold one does not");
-        assert!(holds(read(&[1, 2]), None), "one that differs already does");
-        assert!(!holds(absorbing(), asked), "a burst that folds runs nothing");
-        assert!(!holds(chain(), asked), "a pattern's burst runs no command");
-        assert!(!subtree().holds_ancestors(), "a watch at rest holds no one");
-        let mut fired = subtree();
+        assert_eq!(holds(subtree(), asked), dir, "a burst asked for quiet holds");
+        assert_eq!(holds(read(&[1]), None), None, "a cold one does not");
+        assert_eq!(holds(read(&[1, 2]), None), dir, "one that differs already does");
+        assert_eq!(holds(absorbing(), asked), None, "a burst that folds runs nothing");
+        assert_eq!(holds(chain(), asked), None, "a pattern's burst runs no command");
+        assert_eq!(subtree().state.holds_ancestors_as(), None, "a watch at rest holds no one");
+        let mut fired = at_rest(resource, ResourceKind::File);
         fire(&mut fired, run(1, 1));
-        assert!(fired.holds_ancestors(), "a run in flight holds");
+        assert_eq!(fired.state.holds_ancestors_as(), file, "a run in flight holds, on a file too");
     }
 
     /// What a watch came to rest on is written once: the same finding again is no news, another is,
@@ -924,15 +871,15 @@ mod tests {
         let name = tree.ensure_child(root, "a").expect("a live /");
         let mut watch = founded(name);
 
-        assert!(watch.wait_on(DescentFinding::Absent(name)), "a first rest is news");
-        assert!(!watch.wait_on(DescentFinding::Absent(name)), "the same rest is none");
-        assert!(watch.wait_on(DescentFinding::Refused(name)), "another finding at the slot");
-        assert!(watch.wait_on(DescentFinding::Refused(root)), "the same finding at another");
-        assert_eq!(watch.state().finding(), Some(DescentFinding::Refused(root)));
+        assert!(watch.state.wait_on(DescentFinding::Absent(name)), "a first rest is news");
+        assert!(!watch.state.wait_on(DescentFinding::Absent(name)), "the same rest is none");
+        assert!(watch.state.wait_on(DescentFinding::Refused(name)), "another finding at the slot");
+        assert!(watch.state.wait_on(DescentFinding::Refused(root)), "the same finding at another");
+        assert_eq!(watch.state.finding(), Some(DescentFinding::Refused(root)));
 
-        let _ = watch.hold_anchor(ResourceKind::Dir);
-        assert!(!watch.wait_on(DescentFinding::Refused(name)), "it holds its anchor");
-        assert_eq!(watch.state().finding(), None);
+        let _ = watch.state.hold_anchor(ResourceKind::Dir);
+        assert!(!watch.state.wait_on(DescentFinding::Refused(name)), "it holds its anchor");
+        assert_eq!(watch.state.finding(), None);
     }
 
     /// A watch without its anchor reads `parked` where it rests on a refusal, a lookup's, a watch's
@@ -942,7 +889,7 @@ mod tests {
         let resource = ResourceId::default();
         let denied = ProbeFailure::Denied { errno: 13 };
         let mut watch = founded(resource);
-        assert_eq!(watch.state().label(), StateLabel::Pending, "not come to rest");
+        assert_eq!(watch.state.anchor.label(), StateLabel::Pending, "not come to rest");
         for (finding, label) in [
             (DescentFinding::Absent(resource), StateLabel::Pending),
             (DescentFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
@@ -950,8 +897,8 @@ mod tests {
             (DescentFinding::Refused(resource), StateLabel::Parked),
             (DescentFinding::Denied(resource), StateLabel::Parked),
         ] {
-            let _ = watch.wait_on(finding);
-            assert_eq!(watch.state().label(), label, "{finding:?}");
+            let _ = watch.state.wait_on(finding);
+            assert_eq!(watch.state.anchor.label(), label, "{finding:?}");
         }
     }
 
@@ -964,38 +911,33 @@ mod tests {
         let dir = tree.ensure_child(root, "a").expect("a live /");
         let mut watch = founded(dir);
 
-        assert_eq!(watch.replace_prefix(root), None, "it stood nowhere");
-        assert_eq!(watch.replace_prefix(dir), Some(root), "the directory it leaves");
-        assert!(!watch.leave_prefix(root), "it stands on another");
-        assert_eq!(watch.prefix(), Some(dir));
-        assert!(watch.leave_prefix(dir));
-        assert_eq!(watch.prefix(), None);
+        assert_eq!(watch.state.replace_prefix(root), None, "it stood nowhere");
+        assert_eq!(watch.state.replace_prefix(dir), Some(root), "the directory it leaves");
+        assert!(!watch.state.leave_prefix(root), "it stands on another");
+        assert_eq!(watch.state.prefix(), Some(dir));
+        assert!(watch.state.leave_prefix(dir));
+        assert_eq!(watch.state.prefix(), None);
     }
 
     /// A completion counts toward the run the watch awaits, and nowhere else: `Unawaited` without
     /// its anchor, at rest and before a fire.
     #[test]
     fn a_completion_counts_toward_the_run_the_watch_awaits() {
-        let correlation = CorrelationId::from;
         let resource = ResourceId::default();
-        let outcome = EffectOutcome::Ok;
+        let complete = |watch: &mut Watch, minted: u64| {
+            let (correlation, path) = (CorrelationId::from(minted), &watch.seat.path);
+            watch.state.note_effect_completion(correlation, EffectOutcome::Ok, path)
+        };
 
-        let mut watch = founded(resource);
-        assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
+        assert_eq!(complete(&mut founded(resource), 1), AwaitVerdict::Unawaited);
         let mut watch = at_rest(resource, ResourceKind::Dir);
-        assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
+        assert_eq!(complete(&mut watch, 1), AwaitVerdict::Unawaited);
         start(&mut watch, None, Instant::now());
-        assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
+        assert_eq!(complete(&mut watch, 1), AwaitVerdict::Unawaited);
 
         fire(&mut watch, run(1, 2));
-        assert_eq!(
-            watch.note_effect_completion(correlation(1), outcome),
-            AwaitVerdict::Decremented
-        );
-        assert!(matches!(
-            watch.note_effect_completion(correlation(2), outcome),
-            AwaitVerdict::Ended(_)
-        ));
+        assert_eq!(complete(&mut watch, 1), AwaitVerdict::Decremented);
+        assert!(matches!(complete(&mut watch, 2), AwaitVerdict::Ended(_)));
     }
 
     /// A burst before its fire folds by a window that ends past what woke it: one live then, or one
@@ -1009,14 +951,14 @@ mod tests {
         let absorbing = |expiry: Option<Instant>| {
             let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
             if let Some(expiry) = expiry {
-                watch.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
+                watch.state.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
             }
             watch
         };
         let folds = |woken, expiry| {
             let mut watch = absorbing(expiry);
             start(&mut watch, None, woken);
-            watch.folds()
+            watch.state.folds()
         };
 
         assert!(folds(armed, Some(ends)), "woken inside it");
@@ -1025,9 +967,9 @@ mod tests {
         assert!(!folds(ends, Some(ends)), "woken as it ends");
         assert!(!folds(armed, None), "no window");
         let mut watch = absorbing(Some(ends));
-        assert!(!watch.folds(), "at rest");
+        assert!(!watch.state.folds(), "at rest");
         fire(&mut watch, run(1, 1));
-        assert!(!watch.folds(), "past its fire");
+        assert!(!watch.state.folds(), "past its fire");
     }
 
     /// `note_absorb_fold` bumps `absorb_count` **unconditionally** (the fold happened), then retires
@@ -1040,30 +982,33 @@ mod tests {
 
         // ConsumeOnFirst: count bumps, window retires.
         let mut consume = at_rest(resource, ResourceKind::Dir);
-        consume.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
-        consume.note_absorb_fold();
+        consume.state.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
+        consume.state.note_absorb_fold();
         assert_eq!(spawn_state(&consume).absorb_count(), 1);
         assert!(
-            consume.absorb_window_if_live(base).is_none(),
+            consume.state.absorb_window_if_live(base).is_none(),
             "ConsumeOnFirst retires on the first fold",
         );
 
         // PersistUntil: count bumps, window stands.
         let mut persist = at_rest(resource, ResourceKind::Dir);
-        persist.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
-        persist.note_absorb_fold();
+        persist.state.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
+        persist.state.note_absorb_fold();
         assert_eq!(spawn_state(&persist).absorb_count(), 1);
-        assert!(persist.absorb_window_if_live(base).is_some(), "PersistUntil survives the fold");
+        assert!(
+            persist.state.absorb_window_if_live(base).is_some(),
+            "PersistUntil survives the fold"
+        );
 
         // No window: count still bumps unconditionally, stays None.
         let mut unarmed = at_rest(resource, ResourceKind::Dir);
-        unarmed.note_absorb_fold();
+        unarmed.state.note_absorb_fold();
         assert_eq!(
             spawn_state(&unarmed).absorb_count(),
             1,
             "the bump is unconditional — the fold happened even with no live window",
         );
-        assert!(unarmed.absorb_window_if_live(base).is_none());
+        assert!(unarmed.state.absorb_window_if_live(base).is_none());
     }
 
     /// A conclusion that owed no run counts where something asked its burst for quiet, and nowhere
@@ -1073,7 +1018,7 @@ mod tests {
         for (asked, counted) in [(None, 0), (Some(WindowTrigger::Event), 1)] {
             let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
             start(&mut watch, asked, Instant::now());
-            watch.note_suppressed();
+            watch.state.note_suppressed();
             assert_eq!(spawn_state(&watch).suppressed_count(), counted, "asked by {asked:?}");
         }
     }
@@ -1117,7 +1062,7 @@ mod tests {
     }
 
     /// A dynamic watch reads its chain alone, under STRUCTURE, the classes that witness a match set,
-    /// whatever the request says; it stamps the request's knobs.
+    /// whatever the request says; the request's mask it stamps, and its parameters its matches run.
     #[test]
     fn a_dynamic_watch_reads_its_chain_under_its_own_mask() {
         let request = discovery_request("disc", "/srv/*/log");
@@ -1125,12 +1070,14 @@ mod tests {
         let specter_core::WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a pattern's request");
         };
-        assert_eq!(&**watch.scan_config(), &ScanConfig::MatchChain(Arc::clone(&pattern.chain)));
-        assert_eq!(watch.events(), ClassSet::STRUCTURE);
-        let Reaction::Mint { spec, .. } = watch.reaction() else {
-            panic!("a pattern's watch is a dynamic watch");
+        assert_eq!(*watch.seat.scan_config, ScanConfig::MatchChain(Arc::clone(&pattern.chain)));
+        assert_eq!(watch.seat.events, ClassSet::STRUCTURE);
+        let (WatchOrigin::Declared(parameters), Reaction::Mint { spec, .. }) =
+            (&watch.origin, &watch.state.reaction)
+        else {
+            panic!("a pattern's watch is a dynamic watch, its parameters its own");
         };
-        assert_eq!((spec.events(), spec.parameters()), (request.events, &request.parameters));
+        assert_eq!((spec.events(), parameters), (request.events, &request.parameters));
     }
 
     /// A watch a request declared holds the request's program as it is: the config's lowered `Arc`
@@ -1139,8 +1086,7 @@ mod tests {
     fn requested_does_not_rewrap_program_arc() {
         let request = anchor_request("w", "/w");
         let watch = Watch::requested(ResourceId::default(), &request);
-        let Reaction::Spawn { origin: WatchOrigin::Declared(parameters), .. } = watch.reaction()
-        else {
+        let WatchOrigin::Declared(parameters) = &watch.origin else {
             panic!("a declared watch runs its own parameters");
         };
         assert!(
@@ -1149,58 +1095,13 @@ mod tests {
         );
     }
 
-    /// A rebind replaces the parameters and keeps what the watch's runs left: a program swap changes
-    /// *what runs*, not what ran.
-    #[test]
-    fn rebind_replaces_the_parameters_and_preserves_the_run_history() {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        let fired_at = Instant::now();
-        watch.record_fired(NonZeroU32::new(7).expect("seven"), fired_at);
-
-        let program = anchor_request("w", "/w").parameters.spawn.program().clone();
-        let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
-        let rebound = watch.rebind(&WatchParameters {
-            settle,
-            spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::PerStableFile),
-        });
-
-        assert!(rebound, "the parameters moved");
-        let Reaction::Spawn { origin: WatchOrigin::Declared(parameters), state } = watch.reaction()
-        else {
-            panic!("the rebound watch runs its own parameters");
-        };
-        let history = state.history();
-        assert_eq!(history.last_fired_at, Some(fired_at), "last_fired_at preserved");
-        assert_eq!(history.fire_count, 7, "fire_count preserved across rebind");
-        assert_eq!(&**watch.name(), "w", "name preserved");
-        assert!(watch.minted_by().is_none(), "origin preserved");
-        let spec = &parameters.spawn;
-        assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
-        assert_eq!(parameters.settle, settle, "settle and max_settle replaced");
-        assert!(Arc::ptr_eq(spec.program(), &program), "program Arc replaced (no rewrap)");
-        assert!(
-            spec.needs_diff(),
-            "needs_diff travels with the sealed spec — PerStableFile alone sets it true",
-        );
-    }
-
-    /// A rebind to the parameters a watch runs moves nothing, its program lowered again equal by
-    /// its ops.
-    #[test]
-    fn rebind_of_the_parameters_it_runs_moves_nothing() {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        // A request's program is lowered anew each time, its `Arc` another.
-        let lowered_again = anchor_request("w", "/w").parameters;
-        assert!(!watch.rebind(&lowered_again), "the parameters it runs");
-    }
-
     /// A dynamic watch's edge aimed at a watch that runs is a routing error: loud in a debug build,
     /// and in a release build no line is made.
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "a watch that runs mints nothing"))]
     fn narrate_once_on_a_watch_that_runs_is_loud_in_debug_and_makes_no_line() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        assert!(!watch.narrate_once(MintNarration::FanoutThreshold));
+        assert!(!watch.state.narrate_once(MintNarration::FanoutThreshold));
     }
 
     /// An anchor's loss hands back what was held of it and leaves the baseline and the prefix,
@@ -1213,26 +1114,26 @@ mod tests {
         let dir = tree.ensure_root();
         let resource = tree.ensure_child(dir, "a").expect("a live /");
         let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.replace_prefix(dir);
-        watch.install_view(listing(1));
+        watch.state.replace_prefix(dir);
+        watch.state.install_view(listing(1));
         let kept = Baseline::Snapshot(listing(1));
 
-        let lost = watch.lose_anchor().expect("it held its anchor");
+        let lost = watch.state.lose_anchor().expect("it held its anchor");
         assert_eq!(lost.view(), Some(&listing(1)), "handed back");
-        assert!(watch.held().is_none());
-        assert_eq!(watch.state().finding(), None, "it has come to rest on nothing");
-        assert_eq!(watch.prefix(), Some(dir), "it stands where it stood");
-        assert_eq!(watch.baseline(), &kept, "the loss leaves the baseline");
-        assert!(watch.lose_anchor().is_none(), "it holds none");
+        assert!(watch.state.held().is_none());
+        assert_eq!(watch.state.finding(), None, "it has come to rest on nothing");
+        assert_eq!(watch.state.prefix(), Some(dir), "it stands where it stood");
+        assert_eq!(watch.state.baseline(), &kept, "the loss leaves the baseline");
+        assert!(watch.state.lose_anchor().is_none(), "it holds none");
 
-        let AnchorState::Pending(ended) = watch.hold_anchor(ResourceKind::File) else {
+        let AnchorState::Pending(ended) = watch.state.hold_anchor(ResourceKind::File) else {
             panic!("it held no anchor");
         };
         assert_eq!(ended.witness(), DescentWitness::Unobserved, "a loss sees nothing of its path");
-        watch.install_view(TreeSnapshot::File(file_leaf(EntryKind::File, 2)));
-        assert_eq!(watch.baseline(), &kept, "the return is no first read");
-        assert!(watch.differs());
-        let diff = watch.net_diff();
+        watch.state.install_view(TreeSnapshot::File(file_leaf(EntryKind::File, 2)));
+        assert_eq!(watch.state.baseline(), &kept, "the return is no first read");
+        assert!(watch.state.differs());
+        let diff = watch.state.net_diff();
         let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
         let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!((deleted, created), (vec!["a"], vec![""]));
@@ -1252,22 +1153,22 @@ mod tests {
             (ResourceKind::Dir, DescentWitness::Unobserved, Baseline::Unset),
         ] {
             let mut watch = founded(resource);
-            let _ = watch.wait_on(met);
+            let _ = watch.state.wait_on(met);
             if witness == DescentWitness::Appeared {
-                watch.note_incomplete();
+                watch.state.note_incomplete();
             }
 
-            let AnchorState::Pending(ended) = watch.hold_anchor(kind) else {
+            let AnchorState::Pending(ended) = watch.state.hold_anchor(kind) else {
                 panic!("it held no anchor");
             };
 
             assert_eq!((ended.finding(), ended.witness()), (Some(met), witness));
-            assert_eq!(watch.state().label(), StateLabel::Idle);
-            assert_eq!(watch.held().map(HeldAnchor::kind), Some(kind));
-            assert!(watch.view().is_none(), "held, not yet read");
-            assert_eq!(watch.baseline(), &baseline);
-            watch.note_incomplete();
-            assert_eq!(watch.state().label(), StateLabel::Idle, "nothing where it holds one");
+            assert_eq!(watch.state.anchor.label(), StateLabel::Idle);
+            assert_eq!(watch.state.held().map(HeldAnchor::kind), Some(kind));
+            assert!(watch.state.view().is_none(), "held, not yet read");
+            assert_eq!(watch.state.baseline(), &baseline);
+            watch.state.note_incomplete();
+            assert_eq!(watch.state.anchor.label(), StateLabel::Idle, "nothing where it holds one");
         }
     }
 
@@ -1278,7 +1179,7 @@ mod tests {
     fn lose_anchor_on_a_watch_that_awaits_its_run_is_loud_in_debug_and_leaves_it() {
         let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
         fire(&mut watch, run(1, 1));
-        assert!(watch.lose_anchor().is_none());
-        assert!(watch.state().awaits_run(), "its run stands");
+        assert!(watch.state.lose_anchor().is_none());
+        assert!(watch.state.held().is_some_and(HeldAnchor::awaits_run), "its run stands");
     }
 }

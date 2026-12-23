@@ -63,7 +63,7 @@ pub(crate) struct PreFireBurst {
     pub(super) next_read: Instant,
     /// When what woke the burst came: its birth, or, past a run, the first change that run left it
     /// ([`PostFireBurst::woken`]). The instant an `absorb` window is asked at, for whether it takes
-    /// the burst in ([`crate::watch::Watch::folds`]).
+    /// the burst in ([`crate::watch::WatchState::folds`]).
     pub(in crate::watch) woken: Instant,
 }
 
@@ -71,8 +71,8 @@ pub(crate) struct PreFireBurst {
 ///
 /// `Batching` holds the instant the burst rests until, `Verifying` the walk in flight. `Draining`
 /// holds nothing: its exit is a fresh query over the live tree
-/// ([`crate::watch::Watch::holds_ancestors`]), asked as a step ends in which a hold may have dropped
-/// ([`crate::Engine::sweep_draining`]).
+/// ([`crate::watch::WatchState::holds_ancestors_as`]), asked as a step ends in which a hold may have
+/// dropped ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(in crate::watch) enum PreFirePhase {
     /// No walk in flight: the burst rests until `until`, the instant [`PreFireBurst::rest`] gave as
@@ -81,7 +81,7 @@ pub(in crate::watch) enum PreFirePhase {
     /// A walk in flight, the read `reach` says.
     Verifying { reach: Reach, walk: Walk },
     /// Self-stable, its run held back ([`crate::coverage::is_held`]). The stable snapshot lives on
-    /// `Watch::view`, where the concluding answer was committed when it arrived, so the
+    /// `HeldAnchor::view`, where the concluding answer was committed when it arrived, so the
     /// tree-reconcile / Watch side keeps a faithful baseline. The reconfirm read, taken once nothing
     /// holds it, or an `absorb` takes it in, is judged by its own answer, so the verdict does not
     /// depend on the splice-mutated snapshot. Holding a duplicate `TreeSnapshot` on the variant would

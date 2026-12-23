@@ -18,7 +18,8 @@ use std::sync::Arc;
 /// unbound.
 #[derive(Debug)]
 pub(crate) struct UnwatchedEntries<I> {
-    /// The classes of the shape's proof the mask leaves unannounced ([`Watch::unannounced`]).
+    /// The classes of the shape's proof the mask leaves unannounced
+    /// ([`crate::watch::Seat::unannounced`]).
     pub(crate) unannounced: ClassSet,
     /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
     /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
@@ -69,7 +70,7 @@ impl Engine {
     pub(crate) fn note(
         &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, step: &mut Step,
     ) {
-        if let Some(held) = self.watches.get(watch).and_then(Watch::held)
+        if let Some(held) = self.watches.get(watch).and_then(|w| w.state.held())
             && held.burst().is_none()
             && held.view().is_none()
         {
@@ -112,9 +113,10 @@ impl Engine {
     pub(crate) fn transition_to_verifying(&mut self, id: WatchId, reach: Reach, step: &mut Step) {
         // Asked here and not left to the edge, which past a fire writes nothing: the emission reads
         // the walk back, and would ask again for the one that burst waits for.
-        let Some((watch, held, _)) =
-            self.watches.get(id).and_then(|w| Some((w, w.held()?, w.pre_fire_burst()?)))
-        else {
+        let Some((watch, held, _)) = self.watches.get(id).and_then(|watch| {
+            let held = watch.state.held()?;
+            Some((watch, held, held.pre_fire_burst()?))
+        }) else {
             debug_assert!(
                 false,
                 "transition_to_verifying: no burst before its fire (watch = {id:?})",
@@ -155,7 +157,7 @@ impl Engine {
     ) -> UnwatchedEntries<impl Iterator<Item = &Arc<Path>> + '_> {
         let key = ClaimKey::Descendant(watch);
         UnwatchedEntries {
-            unannounced: self.watches.get(watch).map_or(ClassSet::EMPTY, Watch::unannounced),
+            unannounced: self.watches.get(watch).map_or(ClassSet::EMPTY, |w| w.seat.unannounced()),
             entries: self.tree.unbound().filter_map(move |id| {
                 let resource = self.tree.get(id)?;
                 resource.claims().contains_key(&key).then_some(resource.path())
@@ -170,9 +172,10 @@ impl Engine {
     /// there is a broken state machine, never a run that left nothing to read.
     #[must_use]
     pub(crate) fn rebase_walk(&self, id: WatchId) -> Option<(EntryPath, ProofObligation)> {
-        let Some((watch, held, burst)) =
-            self.watches.get(id).and_then(|w| Some((w, w.held()?, w.post_fire_burst()?)))
-        else {
+        let Some((watch, held, burst)) = self.watches.get(id).and_then(|watch| {
+            let held = watch.state.held()?;
+            Some((watch, held, held.post_fire_burst()?))
+        }) else {
             unreachable!(
                 "rebase_walk: watch {id:?} not past its fire at its run's last completion"
             );
@@ -227,8 +230,9 @@ impl Engine {
     /// ([`HeldAnchor::end_burst`]).
     ///
     /// Either may drop a hold: a watch at rest holds no one, nor does a burst an `absorb` takes in
-    /// ([`Watch::holds_ancestors`]). No claim is released or installed. The burst born rests for
-    /// its first read, settle-debounced and deadline-bounded as any, so it cannot livelock.
+    /// ([`crate::watch::WatchState::holds_ancestors_as`]). No claim is released or installed. The
+    /// burst born rests for its first read, settle-debounced and deadline-bounded as any, so it
+    /// cannot livelock.
     pub(crate) fn end_burst(&mut self, watch: WatchId, step: &mut Step) {
         self.watches.write_burst(watch, |held, spec| held.end_burst(step.now, spec));
         step.hold_dropped = true;
@@ -282,11 +286,11 @@ pub(crate) fn walk(watch: &Watch, read: PathScope) -> Option<(EntryPath, ProofOb
         return Some((EntryPath::BASE, ProofObligation::WholeSubtree));
     };
     let chains = NonEmptyPathSet::new(paths.into())?;
-    Some(match watch.view_dir() {
+    Some(match watch.state.held().and_then(HeldAnchor::view_dir) {
         Some(listing) => (
             chains
                 .lowest_common_ancestor()
-                .strip_prefix(watch.path())
+                .strip_prefix(&watch.seat.path)
                 .map_or(EntryPath::BASE, |below| listed_ancestor(listing, below)),
             ProofObligation::Chains(chains),
         ),
@@ -323,8 +327,8 @@ mod tests {
                 ..anchor_request("w", "/root")
             };
             let mut watch = Watch::requested(ResourceId::default(), &request);
-            let _ = watch.hold_anchor(ResourceKind::Dir);
-            watch.install_view(TreeSnapshot::Dir(snapshot));
+            let _ = watch.state.hold_anchor(ResourceKind::Dir);
+            watch.state.install_view(TreeSnapshot::Dir(snapshot));
             watch
         }
 
@@ -346,7 +350,7 @@ mod tests {
                 ..anchor_request("w", "/parentdir/main.rs")
             };
             let mut watch = Watch::requested(ResourceId::default(), &request);
-            let _ = watch.hold_anchor(ResourceKind::File);
+            let _ = watch.state.hold_anchor(ResourceKind::File);
             watch
         }
 
@@ -519,7 +523,7 @@ mod tests {
                 walk(&watch, PathScope::Whole),
                 Some((root, ProofObligation::WholeSubtree)) if root.is_base(),
             ));
-            let _ = watch.hold_anchor(ResourceKind::Dir);
+            let _ = watch.state.hold_anchor(ResourceKind::Dir);
             let paths = path_scope(&["/root/a"]);
             assert!(
                 matches!(

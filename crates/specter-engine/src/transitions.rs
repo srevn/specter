@@ -8,8 +8,8 @@ use crate::graft::{Commit, graft, hold_view};
 use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
 use crate::watch::{
-    AnchorState, AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin,
-    OrphanVerdict, PreFireBurst, Reach, TreeSnapshot, Watch,
+    AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
+    Reach, TreeSnapshot,
 };
 use smallvec::SmallVec;
 use specter_core::{
@@ -91,9 +91,9 @@ impl Engine {
             match (event, class) {
                 // An anchor's departure, which no mask opts out of, is told already: it put the hold
                 // in doubt above.
-                (FsEvent::Gone(_), _) if watch.anchor() == id => {}
+                (FsEvent::Gone(_), _) if watch.seat.anchor == id => {}
                 // A slot two claims share reports the classes either registered.
-                _ if !watch.events().intersects(classes) => {
+                _ if !watch.seat.events.intersects(classes) => {
                     step.say(Diagnostic::EventClassDropped {
                         watch: watch.reference(consumer),
                         path: Arc::clone(note.path()).into(),
@@ -123,7 +123,7 @@ impl Engine {
             }
             // Asked once it is told, which takes the engine whole: no event starts a run or ends one.
             if let Some(watch) = self.watches.get(consumer)
-                && watch.state().absorbs()
+                && watch.state.held().is_some_and(HeldAnchor::absorbs)
             {
                 step.say(Diagnostic::EventAbsorbedByRun {
                     watch: watch.reference(consumer),
@@ -144,7 +144,7 @@ impl Engine {
     pub(crate) fn on_probe_response(&mut self, response: ProbeResponse, step: &mut Step) {
         let ProbeResponse { owner: id, correlation, outcome } = response;
         let Some((watch, held, walk)) = self.watches.get(id).and_then(|watch| {
-            let held = watch.held()?;
+            let held = watch.state.held()?;
             let walk = held.walk().filter(|walk| walk.correlation == correlation)?;
             Some((watch, held, walk))
         }) else {
@@ -152,7 +152,7 @@ impl Engine {
             return;
         };
         let answer = certify_answer(id, watch, held, walk, outcome, step);
-        if watch.post_fire_burst().is_some() {
+        if held.post_fire_burst().is_some() {
             self.on_rebase_answer(id, answer, step);
         } else {
             self.on_read_answer(id, answer, step);
@@ -162,7 +162,8 @@ impl Engine {
     /// The walk `id`'s burst waits for before its fire answered `answer`: what that says is taken
     /// in, and the burst moves on. It concludes; it ends, where its last answer could not read or
     /// its anchor is lost; or it reads on, resting for its next read, or, its deadline reached,
-    /// taking its closing read at once, whose answer is its last ([`PreFireBurst::reads_last`]).
+    /// taking its closing read at once, whose answer is its last
+    /// ([`crate::watch::PreFireBurst::reads_last`]).
     fn on_read_answer(&mut self, id: WatchId, answer: WalkAnswer, step: &mut Step) {
         match answer {
             // What was read is taken into the view before it is judged, so the watch set follows
@@ -170,21 +171,21 @@ impl Engine {
             // whole, and any other is grafted onto it.
             WalkAnswer::Read(root, tree) => {
                 let origin = if root.is_base()
-                    && self.watches.get(id).and_then(Watch::view).is_none()
+                    && self.watches.get(id).and_then(|watch| watch.state.view()).is_none()
                 {
                     hold_view(id, tree, &mut self.tree, &mut self.watches, step)
                 } else if let Some(Commit { prior, diff }) = self.commit(id, &root, &tree, step) {
                     // Sorted against what the walk was sent for, which the note then owes.
-                    self.watches
-                        .get_mut(id)
-                        .and_then(|watch| watch.sort_diff(&root, &diff, &prior, &tree))
+                    self.watches.get_mut(id).and_then(|watch| {
+                        watch.state.sort_diff(&watch.seat, &root, &diff, &prior, &tree)
+                    })
                 } else {
                     return self.abandon_burst(id, step);
                 };
                 // Judged once noted, since what was read may have opened the window again.
                 self.watches.write_burst(id, |held, _| held.note_walk_read(origin, step.now));
                 if let Some(watch) = self.watches.get(id)
-                    && let Some(burst) = watch.pre_fire_burst()
+                    && let Some(burst) = watch.state.held().and_then(HeldAnchor::pre_fire_burst)
                     && let Some(reason) = burst.verdict(self.watches.settle_spec(watch).settle)
                 {
                     return self.conclude(id, &reason, step);
@@ -197,7 +198,8 @@ impl Engine {
                 self.watches.write_burst(id, |held, spec| held.note_walk_unread(step.now, spec));
                 self.name_unread(id, unread.as_ref(), step);
                 if let Some(watch) = self.watches.get(id)
-                    && watch.pre_fire_burst().is_some_and(PreFireBurst::reads_last)
+                    && let Some(burst) = watch.state.held().and_then(HeldAnchor::pre_fire_burst)
+                    && burst.reads_last()
                 {
                     if let Some(unread) = unread {
                         step.say(Diagnostic::QuiescenceCeilingUnreadable {
@@ -241,7 +243,8 @@ impl Engine {
         // may stand on an object that left the name. Asked before the answer ends the burst that
         // says so; the look follows in the step's round, and passes by a watch the answer took its
         // anchor from.
-        if self.watches.get(id).and_then(Watch::held).is_some_and(HeldAnchor::is_in_doubt) {
+        let held = self.watches.get(id).and_then(|watch| watch.state.held());
+        if held.is_some_and(HeldAnchor::is_in_doubt) {
             step.doubts.insert(id);
         }
         match answer {
@@ -331,7 +334,8 @@ impl Engine {
     /// joins what the run failed (`PostFireBurst::failed`), the baseline moving over none of it:
     /// the whole subtree where a subtree Effect failed, and a failed per-file Effect's file. The
     /// awaited run owns its count and its zero-edge
-    /// ([`crate::watch::Watch::note_effect_completion`]); this routes the verdict, matched by value:
+    /// ([`crate::watch::WatchState::note_effect_completion`]); this routes the verdict, matched by
+    /// value:
     /// - `Ended` ⇒ the run ended ([`Engine::end_run`]), and the baseline moves over the run's input,
     ///   but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that
     ///   input consumed. Then the run's one read is sent at once ([`Engine::rebase_walk`],
@@ -350,30 +354,32 @@ impl Engine {
     pub(crate) fn on_effect_complete(&mut self, completion: EffectCompletion, step: &mut Step) {
         let EffectCompletion { watch: id, correlation, outcome } = completion;
         match self.watches.get_mut(id) {
-            Some(watch) => match watch.note_effect_completion(correlation, outcome) {
-                AwaitVerdict::Decremented => {}
-                // `Awaiting` commits nothing, so the view is still the tree the fire was decided
-                // on, and the baseline moves to it here, once: a run that left nothing to read ends
-                // on this move, what was said since holding its fire-time state there.
-                AwaitVerdict::Ended(end) => {
-                    self.end_run(id, end, step);
-                    self.rebase_baseline(id);
-                    match self.rebase_walk(id) {
-                        Some((root, obligation)) => {
-                            self.transition_to_rebasing(id, root, obligation, step);
+            Some(watch) => {
+                match watch.state.note_effect_completion(correlation, outcome, &watch.seat.path) {
+                    AwaitVerdict::Decremented => {}
+                    // `Awaiting` commits nothing, so the view is still the tree the fire was decided
+                    // on, and the baseline moves to it here, once: a run that left nothing to read
+                    // ends on this move, what was said since holding its fire-time state there.
+                    AwaitVerdict::Ended(end) => {
+                        self.end_run(id, end, step);
+                        self.rebase_baseline(id);
+                        match self.rebase_walk(id) {
+                            Some((root, obligation)) => {
+                                self.transition_to_rebasing(id, root, obligation, step);
+                            }
+                            None => self.end_burst(id, step),
                         }
-                        None => self.end_burst(id, step),
+                    }
+                    // A fault, as one delivered twice is: a run is awaited until its last completion.
+                    AwaitVerdict::Unawaited => {
+                        step.say(Diagnostic::EffectCompleteUnawaited {
+                            watch: watch.reference(id),
+                            correlation,
+                            outcome,
+                        });
                     }
                 }
-                // A fault, as one delivered twice is: a run is awaited until its last completion.
-                AwaitVerdict::Unawaited => {
-                    step.say(Diagnostic::EffectCompleteUnawaited {
-                        watch: watch.reference(id),
-                        correlation,
-                        outcome,
-                    });
-                }
-            },
+            }
             None => {
                 match self.watches.note_orphan_completion(&mut self.tree, id, correlation, outcome)
                 {
@@ -409,7 +415,7 @@ impl Engine {
     ///
     /// # Per-watch dispatch
     ///
-    /// - **In a burst past its conclusion** ([`AnchorState::has_concluded`]) — it keeps its place
+    /// - **In a burst past its conclusion** ([`HeldAnchor::has_concluded`]) — it keeps its place
     ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
     ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
@@ -442,14 +448,14 @@ impl Engine {
             let Some(watch) = self.watches.get(id) else {
                 continue;
             };
-            match watch.state() {
-                AnchorState::Pending(_) => {
+            match watch.state.held() {
+                None => {
                     step.descents.insert(id);
                 }
-                AnchorState::Held(_) if watch.state().has_concluded() => {
+                Some(held) if held.has_concluded() => {
                     self.watches.write_burst(id, |held, _| held.owe_whole(Some(step.now)));
                 }
-                AnchorState::Held(held) => {
+                Some(held) => {
                     let asked = (held.burst().is_none() && !held.debt().is_empty())
                         .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
                     self.read_whole_subtree(id, asked, step);
@@ -468,13 +474,14 @@ impl Engine {
     /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them), one of no width
     /// (`--for 0s`) taking in the burst in flight and nothing after it.
     ///
-    /// A burst before its fire folds by a window armed as it goes on ([`Watch::folds`]): the
-    /// replication's events may open a burst before the signal arrives. It then holds nothing back
-    /// ([`Watch::holds_ancestors`]), and nothing holds it back: one that drains rests for its
-    /// reconfirm read, whose conclusion asks the window before what holds it ([`Self::conclude`]).
-    /// A stale `watch`, or a dynamic watch that holds no match, arms nothing. Each window narrates
-    /// [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail` sees every arm, not only the
-    /// eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
+    /// A burst before its fire folds by a window armed as it goes on
+    /// ([`crate::watch::WatchState::folds`]): the replication's events may open a burst before the
+    /// signal arrives. It then holds nothing back ([`crate::watch::WatchState::holds_ancestors_as`]),
+    /// and nothing holds it back: one that drains rests for its reconfirm read, whose conclusion
+    /// asks the window before what holds it ([`Self::conclude`]). A stale `watch`, or a dynamic watch
+    /// that holds no match, arms nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in
+    /// `firing`' order, so a `tail` sees every arm, not only the eventual
+    /// [`Diagnostic::QuiescenceAbsorbed`] fold.
     pub(crate) fn on_arm_absorb(
         &mut self, watch: WatchId, duration: Option<Duration>, step: &mut Step,
     ) {
@@ -491,12 +498,12 @@ impl Engine {
             let Some(watch) = self.watches.get_mut(id) else {
                 continue;
             };
-            watch.arm_absorb(expiry, mode);
+            watch.state.arm_absorb(expiry, mode);
             step.say(Diagnostic::AbsorbArmed { watch: watch.reference(id), mode });
             step.hold_dropped = true;
             // Read before it folds, as at every release: what no watch speaks for may have moved
             // since it drained, and left out of the fold would be run on later.
-            if watch.state().is_draining() {
+            if watch.state.held().is_some_and(HeldAnchor::is_draining) {
                 self.watches.write_burst(id, HeldAnchor::rest_burst);
             }
         }
@@ -507,7 +514,8 @@ impl Engine {
     pub(crate) fn is_deadline_reached(&self, watch: WatchId) -> bool {
         self.watches
             .get(watch)
-            .and_then(Watch::pre_fire_burst)
+            .and_then(|w| w.state.held())
+            .and_then(HeldAnchor::pre_fire_burst)
             .is_some_and(|burst| burst.deadline() == Deadline::Reached)
     }
 }
@@ -598,7 +606,7 @@ mod tests {
         harness.attach(anchor_request("w", "/p/w"));
         harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
         let watch = harness.watch("w").id();
-        let anchor = harness.engine().watches.get(watch).expect("parked").anchor();
+        let anchor = harness.engine().watches.get(watch).expect("parked").seat.anchor;
 
         // The null key names no slot, as one reaped since names none.
         for resource in [ResourceId::default(), anchor] {
@@ -621,7 +629,7 @@ mod tests {
             assert!(denied.probe_ops.is_empty(), "{:?}", denied.probe_ops);
             let watch = harness.watch("w").id();
             let parked = harness.engine().watches.get(watch).expect("parked");
-            assert_eq!(parked.state().finding(), Some(DescentFinding::Denied(parked.anchor())));
+            assert_eq!(parked.state.finding(), Some(DescentFinding::Denied(parked.seat.anchor)));
         }
     }
 
@@ -750,7 +758,7 @@ mod tests {
             let (watch, now) = (harness.watch("w").id(), harness.now());
             let last = Last { probe: Some(harness.request("w").correlation), effect: None };
             let engine = harness.into_engine();
-            let resource = engine.watches.get(watch).expect("attached").anchor();
+            let resource = engine.watches.get(watch).expect("attached").seat.anchor;
             (engine, watch, resource, now, last)
         }
 

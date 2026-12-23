@@ -3,9 +3,7 @@
 //! its chain, keeps what it stamps on each and where its enumeration stands.
 
 use crate::watch::state::burst::RunEnd;
-use specter_core::{
-    AbsorbMode, ClassSet, MintEntry, ScanConfig, SettleSpec, SubtreeScan, WatchId, WatchParameters,
-};
+use specter_core::{AbsorbMode, ClassSet, MintEntry, ScanConfig, SettleSpec, SubtreeScan};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,55 +20,14 @@ pub(in crate::watch) const DISCOVERY_SETTLE: SettleSpec =
 /// watch's kind.
 ///
 /// Its variants' fields are as open as the enum, by the language: what keeps a writer out is the
-/// watch's private field that holds it, lent shared ([`crate::watch::Watch::reaction`]).
+/// private field of the watch's state that holds it, lent shared
+/// ([`crate::watch::WatchState::reaction`]).
 #[derive(Debug)]
 pub(crate) enum Reaction {
     /// It runs a command where its view differs from its baseline.
-    Spawn { origin: WatchOrigin, state: SpawnState },
+    Spawn(SpawnState),
     /// A dynamic watch: it holds a watch a match of its chain, and runs nothing.
     Mint { spec: MintSpec, state: MintState },
-}
-
-impl Reaction {
-    /// The dynamic watch that minted its watch; `None` for a watch a request declared.
-    #[must_use]
-    pub(in crate::watch) const fn minted_by(&self) -> Option<WatchId> {
-        match self {
-            Self::Spawn { origin: WatchOrigin::Minted { template }, .. } => Some(*template),
-            Self::Spawn { origin: WatchOrigin::Declared(_), .. } | Self::Mint { .. } => None,
-        }
-    }
-
-    /// [`crate::watch::Watch::rebind`]'s write: the parameters an edit replaces, a declared watch's
-    /// own or those a dynamic watch stamps, take `parameters` where they differ; returns whether
-    /// they moved.
-    pub(in crate::watch) fn rebind(&mut self, parameters: &WatchParameters) -> bool {
-        let held = match self {
-            Self::Spawn { origin: WatchOrigin::Declared(held), .. } => held,
-            Self::Mint { spec, .. } => &mut spec.parameters,
-            Self::Spawn { origin: WatchOrigin::Minted { .. }, .. } => {
-                debug_assert!(false, "a rebind is handed a match, which runs its dynamic watch's");
-                return false;
-            }
-        };
-        // By value: a program lowered again is equal by its ops, one shared by its pointer first.
-        if *held == *parameters {
-            return false;
-        }
-        held.clone_from(parameters);
-        true
-    }
-}
-
-/// Whose parameters a watch that runs reads.
-#[derive(Debug)]
-pub(crate) enum WatchOrigin {
-    /// A request declared it: its parameters are its own.
-    Declared(WatchParameters),
-    /// The dynamic watch numbered `template` minted it: it reads what that watch stamps
-    /// ([`crate::watch::Watches::parameters`]). Inside `Spawn`, a match that mints is
-    /// unrepresentable, and a removal's cascade is one deep.
-    Minted { template: WatchId },
 }
 
 /// What a watch that runs keeps at rest: what its runs left, its `absorb` window, and the bursts it
@@ -80,7 +37,7 @@ pub(crate) struct SpawnState {
     history: FireHistory,
     /// The operator's `absorb` window, `None` where none was armed or a fold spent it. One that
     /// lapsed stays until another replaces it: a burst it takes in may outlast it
-    /// ([`crate::watch::Watch::folds`]).
+    /// ([`crate::watch::WatchState::folds`]).
     absorb: Option<AbsorbWindow>,
     /// The bursts an `absorb` folded, the mirror of [`FireHistory::fire_count`].
     absorb_count: u64,
@@ -151,8 +108,9 @@ impl SpawnState {
 /// What a watch's own runs leave for the operator to read; `Default` is "never run". Whether a burst
 /// runs is its watch's to decide, by the baseline: nothing here decides.
 ///
-/// Kept apart from [`WatchParameters`]: parameters are what an edit replaces, and a dynamic watch's
-/// are what each of its matches runs, while each watch keeps its own history through both.
+/// Kept apart from [`specter_core::WatchParameters`]: parameters are what an edit replaces, and a
+/// dynamic watch's are what each of its matches runs, while each watch keeps its own history through
+/// both.
 #[derive(Debug, Default)]
 pub struct FireHistory {
     /// The engine's instant of the watch's last Effect emission; `None` until the first.
@@ -178,28 +136,25 @@ pub struct AbsorbWindow {
     pub mode: AbsorbMode,
 }
 
-/// What a dynamic watch stamps on each match: the scan its tree is read under, the mask it hears it
-/// by, and the parameters it runs. A match copies the scan and the mask, which only a replace of
-/// the dynamic watch moves, and reads the parameters, which an edit rebinds
-/// ([`crate::watch::Watch::rebind`]), through it ([`crate::watch::Watches::parameters`]).
+/// What a dynamic watch stamps on each match: the scan its tree is read under, and the mask it hears
+/// it by. Written at its founding alone, and copied by each match at its own. What a match runs is
+/// no part of it: an edit moves that, and a match reads it through its dynamic watch
+/// ([`crate::watch::Watches::parameters`]).
 ///
-/// Built once, from a request's knobs ([`Self::new`]): its scan is a subtree's, so no match sits on
-/// a chain.
+/// Built from a request's knobs ([`Self::new`]): its scan is a subtree's, so no match sits on a
+/// chain.
 #[derive(Debug)]
 pub(crate) struct MintSpec {
     /// Behind its sharing handle: each match takes it as a refcount bump.
     scan_config: Arc<ScanConfig>,
     events: ClassSet,
-    parameters: WatchParameters,
 }
 
 impl MintSpec {
-    /// What a dynamic watch stamps from its request's knobs: `scan`, `events` and `parameters`.
+    /// What a dynamic watch stamps from its request's knobs: `scan` and `events`.
     #[must_use]
-    pub(in crate::watch) fn new(
-        scan: SubtreeScan, events: ClassSet, parameters: WatchParameters,
-    ) -> Self {
-        Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), events, parameters }
+    pub(in crate::watch) fn new(scan: SubtreeScan, events: ClassSet) -> Self {
+        Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), events }
     }
 
     /// The scan each match's tree is read under.
@@ -212,12 +167,6 @@ impl MintSpec {
     #[must_use]
     pub(in crate::watch) const fn events(&self) -> ClassSet {
         self.events
-    }
-
-    /// What each match runs.
-    #[must_use]
-    pub(in crate::watch) const fn parameters(&self) -> &WatchParameters {
-        &self.parameters
     }
 }
 

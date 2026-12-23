@@ -14,18 +14,20 @@ mod snapshot;
 pub(crate) use anchor::{AnchorState, DescentFinding, HeldAnchor};
 pub(super) use anchor::{AnchorView, DescentState};
 pub use burst::RunEnd;
-pub(super) use burst::{ActiveBurst, PostFireBurst, PostFirePhase, PreFirePhase, WindowOpening};
+pub(super) use burst::{ActiveBurst, PostFirePhase, PreFirePhase, WindowOpening};
 pub(crate) use burst::{
     AwaitVerdict, Deadline, NoteOrigin, PreFireBurst, Reach, Run, StableReason, Walk,
 };
 pub(crate) use debt::{EntryNote, PathScope, ViewDebt};
 pub use reaction::{AbsorbWindow, FireHistory};
-pub(super) use reaction::{DISCOVERY_SETTLE, MintSpec, MintState, SpawnState, WatchOrigin};
+pub(super) use reaction::{DISCOVERY_SETTLE, MintSpec, MintState, SpawnState};
 pub(crate) use reaction::{MintNarration, Reaction};
 pub use snapshot::TreeSnapshot;
 pub(crate) use snapshot::diff_tree;
 
+use specter_core::{DirSnapshot, WindowOrigin, WindowTrigger};
 use std::path::Path;
+use std::sync::Arc;
 
 /// What a burst's view is measured against.
 ///
@@ -44,6 +46,29 @@ pub enum Baseline {
 }
 
 impl Baseline {
+    /// Its listing, where it is a directory's.
+    #[must_use]
+    pub(crate) const fn dir(&self) -> Option<&Arc<DirSnapshot>> {
+        match self {
+            Self::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
+            Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
+        }
+    }
+
+    /// What asks for quiet where the watch sees what is at its anchor, the object at `path`, for
+    /// the first time: the anchor's appearance, an event there, whether it appeared, returned or
+    /// took the last one's name. `None` where the baseline was never set, its path never seen
+    /// incomplete: what a watch attached over is never run on.
+    #[must_use]
+    pub(crate) fn appearance(&self, path: &Arc<Path>) -> Option<WindowOrigin> {
+        match self {
+            Self::Unset => None,
+            Self::Absent | Self::Snapshot(_) => {
+                Some(WindowOrigin { by: WindowTrigger::Event, path: Some(Arc::clone(path).into()) })
+            }
+        }
+    }
+
     /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the
     /// whole subtree kept leaves it as it is. A file anchor's leaf is kept or not, whole; a
     /// directory's paths are put back by [`specter_core::keeping`], over this baseline's listing of
@@ -65,11 +90,8 @@ impl Baseline {
             TreeSnapshot::File(_) if kept.contains(base) => return,
             TreeSnapshot::File(leaf) => TreeSnapshot::File(leaf.clone()),
             TreeSnapshot::Dir(listing) => {
-                let prior = match &*self {
-                    Self::Snapshot(TreeSnapshot::Dir(prior)) => Some(prior),
-                    Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
-                };
-                match specter_core::keeping(listing, prior, kept.iter().map(AsRef::as_ref), base) {
+                let kept = kept.iter().map(AsRef::as_ref);
+                match specter_core::keeping(listing, self.dir(), kept, base) {
                     Some(listing) => TreeSnapshot::Dir(listing),
                     None => return,
                 }

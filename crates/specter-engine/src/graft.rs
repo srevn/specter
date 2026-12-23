@@ -24,13 +24,13 @@ fn watched_as(watch: &Watch, listing: &DirSnapshot, entry: &ChildEntry) -> Optio
             let regular = matches!(ResourceKind::try_from(leaf.kind()), Ok(ResourceKind::File));
             // A file's own watch says its content and its metadata; its coming and going is its
             // directory's.
-            (regular && watch.events().intersects(ClassSet::CONTENT | ClassSet::METADATA))
-                .then_some(watch.events())
+            (regular && watch.seat.events.intersects(ClassSet::CONTENT | ClassSet::METADATA))
+                .then_some(watch.seat.events)
         }
-        ChildEntry::Dir(DirChild::Covered(_)) => Some(watch.events()),
+        ChildEntry::Dir(DirChild::Covered(_)) => Some(watch.seat.events),
         ChildEntry::Dir(DirChild::Uncovered(fs_id)) => {
             let mount = fs_id.device() != listing.root_metadata().fs_id().device();
-            (mount && watch.events().contains(ClassSet::STRUCTURE)).then_some(ClassSet::EMPTY)
+            (mount && watch.seat.events.contains(ClassSet::STRUCTURE)).then_some(ClassSet::EMPTY)
         }
         ChildEntry::Dir(DirChild::Denied(_)) => None,
     }
@@ -81,24 +81,26 @@ fn release_listed(
 
 /// Hold `answer`, a walk's answer at the anchor, as the view of `id`, a watch that holds none: claim
 /// the watch of each entry it lists ([`claim_listed`]), and install it whole
-/// ([`Watch::install_view`]). With no view the watch holds no claim under its anchor, so none is
-/// let go and none asks again.
+/// ([`crate::watch::WatchState::install_view`]). With no view the watch holds no claim under its
+/// anchor, so none is let go and none asks again.
 ///
 /// Returns what opens the window again: where the answer shows any entry, each is seen for the first
-/// time and none could have been announced, so the anchor's appearance does ([`Watch::appearance`]).
-/// One that shows none leaves the window as it is, open since the anchor's hold.
+/// time and none could have been announced, so the anchor's appearance does
+/// ([`crate::watch::Baseline::appearance`]). One that shows none leaves the window as it is, open
+/// since the anchor's hold.
 #[must_use]
 pub(crate) fn hold_view(
     id: WatchId, answer: TreeSnapshot, tree: &mut Tree, watches: &mut Watches, step: &mut Step,
 ) -> Option<WindowOrigin> {
     let watch = watches.get_mut(id)?;
     if let TreeSnapshot::Dir(listing) = &answer {
-        claim_listed(listing, watch, id, watch.anchor(), tree, step);
+        claim_listed(listing, watch, id, watch.seat.anchor, tree, step);
     }
     // Asked before the install, which sets a baseline never set: asked after it, a watch's first
     // read would have it wait for quiet over the tree it attached over.
-    let origin = if answer.is_empty() { None } else { watch.appearance() };
-    watch.install_view(answer);
+    let origin =
+        if answer.is_empty() { None } else { watch.state.baseline().appearance(&watch.seat.path) };
+    watch.state.install_view(answer);
     origin
 }
 
@@ -227,8 +229,8 @@ fn claim_departed(watch: WatchId, base: ResourceId, tree: &mut Tree, step: &mut 
 /// ([`TreeSnapshot::splice`]); bring the claims under the root's slot to the view — the entries it
 /// dropped release theirs ([`release_deleted`]), those it added claim theirs as it lists them
 /// ([`claim_created`]), and those it still shows that the Tree holds departed ask again
-/// ([`claim_departed`]); and install the view ([`Watch::install_view`]). A file anchor's view lists
-/// no entry, and has no claim to bring.
+/// ([`claim_departed`]); and install the view ([`crate::watch::WatchState::install_view`]). A file
+/// anchor's view lists no entry, and has no claim to bring.
 ///
 /// Returns what it moved; `None` where the watch holds no view, the view no place for the answer,
 /// or the Tree no slot, which changes nothing and says nothing.
@@ -241,8 +243,8 @@ pub(crate) fn graft(
     // Before any release or claim, so an answer the view holds no place for leaves the Tree as it
     // is. The root's slot is found, never made: the root is the anchor, or a directory the view lists
     // as read, whose slot its watch's claim holds.
-    let (view, prior) = watch.view()?.splice(root, answer)?;
-    let base = tree.find_descendant(watch.anchor(), root)?;
+    let (view, prior) = watch.state.view()?.splice(root, answer)?;
+    let base = tree.find_descendant(watch.seat.anchor, root)?;
     // At the root's slot, the base of every release and claim, so no entry walks the path to it
     // again.
     let diff = diff_tree(&prior, answer);
@@ -255,7 +257,7 @@ pub(crate) fn graft(
         claim_created(&diff, watch, id, base, listing, tree, step);
         claim_departed(id, base, tree, step);
     }
-    watch.install_view(view);
+    watch.state.install_view(view);
     Some(Commit { prior, diff })
 }
 
@@ -266,7 +268,7 @@ mod tests {
     use crate::step::Step;
     use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
     use crate::tree::ClaimKey;
-    use crate::watch::{TreeSnapshot, Watch};
+    use crate::watch::{HeldAnchor, TreeSnapshot};
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{
@@ -310,14 +312,14 @@ mod tests {
     fn release(engine: &mut Engine, watch: WatchId) -> Step {
         let mut step = Step::new(Instant::now());
         let live = engine.watches.get(watch).expect("attached");
-        let held = live.held().expect("it holds its anchor");
-        release_view(held, watch, live.anchor(), &mut engine.tree, &mut step);
+        let held = live.state.held().expect("it holds its anchor");
+        release_view(held, watch, live.seat.anchor, &mut engine.tree, &mut step);
         step
     }
 
     /// The slot of the entry at `relative` under `watch`'s anchor; `None` where the Tree holds none.
     fn slot(engine: &Engine, watch: WatchId, relative: &str) -> Option<ResourceId> {
-        let anchor = engine.watches.get(watch).expect("attached").anchor();
+        let anchor = engine.watches.get(watch).expect("attached").seat.anchor;
         engine.tree.find_descendant(anchor, &entry_path(relative))
     }
 
@@ -457,7 +459,7 @@ mod tests {
                 let (opened, _) = hold(&mut engine, watch, answer.clone());
 
                 assert_eq!(opened.as_ref(), origin, "appeared: {appeared}, over {answer:?}");
-                assert_eq!(engine.watches.get(watch).and_then(Watch::view), Some(answer));
+                assert_eq!(engine.watches.get(watch).and_then(|w| w.state.view()), Some(answer));
             }
         }
     }
@@ -599,7 +601,8 @@ mod tests {
             let (_, step) = commit(&mut engine, watch, "", &taken);
 
             assert!(step.asks.is_empty(), "{:?}", step.asks);
-            let view = engine.watches.get(watch).and_then(Watch::view_dir).expect("the view");
+            let held = engine.watches.get(watch).and_then(|w| w.state.held());
+            let view = held.and_then(HeldAnchor::view_dir).expect("the view");
             assert!(Arc::ptr_eq(view, &answer), "the answer is the view, its stamps with it");
         }
 
@@ -707,14 +710,14 @@ mod tests {
             let a = engine.tree.ensure_child(root, "a").expect("a live /root");
             let _ = engine.tree.ensure_child(a, "b").expect("a live a");
             let refused = |engine: &mut Engine, relative: &str| {
-                let view = engine.watches.get(watch).and_then(Watch::view).cloned();
+                let view = engine.watches.get(watch).and_then(|w| w.state.view()).cloned();
 
                 let (moved, step) = commit(engine, watch, relative, &listing(200, &[]));
 
                 assert!(moved.is_none(), "{moved:?}");
                 assert!(step.asks.is_empty(), "{:?}", step.asks);
                 assert_eq!(
-                    engine.watches.get(watch).and_then(Watch::view),
+                    engine.watches.get(watch).and_then(|w| w.state.view()),
                     view.as_ref(),
                     "the view as it was"
                 );

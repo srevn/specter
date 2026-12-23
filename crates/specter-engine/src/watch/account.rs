@@ -56,14 +56,14 @@ impl<'e> WatchAccount<'e> {
 
     #[must_use]
     pub fn name(self) -> &'e str {
-        self.watch.name()
+        &self.watch.seat.name
     }
 
     /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
     /// one's.
     #[must_use]
     pub fn anchor(self) -> Arc<Path> {
-        Arc::clone(self.watch.path())
+        Arc::clone(&self.watch.seat.path)
     }
 
     /// What its bursts are timed by: a match's is its dynamic watch's, and a dynamic watch's its
@@ -76,7 +76,7 @@ impl<'e> WatchAccount<'e> {
     /// Its state by its word alone: [`Self::state`] without what it waits for.
     #[must_use]
     pub const fn label(self) -> StateLabel {
-        self.watch.state().label()
+        self.watch.state.anchor.label()
     }
 
     /// Its state and what it waits for, each duration counted from `now`.
@@ -91,7 +91,7 @@ impl<'e> WatchAccount<'e> {
             under: tree.parent(name).map_or_else(|| empty_path().into(), path),
             unwatchable,
         };
-        match self.watch.state() {
+        match &self.watch.state.anchor {
             AnchorState::Pending(descent) => match descent.finding() {
                 Some(DescentFinding::Absent(name)) => awaiting(name, None),
                 Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
@@ -99,10 +99,10 @@ impl<'e> WatchAccount<'e> {
                     DescentFinding::Failed(..)
                     | DescentFinding::Refused(_)
                     | DescentFinding::Denied(_),
-                ) => StateAccount::Parked { resumes_at: self.watch.prefix().map(path) },
+                ) => StateAccount::Parked { resumes_at: self.watch.state.prefix.map(path) },
                 // It has taken no look yet, which a step's round always takes: it waits for its
                 // anchor.
-                None => awaiting(self.watch.anchor(), None),
+                None => awaiting(self.watch.seat.anchor, None),
             },
             AnchorState::Held(held) => match held.burst() {
                 None => StateAccount::Idle { left_unread: left_unread(held.debt().owed()) },
@@ -161,16 +161,17 @@ impl<'e> WatchAccount<'e> {
     /// What it does when its tree settles, and what that has left.
     #[must_use]
     pub fn reaction(self) -> ReactionAccount<'e> {
-        match self.watch.reaction() {
-            Reaction::Spawn { origin, state } => ReactionAccount::Spawn {
-                parameters: self.engine.watches.parameters(origin),
-                events: self.watch.events(),
+        let parameters = self.engine.watches.parameters(self.watch);
+        match &self.watch.state.reaction {
+            Reaction::Spawn(state) => ReactionAccount::Spawn {
+                parameters,
+                events: self.watch.seat.events,
                 history: state.history(),
                 suppressed_count: state.suppressed_count(),
                 absorb_count: state.absorb_count(),
             },
             Reaction::Mint { spec, .. } => ReactionAccount::Mint {
-                parameters: spec.parameters(),
+                parameters,
                 events: spec.events(),
                 minted_count: self.engine.watches.minted(self.id).len(),
             },
@@ -183,19 +184,19 @@ impl<'e> WatchAccount<'e> {
         let watches = &self.engine.watches;
         watches
             .firing(self.id)
-            .filter_map(move |watch| watches.get(watch)?.absorb_window_if_live(now))
+            .filter_map(move |watch| watches.get(watch)?.state.absorb_window_if_live(now))
     }
 
     /// The dynamic watch it is a match of; `None` for a watch a request declared.
     #[must_use]
     pub fn template(self) -> Option<Self> {
-        Self::new(self.engine, self.watch.minted_by()?)
+        Self::new(self.engine, self.watch.origin.minted_by()?)
     }
 
     /// The number of the dynamic watch it is a match of; `None` for a watch a request declared.
     #[must_use]
     pub const fn minted_by(self) -> Option<WatchId> {
-        self.watch.minted_by()
+        self.watch.origin.minted_by()
     }
 
     /// Its number, which a verb's input, an answer and a line carry.
@@ -213,25 +214,25 @@ impl<'e> WatchAccount<'e> {
     /// Its tree as last read, where the engine holds one.
     #[must_use]
     pub fn view(self) -> Option<TreeSnapshot> {
-        self.watch.view().cloned()
+        self.watch.state.view().cloned()
     }
 
     /// What its view is measured against.
     #[must_use]
     pub const fn baseline(self) -> &'e Baseline {
-        self.watch.baseline()
+        &self.watch.state.baseline
     }
 
     /// The scan its tree is read under.
     #[must_use]
     pub const fn scan_config(self) -> &'e Arc<ScanConfig> {
-        self.watch.scan_config()
+        &self.watch.seat.scan_config
     }
 
     /// Whether a read of its tree is in flight.
     #[must_use]
     pub const fn is_probing(self) -> bool {
-        matches!(self.watch.held(), Some(held) if held.walk().is_some())
+        matches!(self.watch.state.held(), Some(held) if held.walk().is_some())
     }
 
     /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a
@@ -239,7 +240,7 @@ impl<'e> WatchAccount<'e> {
     fn held_by(self) -> Sample<Holder> {
         let Engine { tree, watches, .. } = self.engine;
         let descendants = holding_descendants(tree, watches, self.watch, ScanPath::default())
-            .map(|(_, holder)| (Holder::Watch as fn(_) -> _, holder.name()));
+            .map(|(_, holder)| (Holder::Watch as fn(_) -> _, &holder.seat.name));
         let runs = holding_runs(tree, watches, self.watch, ScanPath::default())
             .map(|run| (Holder::Removed as fn(_) -> _, &run.watch.name));
         // Each holder borrowed beside its kind: a name is cloned where the sample names it.
@@ -251,7 +252,7 @@ impl<'e> WatchAccount<'e> {
 impl std::fmt::Debug for WatchAccount<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WatchAccount")
-            .field("name", &self.watch.name())
+            .field("name", &self.watch.seat.name)
             .field("id", &self.id)
             .finish_non_exhaustive()
     }
