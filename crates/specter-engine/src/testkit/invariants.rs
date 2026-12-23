@@ -19,6 +19,8 @@ use std::iter;
 ///   on, and the Tree joins the slot's from its segments;
 /// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
 ///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
+/// - a draining watch whose burst runs nothing (`Watch::holds_ancestors`): what drains has a run
+///   held back, and an `absorb` rests the watch whose burst it takes in;
 /// - a draining watch that nothing holds (`is_held`): a step in which a hold drops rests what drained
 ///   for it as it ends;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
@@ -115,6 +117,11 @@ pub fn assert_invariants(engine: &Engine) {
     let mut scratch = ScanPath::default();
     for (id, watch) in &draining {
         assert!(
+            watch.holds_ancestors(),
+            "a watch drains for a run it will not start: {id:?} on {}",
+            watch.path().display(),
+        );
+        assert!(
             is_held(tree, watches, watch, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
             watch.path().display(),
@@ -158,10 +165,10 @@ mod tests {
 
     use super::assert_invariants;
     use crate::model::{ClaimKey, EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
-    use crate::testkit::{NO_EVENTS, PRESSURE, anchor_request};
+    use crate::testkit::{NO_EVENTS, PRESSURE, SETTLE, anchor_request};
     use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
-    use specter_core::{ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
+    use specter_core::{AbsorbMode, ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -302,6 +309,19 @@ mod tests {
         let anchor = engine.watches.get(watch).expect("an attached watch").anchor();
         let _ = engine.tree.claim(anchor, ClaimKey::Anchor(watch), NO_EVENTS);
         let _ = engine.tree.refuse(anchor, PRESSURE);
+        assert_invariants(&engine);
+    }
+
+    /// A watch that holds its anchor, `/d/w`, draining under an `absorb` window that takes its burst
+    /// in, and that rested nothing.
+    #[test]
+    #[should_panic(expected = "a watch drains for a run it will not start: ")]
+    fn a_draining_watch_whose_burst_folds() {
+        let (mut engine, watch) = draining_at_d_w();
+        let live = engine.watches.get_mut(watch).expect("an attached watch");
+        live.arm_absorb(Instant::now() + SETTLE, AbsorbMode::ConsumeOnFirst);
+        let anchor = live.anchor();
+        let _ = engine.tree.claim(anchor, ClaimKey::Anchor(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
 

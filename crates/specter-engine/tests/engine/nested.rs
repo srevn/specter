@@ -211,6 +211,32 @@ fn a_burst_an_absorb_takes_in_folds_while_a_nested_command_runs() {
     assert_eq!(parent.label(), StateLabel::Idle);
 }
 
+/// `absorb` armed on the parent once it drains: it takes in the burst held back, which will run
+/// nothing, so nothing holds it back from then on. It reads at once and folds, the child's command
+/// running still, whether or not anything had asked its burst for quiet.
+#[test]
+fn a_draining_burst_met_by_an_absorb_folds_while_the_nested_command_runs() {
+    let mut heard = reading_together();
+    for name in ["child", "parent"] {
+        heard.read(name);
+    }
+    let (unasked, _) = draining_unasked();
+    for mut harness in [heard, unasked] {
+        assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: it drains");
+
+        harness.step(Input::ArmAbsorb { watch: harness.watch("parent").id(), duration: None });
+
+        harness.advance(Duration::ZERO);
+        assert_eq!(read_ms(&harness, "parent"), 0, "the arm has it read");
+        let concluded = harness.read("parent");
+        let parent = harness.watch("parent");
+        let folded = Diagnostic::QuiescenceAbsorbed { watch: parent.reference() };
+        assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
+        assert_eq!(parent.label(), StateLabel::Idle);
+        assert_eq!(harness.watch("child").label(), StateLabel::Awaiting, "the child runs still");
+    }
+}
+
 /// `absorb` armed on the child while its burst settles, the parent draining for it: the child's burst
 /// will fold and run nothing, so the arm releases the parent, whose read goes at once while the child
 /// still reads.

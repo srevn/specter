@@ -512,9 +512,11 @@ impl Engine {
     ///
     /// A burst before its fire folds by a window armed as it goes on ([`Watch::folds`]): the
     /// replication's events may open a burst before the signal arrives. It then holds nothing back
-    /// ([`Watch::holds_ancestors`]). A stale `watch`, or a dynamic watch that holds no match, arms
-    /// nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail`
-    /// sees every arm, not only the eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
+    /// ([`Watch::holds_ancestors`]), and nothing holds it back: one that drains rests for its
+    /// reconfirm read, whose conclusion asks the window before what holds it ([`Self::conclude`]).
+    /// A stale `watch`, or a dynamic watch that holds no match, arms nothing. Each window narrates
+    /// [`Diagnostic::AbsorbArmed`], in `firing`' order, so a `tail` sees every arm, not only the
+    /// eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
     pub(crate) fn on_arm_absorb(
         &mut self, watch: WatchId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
@@ -534,6 +536,11 @@ impl Engine {
             watch.arm_absorb(expiry, mode);
             out.diagnostics.push(Diagnostic::AbsorbArmed { watch: watch.reference(id), mode });
             out.hold_dropped = true;
+            // Read before it folds, as at every release: what no watch speaks for may have moved
+            // since it drained, and left out of the fold would be run on later.
+            if watch.state().is_draining() {
+                self.watches.write_burst(id, HeldAnchor::rest_burst);
+            }
         }
     }
 

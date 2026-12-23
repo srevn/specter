@@ -83,9 +83,9 @@ pub(crate) enum PreFirePhase {
     /// Self-stable, its run held back ([`crate::coverage::is_held`]). The stable snapshot lives on
     /// `Watch::view`, where the concluding answer was committed when it arrived, so the
     /// tree-reconcile / Watch side keeps a faithful baseline. The reconfirm read, taken once nothing
-    /// holds it, is judged by its own answer, so the verdict does not depend on the splice-mutated
-    /// snapshot. Holding a duplicate `TreeSnapshot` on the variant would only invite drift between
-    /// the two references.
+    /// holds it, or an `absorb` takes it in, is judged by its own answer, so the verdict does not
+    /// depend on the splice-mutated snapshot. Holding a duplicate `TreeSnapshot` on the variant would
+    /// only invite drift between the two references.
     Draining,
 }
 
