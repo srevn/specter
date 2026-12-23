@@ -7,7 +7,7 @@ use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRead,
     ProofAuthority, StateAccount, StateLabel, SubtreeWalk,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Baseline, TreeSnapshot};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -177,6 +177,33 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     let authority = ProofAuthority::certify(denied);
     let stood_in = harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
     assert_eq!(unreadable(&stood_in), [path("/w/a")], "named again after a full read");
+}
+
+/// A look is not sent for a directory its burst could not read, so one that reads all it was sent
+/// for leaves it as it is: the closing read after it meets the directory again and names it no more.
+#[test]
+fn a_look_leaves_what_its_burst_could_not_read_as_it_is() {
+    let mut harness = Harness::new(["/w/a", "/w/d/"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    // `sealed` is made unheard: the closing read of the write alone meets it.
+    harness.disk_mut().create("/w/sealed/");
+    harness.disk_mut().write("/w/a", 1);
+    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("w");
+    let first = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/sealed"]));
+    assert_eq!(unreadable(&first), [path("/w/sealed")]);
+    harness.advance(SETTLE / 2);
+    harness.disk_mut().create("/w/d/e");
+    harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("w");
+    assert_eq!(chains(&harness, "w"), [Path::new("/w/d")], "fixture: a look, at what moved");
+
+    harness.read("w");
+
+    harness.advance_to_read("w");
+    let again = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/sealed"]));
+    assert_eq!(unreadable(&again), []);
 }
 
 /// Of the entries a look's answer claims, in the step its reached deadline sends the closing read,

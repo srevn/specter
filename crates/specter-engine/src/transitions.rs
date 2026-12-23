@@ -561,18 +561,15 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{DescentFinding, HeldAnchor, Watch};
+    use crate::model::DescentFinding;
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
-    use crate::testkit::{
-        DEFAULT_EVENTS, Harness, anchor_request, answer_probe, first_probe_correlation,
-        probe_correlation, probe_requests,
-    };
+    use crate::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-        FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceId,
-        ResourceKind, StateLabel, WatchRequest,
+        FsEvent, ProbeFailure, ProbeOutcome, ProbeRead, ProbeResponse, ProofAuthority, ResourceId,
+        StateLabel, WatchRequest,
     };
     use std::time::{Duration, Instant};
 
@@ -622,14 +619,9 @@ mod tests {
         // A chmod opens a burst, whose closing read stats the file.
         harness.inject("/anchor", FsEvent::Changed(ClassSet::METADATA));
         harness.advance_to_read("w");
-        let (watch, now) = (harness.watch("w").id(), harness.now());
-        let mut engine = harness.into_engine();
-        assert_eq!(
-            engine.watches.get(watch).and_then(Watch::held).map(HeldAnchor::kind),
-            Some(ResourceKind::File)
-        );
+        assert!(matches!(harness.request("w").read, ProbeRead::AnchorFile), "fixture: a stat");
 
-        let _ = answer_probe(&mut engine, watch, proven(dir_snapshot(&[])), now);
+        harness.answer("w", proven(dir_snapshot(&[])));
     }
 
     // ---- a note at a slot no watch holds ----
@@ -770,7 +762,11 @@ mod tests {
             };
 
             let out = engine.dispatch(input, *t);
-            last.probe = first_probe_correlation(&out).or(last.probe);
+            let sent = out.probe_ops().values().find_map(|op| match op {
+                ProbeOp::Probe { request } => Some(request.correlation),
+                ProbeOp::Cancel { .. } => None,
+            });
+            last.probe = sent.or(last.probe);
             if let Some(effect) = out.effects().last() {
                 last.effect = Some(effect.clone());
             }
@@ -787,10 +783,10 @@ mod tests {
             let request = anchor_request("w", "/");
             harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request });
             let (watch, now) = (harness.watch("w").id(), harness.now());
+            let last = Last { probe: Some(harness.request("w").correlation), effect: None };
             let engine = harness.into_engine();
             let resource = engine.watches.get(watch).expect("attached").anchor();
-            let probe = probe_correlation(&engine, watch);
-            (engine, watch, resource, now, Last { probe, effect: None })
+            (engine, watch, resource, now, last)
         }
 
         proptest! {
@@ -821,7 +817,11 @@ mod tests {
                     // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
                     // as -1; the test doesn't care about the difference, only that the running count
                     // stays ≤ 1.)
-                    let probes_emitted = probe_requests(&out).count();
+                    let probes_emitted = out
+                        .probe_ops()
+                        .values()
+                        .filter(|op| matches!(op, ProbeOp::Probe { .. }))
+                        .count();
                     let cancels_emitted = out
                         .probe_ops()
                         .values()

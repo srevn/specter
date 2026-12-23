@@ -4,11 +4,11 @@
 //! while that watch's commands run. Two trees on one anchor share its watch, and each reads a change
 //! there itself.
 
-use super::{chains, detached, read_ms, reads_whole, request};
+use super::{chains, detached, path, read_ms, reads_whole, request};
 use specter_core::{
     ClassSet, Departure, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
     FsEvent, GlobPattern, Holder, ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel,
-    SubtreeScan, Termination, WatchRequest,
+    SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
@@ -216,8 +216,8 @@ fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
     }
 }
 
-/// A draining watch whose anchor is replaced reads the directory that took its name at once, the
-/// deadline its burst was born with standing.
+/// A draining watch whose anchor is replaced reads the directory that took its name at once, its
+/// window open again at the anchor and the deadline its burst was born with standing.
 #[test]
 fn a_draining_watch_whose_anchor_is_replaced_reads_it_at_once_its_deadline_standing() {
     let mut harness = draining();
@@ -238,6 +238,12 @@ fn a_draining_watch_whose_anchor_is_replaced_reads_it_at_once_its_deadline_stand
     };
     assert!(reads_whole(&harness, "parent"), "{:?}", harness.request("parent"));
     assert_eq!(burst.deadline_in_ms, drained.deadline_in_ms);
+    let reopened = WindowAccount {
+        quiet_ms: 0,
+        opened_by: WindowTrigger::Event,
+        opened_path: Some(path("/src")),
+    };
+    assert_eq!(burst.opened, Some(reopened));
 }
 
 /// A nested watch refused its anchor's watch while its command runs holds the outer watch that drains

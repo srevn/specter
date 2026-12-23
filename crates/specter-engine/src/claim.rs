@@ -737,7 +737,7 @@ mod tests {
     mod round {
         use super::*;
         use crate::ProbeOp;
-        use crate::testkit::{DiskWatcher, probes, watches};
+        use crate::testkit::{DiskWatcher, watches};
         use specter_core::{LookOutcome, LossyPath, StateAccount, Watcher};
         use std::path::Path;
         use std::sync::Arc;
@@ -882,10 +882,9 @@ mod tests {
 
             let overflowed = harness.step(Input::SensorOverflow);
 
-            assert!(!probes(&overflowed, watch), "the reseed's walk never leaves");
             assert!(
                 matches!(overflowed.probe_ops().get(&watch), Some(ProbeOp::Cancel { .. })),
-                "its cancel leaves in its place",
+                "a cancel leaves in place of the reseed's walk",
             );
             assert_eq!(harness.watch("a").label(), StateLabel::Parked);
         }

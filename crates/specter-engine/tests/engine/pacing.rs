@@ -21,15 +21,21 @@ fn watching<const N: usize>(paths: [&str; N]) -> Harness {
 
 /// A storm of writes denser than a `settle` holds the burst at rest until it stops: the read is sent
 /// a `settle` after the last write, not before it and not later, and concludes there, unforced, far
-/// below the burst's deadline.
+/// below the burst's deadline. Each write moves the window alone, and no instant the burst is due
+/// at: its rest, as it falls, rests it again until the close.
 #[test]
 fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let mut harness = watching(["/src/a.rs"]);
 
     // Eight writes, a half settle apart: each moves the close a settle past it.
     for size in 1..=8 {
+        let due = harness.engine().next_due();
         harness.disk_mut().write("/src/a.rs", size);
         harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+        assert!(
+            due.is_none_or(|at| harness.engine().next_due() == Some(at)),
+            "write {size} moves the instant the burst is due at",
+        );
         harness.advance(SETTLE / 2);
     }
     assert!(!harness.watch("build").is_probing(), "a half settle after the last write, it rests");
