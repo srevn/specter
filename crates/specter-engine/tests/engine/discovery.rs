@@ -127,7 +127,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 
     let template = harness.watch("disc").id();
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the pass ends the burst");
-    assert!(out.effects().is_empty(), "a dynamic watch runs nothing");
+    assert!(out.effects.is_empty(), "a dynamic watch runs nothing");
     assert_eq!(
         mints(&out),
         [
@@ -243,11 +243,11 @@ fn a_prefix_found_at_once_enumerates_cold() {
 
     let out = harness.conclude("disc");
 
-    assert!(out.effects().is_empty(), "a dynamic watch runs nothing");
+    assert!(out.effects.is_empty(), "a dynamic watch runs nothing");
     let template = harness.watch("disc").id();
     assert_eq!(mints(&out), [(template, path("/data/x"), MintEntry::Enumerated)]);
     let pinned = harness.read("disc@/data/x");
-    assert!(pinned.effects().is_empty(), "a first enumeration's Seed pins");
+    assert!(pinned.effects.is_empty(), "a first enumeration's Seed pins");
     assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Idle);
 }
 
@@ -281,7 +281,7 @@ fn witnessed_appearance_mints_a_watch_that_fires() {
     let template = harness.watch("disc").id();
     assert_eq!(mints(&out), [(template, path("/srv/app"), MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/srv/app");
-    assert_eq!(fired.effects().len(), 1, "the appearance runs its watch, nothing heard after it");
+    assert_eq!(fired.effects.len(), 1, "the appearance runs its watch, nothing heard after it");
 }
 
 /// A prefix a look saw absent arrives with a match in it (`mv staging/in /data/in`): what came with
@@ -300,7 +300,7 @@ fn a_prefix_seen_absent_delivers_what_it_holds_as_appearances() {
     let template = harness.watch("disc").id();
     assert_eq!(mints(&out), [(template, path("/data/in/a"), MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/data/in/a");
-    let ran: Vec<&str> = fired.effects().iter().map(|effect| &*effect.watch_name).collect();
+    let ran: Vec<&str> = fired.effects.iter().map(|effect| &*effect.watch_name).collect();
     assert_eq!(ran, ["disc@/data/in/a"], "the delivered match runs");
 }
 
@@ -450,7 +450,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     let replaced = harness.conclude("disc");
     assert_eq!(mints(&replaced), [(template, path("/srv/a/current"), MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/srv/a/current");
-    assert_eq!(fired.effects().len(), 1, "a file in a link's place runs, a change witnessed");
+    assert_eq!(fired.effects.len(), 1, "a file in a link's place runs, a change witnessed");
 }
 
 /// A match a symbolic link takes the place of has left the set: its directory's listing answers for
@@ -796,7 +796,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the dynamic watch stays at rest");
     assert_eq!(harness.watch("disc@/srv/a/log").label(), StateLabel::Batching, "the match's wakes");
     let fired = harness.conclude("disc@/srv/a/log");
-    assert_eq!(fired.effects().len(), 1, "the match's watch runs on its own tree's change");
+    assert_eq!(fired.effects.len(), 1, "the match's watch runs on its own tree's change");
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
     assert_eq!(minted(&harness, "disc"), ["disc@/srv/a/log"], "nothing minted again");
 }
@@ -827,7 +827,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let line =
         Diagnostic::WatchFired { watch: watch.clone(), count: NonZeroU32::MIN, forced: None };
     assert!(fired.diagnostics.contains(&line), "{:?}", fired.diagnostics);
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     harness.step(completion());
     let late = harness.step(completion());
@@ -868,7 +868,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
     harness.disk_mut().create("/data/a/f");
     harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let folded = harness.conclude("disc@/data/a");
-    assert!(folded.effects().is_empty(), "the match's burst folds, not runs");
+    assert!(folded.effects.is_empty(), "the match's burst folds, not runs");
     let a = harness.watch("disc@/data/a").reference();
     let fold = Diagnostic::QuiescenceAbsorbed { watch: a };
     assert!(folded.diagnostics.contains(&fold), "{:?}", folded.diagnostics);
@@ -897,7 +897,7 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_watch() {
     let fired = harness.read("outer");
 
     assert_ne!(harness.watch("outer").label(), StateLabel::Draining, "nothing holds it back");
-    assert_eq!(fired.effects().len(), 1, "the outer watch runs past the walk");
+    assert_eq!(fired.effects.len(), 1, "the outer watch runs past the walk");
 }
 
 /// A match's watch reading in another watch's tree holds that watch's run back, through the dynamic
@@ -926,7 +926,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     assert!(harness.watch("disc@/srv/apps/a/log").is_probing(), "the match's read in flight");
     let out = harness.read("outer");
 
-    assert!(out.effects().is_empty(), "held back, not run");
+    assert!(out.effects.is_empty(), "held back, not run");
     let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("the outer watch drains: {:?}", harness.watch("outer").state(harness.now()))
     };
@@ -1000,7 +1000,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     assert_eq!(mints(&back), [(template, path("/data/x.log"), MintEntry::Appeared)]);
     assert_ne!(harness.watch("disc@/data/x.log").id(), old.id, "another watch, under the name");
     let fired = harness.conclude("disc@/data/x.log");
-    assert_eq!(fired.effects().len(), 1, "a new drop owes a run");
+    assert_eq!(fired.effects.len(), 1, "a new drop owes a run");
 }
 
 /// An atomic save over a match is its watch's to hold: it finds the replacement in the step the last
@@ -1023,7 +1023,7 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
 
     harness.disk_mut().replace("/data/x.log");
     let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
-    assert!(loss.effects().is_empty());
+    assert!(loss.effects.is_empty());
     assert!(detached(&loss).is_empty(), "the pass, not the loss, reaps: {:?}", loss.diagnostics);
     assert_eq!(harness.watch("disc@/data/x.log").label(), StateLabel::Verifying, "found at once");
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -1033,7 +1033,7 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
     let fired = harness.conclude("disc@/data/x.log");
     let pass = harness.conclude("disc");
 
-    assert_eq!(fired.effects().len(), 1, "the replacement runs through the watch that stood");
+    assert_eq!(fired.effects.len(), 1, "the replacement runs through the watch that stood");
     assert!(
         detached(&pass).is_empty() && mints(&pass).is_empty(),
         "the replaced match stands: {:?}",
@@ -1271,5 +1271,5 @@ fn overflow_reseed_recovers_missed_mints() {
     assert_eq!(minted(&harness, "disc"), ["disc@/data/x", "disc@/data/y", "disc@/data/z"]);
 
     let fired = harness.conclude("disc@/data/z");
-    assert_eq!(fired.effects().len(), 1, "a match made in the blind window runs on the reseed");
+    assert_eq!(fired.effects.len(), 1, "a match made in the blind window runs on the reseed");
 }

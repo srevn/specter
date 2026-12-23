@@ -13,7 +13,7 @@ use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use crate::loader::CONFIG_WATCH;
 use specter_core::{Diagnostic, EffectCompletion, EffectOutcome, Termination};
-use specter_engine::{Input, ProbeOp, StepOutput, StepOutputParts};
+use specter_engine::{Input, ProbeOp, StepOutput};
 use specter_sensor::FsWatcher;
 use std::time::{Instant, SystemTime};
 
@@ -31,8 +31,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// actuator says, on its own thread, of a read or a run the step sent follows them, and so do
     /// the lines of the daemon's own run, said here.
     ///
-    /// **Probe ops dispatch directly.** [`StepOutput::into_parts`] yields an owner-keyed map (at
-    /// most one op per owner by construction), the producer-side image of the prober's own `expected`
+    /// **Probe ops dispatch directly.** [`StepOutput::probe_ops`] is an owner-keyed map (at most
+    /// one op per owner by construction), the producer-side image of the prober's own `expected`
     /// map. So the prober's non-commuting `submit` / `cancel` never see a superseded same-owner pair:
     /// the shape collapses it before the wire. Probe *correctness* is the engine's — a stale or
     /// superseded response folds to `StaleProbeResponse` at its response gate, never this drain's.
@@ -45,7 +45,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops: it fails
     /// only once the actuator's run is over.
     pub(super) fn forward(&mut self, out: StepOutput, now: Instant) {
-        let StepOutputParts { probe_ops, effects, diagnostics } = out.into_parts();
+        let StepOutput { probe_ops, effects, diagnostics } = out;
 
         self.forward_diagnostics(&diagnostics);
 

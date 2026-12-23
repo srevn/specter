@@ -98,7 +98,7 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
 
     let read = harness.read("w");
 
-    assert!(read.effects().is_empty(), "d, shown for the first time, concludes nothing");
+    assert!(read.effects.is_empty(), "d, shown for the first time, concludes nothing");
     assert_eq!(listed(&harness), ["d"], "the answer is the view");
     assert_eq!(harness.watcher().asks()[asked..], ["/w/d"], "and d is watched from it");
 
@@ -133,7 +133,7 @@ fn a_file_carried_across_a_directory_swap_keeps_its_watch() {
 
     assert_eq!(harness.watcher().asks()[asked..], ["/w/d"]);
     assert_eq!(harness.watcher().watched("/w/d/f"), Some(DEFAULT_EVENTS));
-    assert_eq!(fired.effects().len(), 1, "another directory runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "another directory runs: {:?}", fired.diagnostics);
 }
 
 /// A read that could not read a directory names it at the first answer that meets it, and again only
@@ -164,7 +164,7 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     harness.disk_mut().create("/w/c");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     let full = harness.read("w");
-    assert!(full.effects().is_empty(), "the change heard inside the read keeps its window open");
+    assert!(full.effects.is_empty(), "the change heard inside the read keeps its window open");
 
     // `a`, listed by the full read, cannot be read again: the walker stands that listing in for it
     // and names it.

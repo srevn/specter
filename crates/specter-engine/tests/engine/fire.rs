@@ -63,7 +63,7 @@ fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
 
 /// Whether `fired` runs one command, on the file `relative` names under its anchor.
 fn runs_file(fired: &StepOutput, relative: &str) -> bool {
-    matches!(fired.effects(), [effect] if effect.file().is_some_and(|f| f.as_str() == relative))
+    matches!(&fired.effects[..], [effect] if effect.file().is_some_and(|f| f.as_str() == relative))
 }
 
 /// A run whose command writes nothing a watch hears ends with its last command, sending no read after
@@ -83,7 +83,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
 
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
     let again = harness.conclude("test");
-    assert!(again.effects().is_empty(), "a view equal to its baseline runs nothing");
+    assert!(again.effects.is_empty(), "a view equal to its baseline runs nothing");
     assert_eq!(harness.watch("test").label(), StateLabel::Idle);
 }
 
@@ -100,7 +100,7 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
 
     let fired = harness.conclude("test");
 
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     let ReactionAccount::Spawn { parameters, .. } = harness.watch("test").reaction() else {
         panic!("a watch runs its program")
     };
@@ -133,7 +133,7 @@ fn a_run_whose_program_names_the_diff_is_handed_it() {
 
     let fired = harness.conclude("fmt");
 
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     let diff = effect.diff().expect("its program names the diff");
     let created: Vec<&str> = diff.created.iter().map(|entry| entry.relative.as_str()).collect();
     assert_eq!(created, ["new.rs"]);
@@ -157,7 +157,7 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
     let fired = harness.read("build");
 
     assert!(matches!(harness.watch("build").view(), Some(TreeSnapshot::File(_))), "a file's view");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert_eq!((&*effect.anchor_path, effect.anchor_kind), (file, ResourceKind::File));
     assert_eq!(effect.target_path(), file, "over the file itself");
 }
@@ -263,7 +263,7 @@ fn an_entry_gone_while_the_read_after_the_run_is_in_flight_is_run_on() {
     harness.read("test");
     let next = harness.conclude("test");
 
-    assert_eq!(next.effects().len(), 1, "{:?}", next.diagnostics);
+    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
 }
 
 /// A run that left nothing to read restarts at its last completion where what it leaves names
@@ -482,7 +482,7 @@ fn an_anchor_replaced_while_the_read_after_its_run_is_in_flight_is_held_and_run_
         Diagnostic::StaleProbeResponse { owner: rebase.owner, correlation: rebase.correlation };
     assert_eq!(stale.diagnostics[..], [line]);
     let again = harness.conclude("test");
-    assert_eq!(again.effects().len(), 1, "a.rs gone with the last one: {:?}", again.diagnostics);
+    assert_eq!(again.effects.len(), 1, "a.rs gone with the last one: {:?}", again.diagnostics);
 }
 
 /// An overflow while the command runs is the run's: the run absorbs the whole subtree, so the read
@@ -518,7 +518,7 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     harness.advance_to_read("test");
     assert!(reads_whole(&harness, "test"), "its closing read: {:?}", harness.request("test"));
     let next = harness.read("test");
-    assert_eq!(next.effects().len(), 1, "{:?}", next.diagnostics);
+    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
 }
 
 /// A watch whose anchor refuses its kernel watch while its command runs, as an overflow asks for it
@@ -556,7 +556,7 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
         harness.watcher_mut().accept("/var/w");
         harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
         let back = harness.conclude("test");
-        assert_eq!(back.effects().len(), runs, "{:?}", back.diagnostics);
+        assert_eq!(back.effects.len(), runs, "{:?}", back.diagnostics);
     }
 }
 
@@ -619,7 +619,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     assert!(harness.watch("test").is_probing(), "a Seed reads at its birth");
 
     let seeded = harness.read("test");
-    assert!(seeded.effects().is_empty(), "a first read runs nothing");
+    assert!(seeded.effects.is_empty(), "a first read runs nothing");
     assert_eq!(
         harness.watch("test").state(harness.now()),
         StateAccount::Idle { left_unread: None }
@@ -643,8 +643,8 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     }
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("fmt");
-    let [effect_a, effect_b] = fired.effects() else {
-        panic!("an Effect a file: {:?}", fired.effects())
+    let [effect_a, effect_b] = &fired.effects[..] else {
+        panic!("an Effect a file: {:?}", fired.effects)
     };
     let counted = fired.diagnostics.iter().find_map(|line| match line {
         Diagnostic::WatchFired { count, .. } => Some(count.get()),
@@ -703,7 +703,7 @@ fn a_per_file_run_of_files_created_written_and_renamed() {
     let fired = harness.conclude("fmt");
 
     let files: Vec<(Option<&str>, u64)> = fired
-        .effects()
+        .effects
         .iter()
         .map(|effect| (effect.file().map(EntryPath::as_str), effect.correlation.as_u64()))
         .collect();
@@ -760,7 +760,7 @@ fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let removal = harness.detach("test");
 
     assert_eq!(detached(&removal), [(test, DetachReason::Removed, None)]);
-    let cancel = removal.probe_ops().get(&watch);
+    let cancel = removal.probe_ops.get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert_eq!(harness.engine().active_count(), 0);
 
@@ -858,7 +858,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     harness.end_run("test", EffectOutcome::Ok);
     let rebased = harness.read("test");
 
-    assert!(rebased.effects().is_empty(), "the edit runs no command of its own");
+    assert!(rebased.effects.is_empty(), "the edit runs no command of its own");
     let test = harness.watch("test");
     assert_eq!(test.label(), StateLabel::Idle);
     let Baseline::Snapshot(TreeSnapshot::Dir(listing)) = test.baseline() else {
@@ -894,7 +894,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
 
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let phantom = harness.conclude("test");
-    assert!(phantom.effects().is_empty(), "the tree the run left runs nothing again");
+    assert!(phantom.effects.is_empty(), "the tree the run left runs nothing again");
     assert_eq!(harness.watch("test").label(), StateLabel::Idle);
     assert_eq!(
         suppressed(&harness),
@@ -915,7 +915,7 @@ fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let concluded = harness.conclude("fmt");
 
-    assert!(concluded.effects().is_empty(), "a deletion hands a per-file watch no file");
+    assert!(concluded.effects.is_empty(), "a deletion hands a per-file watch no file");
     let fmt = harness.watch("fmt");
     let Some(TreeSnapshot::Dir(listing)) = fmt.view() else {
         panic!("a listing: {:?}", fmt.view())
@@ -939,7 +939,7 @@ fn a_per_file_watch_runs_no_directory_a_change_makes() {
     let fired = harness.conclude("fmt");
 
     let files: Vec<Option<&str>> =
-        fired.effects().iter().map(|effect| effect.file().map(EntryPath::as_str)).collect();
+        fired.effects.iter().map(|effect| effect.file().map(EntryPath::as_str)).collect();
     assert_eq!(files, [Some("main.rs")], "newdir runs nothing");
 }
 
@@ -956,7 +956,7 @@ fn a_file_renamed_into_place_runs_once_under_its_new_name() {
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("fmt");
 
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert_eq!(effect.file().map(EntryPath::as_str), Some("a.rs"));
     let diff = effect.diff().expect("a per-file run carries its diff");
     let [Rename { from, to }] = &diff.renamed[..] else { panic!("one rename: {diff:?}") };
@@ -988,7 +988,7 @@ fn fire_cycle_per_file_suppresses_post_rebase_phantom_for_non_idempotent_format(
 
     harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
     let phantom = harness.conclude("fmt");
-    assert!(phantom.effects().is_empty(), "the file as the baseline holds it runs nothing");
+    assert!(phantom.effects.is_empty(), "the file as the baseline holds it runs nothing");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
 }
 
@@ -1031,14 +1031,14 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
     harness.inject("/dest", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("build");
     let seen = harness.read("build");
-    assert!(seen.effects().is_empty(), "the file seen for the first time is still moving");
+    assert!(seen.effects.is_empty(), "the file seen for the first time is still moving");
 
     harness.disk_mut().write("/dest/scp.bin", 4096);
     harness.advance_to_read("build");
     let grown = harness.read("build");
-    assert!(grown.effects().is_empty(), "the file grown, which no event said, is still moving");
+    assert!(grown.effects.is_empty(), "the file grown, which no event said, is still moving");
 
     harness.advance_to_read("build");
     let still = harness.read("build");
-    assert_eq!(still.effects().len(), 1, "the read that finds nothing new runs once");
+    assert_eq!(still.effects.len(), 1, "the read that finds nothing new runs once");
 }

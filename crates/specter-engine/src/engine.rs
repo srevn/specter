@@ -6,8 +6,8 @@ use crate::counter::MonotonicCounter;
 use crate::graft::release_view;
 use crate::input::Input;
 use crate::model::{ClaimKey, Tree, Watch, Watches};
-use crate::output::StepOutput;
 use crate::probe::ProbeOp;
+use crate::step::{Step, StepOutput};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
@@ -56,47 +56,32 @@ impl Engine {
     /// each draining watch that nothing holds any more is rested for its reconfirm read.
     #[must_use]
     pub fn step(&mut self, input: Input, now: Instant, watcher: &mut impl Watcher) -> StepOutput {
-        let mut out = self.dispatch(input, now);
-        self.answer_watches(watcher, now, &mut out);
+        let mut step = self.dispatch(input, now);
+        self.answer_watches(watcher, &mut step);
         // By the holds the step leaves: one let go and taken up again inside it, or cut and made
         // anew by a watch that takes another's place, releases no one.
-        if out.hold_dropped {
+        if step.hold_dropped {
             self.sweep_draining();
         }
-        out
+        step.into_output()
     }
 
-    /// The pure step: `input` at `now`, deterministic and total, with no call out. What it hands
-    /// back holds the slots it owes the sensor a word on and the watches it sends down their paths,
-    /// left in it for the round ([`Self::answer_watches`]), and whether a hold may have dropped,
-    /// for the step's end ([`Self::step`]).
+    /// The pure step: `input` at `now`, deterministic and total, with no call out. What it owes is
+    /// left owed ([`Step`]): its asks and its looks for the round ([`Self::answer_watches`]), and
+    /// whether a hold may have dropped for the step's end ([`Self::step`]).
     #[must_use]
-    pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> StepOutput {
-        let mut out = StepOutput::default();
+    pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> Step {
+        let mut step = Step::new(now);
         match input {
-            Input::FsEvent { resource, event } => {
-                self.on_fs_event(resource, event, now, &mut out);
-            }
-            Input::ProbeResponse(probe_response) => {
-                self.on_probe_response(probe_response, now, &mut out);
-            }
-            Input::Due => {
-                self.on_due(now, &mut out);
-            }
-            Input::EffectComplete(completion) => {
-                self.on_effect_complete(completion, now, &mut out);
-            }
-            Input::SensorOverflow => {
-                self.on_sensor_overflow(now, &mut out);
-            }
-            Input::Watches(wanted) => {
-                self.on_watches(&wanted, &mut out);
-            }
-            Input::ArmAbsorb { watch, duration } => {
-                self.on_arm_absorb(watch, duration, now, &mut out);
-            }
+            Input::FsEvent { resource, event } => self.on_fs_event(resource, event, &mut step),
+            Input::ProbeResponse(response) => self.on_probe_response(response, &mut step),
+            Input::Due => self.on_due(&mut step),
+            Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
+            Input::SensorOverflow => self.on_sensor_overflow(&mut step),
+            Input::Watches(wanted) => self.on_watches(&wanted, &mut step),
+            Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(watch, duration, &mut step),
         }
-        out
+        step
     }
 
     /// File the watch `request` asks for ([`Watch::requested`]) where its target says: at the anchor
@@ -108,10 +93,10 @@ impl Engine {
     /// No path is refused: the target's is one the Tree holds, by its type
     /// ([`specter_core::AttachPath`]), and each slot on it is made where the Tree holds none. No
     /// slot's kind starts or shortens the look down it.
-    pub(crate) fn attach(&mut self, request: &WatchRequest, out: &mut StepOutput) {
+    pub(crate) fn attach(&mut self, request: &WatchRequest, step: &mut Step) {
         let anchor = self.tree.ensure_path(request.target.path());
-        let id = self.register(Watch::requested(anchor, request), out);
-        out.descents.insert(id);
+        let id = self.register(Watch::requested(anchor, request), step);
+        step.descents.insert(id);
     }
 
     /// File the match `template` mints at `terminus`, entering its set as `entry` — the one way a
@@ -126,7 +111,7 @@ impl Engine {
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `WatchAttached`.
     pub(crate) fn mint(
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
-        out: &mut StepOutput,
+        step: &mut Step,
     ) {
         let witness = match entry {
             MintEntry::Enumerated => DescentWitness::Unobserved,
@@ -148,22 +133,17 @@ impl Engine {
             return;
         };
         let path = Arc::clone(watch.path());
-        let id = self.register(watch, out);
-        self.claim_anchor(id, out);
-        out.diagnostics.push(Diagnostic::DiscoveryMinted {
-            watch: reference,
-            path: path.into(),
-            kind,
-            entry,
-        });
+        let id = self.register(watch, step);
+        self.claim_anchor(id, step);
+        step.say(Diagnostic::DiscoveryMinted { watch: reference, path: path.into(), kind, entry });
     }
 
     /// File `watch` and narrate [`Diagnostic::WatchAttached`] — the one point a watch enters the
     /// registry, for either entry, and the line's sole emitter.
-    fn register(&mut self, watch: Watch, out: &mut StepOutput) -> WatchId {
+    fn register(&mut self, watch: Watch, step: &mut Step) -> WatchId {
         let id = self.watches.insert(&mut self.tree, watch);
         let watch = self.watches.get(id).expect("a watch is held from its filing");
-        out.diagnostics.push(Diagnostic::WatchAttached { watch: watch.reference(id) });
+        step.say(Diagnostic::WatchAttached { watch: watch.reference(id) });
         id
     }
 
@@ -185,13 +165,13 @@ impl Engine {
     /// **A dynamic watch's matches leave first**, whatever `reason` removed it: each is detached,
     /// under [`DetachReason::TemplateDetached`], while the dynamic watch it reads through stands.
     /// No other watch leaves, so a caller may collect the watches it detaches before the first.
-    pub(crate) fn detach(&mut self, id: WatchId, reason: DetachReason, out: &mut StepOutput) {
+    pub(crate) fn detach(&mut self, id: WatchId, reason: DetachReason, step: &mut Step) {
         let Some(watch) = self.watches.get(id) else {
             debug_assert!(false, "a detach is handed a watch the registry holds (watch = {id:?})");
             return;
         };
         // Said first, so each match's lines read as what its detach caused.
-        out.diagnostics.push(Diagnostic::WatchDetached {
+        step.say(Diagnostic::WatchDetached {
             watch: watch.reference(id),
             reason,
             running: watch.state().outstanding(),
@@ -201,25 +181,25 @@ impl Engine {
         let matches: SmallVec<[WatchId; 4]> =
             self.watches.minted(id).map(|(_, watch)| watch).collect();
         for minted in matches {
-            self.detach(minted, DetachReason::TemplateDetached, out);
+            self.detach(minted, DetachReason::TemplateDetached, step);
         }
         // While the registry holds the watch, whose view names the claims under it. No detach runs
         // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
         if let Some(held) = self.watches.get(id).and_then(Watch::held) {
             if held.walk().is_some() {
-                out.push_probe_op(ProbeOp::Cancel { owner: id });
+                step.push_probe_op(ProbeOp::Cancel { owner: id });
             }
-            release_view(held, id, anchor, &mut self.tree, out);
+            release_view(held, id, anchor, &mut self.tree, step);
         }
-        release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), out);
+        release_watch(&mut self.tree, anchor, ClaimKey::Anchor(id), step);
         if let Some(prefix) = prefix {
-            release_watch(&mut self.tree, prefix, ClaimKey::Prefix(id), out);
+            release_watch(&mut self.tree, prefix, ClaimKey::Prefix(id), step);
         }
         // The registry keeps a dynamic watch that still holds a match, which only a cascade above
         // that left one hands it: in a release build it then stands with its claims let go, inert.
         self.watches.remove(&mut self.tree, id);
         // One at rest too: it held no one itself, and another's hold may have passed through it.
-        out.hold_dropped = true;
+        step.hold_dropped = true;
     }
 
     /// When the engine is next due: the earliest instant a burst acts at with nothing said to it,

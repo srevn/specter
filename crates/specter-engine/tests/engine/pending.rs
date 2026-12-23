@@ -29,10 +29,10 @@ fn pending_path_witnessed_appearance_fires() {
 
     harness.disk_mut().create("/watch/app.log");
     let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    assert!(found.effects().is_empty(), "finding the anchor runs nothing");
+    assert!(found.effects.is_empty(), "finding the anchor runs nothing");
     assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
     let first = harness.read("pending");
-    assert!(first.effects().is_empty(), "a read over no view reopens the window");
+    assert!(first.effects.is_empty(), "a read over no view reopens the window");
     harness.conclude("pending");
 
     harness.end_run("pending", EffectOutcome::Ok);
@@ -40,7 +40,7 @@ fn pending_path_witnessed_appearance_fires() {
     harness.disk_mut().write("/watch/app.log", 1);
     harness.inject("/watch/app.log", FsEvent::Changed(ClassSet::CONTENT));
     let written = harness.conclude("pending");
-    assert_eq!(written.effects().len(), 1, "a write to its file runs again");
+    assert_eq!(written.effects.len(), 1, "a write to its file runs again");
 }
 
 /// The deadline falls while a witnessed appearance's Seed takes its read at its birth: that read is
@@ -58,8 +58,8 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     assert_eq!(harness.request("pending").correlation, first_read, "the read in flight is kept");
     let out = harness.read("pending");
 
-    let [effect] = out.effects() else {
-        panic!("its answer is the burst's last: {:?}", out.effects())
+    let [effect] = &out.effects[..] else {
+        panic!("its answer is the burst's last: {:?}", out.effects)
     };
     assert!(effect.forced, "the deadline cut the appearance's window short");
     let fired = out.diagnostics.iter().find_map(|line| match line {
@@ -83,7 +83,7 @@ fn an_attach_over_a_path_that_is_there_pins_and_says_no_line() {
     assert_eq!(harness.watcher().looks(), ["/watch", "/watch/a", "/watch/a/b"]);
     assert_eq!(harness.watcher().asks(), ["/watch/a/b", "/watch/a"]);
     let seeded = harness.read("there");
-    assert!(seeded.effects().is_empty(), "the cold Seed pins");
+    assert!(seeded.effects.is_empty(), "the cold Seed pins");
     let ReactionAccount::Spawn { history, .. } = harness.watch("there").reaction() else {
         panic!("a watch runs its program")
     };
@@ -111,10 +111,10 @@ fn a_prefix_gone_unheard_is_found_by_the_next_look_and_its_return_runs() {
     harness.disk_mut().create("/watch/a/");
     harness.disk_mut().create("/watch/a/b");
     let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    assert!(found.effects().is_empty(), "finding the anchor runs nothing");
+    assert!(found.effects.is_empty(), "finding the anchor runs nothing");
     harness.read("vanish");
     let fired = harness.conclude("vanish");
-    assert_eq!(fired.effects().len(), 1, "the path made again runs");
+    assert_eq!(fired.effects.len(), 1, "the path made again runs");
 }
 
 /// A lookup the path refuses, under a directory the daemon may not search, stops the watch there:

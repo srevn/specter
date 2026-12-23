@@ -15,8 +15,8 @@ mod fire;
 mod graft;
 mod input;
 mod model;
-mod output;
 mod probe;
+mod step;
 mod transitions;
 mod wanted;
 
@@ -24,8 +24,8 @@ pub use account::{ReactionAccount, WatchAccount};
 pub use engine::Engine;
 pub use input::Input;
 pub use model::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
-pub use output::{StepOutput, StepOutputParts};
 pub use probe::ProbeOp;
+pub use step::StepOutput;
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

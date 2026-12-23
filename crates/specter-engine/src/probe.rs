@@ -3,7 +3,7 @@
 use crate::Engine;
 use crate::discovery::narrate_denied;
 use crate::model::{HeldAnchor, PreFireBurst, TreeSnapshot, Walk, Watch};
-use crate::output::StepOutput;
+use crate::step::Step;
 use specter_core::{
     Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead,
     ProbeRequest, ProofAuthority, ProofObligation, ResourceId, ResourceKind, SubtreeWalk, WatchId,
@@ -38,7 +38,7 @@ impl Engine {
     /// one that found no burst to write to asks for nothing, so no walk is out that no burst waits
     /// for.
     pub(crate) fn emit_owner_probe(
-        &self, owner: WatchId, obligation: ProofObligation, out: &mut StepOutput,
+        &self, owner: WatchId, obligation: ProofObligation, step: &mut Step,
     ) {
         let Some((watch, held, walk)) = self.watches.get(owner).and_then(|watch| {
             let held = watch.held()?;
@@ -46,7 +46,7 @@ impl Engine {
         }) else {
             return;
         };
-        out.push_probe_op(ProbeOp::Probe {
+        step.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest {
                 owner,
                 correlation: walk.correlation,
@@ -89,7 +89,7 @@ pub(crate) enum WalkAnswer {
 /// ([`Engine::on_read_answer`], [`Engine::on_rebase_answer`]).
 pub(crate) fn certify_answer(
     id: WatchId, watch: &Watch, held: &HeldAnchor, walk: &Walk, outcome: ProbeOutcome,
-    out: &mut StepOutput,
+    step: &mut Step,
 ) -> WalkAnswer {
     let root = &walk.root;
     let (tree, authority) = match outcome {
@@ -99,7 +99,7 @@ pub(crate) fn certify_answer(
             (TreeSnapshot::Dir(snapshot), authority)
         }
         ProbeOutcome::Vanished if root.is_base() => {
-            out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
+            step.say(Diagnostic::ProbeVanished { watch: watch.reference(id) });
             return WalkAnswer::Vanished;
         }
         // An `rm -rf` racing the walk: the anchor stands, and no line is said.
@@ -111,7 +111,7 @@ pub(crate) fn certify_answer(
             return WalkAnswer::Unread(NonEmptyPathSet::new(unread));
         }
         ProbeOutcome::Failed(failure) => {
-            out.diagnostics.push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
+            step.say(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
             return match failure {
                 ProbeFailure::Denied { .. } => WalkAnswer::Denied(watch.anchor()),
                 ProbeFailure::Pressure { .. } => WalkAnswer::Unread(None),
@@ -127,12 +127,12 @@ pub(crate) fn certify_answer(
             "walker contract violated: response {response_kind:?} \
              for kind {prior_kind:?} (watch = {id:?})",
         );
-        out.diagnostics.push(Diagnostic::AnchorKindMismatch {
+        step.say(Diagnostic::AnchorKindMismatch {
             watch: watch.reference(id),
             prior_kind,
             response_kind,
         });
-        return certify_answer(id, watch, held, walk, ProbeOutcome::Vanished, out);
+        return certify_answer(id, watch, held, walk, ProbeOutcome::Vanished, step);
     }
     match authority {
         ProofAuthority::Authoritative => WalkAnswer::Read(root.clone(), tree),
@@ -142,7 +142,7 @@ pub(crate) fn certify_answer(
             if watch.scan_config().denial() == Denial::Bound
                 && watch.pre_fire_burst().is_some_and(PreFireBurst::reads_last) =>
         {
-            narrate_denied(&watch.reference(id), &denied, out);
+            narrate_denied(&watch.reference(id), &denied, step);
             WalkAnswer::Read(root.clone(), tree)
         }
         ProofAuthority::Undischarged { denied } => WalkAnswer::Unread(Some(denied)),

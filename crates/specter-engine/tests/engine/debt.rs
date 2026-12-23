@@ -71,9 +71,9 @@ fn what_an_abandoned_burst_left_owed_rides_the_next_bursts_read_and_runs() {
     // change it shows that no event of this burst announced, so the window reopens, and the read a
     // settle on runs it.
     let reopened = harness.read("test");
-    assert!(reopened.effects().is_empty(), "a change no event of this burst announced reopens");
+    assert!(reopened.effects.is_empty(), "a change no event of this burst announced reopens");
     let fired = harness.conclude("test");
-    assert!(!fired.effects().is_empty(), "the witnessed change runs once the obstruction heals");
+    assert!(!fired.effects.is_empty(), "the witnessed change runs once the obstruction heals");
 }
 
 /// A directory no walk can read is named once a burst: not again as a burst gives up over it, and
@@ -144,10 +144,10 @@ fn what_is_left_owed_opens_the_window_of_the_seed_born_over_it() {
     );
 
     let rested = harness.read("test");
-    assert!(rested.effects().is_empty(), "the Seed rests on its first read");
+    assert!(rested.effects.is_empty(), "the Seed rests on its first read");
     assert_eq!(harness.watch("test").label(), StateLabel::Batching);
     let ran = harness.conclude("test");
-    assert_eq!(ran.effects().len(), 1, "its conclusion runs: the write to `a` was never read");
+    assert_eq!(ran.effects.len(), 1, "its conclusion runs: the write to `a` was never read");
 }
 
 /// A watch whose first read gave up holds no view and owes the whole tree a read: the next change

@@ -2,7 +2,7 @@
 //! watch that leaves before any that arrives.
 
 use crate::Engine;
-use crate::output::StepOutput;
+use crate::step::Step;
 use smallvec::SmallVec;
 use specter_core::{DetachReason, Diagnostic, WatchId, WatchSet};
 
@@ -14,7 +14,7 @@ impl Engine {
     /// Each leaver's `watch_detached`, with what follows from it, is said in the names' order; then
     /// each `watch_rebound` or `watch_attached`, in the names' order. A replaced watch's two lines
     /// are in one step, apart.
-    pub(crate) fn on_watches(&mut self, wanted: &WatchSet, out: &mut StepOutput) {
+    pub(crate) fn on_watches(&mut self, wanted: &WatchSet, step: &mut Step) {
         // Every leaver before any arrival, since a replaced watch's successor takes its name.
         // Collected first: a detach writes the registry this reads.
         let leavers: SmallVec<[(WatchId, DetachReason); 4]> = self
@@ -27,7 +27,7 @@ impl Engine {
             })
             .collect();
         for (id, reason) in leavers {
-            self.detach(id, reason, out);
+            self.detach(id, reason, step);
         }
         for request in wanted.iter() {
             match self.watches.find_requested(&request.name) {
@@ -38,11 +38,10 @@ impl Engine {
                     if let Some(watch) = self.watches.get_mut(id)
                         && watch.rebind(&request.parameters)
                     {
-                        out.diagnostics
-                            .push(Diagnostic::WatchRebound { watch: watch.reference(id) });
+                        step.say(Diagnostic::WatchRebound { watch: watch.reference(id) });
                     }
                 }
-                None => self.attach(request, out),
+                None => self.attach(request, step),
             }
         }
     }

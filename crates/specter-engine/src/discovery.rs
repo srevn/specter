@@ -29,7 +29,7 @@
 
 use crate::Engine;
 use crate::model::{MintNarration, Reaction, Tree};
-use crate::output::StepOutput;
+use crate::step::Step;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
@@ -166,11 +166,13 @@ fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
 
 /// Name, in path order, every directory the walk of the dynamic watch `watch` had cause to read and
 /// could not: what a pass at its ceiling goes on without.
-pub(crate) fn narrate_denied(watch: &WatchRef, denied: &NonEmptyPathSet, out: &mut StepOutput) {
-    out.diagnostics.extend(denied.iter().map(|path| Diagnostic::DiscoveryDenied {
-        watch: watch.clone(),
-        path: Arc::clone(path).into(),
-    }));
+pub(crate) fn narrate_denied(watch: &WatchRef, denied: &NonEmptyPathSet, step: &mut Step) {
+    for path in denied.iter() {
+        step.say(Diagnostic::DiscoveryDenied {
+            watch: watch.clone(),
+            path: Arc::clone(path).into(),
+        });
+    }
 }
 
 impl Engine {
@@ -178,17 +180,17 @@ impl Engine {
     /// conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
     /// then [`Self::mint_missing`] at each match, [`Self::reap_vanished`] and [`Self::close_pass`].
     ///
-    /// Matches go in path order, which is the order of their lines in the `StepOutput`, and
-    /// identically driven engines mint identical numbers. Every mint precedes every reap, so no
-    /// number a reap frees is reused by a mint of the same pass; and each miss of the pass enters
-    /// by the state its dynamic watch came in with, read before the first mint.
+    /// Matches go in path order, which is the order the step says their lines in, and identically
+    /// driven engines mint identical numbers. Every mint precedes every reap, so no number a reap
+    /// frees is reused by a mint of the same pass; and each miss of the pass enters by the state
+    /// its dynamic watch came in with, read before the first mint.
     ///
     /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
     /// enumeration, so a dynamic watch's first real walk still enumerates.
     ///
     /// No unchanged hash skips a pass: a first walk's view is its baseline, and owes every mint;
     /// and a matched file's size and mtime move the hash where a pass reads names and kinds alone.
-    pub(crate) fn reconcile_matches(&mut self, discovery: WatchId, out: &mut StepOutput) {
+    pub(crate) fn reconcile_matches(&mut self, discovery: WatchId, step: &mut Step) {
         let Some(watch) = self.watches.get(discovery) else {
             return;
         };
@@ -214,17 +216,17 @@ impl Engine {
             chain.terminus_depth(),
         );
         for &matched in &matches.matched {
-            self.mint_missing(discovery, matched, miss, out);
+            self.mint_missing(discovery, matched, miss, step);
         }
-        self.reap_vanished(discovery, &matches, out);
-        self.close_pass(discovery, &matches, out);
+        self.reap_vanished(discovery, &matches, step);
+        self.close_pass(discovery, &matches, step);
     }
 
     /// Mint `template`'s match at `matched` unless it holds one there. In a branch that stood the
     /// miss enters as `miss`, its dynamic watch's as the pass began; in one that opened it is an
     /// enumeration, whatever `miss` says.
     fn mint_missing(
-        &mut self, template: WatchId, matched: Match, miss: MintEntry, out: &mut StepOutput,
+        &mut self, template: WatchId, matched: Match, miss: MintEntry, step: &mut Step,
     ) {
         // What `template` minted here is held at this slot, whatever it holds of it: a match that
         // waits for its anchor, or rests on a refusal, is held there still.
@@ -235,12 +237,12 @@ impl Engine {
             Branch::Standing => miss,
             Branch::Opened => MintEntry::Enumerated,
         };
-        self.mint(template, matched.resource, matched.kind, entry, out);
+        self.mint(template, matched.resource, matched.kind, entry, step);
     }
 
     /// Detach each match `template` holds that `matches` certifies absent, in slot order, under
     /// [`DetachReason::MatchVanished`], which its detach says: the pass says no line of it besides.
-    fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
+    fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, step: &mut Step) {
         // Collected before the first detach, which writes the set it is read from.
         let vanished: SmallVec<[WatchId; 4]> = self
             .watches
@@ -249,13 +251,13 @@ impl Engine {
             .map(|(_, watch)| watch)
             .collect();
         for watch in vanished {
-            self.detach(watch, DetachReason::MatchVanished, out);
+            self.detach(watch, DetachReason::MatchVanished, step);
         }
     }
 
     /// Name the match the pass went on without, hold the fan-out to its threshold, and close the
     /// dynamic watch's enumeration: the set the pass leaves is certified.
-    fn close_pass(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
+    fn close_pass(&mut self, template: WatchId, matches: &MatchSet, step: &mut Step) {
         // The live total, a match kept beneath a denied directory included, compared before the line
         // is spent: a pass below the threshold leaves it unmade.
         let count = self.watches.minted(template).len();
@@ -265,14 +267,14 @@ impl Engine {
         if let Some(skipped) = &matches.unsupported
             && watch.narrate_once(MintNarration::UnsupportedAnchorKind)
         {
-            out.diagnostics.push(Diagnostic::DiscoveryUnsupportedAnchorKind {
+            step.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
                 watch: watch.reference(template),
                 path: skipped.dir.join(skipped.name.as_str()).into(),
                 kind: skipped.kind,
             });
         }
         if count > FANOUT_WARNING_THRESHOLD && watch.narrate_once(MintNarration::FanoutThreshold) {
-            out.diagnostics.push(Diagnostic::DiscoveryFanoutThreshold {
+            step.say(Diagnostic::DiscoveryFanoutThreshold {
                 watch: watch.reference(template),
                 count,
             });

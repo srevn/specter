@@ -62,7 +62,7 @@ fn running(forced: bool) -> Harness {
         harness.advance(SETTLE / 2);
     }
     let fired = harness.conclude("w");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert_eq!(effect.forced, forced);
     harness
 }
@@ -105,7 +105,7 @@ fn a_burst_born_under_a_live_window_folds_where_it_would_run() {
 
     let concluded = drift(&mut harness, "echo.rs");
 
-    assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
+    assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
     let w = harness.watch("w");
     assert_eq!(w.label(), StateLabel::Idle);
@@ -141,10 +141,10 @@ fn a_window_armed_on_one_of_two_watches_of_one_mask() {
 
     let concluded = drift(&mut harness, "echo.rs");
 
-    assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
+    assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
     let ran = harness.conclude("v");
-    assert_eq!(ran.effects().len(), 1, "{:?}", ran.effects());
+    assert_eq!(ran.effects.len(), 1, "{:?}", ran.effects);
     assert_eq!(counts(&harness, "w"), (0, 1), "w: folded, not run");
     assert_eq!(counts(&harness, "v"), (1, 0), "v: run, not folded");
 }
@@ -164,11 +164,11 @@ fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
 
     let first = harness.conclude("w");
 
-    assert!(first.effects().is_empty(), "{:?}", first.effects());
+    assert!(first.effects.is_empty(), "{:?}", first.effects);
     assert!(folded(&harness, &first), "{:?}", first.diagnostics);
     assert_eq!(windows(&harness), [], "spent");
     let next = drift(&mut harness, "b.rs");
-    assert_eq!(next.effects().len(), 1, "the next burst runs");
+    assert_eq!(next.effects.len(), 1, "the next burst runs");
     assert_eq!(counts(&harness, "w"), (1, 1));
 }
 
@@ -211,7 +211,7 @@ fn a_window_for_a_duration_folds_each_burst_born_inside_it() {
     harness.advance(SETTLE * 5);
     let lapsed = drift(&mut harness, "c.rs");
 
-    assert_eq!(lapsed.effects().len(), 1, "a burst born past its end runs");
+    assert_eq!(lapsed.effects.len(), 1, "a burst born past its end runs");
 }
 
 /// A writer that never rests is taken in at its bound where it began inside a window, and runs at
@@ -243,7 +243,7 @@ fn a_burst_that_would_run_nothing_leaves_the_window_standing() {
 
     let reseeded = harness.read("w");
 
-    assert!(reseeded.effects().is_empty(), "{:?}", reseeded.effects());
+    assert!(reseeded.effects.is_empty(), "{:?}", reseeded.effects);
     assert!(!folded(&harness, &reseeded), "it pins, silently: {:?}", reseeded.diagnostics);
     assert_eq!(windows(&harness).len(), 1, "the window stands");
     let concluded = drift(&mut harness, "echo.rs");
@@ -263,7 +263,7 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
 
     let concluded = harness.conclude("w");
 
-    assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
+    assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
     assert_eq!(counts(&harness, "w"), (1, 1), "the run before it ran, the restart folded");
 }

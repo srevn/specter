@@ -53,7 +53,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     let detached =
         Diagnostic::WatchDetached { watch: a, reason: DetachReason::Removed, running: None };
     assert_eq!(removal.diagnostics[..], [detached]);
-    let cancel = removal.probe_ops().get(&watch);
+    let cancel = removal.probe_ops.get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
     assert_eq!(harness.engine().active_count(), 0);
@@ -136,9 +136,10 @@ fn a_max_settle_edit_bounds_the_next_burst_and_leaves_an_armed_deadline() {
     assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "and the deadline the burst armed");
 }
 
-/// A watch refused its anchor's kernel watch while its command runs, and removed then, leaves its run
-/// as any removed watch does: kept to its end, which says that the command failed and that nothing
-/// is left. The same end delivered again is no run's: said by the watch's number, it wakes nothing.
+/// A watch refused its anchor's kernel watch while its command runs, and removed then, leaves its
+/// run as any removed watch does: kept to its end, which says that the command failed and that
+/// nothing is left. The same end delivered again is no run's: said by the watch's number, it wakes
+/// nothing.
 #[test]
 fn a_run_refused_its_anchor_is_kept_past_its_watch_and_ends_once() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
@@ -148,7 +149,7 @@ fn a_run_refused_its_anchor_is_kept_past_its_watch_and_ends_once() {
     harness.disk_mut().write("/var/w/big.bin", 2);
     harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
     let fired = harness.conclude("test");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     harness.refuse_next("/var/w", PRESSURE);
     harness.step(Input::SensorOverflow);
     harness.detach("test");
@@ -275,9 +276,9 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("disc@/data/a");
     assert!(
-        matches!(fired.effects(), [effect] if Arc::ptr_eq(&effect.program, &program)),
+        matches!(&fired.effects[..], [effect] if Arc::ptr_eq(&effect.program, &program)),
         "the match's next run runs the new program: {:?}",
-        fired.effects(),
+        fired.effects,
     );
 
     harness.disk_mut().create("/data/c/");
@@ -533,7 +534,7 @@ proptest! {
             harness.watcher().held().into_iter().map(Path::to_path_buf).collect();
         let again = harness.step(watches(wanted));
         prop_assert!(again.diagnostics.is_empty(), "{:?}", again.diagnostics);
-        prop_assert!(again.probe_ops().is_empty(), "{:?}", again.probe_ops());
+        prop_assert!(again.probe_ops.is_empty(), "{:?}", again.probe_ops);
         prop_assert_eq!(harness.watcher().asks().len(), asked, "no watch asked");
         prop_assert_eq!(harness.watcher().held(), held, "none let go");
     }

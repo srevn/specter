@@ -129,7 +129,7 @@ impl Harness {
         }
         let out = self.engine.step(input, self.now, &mut self.watcher);
         assert_invariants(&self.engine);
-        for (owner, op) in out.probe_ops() {
+        for (owner, op) in &out.probe_ops {
             match op {
                 ProbeOp::Probe { request } => {
                     self.reads.insert(*owner, request.clone());
@@ -139,7 +139,7 @@ impl Harness {
                 }
             }
         }
-        self.effects.extend(out.effects().iter().cloned());
+        self.effects.extend(out.effects.iter().cloned());
         let Engine { watches, .. } = &self.engine;
         assert_eq!(
             watches

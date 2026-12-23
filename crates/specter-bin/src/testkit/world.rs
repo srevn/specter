@@ -63,7 +63,7 @@ use specter_core::{
     WatchSet, WatchTarget,
 };
 use specter_engine::testkit::assert_invariants;
-use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutputParts, TreeSnapshot};
+use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WatcherEvent, WorkerProber};
 use std::collections::BTreeMap;
@@ -570,8 +570,8 @@ impl World {
         let now = self.clock.at(self.clock.now);
         let mut asks =
             Asks { watcher: &mut self.watcher, paths: &mut self.paths, looks: Vec::new() };
-        let StepOutputParts { probe_ops, effects, diagnostics } =
-            self.engine.step(input, now, &mut asks).into_parts();
+        let StepOutput { probe_ops, effects, diagnostics } =
+            self.engine.step(input, now, &mut asks);
         assert_invariants(&self.engine);
         let mut notes = Vec::new();
         // A name above the root is no part of the scenario, and its depth none of the trace's.

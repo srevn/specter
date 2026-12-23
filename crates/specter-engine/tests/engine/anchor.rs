@@ -109,7 +109,7 @@ fn replace_of_anchor_runs_where_the_replacement_differs_from_the_baseline() {
     assert_eq!(returned.baseline(), &found, "the baseline stands");
 
     let fired = harness.conclude("static");
-    assert_eq!(fired.effects().len(), 1, "the replacement runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "the replacement runs: {:?}", fired.diagnostics);
     let (Some(TreeSnapshot::File(replacement)), Baseline::Snapshot(TreeSnapshot::File(original))) =
         (harness.watch("static").view(), &found)
     else {
@@ -138,13 +138,9 @@ fn parent_event_before_departure_still_recovers_and_fires() {
     assert!(!resting.is_probing());
 
     let found = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
-    assert!(found.effects().is_empty(), "finding its anchor runs nothing");
+    assert!(found.effects.is_empty(), "finding its anchor runs nothing");
     let fired = harness.conclude("ordering-race");
-    assert_eq!(
-        fired.effects().len(),
-        1,
-        "it runs with no note of the parent's after the departure"
-    );
+    assert_eq!(fired.effects.len(), 1, "it runs with no note of the parent's after the departure");
 }
 
 /// A closing read that finds the anchor gone loses it, as a removal racing the read does: the watch
@@ -167,9 +163,9 @@ fn standard_vanished_recovers_live_anchor_and_fires() {
 
     harness.disk_mut().create("/watch/data/");
     let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    assert!(found.effects().is_empty(), "finding its anchor runs nothing");
+    assert!(found.effects.is_empty(), "finding its anchor runs nothing");
     let fired = harness.conclude("data");
-    assert_eq!(fired.effects().len(), 1, "the interrupted change runs once the anchor is back");
+    assert_eq!(fired.effects.len(), 1, "the interrupted change runs once the anchor is back");
 }
 
 /// Saves that replace the anchor faster than its settle run once: each is read at once and opens
@@ -184,12 +180,12 @@ fn replace_storm_within_settle_window_fires_once() {
         harness.advance(Duration::from_millis(10));
         harness.disk_mut().replace("/watch/app.log");
         let saved = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
-        assert!(saved.effects().is_empty(), "nothing runs inside the storm");
+        assert!(saved.effects.is_empty(), "nothing runs inside the storm");
         assert!(harness.watch("storm").is_probing(), "each replacement is read at once");
     }
 
     let fired = harness.conclude("storm");
-    assert_eq!(fired.effects().len(), 1, "the storm runs once");
+    assert_eq!(fired.effects.len(), 1, "the storm runs once");
 }
 
 /// A name replaced each half `settle` until past `max_settle`, a file by a save and a directory made
@@ -241,7 +237,7 @@ fn an_anchor_replaced_past_its_deadline_is_forced_there_and_one_removed_and_made
                 while harness.watch("w").is_probing() {
                     let out = harness.read("w");
                     let at = harness.now() - first;
-                    ran.extend(out.effects().iter().map(|effect| (at, effect.forced)));
+                    ran.extend(out.effects.iter().map(|effect| (at, effect.forced)));
                 }
                 harness.advance(SETTLE / 2);
             }
@@ -279,7 +275,7 @@ fn a_save_while_the_last_one_is_read_is_read_in_its_place() {
     assert_eq!(harness.request("mid-verify").correlation, read, "the read in flight stands");
 
     let fired = harness.conclude("mid-verify");
-    assert_eq!(fired.effects().len(), 1, "the last save runs once");
+    assert_eq!(fired.effects.len(), 1, "the last save runs once");
 }
 
 /// A file anchor replaced before its first read answers, then asked for again by a second watch under
@@ -298,7 +294,7 @@ fn a_file_placed_anew_under_an_unread_anchor_is_held_as_one_that_appeared() {
 
     assert_ne!(harness.request("first").correlation, unread, "its read is sent again");
     let fired = harness.conclude("first");
-    assert_eq!(fired.effects().len(), 1, "it runs once: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "it runs once: {:?}", fired.diagnostics);
 }
 
 /// A held anchor's watch placed anew, here as a second watch asks for it, is compared with the
@@ -433,7 +429,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
     assert!(harness.watch("del-then-write").is_probing(), "the return's Seed reads at its birth");
     let fired = harness.conclude("del-then-write");
-    assert_eq!(fired.effects().len(), 1, "the save runs once its anchor is back");
+    assert_eq!(fired.effects.len(), 1, "the save runs once its anchor is back");
 }
 
 /// A read that finds nothing at an anchor that is there, as one that raced its rename away and back
@@ -521,7 +517,7 @@ fn a_closing_read_whose_root_is_gone_at_a_reached_deadline_is_followed_at_once()
 
     assert_eq!(root_path(harness.request("w")), Path::new("/w/d"), "the listing that held it");
     let last = harness.read("w");
-    let [effect] = last.effects() else { panic!("one Effect: {:?}", last.effects()) };
+    let [effect] = &last.effects[..] else { panic!("one Effect: {:?}", last.effects) };
     assert!(effect.forced, "the deadline's");
 }
 
@@ -541,7 +537,7 @@ fn a_closing_read_that_finds_no_anchor_at_a_reached_deadline_is_followed_at_once
     harness.answer("w", ProbeOutcome::Vanished);
 
     let last = harness.read("w");
-    let [effect] = last.effects() else { panic!("one Effect: {:?}", last.effects()) };
+    let [effect] = &last.effects[..] else { panic!("one Effect: {:?}", last.effects) };
     assert!(!effect.forced);
 }
 

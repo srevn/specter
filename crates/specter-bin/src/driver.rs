@@ -1627,7 +1627,7 @@ actions   = [{{ exec = ["true"] }}]
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
         let out = harness.conclude("w");
         let emitted: Vec<u64> =
-            out.effects().iter().map(|effect| effect.correlation.as_u64()).collect();
+            out.effects.iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
 
         rig.driver.forward(out, Instant::now());
@@ -1651,7 +1651,7 @@ actions   = [{{ exec = ["true"] }}]
         harness.disk_mut().create("/w/a");
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
         let fired = harness.conclude("w");
-        assert_eq!(fired.effects().len(), 1, "the watch fires");
+        assert_eq!(fired.effects.len(), 1, "the watch fires");
         // The actuator's run is over: its side of each channel goes, its sink not yet dropped.
         rig.actuator_side = ActuatorIO::pair().1;
 
@@ -1686,7 +1686,7 @@ actions   = [{{ exec = ["true"] }}]
         harness.disk_mut().write(&file, 1);
         harness.inject(&file, FsEvent::Changed(ClassSet::CONTENT));
         let concluded = harness.conclude(CONFIG_WATCH);
-        assert_eq!(concluded.effects().len(), 1, "the watch runs");
+        assert_eq!(concluded.effects.len(), 1, "the watch runs");
         let now = harness.now();
         rig.driver.engine = harness.into_engine();
         (rig, concluded, now)
@@ -3075,7 +3075,7 @@ actions = [{ exec = ["true"] }]
         harness.disk_mut().create("/w/a");
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
         let fired = harness.conclude("w");
-        assert_eq!(fired.effects().len(), 1, "the watch fires");
+        assert_eq!(fired.effects.len(), 1, "the watch fires");
         let fired_at = harness.now();
         rig.driver.engine = harness.into_engine();
         rig.driver.forward(fired, Instant::now());

@@ -43,7 +43,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
 
     assert_eq!(read_ms(&harness, "build"), 50, "the read was sent a settle after the last write");
     let fired = harness.read("build");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert!(!effect.forced, "unforced: the window closed short of the deadline");
 }
 
@@ -85,7 +85,7 @@ fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
 
     let late = harness.read("build");
 
-    assert!(late.effects().is_empty(), "the window the read met is open: no run");
+    assert!(late.effects.is_empty(), "the window the read met is open: no run");
     assert_eq!(harness.watch("build").label(), StateLabel::Batching, "it rests");
 }
 

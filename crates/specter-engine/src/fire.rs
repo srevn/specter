@@ -3,13 +3,12 @@
 
 use crate::Engine;
 use crate::model::{Reaction, Run, RunEnd, StableReason};
-use crate::output::StepOutput;
+use crate::step::Step;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, WatchId,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
-use std::time::Instant;
 
 impl Engine {
     /// `id`'s burst concluded by `reason` ([`crate::model::PreFireBurst::verdict`]) over the view
@@ -32,16 +31,14 @@ impl Engine {
     /// its conclusion proved is discharged first ([`crate::model::ViewDebt::discharge`]): the fire
     /// takes its place, or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and it
     /// ends, another born on what is owed still ([`Self::end_burst`]).
-    pub(crate) fn conclude(
-        &mut self, id: WatchId, reason: &StableReason, now: Instant, out: &mut StepOutput,
-    ) {
+    pub(crate) fn conclude(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
         let run = match watch.reaction() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             Reaction::Mint { .. } => {
-                self.reconcile_matches(id, out);
+                self.reconcile_matches(id, step);
                 None
             }
             Reaction::Spawn { .. } => {
@@ -49,8 +46,7 @@ impl Engine {
                     watch.note_suppressed();
                     None
                 } else if watch.folds() {
-                    out.diagnostics
-                        .push(Diagnostic::QuiescenceAbsorbed { watch: watch.reference(id) });
+                    step.say(Diagnostic::QuiescenceAbsorbed { watch: watch.reference(id) });
                     watch.note_absorb_fold();
                     None
                 } else if !self.is_deadline_reached(id)
@@ -65,7 +61,7 @@ impl Engine {
                     self.watches.write_burst(id, |held, _| held.drain_burst());
                     return;
                 } else {
-                    self.emit(id, reason, now, out)
+                    self.emit(id, reason, step)
                 }
             }
         };
@@ -76,7 +72,7 @@ impl Engine {
             }
             None => {
                 self.rebase_baseline(id);
-                self.end_burst(id, now, out);
+                self.end_burst(id, step);
             }
         }
     }
@@ -89,14 +85,12 @@ impl Engine {
     /// the conclusion (`reason`), every Effect is told so, and its line says what last opened the
     /// window the deadline cut short.
     ///
-    /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none. A
-    /// watch that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
+    /// Returns the [`Run`] of the Effects the step then runs, or `None` where it runs none. A watch
+    /// that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
     /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends at
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
-    fn emit(
-        &mut self, id: WatchId, reason: &StableReason, now: Instant, out: &mut StepOutput,
-    ) -> Option<Run> {
+    fn emit(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) -> Option<Run> {
         let watch = self.watches.get(id)?;
         // A conclusion hands over a watch that runs: a breach runs nothing, loud in dev, never
         // daemon-fatal in release.
@@ -130,7 +124,7 @@ impl Engine {
         };
         let run = match spec.scope() {
             EffectScope::SubtreeRoot => {
-                out.push_effect(effect(
+                step.push_effect(effect(
                     self.effect_correlations.next(),
                     EffectTarget::Subtree { diff: spec.needs_diff().then(|| Arc::clone(&*diff)) },
                 ));
@@ -139,7 +133,7 @@ impl Engine {
             EffectScope::PerStableFile => {
                 let run = Run::with_files(first, stable_files(&diff))?;
                 for relative in run.files() {
-                    out.push_effect(effect(
+                    step.push_effect(effect(
                         self.effect_correlations.next(),
                         EffectTarget::PerFile {
                             relative: relative.clone(),
@@ -150,32 +144,28 @@ impl Engine {
                 run
             }
         };
-        out.diagnostics.push(Diagnostic::WatchFired {
-            watch: watch.reference(id),
-            count: run.len(),
-            forced,
-        });
+        step.say(Diagnostic::WatchFired { watch: watch.reference(id), count: run.len(), forced });
         if let Some(watch) = self.watches.get_mut(id) {
-            watch.record_fired(run.len(), now);
+            watch.record_fired(run.len(), step.now);
         }
         Some(run)
     }
 
-    /// `id`'s run ended as `end`, at `now`: the watch keeps it
-    /// ([`crate::model::Watch::record_ended`]), and a run in which a command failed is a line,
-    /// [`Diagnostic::RunFailed`]. Its caller counted the run's last completion on the watch.
-    pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, now: Instant, out: &mut StepOutput) {
+    /// `id`'s run ended as `end`: the watch keeps it ([`crate::model::Watch::record_ended`]), and a
+    /// run in which a command failed is a line, [`Diagnostic::RunFailed`]. Its caller counted the
+    /// run's last completion on the watch.
+    pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
         if let Some(failures) = end.failures {
-            out.diagnostics.push(Diagnostic::RunFailed {
+            step.say(Diagnostic::RunFailed {
                 watch: watch.reference(id),
                 commands: end.commands,
                 failures,
             });
         }
-        watch.record_ended(end, now);
+        watch.record_ended(end, step.now);
     }
 
     /// Move `id`'s baseline to its view, but for what is kept of it

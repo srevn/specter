@@ -70,7 +70,7 @@ fn a_file_an_overflow_finds_changed_waits_for_its_quiet() {
     };
     assert_eq!(burst.opened, Some(opened));
     let fired = harness.conclude("f");
-    assert_eq!(fired.effects().len(), 1, "it runs once quiet: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "it runs once quiet: {:?}", fired.diagnostics);
 }
 
 /// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and its
@@ -196,7 +196,7 @@ fn another_object_found_at_the_anchor_by_an_overflow_is_held_as_an_appearance() 
     assert!(burst.opened.is_some(), "no reseed in place: the object under its name appeared");
     assert!(harness.watch("w").view().is_none(), "the view of the object that left went with it");
     let fired = harness.conclude("w");
-    assert_eq!(fired.effects().len(), 1, "the appearance runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "the appearance runs: {:?}", fired.diagnostics);
 }
 
 /// At an overflow the anchor's watch is asked for again and finds nothing at its name, its departure

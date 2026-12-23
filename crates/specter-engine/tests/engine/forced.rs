@@ -49,13 +49,13 @@ fn forced(events: ClassSet, refused: Option<&str>) -> Harness {
     }
     let fired = harness.read("test");
     assert_eq!(files(&fired), ["f1", "f2", "f3", "f4"], "fixture: the four are run on");
-    assert!(fired.effects().iter().all(|effect| effect.forced), "fixture: at the deadline");
+    assert!(fired.effects.iter().all(|effect| effect.forced), "fixture: at the deadline");
     harness
 }
 
 /// The files the per-file run of `fired` is handed, in its order.
 fn files(fired: &StepOutput) -> Vec<&str> {
-    fired.effects().iter().filter_map(|effect| effect.file()).map(EntryPath::as_str).collect()
+    fired.effects.iter().filter_map(|effect| effect.file()).map(EntryPath::as_str).collect()
 }
 
 /// A burst its changes keep from settling past its deadline reads at the deadline, and the read,
@@ -77,7 +77,7 @@ fn force_fire_emits_effect_with_forced_true() {
     assert!(harness.watch("build").is_probing(), "the deadline sent the read");
     let fired = harness.read("build");
 
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert!(effect.forced, "a forced run's Effect says so");
     let cut_short = fired.diagnostics.iter().find_map(|line| match line {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
@@ -146,7 +146,7 @@ fn what_is_said_under_a_forced_run_is_run_on_next() {
     let next = harness.conclude("test");
 
     assert_eq!(files(&next), ["a", "b"]);
-    assert!(!next.effects()[0].forced, "the tree was quiet");
+    assert!(!next.effects[0].forced, "the tree was quiet");
 }
 
 /// What no watch speaks for waits past a forced run as it does at rest: a file written unheard as
@@ -207,7 +207,7 @@ fn what_a_forced_runs_commands_wrote_forces_no_run_after_it() {
         let next = harness.read("test");
 
         assert_eq!(files(&next), ["d/log", "out"], "{events:?} {refused:?}");
-        assert!(!next.effects()[0].forced, "{events:?} {refused:?}: nothing moved since the run");
+        assert!(!next.effects[0].forced, "{events:?} {refused:?}: nothing moved since the run");
     }
 }
 

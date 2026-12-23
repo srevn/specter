@@ -42,7 +42,7 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     let found = harness.inject("/var/log", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(lifted(&found), Some((StateLabel::Parked, DescentWitness::Unobserved)));
-    assert!(found.effects().is_empty(), "a wait lifts into a Seed, never a run");
+    assert!(found.effects.is_empty(), "a wait lifts into a Seed, never a run");
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
     let watched = harness.watcher().watched("/var/log");
     assert_eq!(watched, Some(ClassSet::STRUCTURE | ClassSet::CONTENT), "its anchor's claim back");

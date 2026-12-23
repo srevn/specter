@@ -182,7 +182,7 @@ fn a_burst_that_owes_a_failed_run_holds_the_outer_though_nothing_asked_it_for_qu
     assert_eq!(read_ms(&harness, "parent"), 0, "the child's end releases the parent");
     assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "which holds the outer");
     let fired = harness.read("parent");
-    assert_eq!(fired.effects().len(), 1, "{:?}", fired.effects());
+    assert_eq!(fired.effects.len(), 1, "{:?}", fired.effects);
     assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "through its run");
 }
 
@@ -276,7 +276,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     harness.advance(MAX_SETTLE);
 
     let fired = harness.read("parent");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert!(!effect.forced, "its read met its window closed: the run is not forced");
     assert!(harness.watch("child").is_probing(), "the child still reads");
 }
@@ -702,7 +702,7 @@ fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read()
         let concluded = harness.conclude("outer");
 
         assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "middle {middle:?}");
-        assert!(concluded.effects().is_empty(), "its run waits for inner's");
+        assert!(concluded.effects.is_empty(), "its run waits for inner's");
     }
 }
 

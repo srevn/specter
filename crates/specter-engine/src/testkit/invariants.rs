@@ -164,9 +164,10 @@ mod tests {
     //! Each rule trips on a breach forged on the model, as no step leaves one.
 
     use super::assert_invariants;
+    use crate::Engine;
     use crate::model::{ClaimKey, EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
+    use crate::step::Step;
     use crate::testkit::{NO_EVENTS, PRESSURE, SETTLE, anchor_request, walk};
-    use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
     use specter_core::{AbsorbMode, ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
     use std::path::Path;
@@ -194,8 +195,7 @@ mod tests {
         let _ = live.hold_anchor(ResourceKind::Dir);
         live.install_view(TreeSnapshot::Dir(dir_snapshot(&[])));
         let note = EntryNote::Listing(Arc::from(Path::new("/d/w")));
-        let mut out = StepOutput::default();
-        engine.note(watch, &note, NoteOrigin::Event, Instant::now(), &mut out);
+        engine.note(watch, &note, NoteOrigin::Event, &mut Step::new(Instant::now()));
         (engine, watch)
     }
 

@@ -3,7 +3,7 @@
 
 use crate::Engine;
 use crate::model::{ClaimKey, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Walk, Watch};
-use crate::output::StepOutput;
+use crate::step::Step;
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation, WatchId,
@@ -11,7 +11,6 @@ use specter_core::{
 };
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// What a watch's view holds that no kernel watch speaks for ([`Engine::unwatched_entries`]): the
 /// classes no kernel watch speaks for at any entry, and the entries whose own watch the Tree holds
@@ -50,13 +49,13 @@ impl Engine {
     /// (a slow disk, NFS), its answer is the burst's last, and a run it forces is told by what opened
     /// the window.
     pub(crate) fn read_whole_subtree(
-        &mut self, watch: WatchId, asked: Option<WindowOrigin>, now: Instant, out: &mut StepOutput,
+        &mut self, watch: WatchId, asked: Option<WindowOrigin>, step: &mut Step,
     ) {
-        self.watches.write_burst(watch, |held, spec| held.renew_burst(asked, now, spec));
+        self.watches.write_burst(watch, |held, spec| held.renew_burst(asked, step.now, spec));
         // The read goes at once, over the rest the burst was born to or was in, and in place of a
         // walk in flight, which may have read before the loss, or another tree. That one is not
         // cancelled: the prober expects one answer an owner, the last one asked for.
-        self.transition_to_verifying(watch, Reach::Close, now, out);
+        self.transition_to_verifying(watch, Reach::Close, step);
     }
 
     /// `note` is told to `watch`, from `origin`, for its next read ([`HeldAnchor::note`]). At rest
@@ -67,16 +66,15 @@ impl Engine {
     /// A watch without its anchor is told nothing: an event's dispatch filters it at the source,
     /// and a bind compares a view, which a held anchor alone has. Each caller narrates its own cause.
     pub(crate) fn note(
-        &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
-        out: &mut StepOutput,
+        &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, step: &mut Step,
     ) {
         if let Some(held) = self.watches.get(watch).and_then(Watch::held)
             && held.burst().is_none()
             && held.view().is_none()
         {
-            self.read_whole_subtree(watch, Some(note.into()), now, out);
+            self.read_whole_subtree(watch, Some(note.into()), step);
         } else {
-            self.watches.write_burst(watch, |held, spec| held.note(note, origin, now, spec));
+            self.watches.write_burst(watch, |held, spec| held.note(note, origin, step.now, spec));
         }
     }
 
@@ -84,7 +82,7 @@ impl Engine {
     /// its burst is named ([`Diagnostic::QuiescenceUnreadable`],
     /// [`crate::model::ViewDebt::note_unread`]).
     pub(crate) fn name_unread(
-        &mut self, id: WatchId, unread: Option<&NonEmptyPathSet>, out: &mut StepOutput,
+        &mut self, id: WatchId, unread: Option<&NonEmptyPathSet>, step: &mut Step,
     ) {
         // Taken before what the watch holds is lent, which holds the registry whole.
         let Some(reference) = self.watches.get(id).map(|watch| watch.reference(id)) else {
@@ -93,7 +91,7 @@ impl Engine {
         self.watches.write_burst(id, |held, _| {
             for dir in unread.into_iter().flat_map(NonEmptyPathSet::iter) {
                 if held.debt_mut().note_unread(dir) {
-                    out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
+                    step.say(Diagnostic::QuiescenceUnreadable {
                         watch: reference.clone(),
                         unread: Arc::clone(dir).into(),
                     });
@@ -102,17 +100,15 @@ impl Engine {
         });
     }
 
-    /// Phase: any before the fire → `Verifying`, a walk of `reach` sent at `now`
-    /// ([`HeldAnchor::send_read`]), and asked of the prober ([`Self::emit_owner_probe`]).
+    /// Phase: any before the fire → `Verifying`, a walk of `reach` sent ([`HeldAnchor::send_read`])
+    /// and asked of the prober ([`Self::emit_owner_probe`]).
     ///
     /// **What it reads.** A look, the listings that moved and those that held what left
     /// ([`crate::model::ViewDebt::look`]); a closing read, everything said since the last walk, all
     /// that is owed, and what no watch speaks for ([`crate::model::ViewDebt::closing_read`],
     /// [`Self::unwatched_entries`]): one value, built once, from which the walk's root and its
     /// obligation follow ([`walk`]).
-    pub(crate) fn transition_to_verifying(
-        &mut self, id: WatchId, reach: Reach, now: Instant, out: &mut StepOutput,
-    ) {
+    pub(crate) fn transition_to_verifying(&mut self, id: WatchId, reach: Reach, step: &mut Step) {
         // Asked here and not left to the edge, which past a fire writes nothing: the emission reads
         // the walk back, and would ask again for the one that burst waits for.
         let Some((watch, held, _)) =
@@ -140,9 +136,12 @@ impl Engine {
         });
 
         self.watches.write_burst(id, |held, _| {
-            held.send_read(reach, Walk { correlation: self.correlations.next(), root, sent: now });
+            held.send_read(
+                reach,
+                Walk { correlation: self.correlations.next(), root, sent: step.now },
+            );
         });
-        self.emit_owner_probe(id, obligation, out);
+        self.emit_owner_probe(id, obligation, step);
     }
 
     /// What `watch`'s view holds that no kernel watch speaks for. Every closing read reads it, so
@@ -182,24 +181,22 @@ impl Engine {
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
-    /// sent at `now` ([`HeldAnchor::send_rebase`]) and asked of the prober
-    /// ([`Self::emit_owner_probe`]): the walk rooted at `root`, to read `obligation`
-    /// ([`Self::rebase_walk`]).
+    /// sent ([`HeldAnchor::send_rebase`]) and asked of the prober ([`Self::emit_owner_probe`]): the
+    /// walk rooted at `root`, to read `obligation` ([`Self::rebase_walk`]).
     pub(crate) fn transition_to_rebasing(
-        &mut self, watch: WatchId, root: EntryPath, obligation: ProofObligation, now: Instant,
-        out: &mut StepOutput,
+        &mut self, watch: WatchId, root: EntryPath, obligation: ProofObligation, step: &mut Step,
     ) {
         self.watches.write_burst(watch, |held, _| {
-            held.send_rebase(Walk { correlation: self.correlations.next(), root, sent: now });
+            held.send_rebase(Walk { correlation: self.correlations.next(), root, sent: step.now });
         });
-        self.emit_owner_probe(watch, obligation, out);
+        self.emit_owner_probe(watch, obligation, step);
     }
 
     /// Rest each draining watch ([`crate::model::Watches::draining`]) that nothing holds
     /// ([`crate::coverage::is_held`]): it rests for its reconfirm read, taken in this tick or the
     /// next where its window has closed already. The query is the judge, so a call where no hold
     /// dropped rests nothing; but it reads every watch for each that drains, which a step that
-    /// dropped none is spared ([`StepOutput::hold_dropped`]).
+    /// dropped none is spared ([`Step::hold_dropped`]).
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
@@ -231,16 +228,16 @@ impl Engine {
     /// Either may drop a hold: a watch at rest holds no one, nor does a burst an `absorb` takes in
     /// ([`Watch::holds_ancestors`]). No claim is released or installed. The burst born rests for
     /// its first read, settle-debounced and deadline-bounded as any, so it cannot livelock.
-    pub(crate) fn end_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        self.watches.write_burst(watch, |held, spec| held.end_burst(now, spec));
-        out.hold_dropped = true;
+    pub(crate) fn end_burst(&mut self, watch: WatchId, step: &mut Step) {
+        self.watches.write_burst(watch, |held, spec| held.end_burst(step.now, spec));
+        step.hold_dropped = true;
     }
 
     /// The burst ends over a walk that read nothing into the view ([`HeldAnchor::abandon_burst`]),
     /// as [`Self::end_burst`] ends one.
-    pub(crate) fn abandon_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        self.watches.write_burst(watch, |held, spec| held.abandon_burst(now, spec));
-        out.hold_dropped = true;
+    pub(crate) fn abandon_burst(&mut self, watch: WatchId, step: &mut Step) {
+        self.watches.write_burst(watch, |held, spec| held.abandon_burst(step.now, spec));
+        step.hold_dropped = true;
     }
 }
 

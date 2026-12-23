@@ -107,7 +107,7 @@ fn a_departure_of_a_directory_another_watch_bound_leaves_a_held_anchor_held() {
     assert_eq!(harness.watcher().asks()[asked..], ["/p", "/p/b"].map(Path::new));
     assert_eq!(harness.request("two").correlation, first, "its first read is the one in flight");
     let read = harness.conclude("two");
-    assert!(read.effects().is_empty(), "the tree it attached over runs nothing: {read:?}");
+    assert!(read.effects.is_empty(), "the tree it attached over runs nothing: {read:?}");
 }
 
 /// `inner` on `/p/a`; `/p` swapped for an empty directory, and `outer` attached at `/p` under a mask
@@ -333,7 +333,7 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
     assert_eq!(said(&refused), ["pending_path_look_failed", "watch_parked"]);
     harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
     let read = harness.conclude("watch");
-    assert!(read.effects().is_empty(), "the tree it finds runs nothing: {read:?}");
+    assert!(read.effects.is_empty(), "the tree it finds runs nothing: {read:?}");
 }
 
 /// `a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path`, its look at `/g/p`

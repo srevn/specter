@@ -93,10 +93,10 @@ fn a_watch_back_from_a_refusal_waits_for_quiet_over_an_emptied_directory_too() {
 
         let first = harness.read("d");
 
-        assert!(first.effects().is_empty(), "{:?}", first.diagnostics);
+        assert!(first.effects.is_empty(), "{:?}", first.diagnostics);
         assert_eq!(reads_in_ms(&harness, "d"), rest);
         let fired = harness.conclude("d");
-        assert_eq!(fired.effects().len(), 1, "{:?}", fired.diagnostics);
+        assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
     }
 }
 
@@ -353,7 +353,7 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
 
     assert_eq!(harness.watcher().asks(), ["/p/d", "/p", "/p/d"]);
     assert_eq!(said(&attached), ["kernel_watch_refused", "watch_parked"]);
-    assert!(attached.probe_ops().is_empty(), "no read sent or cancelled");
+    assert!(attached.probe_ops.is_empty(), "no read sent or cancelled");
     let parked = StateAccount::Parked { resumes_at: Some(path("/p")) };
     assert_eq!(harness.watch("d").state(harness.now()), parked);
 
@@ -429,7 +429,7 @@ fn a_path_seen_missing_and_refused_as_it_appears_runs_once_it_is_held() {
     harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
 
     let fired = harness.conclude("f");
-    assert_eq!(fired.effects().len(), 1, "{:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
 }
 
 /// A refusal of a name a look found empty since, for the failure the slot was last refused with, is
