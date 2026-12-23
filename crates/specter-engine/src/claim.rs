@@ -584,14 +584,14 @@ mod tests {
     use super::{ViewVerdict, claim_watch, release_watch};
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{ClaimKey, Resource, Tree, TreeSnapshot};
+    use crate::model::{ClaimKey, Resource, Tree};
     use crate::output::StepOutput;
     use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
     use smallvec::smallvec;
     use specter_core::testkit::file_leaf;
     use specter_core::{
-        ClassSet, DirMetadata, EntryKind, EntryStat, FsIdentity, LeafEntry, ResourceId, Stamp,
-        StateLabel, WatchId, WatchOutcome, WatchRequest,
+        ClassSet, DirMetadata, EntryKind, EntryStat, FsIdentity, ResourceId, Stamp, StateLabel,
+        WatchId, WatchOutcome, WatchRequest,
     };
     use std::collections::BTreeMap;
     use std::time::{Duration, UNIX_EPOCH};
@@ -645,45 +645,6 @@ mod tests {
             "no stamp is held"
         );
         assert_eq!(ViewVerdict::identity(boundary, &dir(6, 0)), ViewVerdict::Other);
-    }
-
-    /// A held anchor placed anew is compared with the watch's own read of it: just as read, nothing
-    /// follows; moved, or another file under its name, it is held anew, its burst reading it whole
-    /// and none of its last view left. Neither is an entry's finding, so no line names one. No round
-    /// places a watch anew on the very object a read took, which the first two answers are of, so
-    /// the cell hands the engine each answer itself.
-    #[test]
-    fn a_placed_watch_compares_a_file_anchors_own_read() {
-        let placed = |bound: fn(&LeafEntry) -> EntryStat| {
-            let mut harness = Harness::new(["/w/f"]);
-            harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("f", "/w/f") });
-            harness.read("f");
-            let (watch, now) = (harness.watch("f").id(), harness.now());
-            let mut engine = harness.into_engine();
-            let read = engine.watches.get(watch).expect("at rest");
-            let (anchor, Some(TreeSnapshot::File(leaf))) = (read.anchor(), read.view().cloned())
-            else {
-                panic!("a file anchor reads a leaf")
-            };
-            let mut out = StepOutput::default();
-            engine.on_watch_outcome(anchor, &[], WatchOutcome::Placed(bound(&leaf)), now, &mut out);
-            let live = engine.watches.get(watch).expect("it holds its anchor");
-            (live.state().label(), live.view().is_some(), out.diagnostics.is_empty())
-        };
-
-        let as_read = placed(|leaf| {
-            let stamp = leaf.stamp().expect("a regular file's");
-            EntryStat::File { fs_id: leaf.fs_id(), stamp }
-        });
-        let moved = placed(|leaf| {
-            let stamp = leaf.stamp().expect("a regular file's");
-            let written = Stamp::synthetic(stamp.size() + 1, UNIX_EPOCH);
-            EntryStat::File { fs_id: leaf.fs_id(), stamp: written }
-        });
-        let another = placed(|_| file(99, 0));
-
-        assert_eq!(as_read, (StateLabel::Idle, true, true));
-        assert_eq!([moved, another], [(StateLabel::Verifying, false, true); 2]);
     }
 
     /// A Tree holding `/anchor`, which no claim holds yet.

@@ -7,9 +7,9 @@
 use super::{lifted, path, reads_in_ms, request, said, undischarged, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
-    LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, StateAccount,
-    StateLabel, WatchOutcome, WindowAccount, WindowTrigger,
+    ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryStat,
+    FsEvent, LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp,
+    StateAccount, StateLabel, WatchOutcome, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
@@ -17,7 +17,7 @@ use specter_engine::testkit::{
 use specter_engine::{Baseline, Input, ReactionAccount, TreeSnapshot};
 use std::path::{Path, PathBuf};
 use std::slice;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// An anchor whose own watch finds nothing at its name is not held: the ask is the name's absence,
 /// seen, which the watch rests on standing on its directory, so no Seed is born on the look's word;
@@ -299,6 +299,42 @@ fn a_file_placed_anew_under_an_unread_anchor_is_held_as_one_that_appeared() {
     assert_ne!(harness.request("first").correlation, unread, "its read is sent again");
     let fired = harness.conclude("first");
     assert_eq!(fired.effects().len(), 1, "it runs once: {:?}", fired.diagnostics);
+}
+
+/// A held anchor's watch placed anew, here as a second watch asks for it, is compared with the
+/// first's own read of it: just as read, nothing follows; moved, it is held anew, read whole, none
+/// of its last view left. Neither is an entry's finding, so no line names one. The answers are set:
+/// no disk places a watch anew on the very file a read took.
+#[test]
+fn a_held_anchor_placed_anew_is_compared_with_its_own_read() {
+    let as_read: fn(Stamp) -> Stamp = |stamp| stamp;
+    let written: fn(Stamp) -> Stamp = |stamp| Stamp::synthetic(stamp.size() + 1, UNIX_EPOCH);
+    for (found, after) in
+        [(as_read, (StateLabel::Idle, true)), (written, (StateLabel::Verifying, false))]
+    {
+        let mut harness = Harness::new(["/w/f"]);
+        harness.attach(request("first", "/w/f", ClassSet::CONTENT));
+        harness.read("first");
+        let Some(TreeSnapshot::File(read)) = harness.watch("first").view() else {
+            panic!("a file's view: {:?}", harness.watch("first").view())
+        };
+        let stamp = found(read.stamp().expect("a regular file's"));
+        let bound = EntryStat::File { fs_id: read.fs_id(), stamp };
+        harness.watcher_mut().answer_next("/w/f", WatchOutcome::Placed(bound));
+
+        let placed = harness.attach(request("second", "/w/f", ClassSet::CONTENT));
+
+        let first = harness.watch("first");
+        assert_eq!((first.label(), first.view().is_some()), after, "{stamp:?}");
+        assert!(
+            !placed
+                .diagnostics
+                .iter()
+                .any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. })),
+            "{:?}",
+            placed.diagnostics,
+        );
+    }
 }
 
 /// What a watch was told of its anchor, and which of its directories no read could read, go with

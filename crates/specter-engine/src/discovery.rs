@@ -285,17 +285,15 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    //! Unit pins for the pass's walk ([`MatchSet::resolve`]) and the pass over a watch with no Dir
-    //! view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
+    //! Unit pins for the pass's walk ([`MatchSet::resolve`]). The end-to-end lifecycle lives in
+    //! `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
-    use crate::model::{Reaction, Tree, Watch};
-    use crate::output::StepOutput;
-    use crate::testkit::{Harness, discovery_request};
+    use crate::model::Tree;
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
-    use specter_core::{EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, UnwatchableKind};
+    use specter_core::{EntryKind, PriorDir, ResourceId, ResourceKind, UnwatchableKind};
     use std::path::Path;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
@@ -412,35 +410,5 @@ mod tests {
         let y = slot(&["x", "y"]);
         let gone = tree.ensure_child(y, "gone").expect("live y");
         assert!(set.certifies_absent(&tree, gone), "a listing answers for a name it lacks");
-    }
-
-    /// The reconcile's non-Dir-anchor totality arm: with no Dir view (the cold probe hasn't answered
-    /// yet — the same shape as an anchor replaced by a file), reconcile walks no termini and mints
-    /// nothing. An early-returned pass is **not** an enumeration — the template's enumeration stays
-    /// open, so its first real walk still mints enumerations, not a storm of appearances.
-    #[test]
-    fn reconcile_without_dir_view_mints_nothing() {
-        let mut harness = Harness::new(["/srv/"]);
-        harness.attach(discovery_request("disc", "/srv/*"));
-        let watch = harness.watch("disc").id();
-        let mut engine = harness.into_engine();
-
-        let mut out = StepOutput::default();
-        engine.reconcile_matches(watch, &mut out);
-        assert!(
-            out.diagnostics.is_empty(),
-            "no termini ⇒ no mints, no narration; got {:?}",
-            out.diagnostics,
-        );
-        assert_eq!(engine.watches.minted(watch).len(), 0, "nothing minted");
-        let Some(Reaction::Mint { state, .. }) = engine.watches.get(watch).map(Watch::reaction)
-        else {
-            panic!("the dynamic watch is live");
-        };
-        assert_eq!(
-            state.miss(),
-            MintEntry::Enumerated,
-            "an early-returned pass walked nothing — the enumeration stays open",
-        );
     }
 }

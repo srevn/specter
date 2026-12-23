@@ -253,6 +253,20 @@ fn a_prefix_found_at_once_enumerates_cold() {
     assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Idle);
 }
 
+/// A file at the prefix holds no match: the dynamic watch reads it, and its pass mints nothing and
+/// says nothing.
+#[test]
+fn a_file_at_the_prefix_mints_nothing_and_says_nothing() {
+    let mut harness = Harness::new(["/srv"]);
+    harness.attach(discovery_request("disc", "/srv/*"));
+
+    let pass = harness.read("disc");
+
+    assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
+    assert_eq!(pass.diagnostics[..], []);
+    assert!(minted(&harness, "disc").is_empty(), "{:?}", minted(&harness, "disc"));
+}
+
 /// The safe delivery (`mv staging/app /srv/app`, then quiet): a match that appears whole under a
 /// dynamic watch whose walk has read its tree is minted an appearance, and the appearance alone runs
 /// the match's watch, once.

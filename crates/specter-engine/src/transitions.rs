@@ -627,8 +627,8 @@ mod tests {
     // ---- a note at a slot no watch holds ----
 
     /// A note at a slot no watch holds — one the kernel queued before the slot's watch was let go —
-    /// is said unwatched and moves nothing: here at the anchor of a watch its read was denied, which
-    /// a note there would otherwise send down its path.
+    /// is said unwatched and moves nothing: at a slot that is gone, and at the anchor of a watch
+    /// its read was denied, which a note there would otherwise send down its path.
     #[test]
     fn fs_event_for_unwatched_resource_emits_diagnostic() {
         let mut harness = Harness::new(["/p/w/"]);
@@ -637,12 +637,14 @@ mod tests {
         let watch = harness.watch("w").id();
         let anchor = harness.engine().watches.get(watch).expect("parked").anchor();
 
-        let note = FsEvent::Changed(ClassSet::STRUCTURE);
-        let out = harness.step(Input::FsEvent { resource: anchor, event: note });
+        // The null key names no slot, as one reaped since names none.
+        for resource in [ResourceId::default(), anchor] {
+            let event = FsEvent::Changed(ClassSet::STRUCTURE);
+            let out = harness.step(Input::FsEvent { resource, event });
 
-        let line = Diagnostic::EventOnUnwatchedResource { resource: anchor };
-        assert!(out.diagnostics.contains(&line), "{:?}", out.diagnostics);
-        assert_eq!(harness.watch("w").label(), StateLabel::Parked, "and moves nothing");
+            assert_eq!(out.diagnostics[..], [Diagnostic::EventOnUnwatchedResource { resource }]);
+            assert_eq!(harness.watch("w").label(), StateLabel::Parked, "and moves nothing");
+        }
     }
 
     /// A read denied at its anchor, a Seed's, a closing read or the one after a run, rests the watch

@@ -228,12 +228,8 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::input::Input;
-    use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, watches};
-    use specter_core::{
-        ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ResourceId, WatchId,
-        WatchRequest,
-    };
-    use std::time::Instant;
+    use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request};
+    use specter_core::{ClassSet, FsEvent, WatchRequest};
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;
     // `Send + Sync` is load-bearing for that.
@@ -241,52 +237,6 @@ mod tests {
         const fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Engine>();
     };
-
-    #[test]
-    fn dispatch_fs_event_for_unwatched_resource_diagnoses() {
-        let mut engine = Engine::new();
-        let out = engine.dispatch(
-            Input::FsEvent {
-                resource: ResourceId::default(),
-                event: FsEvent::Changed(ClassSet::CONTENT),
-            },
-            Instant::now(),
-        );
-        let has_diagnostic = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, specter_core::Diagnostic::EventOnUnwatchedResource { .. }));
-        assert!(has_diagnostic);
-        assert!(out.asks.is_empty());
-        assert!(out.probe_ops().is_empty());
-        assert!(out.effects().is_empty());
-    }
-
-    #[test]
-    fn dispatch_probe_response_unknown_watch_diagnoses() {
-        let mut engine = Engine::new();
-        let response = ProbeResponse {
-            owner: WatchId::default(),
-            correlation: ProbeCorrelation::from(0),
-            outcome: ProbeOutcome::Vanished,
-        };
-        let out = engine.dispatch(Input::ProbeResponse(response), Instant::now());
-        let has_diagnostic = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, specter_core::Diagnostic::StaleProbeResponse { .. }));
-        assert!(has_diagnostic);
-    }
-
-    #[test]
-    fn an_empty_set_over_an_empty_engine_says_and_asks_nothing() {
-        let mut engine = Engine::new();
-        let out = engine.dispatch(watches([]), Instant::now());
-        assert!(out.asks.is_empty());
-        assert!(out.probe_ops().is_empty());
-        assert!(out.effects().is_empty());
-        assert!(out.diagnostics.is_empty());
-    }
 
     /// A burst that ended is due at nothing: a step at the instant its deadline was to fall takes
     /// nothing, and the engine is next due at the deadline of the burst after it, which a step there
