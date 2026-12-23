@@ -7,9 +7,9 @@
 use super::{chains, reads_whole, request, said, undischarged, unreadable};
 use specter_core::testkit::true_program;
 use specter_core::{
-    ClassSet, Departure, Diagnostic, DiagnosticTag, EffectCompletion, EffectOutcome, EffectScope,
-    EntryPath, FsEvent, LossyPath, SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest,
-    WindowOrigin, WindowTrigger,
+    ClassSet, Departure, Diagnostic, DiagnosticTag, EffectOutcome, EffectScope, EntryPath, FsEvent,
+    LossyPath, SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin,
+    WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE};
 use specter_engine::{Input, StepOutput};
@@ -32,9 +32,8 @@ const UNHEARD: [(ClassSet, Option<&str>); 2] =
 
 /// `test` on `/src`, which holds `a` and `d/log`, hearing `events`: `f1` to `f4` made there a half
 /// settle apart, each looked at as it is made, and the read its deadline sends a half settle after
-/// the last. The kernel refuses each watch asked for at `refused`. The harness, and the step that
-/// ran the four.
-fn forced(events: ClassSet, refused: Option<&str>) -> (Harness, StepOutput) {
+/// the last, whose answer runs on the four. The kernel refuses each watch asked for at `refused`.
+fn forced(events: ClassSet, refused: Option<&str>) -> Harness {
     let mut harness = Harness::new(["/src/a", "/src/d/log"]);
     if let Some(path) = refused {
         harness.watcher_mut().refuse(path, PRESSURE);
@@ -51,18 +50,12 @@ fn forced(events: ClassSet, refused: Option<&str>) -> (Harness, StepOutput) {
     let fired = harness.read("test");
     assert_eq!(files(&fired), ["f1", "f2", "f3", "f4"], "fixture: the four are run on");
     assert!(fired.effects().iter().all(|effect| effect.forced), "fixture: at the deadline");
-    (harness, fired)
+    harness
 }
 
 /// The files the per-file run of `fired` is handed, in its order.
 fn files(fired: &StepOutput) -> Vec<&str> {
     fired.effects().iter().filter_map(|effect| effect.file()).map(EntryPath::as_str).collect()
-}
-
-/// Each command `fired` handed out ended as `outcome`: the last one's step.
-fn end(harness: &mut Harness, fired: &StepOutput, outcome: EffectOutcome) -> StepOutput {
-    let ends = fired.effects().iter().map(|effect| EffectCompletion::new(effect, outcome));
-    ends.map(|end| harness.step(Input::EffectComplete(end))).last().expect("a run has a command")
 }
 
 /// A burst its changes keep from settling past its deadline reads at the deadline, and the read,
@@ -121,7 +114,6 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
 
     let fired = harness.read("build");
 
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let cut_short = fired.diagnostics.iter().find_map(|line| match line {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
@@ -131,7 +123,7 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
         path: Some(LossyPath::from(Path::new("/src/late"))),
     };
     assert_eq!(cut_short, Some(&Some(window)), "the entry the surprise showed");
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.end_run("build", EffectOutcome::Ok);
     assert_eq!(chains(&harness, "build"), [Path::new("/src")], "the read after the run");
 }
 
@@ -140,14 +132,14 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
 /// the tree is quiet, unforced, and on a change no event says that the read found beside it.
 #[test]
 fn what_is_said_under_a_forced_run_is_run_on_next() {
-    let (mut harness, fired) = forced(DEFAULT_EVENTS, None);
+    let mut harness = forced(DEFAULT_EVENTS, None);
     // `a` moves unheard, as by space preallocated in it, and `b` is made beside it.
     harness.disk_mut().write("/src/a", 1);
     harness.disk_mut().create("/src/b");
     let made = harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     assert_eq!(made.diagnostics[..], [], "not said absorbed");
 
-    end(&mut harness, &fired, EffectOutcome::Ok);
+    harness.end_run("test", EffectOutcome::Ok);
     assert_eq!(chains(&harness, "test"), [Path::new("/src")], "the read after the run");
     harness.read("test");
     assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
@@ -163,9 +155,9 @@ fn what_is_said_under_a_forced_run_is_run_on_next() {
 #[test]
 fn what_no_watch_speaks_for_waits_past_a_forced_run_for_the_next_change() {
     for (events, refused) in UNHEARD {
-        let (mut harness, fired) = forced(events, refused);
+        let mut harness = forced(events, refused);
         harness.disk_mut().write("/src/d/log", 1);
-        end(&mut harness, &fired, EffectOutcome::Ok);
+        harness.end_run("test", EffectOutcome::Ok);
         harness.read("test");
         let at_rest = StateAccount::Idle { left_unread: None };
         assert_eq!(harness.watch("test").state(harness.now()), at_rest, "{events:?}");
@@ -182,9 +174,9 @@ fn what_no_watch_speaks_for_waits_past_a_forced_run_for_the_next_change() {
 /// said while it ran and each file is watched, so no read follows, and nothing retries what failed.
 #[test]
 fn a_forced_run_that_left_nothing_rests_and_is_not_retried() {
-    let (mut harness, fired) = forced(DEFAULT_EVENTS, None);
+    let mut harness = forced(DEFAULT_EVENTS, None);
 
-    let ended = end(&mut harness, &fired, EffectOutcome::Failed(Termination::Exit { code: 1 }));
+    let ended = harness.end_run("test", EffectOutcome::Failed(Termination::Exit { code: 1 }));
 
     let tags: Vec<_> = ended.diagnostics.iter().map(Diagnostic::tag).collect();
     assert_eq!(tags, [DiagnosticTag::RunFailed]);
@@ -199,14 +191,14 @@ fn a_forced_run_that_left_nothing_rests_and_is_not_retried() {
 #[test]
 fn what_a_forced_runs_commands_wrote_forces_no_run_after_it() {
     for (events, refused) in std::iter::once((DEFAULT_EVENTS, None)).chain(UNHEARD) {
-        let (mut harness, fired) = forced(events, refused);
+        let mut harness = forced(events, refused);
         harness.disk_mut().create("/src/out");
         harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
         harness.disk_mut().write("/src/d/log", 1);
         if harness.watcher().watched("/src/d/log").is_some() {
             harness.inject("/src/d/log", FsEvent::Changed(ClassSet::CONTENT));
         }
-        end(&mut harness, &fired, EffectOutcome::Ok);
+        harness.end_run("test", EffectOutcome::Ok);
 
         harness.advance(SETTLE * 3);
         harness.read("test");
@@ -242,10 +234,10 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
         (replaced, StateLabel::Batching, &[]),
         (refused, StateLabel::Parked, parked),
     ] {
-        let (mut harness, fired) = forced(DEFAULT_EVENTS, None);
+        let mut harness = forced(DEFAULT_EVENTS, None);
         act(&mut harness);
         assert_eq!(harness.watch("test").label(), StateLabel::Awaiting);
-        end(&mut harness, &fired, EffectOutcome::Ok);
+        harness.end_run("test", EffectOutcome::Ok);
         assert!(reads_whole(&harness, "test"), "{:?}", harness.request("test"));
 
         let read = harness.read("test");
@@ -260,10 +252,10 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
 /// for the next change. Here a directory made while its commands ran, which no walk may read.
 #[test]
 fn an_unread_read_after_a_forced_run_is_taken_again() {
-    let (mut harness, fired) = forced(DEFAULT_EVENTS, None);
+    let mut harness = forced(DEFAULT_EVENTS, None);
     harness.disk_mut().create("/src/locked/");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
-    end(&mut harness, &fired, EffectOutcome::Ok);
+    harness.end_run("test", EffectOutcome::Ok);
 
     let unread =
         harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));

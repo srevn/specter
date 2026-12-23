@@ -6,9 +6,9 @@
 
 use super::{lifted, path, request, said};
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, DiagnosticTag, EffectCompletion,
-    EffectOutcome, EntryKind, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateAccount,
-    StateLabel, UnwatchableKind, WatchOutcome, WindowAccount, WindowOrigin, WindowTrigger,
+    ClassSet, Departure, DescentWitness, Diagnostic, DiagnosticTag, EffectOutcome, EntryKind,
+    FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateAccount, StateLabel, UnwatchableKind,
+    WatchOutcome, WindowAccount, WindowOrigin, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, ReactionAccount};
@@ -33,10 +33,9 @@ fn pending_path_witnessed_appearance_fires() {
     assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
     let first = harness.read("pending");
     assert!(first.effects().is_empty(), "a read over no view reopens the window");
-    let fired = harness.conclude("pending");
-    let [effect] = fired.effects() else { panic!("the appearance runs: {:?}", fired.effects()) };
+    harness.conclude("pending");
 
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.end_run("pending", EffectOutcome::Ok);
     assert_eq!(harness.watch("pending").label(), StateLabel::Idle);
     harness.disk_mut().write("/watch/app.log", 1);
     harness.inject("/watch/app.log", FsEvent::Changed(ClassSet::CONTENT));

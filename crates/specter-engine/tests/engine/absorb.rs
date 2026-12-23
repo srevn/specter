@@ -5,8 +5,7 @@
 
 use super::request;
 use specter_core::{
-    AbsorbMode, ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
-    StateLabel,
+    AbsorbMode, ClassSet, Departure, Diagnostic, EffectOutcome, FsEvent, StateLabel,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use specter_engine::{AbsorbWindow, Baseline, Input, ReactionAccount, StepOutput};
@@ -55,8 +54,8 @@ fn write(harness: &mut Harness) {
 }
 
 /// [`bounded`]'s command running over writes to `a.rs`: one, or, for a run `forced` at its bound,
-/// one each half settle until it. The harness, and the command's end.
-fn running(forced: bool) -> (Harness, Input) {
+/// one each half settle until it.
+fn running(forced: bool) -> Harness {
     let mut harness = bounded();
     for _ in 0..if forced { 4 } else { 1 } {
         write(&mut harness);
@@ -65,16 +64,15 @@ fn running(forced: bool) -> (Harness, Input) {
     let fired = harness.conclude("w");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert_eq!(effect.forced, forced);
-    let end = Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
-    (harness, end)
+    harness
 }
 
 /// A quiet tree's run ([`running`]), its command, which wrote `a.rs`, ended: the read after it in
 /// flight.
 fn rebasing() -> Harness {
-    let (mut harness, end) = running(false);
+    let mut harness = running(false);
     write(&mut harness);
-    harness.step(end);
+    harness.end_run("w", EffectOutcome::Ok);
     assert_eq!(harness.watch("w").label(), StateLabel::Rebasing);
     harness
 }
@@ -304,11 +302,10 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
         ("the directory gone, then back", [remove, make_again], 0),
     ];
     for (scene, acts, folds) in scenes {
-        let (forced, end) = running(true);
-        for (stand, mut harness, end) in [
-            ("at rest", bounded(), None),
-            ("the read after a run in flight", rebasing(), None),
-            ("a forced run's command running", forced, Some(end)),
+        for (stand, mut harness) in [
+            ("at rest", bounded()),
+            ("the read after a run in flight", rebasing()),
+            ("a forced run's command running", running(true)),
         ] {
             absorb(&mut harness, None);
             for act in acts {
@@ -317,8 +314,8 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
             }
             assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
             harness.advance(SETTLE);
-            if let Some(end) = end {
-                harness.step(end);
+            if harness.watch("w").label() == StateLabel::Awaiting {
+                harness.end_run("w", EffectOutcome::Ok);
             }
             while harness.watch("w").label() == StateLabel::Rebasing {
                 harness.read("w");
@@ -343,13 +340,12 @@ fn a_window_a_runs_command_alone_wrote_in_lapses() {
     harness.step(Input::SensorOverflow);
     let read = harness.disk().probe(harness.request("w"));
     harness.disk_mut().write("/w/a.rs", 1);
-    let fired = harness.answer("w", read);
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.answer("w", read);
     absorb(&mut harness, None);
     harness.advance(SETTLE * 3 / 5);
     write(&mut harness);
     harness.advance(SETTLE * 3 / 5);
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.end_run("w", EffectOutcome::Ok);
     harness.read("w");
 
     harness.conclude("w");

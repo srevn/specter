@@ -601,11 +601,10 @@ mod tests {
     /// [`reading`]'s run, its command having written `a` again: the read after it in flight.
     fn rebasing() -> Harness {
         let mut harness = reading();
-        let fired = harness.conclude("w");
-        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        harness.conclude("w");
         harness.disk_mut().write("/anchor/a", 2);
         harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+        harness.end_run("w", EffectOutcome::Ok);
         harness
     }
 

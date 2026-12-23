@@ -4,10 +4,9 @@
 
 use super::{chains, detached, path, request};
 use specter_core::{
-    ClassSet, Departure, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
-    ProbeFailure, ProbeOutcome, StateAccount, StateLabel, SubtreeScan, WatchRequest,
+    ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
+    ProbeOutcome, StateAccount, StateLabel, SubtreeScan, WatchRequest,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -314,9 +313,8 @@ fn rebase_vanished_lets_its_views_watches_go() {
     harness.read("build");
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
-    let fired = harness.conclude("build");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.conclude("build");
+    harness.end_run("build", EffectOutcome::Ok);
     assert_eq!(harness.watch("build").label(), StateLabel::Rebasing, "the read after the run");
     harness.disk_mut().remove("/src");
 

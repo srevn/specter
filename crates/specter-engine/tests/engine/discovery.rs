@@ -101,13 +101,11 @@ fn looking_at_the_deadline<const N: usize>(made: [&str; N]) -> Harness {
     harness
 }
 
-/// `name`, a match's watch, run to rest over the disk: its burst concluded, each command its run
-/// starts ended well, and the read after the run answered.
+/// `name`, a match's watch, run to rest over the disk: its burst concluded, its run ended well, and
+/// the read after the run answered.
 fn run_to_rest(harness: &mut Harness, name: &str) {
-    let concluded = harness.conclude(name);
-    for effect in concluded.effects() {
-        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
-    }
+    harness.conclude(name);
+    harness.end_run(name, EffectOutcome::Ok);
     if harness.watch(name).is_probing() {
         harness.read(name);
     }
@@ -1019,9 +1017,8 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
     harness.read("disc@/data/x.log");
     harness.disk_mut().write("/data/x.log", 1);
     harness.inject("/data/x.log", FsEvent::Changed(ClassSet::CONTENT));
-    let fired = harness.conclude("disc@/data/x.log");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.conclude("disc@/data/x.log");
+    harness.end_run("disc@/data/x.log", EffectOutcome::Ok);
     let match_watch = harness.watch("disc@/data/x.log").id();
 
     harness.disk_mut().replace("/data/x.log");

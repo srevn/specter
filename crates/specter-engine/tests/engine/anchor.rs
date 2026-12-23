@@ -7,14 +7,14 @@
 use super::{lifted, path, reads_in_ms, request, said, undischarged, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryStat,
-    FsEvent, LossyPath, ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp,
-    StateAccount, StateLabel, WatchOutcome, WindowAccount, WindowTrigger,
+    ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, EntryStat, FsEvent, LossyPath,
+    ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp, StateAccount, StateLabel,
+    WatchOutcome, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
 };
-use specter_engine::{Baseline, Input, ReactionAccount, TreeSnapshot};
+use specter_engine::{Baseline, ReactionAccount, TreeSnapshot};
 use std::path::{Path, PathBuf};
 use std::slice;
 use std::time::{Duration, UNIX_EPOCH};
@@ -462,11 +462,10 @@ fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
     harness.advance_to_read("w");
     find_nothing(&mut harness);
     assert_eq!(reads_in_ms(&harness, "w"), 100);
-    let fired = harness.conclude("w");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.conclude("w");
 
     write(&mut harness, 2);
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.end_run("w", EffectOutcome::Ok);
     find_nothing(&mut harness);
     let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w/f")] });
     let rests = StateAccount::Idle { left_unread: Some(left) };
@@ -594,11 +593,10 @@ fn rebasing_below_the_anchor() -> Harness {
     harness.read("w");
     harness.disk_mut().write("/w/d/f", 1);
     harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
-    let fired = harness.conclude("w");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.conclude("w");
     harness.disk_mut().write("/w/d/f", 2);
     harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.end_run("w", EffectOutcome::Ok);
     assert_eq!(root_path(harness.request("w")), Path::new("/w/d"), "rooted at f's listing");
     harness
 }

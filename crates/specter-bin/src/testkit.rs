@@ -13,9 +13,9 @@ use specter_config::Config;
 use specter_core::testkit::key;
 use specter_core::{
     AbsorbMode, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, DetachReason,
-    Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent, LossyPath, MintEntry,
-    ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination, UnwatchableKind,
-    WatchFailure, WatchId, WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
+    Diagnostic, EffectOutcome, Failures, FsEvent, LossyPath, MintEntry, ProbeCorrelation,
+    ProbeFailure, ResourceKind, StateLabel, Termination, UnwatchableKind, WatchFailure, WatchId,
+    WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -112,13 +112,10 @@ pub fn ran(outcome: EffectOutcome) -> (Harness, Config, Instant) {
     let mut harness = idle(&config, ["/w/"]);
     harness.disk_mut().create("/w/a");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
-    let fired = harness.conclude("w");
-    let [effect] = fired.effects() else {
-        panic!("the file runs the watch once: {:?}", fired.effects())
-    };
+    harness.conclude("w");
     let fired_at = harness.now();
     harness.advance(Duration::from_secs(1));
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
+    harness.end_run("w", outcome);
     (harness, config, fired_at)
 }
 

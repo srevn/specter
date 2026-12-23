@@ -3,9 +3,9 @@
 use super::{path, reads_in_ms};
 use compact_str::CompactString;
 use specter_core::{
-    AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
-    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SettleSpec, StateAccount,
-    UnwatchableKind, UnwatchedAccount, WatchRequest, WindowAccount, WindowTrigger,
+    AbsorbMode, BurstAccount, ClassSet, EffectOutcome, FsEvent, Holder, ProbeFailure, ProbeOutcome,
+    ProofAuthority, Sample, ScopeAccount, SettleSpec, StateAccount, UnwatchableKind,
+    UnwatchedAccount, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, discovery_request, watches,
@@ -57,13 +57,12 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     assert_eq!(state(&harness), StateAccount::Verifying { burst: window(230), read_ms: 30 });
 
     harness.disk_mut().write("/w/a", 5);
-    let fired = harness.read("w");
-    let effect = fired.effects().first().expect("the grown file runs the watch");
+    harness.read("w");
     assert_eq!(state(&harness), StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 });
 
     harness.advance(Duration::from_secs(1));
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.end_run("w", EffectOutcome::Ok);
     harness.advance(ms(7));
     assert_eq!(state(&harness), StateAccount::Rebasing { read_ms: 7 });
 

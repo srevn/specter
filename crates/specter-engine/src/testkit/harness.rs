@@ -6,24 +6,26 @@ use crate::{Engine, Input, ProbeOp, StepOutput, WatchAccount};
 use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven};
 use specter_core::{
-    ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
-    FsIdentity, LeafEntry, LookOutcome, PriorDir, ProbeFailure, ProbeOutcome, ProbeRead,
-    ProbeRequest, ProbeResponse, ProofObligation, ResourceId, ScanPath, Stamp, StateLabel,
-    SubtreeWalk, WatchFailure, WatchId, WatchOutcome, WatchRequest, WatchSet, Watcher,
+    ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, Effect, EffectCompletion,
+    EffectOutcome, EntryKind, EntryStat, FsEvent, FsIdentity, LeafEntry, LookOutcome, PriorDir,
+    ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofObligation,
+    ResourceId, ScanPath, Stamp, StateLabel, SubtreeWalk, WatchFailure, WatchId, WatchOutcome,
+    WatchRequest, WatchSet, Watcher,
 };
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The engine over one stated disk, driven through its edge and read through its door.
 ///
-/// Each step's watch asks and looks are answered by a [`DiskWatcher`] over the disk, its reads are
-/// held in flight until a test answers them, and what falls due is stepped as [`Self::advance`] moves
-/// the clock past it: it is the sensor's and the prober's doubles over one disk. A bind and a look
-/// are answered inside the step's round, as the sensor's are; a read is answered, and a command ends,
-/// only where a test says so. It holds no scheduler: a test steps what it means to step.
+/// Each step's watch asks and looks are answered by a [`DiskWatcher`] over the disk, its reads and
+/// its Effects are held in flight until a test answers them, and what falls due is stepped as
+/// [`Self::advance`] moves the clock past it: it is the sensor's, the prober's and the actuator's
+/// doubles over one disk. A bind and a look are answered inside the step's round, as the sensor's
+/// are; a read is answered, and a command ends, only where a test says so. It holds no scheduler: a
+/// test steps what it means to step.
 ///
 /// An edit of the disk is no event: a test says a change as the disk takes it ([`Self::disk_mut`])
 /// and as a kernel reports it ([`Self::inject`]), and an event with no change as the second alone.
@@ -33,6 +35,8 @@ pub struct Harness {
     watcher: DiskWatcher,
     /// The read each watch has in flight, keyed as the prober keys it.
     reads: BTreeMap<WatchId, ProbeRequest>,
+    /// The Effects whose commands have not ended, in the order the steps ran them.
+    effects: Vec<Effect>,
     /// The watches last stepped as wanted: what [`Self::attach`] and [`Self::detach`] each step one
     /// request off.
     wanted: WatchSet,
@@ -47,6 +51,7 @@ impl Harness {
             engine: Engine::new(),
             watcher: DiskWatcher::new(paths),
             reads: BTreeMap::new(),
+            effects: Vec::new(),
             wanted: WatchSet::default(),
             now: Instant::now(),
         }
@@ -92,25 +97,35 @@ impl Harness {
         self.now
     }
 
-    /// One step at the clock: the read a response answers — its owner's, at its correlation — taken
-    /// out of flight, the step's watch asks and looks answered from the disk, what every step leaves
-    /// true asserted ([`assert_invariants`]), each read it sends held in flight in place of its
-    /// owner's last, and each it cancels let go. A response to a read no longer in flight takes none
-    /// out: the engine's gate says it is stale. A set of watches it steps is the one [`Self::attach`]
-    /// and [`Self::detach`] step off from then on.
+    /// One step at the clock: the read a response answers — its owner's, at its correlation — or
+    /// the Effect a completion ends taken out of flight, the step's watch asks and looks answered
+    /// from the disk, what every step leaves true asserted ([`assert_invariants`]), each read it
+    /// sends held in flight in place of its owner's last, each it cancels let go, and each Effect
+    /// it runs held after those before it. An answer to nothing in flight takes nothing out: the
+    /// engine says so. A set of watches it steps is the one [`Self::attach`] and [`Self::detach`]
+    /// step off from then on.
     ///
-    /// Panics where the reads the engine then waits for are not those in flight: a burst that waits
-    /// for a read no one takes waits for good, and a read no burst waits for is taken for nothing.
+    /// Panics where the reads the engine then waits for, or the runs it awaits, are not those in
+    /// flight: a burst that waits for what no one answers waits for good, and what nothing waits
+    /// for is done for nothing.
     pub fn step(&mut self, input: Input) -> StepOutput {
-        if let Input::Watches(wanted) = &input {
-            self.wanted = wanted.clone();
-        }
-        // Taken out before the step: a read its answer sends for the owner is held in its place.
-        if let Input::ProbeResponse(response) = &input
-            && let Entry::Occupied(read) = self.reads.entry(response.owner)
-            && read.get().correlation == response.correlation
-        {
-            read.remove();
+        match &input {
+            Input::Watches(wanted) => self.wanted = wanted.clone(),
+            // Taken out before the step: a read its answer sends for the owner is held in its place.
+            Input::ProbeResponse(response) => {
+                if let Entry::Occupied(read) = self.reads.entry(response.owner)
+                    && read.get().correlation == response.correlation
+                {
+                    read.remove();
+                }
+            }
+            Input::EffectComplete(completion) => {
+                self.effects.retain(|effect| effect.correlation != completion.correlation);
+            }
+            Input::FsEvent { .. }
+            | Input::Due
+            | Input::SensorOverflow
+            | Input::ArmAbsorb { .. } => {}
         }
         let out = self.engine.step(input, self.now, &mut self.watcher);
         assert_invariants(&self.engine);
@@ -124,14 +139,24 @@ impl Harness {
                 }
             }
         }
+        self.effects.extend(out.effects().iter().cloned());
+        let Engine { watches, .. } = &self.engine;
         assert_eq!(
-            self.engine
-                .watches
+            watches
                 .iter()
                 .filter_map(|(id, watch)| Some((id, watch.held()?.walk()?.correlation)))
                 .collect::<Vec<_>>(),
             self.reads.iter().map(|(&id, read)| (id, read.correlation)).collect::<Vec<_>>(),
             "the reads the engine waits for are not those in flight",
+        );
+        assert_eq!(
+            watches
+                .iter()
+                .filter_map(|(id, watch)| watch.state().awaits_run().then_some(id))
+                .chain(watches.orphan_runs().map(|run| run.watch.id))
+                .collect::<BTreeSet<_>>(),
+            self.effects.iter().map(|effect| effect.watch).collect(),
+            "the runs the engine awaits are not those in flight",
         );
         out
     }
@@ -201,6 +226,18 @@ impl Harness {
     pub fn answer(&mut self, watch: &str, outcome: ProbeOutcome) -> StepOutput {
         let response = probe_response(self.request(watch), outcome);
         self.step(response)
+    }
+
+    /// The run under the name `watch`, its watch's or one kept past it, ended: each of its commands
+    /// in flight, in their order, as `outcome`. Hands back the last one's step. Panics where none
+    /// is in flight.
+    pub fn end_run(&mut self, watch: &str, outcome: EffectOutcome) -> StepOutput {
+        let mut last = None;
+        while let Some(effect) = self.effects.iter().find(|effect| &*effect.watch_name == watch) {
+            let end = EffectCompletion::new(effect, outcome);
+            last = Some(self.step(Input::EffectComplete(end)));
+        }
+        last.unwrap_or_else(|| panic!("{watch} has no run in flight"))
     }
 
     /// The watch's burst driven to its end over the disk: its read in flight answered from the disk,
@@ -864,6 +901,18 @@ mod tests {
         let mut harness = Harness::new(["/w/"]);
         harness.attach(anchor_request("w", "/w"));
         harness.reads.clear();
+        harness.step(Input::Due);
+    }
+
+    /// A run lost out of flight, which the engine awaits still, trips at the next step.
+    #[test]
+    #[should_panic(expected = "the runs the engine awaits are not those in flight")]
+    fn a_run_the_engine_awaits_that_is_not_in_flight_trips() {
+        let mut harness = watching();
+        harness.disk_mut().write("/w/a", 1);
+        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.conclude("w");
+        harness.effects.clear();
         harness.step(Input::Due);
     }
 
