@@ -34,8 +34,8 @@ use crate::watch::{HeldAnchor, Reaction};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, NonEmptyPathSet,
-    PriorDir, ResourceId, ResourceKind, UnwatchableKind, WatchId, WatchRef,
+    ChildEntry, DetachReason, DirChild, DirSnapshot, MintEntry, PriorDir, ResourceId, ResourceKind,
+    UnwatchableKind, WatchId,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -59,9 +59,9 @@ struct Match {
     branch: Branch,
 }
 
-/// A match no watch can anchor ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept as its
-/// directory's path and its name: it may have no slot, and the two are joined only for the line a
-/// dynamic watch makes once.
+/// A match no watch can anchor ([`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept
+/// as its directory's path and its name: it may have no slot, and the two are joined only for the
+/// line a dynamic watch makes once.
 pub(crate) struct UnsupportedMatch {
     pub(crate) dir: Arc<Path>,
     pub(crate) name: CompactString,
@@ -158,17 +158,6 @@ impl MatchSet {
 fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
     tree.ensure_child(dir, name)
         .expect("the walk descends from a live watch's anchor, through slots it resolved")
-}
-
-/// Name, in path order, every directory the walk of the dynamic watch `watch` had cause to read and
-/// could not: what a pass at its ceiling goes on without.
-pub(crate) fn narrate_denied(watch: &WatchRef, denied: &NonEmptyPathSet, step: &mut Step) {
-    for path in denied.iter() {
-        step.say(Diagnostic::DiscoveryDenied {
-            watch: watch.clone(),
-            path: Arc::clone(path).into(),
-        });
-    }
 }
 
 impl Engine {

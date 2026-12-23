@@ -1,5 +1,4 @@
-//! A watch's turn: what a step lends the watch it reaches, the one loan that lends it, and the turns
-//! lent to one act alone, for what names its watch by a number.
+//! A watch's turn: what a step lends the watch it reaches, and the one loan that lends it.
 
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
@@ -7,14 +6,10 @@ use crate::counter::MonotonicCounter;
 use crate::probe::ProbeOp;
 use crate::step::Step;
 use crate::tree::{ClaimKey, Tree};
-use crate::watch::{
-    AnchorState, Commit, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat,
-    TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
-};
+use crate::watch::{HeldAnchor, PathScope, Seat, Walk, Watch, WatchOrigin, WatchState};
 use specter_core::{
-    ClassSet, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeRead, ProbeRequest,
-    ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef,
-    WindowOrigin, listing_at,
+    ClassSet, Diagnostic, EntryPath, ProbeCorrelation, ProbeRead, ProbeRequest, ProofObligation,
+    ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -205,92 +200,5 @@ impl<'s> Turn<'s> {
     /// The walk the watch has in flight is let go: no answer of it is to come.
     pub(super) fn cancel_walk(&mut self) {
         self.step.push_probe_op(ProbeOp::Cancel { owner: self.id });
-    }
-}
-
-/// A turn lent to one act, or one edge, of what a watch holds of its anchor, for a function outside
-/// this module that names the watch by its number. A number the registry lacks, and a watch that
-/// holds no anchor, are that function's breach: loud in a debug build at its call, and nothing moves.
-impl Engine {
-    /// An edge is handed the step's instant and what the watch's bursts are timed by: a turn's verbs
-    /// are this module's own.
-    #[track_caller]
-    pub(crate) fn write_burst<R>(
-        &mut self, id: WatchId, step: &mut Step,
-        write: impl FnOnce(&mut HeldAnchor, Instant, SettleSpec) -> R,
-    ) -> Option<R> {
-        self.lend_held(id, step, |held, turn| write(held, turn.now(), turn.spec()))
-    }
-
-    #[track_caller]
-    pub(crate) fn note(
-        &mut self, id: WatchId, note: &EntryNote, origin: NoteOrigin, step: &mut Step,
-    ) {
-        self.lend_held(id, step, |held, turn| held.note(note, origin, turn));
-    }
-
-    #[track_caller]
-    #[must_use]
-    pub(crate) fn graft(
-        &mut self, id: WatchId, root: &EntryPath, answer: &TreeSnapshot, step: &mut Step,
-    ) -> Option<Commit> {
-        self.lend_held(id, step, |held, turn| held.graft(root, answer, turn)).flatten()
-    }
-
-    #[track_caller]
-    pub(crate) fn send_read(&mut self, id: WatchId, reach: Reach, step: &mut Step) {
-        self.lend_held(id, step, |held, turn| held.send_read(reach, turn));
-    }
-
-    #[track_caller]
-    pub(crate) fn name_unread(
-        &mut self, id: WatchId, unread: Option<&NonEmptyPathSet>, step: &mut Step,
-    ) {
-        self.lend_held(id, step, |held, turn| held.name_unread(unread, turn));
-    }
-
-    #[track_caller]
-    pub(crate) fn end_burst(&mut self, id: WatchId, step: &mut Step) {
-        self.write_burst(id, step, HeldAnchor::end_burst);
-    }
-
-    #[track_caller]
-    pub(crate) fn abandon_burst(&mut self, id: WatchId, step: &mut Step) {
-        self.write_burst(id, step, HeldAnchor::abandon_burst);
-    }
-
-    #[track_caller]
-    fn lend_held<R>(
-        &mut self, id: WatchId, step: &mut Step,
-        write: impl FnOnce(&mut HeldAnchor, &mut Turn<'_>) -> R,
-    ) -> Option<R> {
-        let written = self
-            .lend(id, step, |state, turn| state.held_mut().map(|held| write(held, turn)))
-            .flatten();
-        debug_assert!(written.is_some(), "no anchor held to lend (watch = {id:?})");
-        written
-    }
-}
-
-/// The same of an act that takes more of the state than what is held: a first view, which may be
-/// the baseline too, and an anchor's loss, which takes what is held out. Nothing of a number the
-/// registry lacks.
-impl Engine {
-    #[must_use]
-    pub(crate) fn hold_view(
-        &mut self, id: WatchId, answer: TreeSnapshot, step: &mut Step,
-    ) -> Option<WindowOrigin> {
-        self.lend(id, step, |state, turn| {
-            let WatchState { anchor: AnchorState::Held(held), baseline, .. } = state else {
-                debug_assert!(false, "hold_view: no anchor held (watch = {:?})", turn.id());
-                return None;
-            };
-            held.hold_view(answer, baseline, turn)
-        })
-        .flatten()
-    }
-
-    pub(crate) fn lose_anchor(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
-        self.lend(id, step, |state, turn| state.lose_anchor(finding, turn));
     }
 }

@@ -4,7 +4,7 @@
 
 use crate::Engine;
 use crate::step::Step;
-use crate::watch::{Reaction, Run, StableReason};
+use crate::watch::{Reaction, Run, StableReason, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, WatchId,
@@ -63,7 +63,7 @@ impl Engine {
                         &mut self.coverage_scratch,
                     )
                 {
-                    self.write_burst(id, step, |held, _, _| held.drain_burst());
+                    self.lend(id, step, |state, turn| state.drain_burst(turn));
                 } else {
                     let run = self.emit(id, reason, step);
                     self.lend(id, step, |state, turn| match run {
@@ -174,7 +174,7 @@ impl Engine {
             .map(|(id, _)| id)
             .collect();
         for id in reconfirm {
-            self.write_burst(id, step, |held, _, spec| held.rest_burst(spec));
+            self.lend(id, step, WatchState::read_on);
         }
     }
 }

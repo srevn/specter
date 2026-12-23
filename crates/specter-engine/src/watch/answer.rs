@@ -1,0 +1,267 @@
+//! What a walk's answer says of its watch's tree, and what the watch does with that, on either side
+//! of its burst's fire.
+
+use crate::watch::graft::Commit;
+use crate::watch::turn::Turn;
+use crate::watch::{
+    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Seat, StableReason,
+    TreeSnapshot, WatchState,
+};
+use specter_core::{
+    Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeFailure, ProbeOutcome,
+    ProofAuthority,
+};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+/// What a walk's answer says of its watch's tree, whatever the walk was sent for.
+#[derive(Debug)]
+enum WalkAnswer {
+    /// The walk read all it was sent for: the tree at its root.
+    Read(EntryPath, TreeSnapshot),
+    /// The walk had cause to read these directories and could not; none, where it lacked a resource.
+    /// Nothing of its answer is the view: a region no read saw must never become the baseline.
+    Unread(Option<NonEmptyPathSet>),
+    /// Nothing is at the walk's root, this directory below the anchor.
+    Gone(Arc<Path>),
+    /// Nothing is at the anchor.
+    Vanished,
+}
+
+/// What a walk's answer comes to for the watch it is told to.
+#[derive(Debug)]
+pub(crate) enum AnswerVerdict {
+    /// It echoes no walk the watch waits for, and moves nothing.
+    Stale,
+    /// It is taken in: the burst reads on, or is over.
+    Taken,
+    /// It is taken in, and concluded the burst, which stands as it concluded until the engine acts
+    /// on it ([`crate::Engine::conclude`]).
+    Concluded(StableReason),
+}
+
+impl WatchState {
+    /// The prober answered `outcome` to the walk sent under `correlation`. Where the watch waits
+    /// for that walk ([`HeldAnchor::walk`]), what the answer says ([`HeldAnchor::certify_answer`])
+    /// is taken in on the side of the fire its burst is on, which moves the burst on
+    /// ([`HeldAnchor::on_read_answer`], [`HeldAnchor::on_rebase_answer`]).
+    #[must_use]
+    pub(crate) fn on_answer(
+        &mut self, correlation: ProbeCorrelation, outcome: ProbeOutcome, turn: &mut Turn<'_>,
+    ) -> AnswerVerdict {
+        let Self { anchor: AnchorState::Held(held), baseline, .. } = self else {
+            return AnswerVerdict::Stale;
+        };
+        let Some(walk) = held.walk().filter(|walk| walk.correlation == correlation) else {
+            return AnswerVerdict::Stale;
+        };
+        match held.certify_answer(&walk.root, outcome, turn) {
+            // The watch rests on the denial and takes no look: an anchor still there would be found,
+            // read and denied again, a walk's round trip at a time, for as long as it is denied.
+            Err(denial) => {
+                self.lose_anchor(denial, turn);
+                AnswerVerdict::Taken
+            }
+            Ok(answer) if held.post_fire_burst().is_some() => {
+                held.on_rebase_answer(answer, baseline, turn);
+                AnswerVerdict::Taken
+            }
+            Ok(answer) => held.on_read_answer(answer, baseline, turn),
+        }
+    }
+}
+
+impl HeldAnchor {
+    /// What `outcome`, the answer of a walk rooted at `root`, says of the tree the watch holds; the
+    /// answer's own lines are said. Nothing at the anchor puts the hold in doubt, and the watch looks
+    /// for what the name holds in the step's round. Where the anchor refused the read, `Err` is what
+    /// it is lost to: no answer its burst could take in, on either side of its fire.
+    fn certify_answer(
+        &self, root: &EntryPath, outcome: ProbeOutcome, turn: &mut Turn<'_>,
+    ) -> Result<WalkAnswer, DescentFinding> {
+        let (tree, authority) = match outcome {
+            // One `lstat` has nothing to skip, so its answer carries no certificate.
+            ProbeOutcome::AnchorOk(leaf) => {
+                (TreeSnapshot::File(leaf), ProofAuthority::Authoritative)
+            }
+            ProbeOutcome::SubtreeProven { snapshot, authority } => {
+                (TreeSnapshot::Dir(snapshot), authority)
+            }
+            ProbeOutcome::Vanished if root.is_base() => {
+                turn.say(Diagnostic::ProbeVanished { watch: turn.reference() });
+                turn.doubt_hold();
+                return Ok(WalkAnswer::Vanished);
+            }
+            // An `rm -rf` racing the walk: the anchor stands, and no line is said.
+            ProbeOutcome::Vanished => {
+                return Ok(WalkAnswer::Gone(Arc::from(root.under(&turn.seat().path))));
+            }
+            // The root is a directory the walk had cause to read and could not, as one its
+            // certificate names is. Taken for the anchor's, a refusal there would give up a healthy
+            // view.
+            ProbeOutcome::Failed(ProbeFailure::Denied { .. }) if !root.is_base() => {
+                let unread = BTreeSet::from([Arc::from(root.under(&turn.seat().path))]);
+                return Ok(WalkAnswer::Unread(NonEmptyPathSet::new(unread)));
+            }
+            ProbeOutcome::Failed(failure) => {
+                turn.say(Diagnostic::ProbeFailed { watch: turn.reference(), failure });
+                return match failure {
+                    ProbeFailure::Denied { .. } => Err(DescentFinding::Denied(turn.seat().anchor)),
+                    ProbeFailure::Pressure { .. } => Ok(WalkAnswer::Unread(None)),
+                };
+            }
+        };
+        let (prior_kind, response_kind) = (self.kind(), tree.kind());
+        if prior_kind != response_kind {
+            // The walker's breach, for it answers every swap of a file and a directory `Vanished`:
+            // taken as that, loud in a debug build.
+            debug_assert!(
+                false,
+                "walker contract violated: response {response_kind:?} \
+                 for kind {prior_kind:?} (watch = {:?})",
+                turn.id(),
+            );
+            turn.say(Diagnostic::AnchorKindMismatch {
+                watch: turn.reference(),
+                prior_kind,
+                response_kind,
+            });
+            return self.certify_answer(root, ProbeOutcome::Vanished, turn);
+        }
+        match authority {
+            ProofAuthority::Authoritative => Ok(WalkAnswer::Read(root.clone(), tree)),
+            // At its ceiling a bounded proof goes on over what was read, naming what it went on
+            // without, in path order, before the pass that follows.
+            ProofAuthority::Undischarged { denied }
+                if turn.seat().scan_config.denial() == Denial::Bound && self.reads_last() =>
+            {
+                for dir in denied.iter() {
+                    turn.say(Diagnostic::DiscoveryDenied {
+                        watch: turn.reference(),
+                        path: Arc::clone(dir).into(),
+                    });
+                }
+                Ok(WalkAnswer::Read(root.clone(), tree))
+            }
+            ProofAuthority::Undischarged { denied } => Ok(WalkAnswer::Unread(Some(denied))),
+        }
+    }
+
+    /// The walk its burst waits for before its fire answered `answer`: what that says is taken in,
+    /// and the burst moves on. It concludes; it gives up, where its last read could not read
+    /// ([`Self::reads_last`]); or it reads on ([`Self::read_on`]).
+    fn on_read_answer(
+        &mut self, answer: WalkAnswer, baseline: &mut Baseline, turn: &mut Turn<'_>,
+    ) -> AnswerVerdict {
+        match answer {
+            // What was read is taken into the view before it is judged, so the watch set follows
+            // the tree at the pace of reads: a first answer, the anchor's over no view, is the view
+            // whole, and any other is grafted onto it.
+            WalkAnswer::Read(root, tree) => {
+                let origin = if root.is_base() && self.view().is_none() {
+                    self.hold_view(tree, baseline, turn)
+                } else if let Some(Commit { prior, diff }) = self.graft(&root, &tree, turn) {
+                    let Seat { path, scan_config, .. } = turn.seat();
+                    let proof = scan_config.proof_classes();
+                    self.sort_diff(&diff, &root.under(path), &prior, &tree, proof)
+                } else {
+                    debug_assert!(
+                        false,
+                        "a view holds no place for an answer: {root:?} (watch = {:?})",
+                        turn.id(),
+                    );
+                    self.abandon_burst(turn.now(), turn.spec());
+                    return AnswerVerdict::Taken;
+                };
+                if let Some(reason) = self.note_walk_read(origin, turn.now(), turn.spec()) {
+                    return AnswerVerdict::Concluded(reason);
+                }
+            }
+            // Read again a `settle` on, but where it was the burst's last: the burst gives up rather
+            // than rest again against a region that stays unreadable, and names the first of it. A
+            // want of a resource names none, and has said its own line.
+            WalkAnswer::Unread(unread) => {
+                self.name_unread(unread.as_ref(), turn);
+                if self.reads_last() {
+                    if let Some(unread) = unread {
+                        turn.say(Diagnostic::QuiescenceCeilingUnreadable {
+                            watch: turn.reference(),
+                            first_unread: Arc::clone(unread.first()).into(),
+                        });
+                    }
+                    self.abandon_burst(turn.now(), turn.spec());
+                    return AnswerVerdict::Taken;
+                }
+                self.note_walk_unread(turn.now(), turn.spec());
+            }
+            // A departure the walk read. The next read takes the listing that held the root, one
+            // level up, so a root that goes on vanishing climbs to the anchor in at most its depth.
+            WalkAnswer::Gone(root) => self.note_walk_gone(root, turn.now()),
+            // Where the name holds the anchor still, nothing was read of it: the burst reads again,
+            // and never gives up on this.
+            WalkAnswer::Vanished => self.note_walk_unread(turn.now(), turn.spec()),
+        }
+        self.read_on(turn);
+        AnswerVerdict::Taken
+    }
+
+    /// [`Self::on_read_answer`]'s twin past the fire: the read after the run answered `answer`, and
+    /// the burst ends, whatever that says. It is a cut of the post-command tree, which proves
+    /// nothing, so no other read is taken for it.
+    fn on_rebase_answer(
+        &mut self, answer: WalkAnswer, baseline: &mut Baseline, turn: &mut Turn<'_>,
+    ) {
+        // What was found of the anchor while the run was awaited was left to this read, and the watch
+        // may stand on an object that left the name. Asked before the answer ends the burst that
+        // says so.
+        if self.is_in_doubt() {
+            turn.doubt_hold();
+        }
+        match answer {
+            // Never sorted: what the commands wrote unannounced, owed, would restart a burst after
+            // each run without end.
+            WalkAnswer::Read(root, tree) => {
+                if self.graft(&root, &tree, turn).is_none() {
+                    debug_assert!(
+                        false,
+                        "a view holds no place for an answer: {root:?} (watch = {:?})",
+                        turn.id(),
+                    );
+                    return self.abandon_burst(turn.now(), turn.spec());
+                }
+                baseline.rebase(self, &turn.seat().path);
+                self.end_burst(turn.now(), turn.spec());
+            }
+            // The view stays the tree the fire was decided on, and the baseline where the run's end
+            // left it, never moved blind.
+            WalkAnswer::Unread(unread) => {
+                self.name_unread(unread.as_ref(), turn);
+                self.abandon_burst(turn.now(), turn.spec());
+            }
+            // The root left its name after the walk was sent: a removal while the command ran names
+            // the listing that held it, at or above which the walk would have been rooted. What the
+            // run absorbed is not left owed: all the walk was sent for was at or under the root,
+            // and went with it.
+            WalkAnswer::Gone(root) => {
+                self.note(&EntryNote::Gone(root), NoteOrigin::Own, turn);
+                self.end_burst(turn.now(), turn.spec());
+            }
+            // What the look finds is measured against the baseline the run's end left.
+            WalkAnswer::Vanished => self.abandon_burst(turn.now(), turn.spec()),
+        }
+    }
+
+    /// The walk in flight had cause to read each directory of `unread` and could not: each that is
+    /// news to the burst is named ([`Diagnostic::QuiescenceUnreadable`], [`Self::note_unread`]).
+    fn name_unread(&mut self, unread: Option<&NonEmptyPathSet>, turn: &mut Turn<'_>) {
+        for dir in unread.into_iter().flat_map(NonEmptyPathSet::iter) {
+            if self.note_unread(dir) {
+                turn.say(Diagnostic::QuiescenceUnreadable {
+                    watch: turn.reference(),
+                    unread: Arc::clone(dir).into(),
+                });
+            }
+        }
+    }
+}

@@ -13,9 +13,9 @@ use specter_core::{
 /// What a commit moved in its watch's view, at its walk's root: what the view held there, and what
 /// the answer shows over it.
 #[derive(Debug)]
-pub(crate) struct Commit {
-    pub(crate) prior: TreeSnapshot,
-    pub(crate) diff: Diff,
+pub(super) struct Commit {
+    pub(super) prior: TreeSnapshot,
+    pub(super) diff: Diff,
 }
 
 impl HeldAnchor {

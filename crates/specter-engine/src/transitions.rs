@@ -1,15 +1,10 @@
-//! Which watches a step reaches, and in what order: with an event, what falls due, a command's end,
-//! an overflow or an `absorb`, each told to a watch in its turn; and what it does with a walk's
-//! answer, at the burst that waits for it.
+//! Which watches a step reaches, and in what order: with an event, a walk's answer, what falls due,
+//! a command's end, an overflow or an `absorb`, each told to a watch in its turn.
 
 use crate::Engine;
 use crate::claim::reask_watch;
-use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
-use crate::watch::{
-    Commit, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach,
-    WatchState,
-};
+use crate::watch::{AnswerVerdict, Deadline, HeldAnchor, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId};
 use std::sync::Arc;
@@ -67,153 +62,17 @@ impl Engine {
         }
     }
 
-    /// Dispatch a [`ProbeResponse`] to the watch whose walk in flight it echoes
-    /// ([`HeldAnchor::walk`]): what its answer says ([`certify_answer`]) is taken in by the function
-    /// on the burst's side of the fire, which moves the burst on ([`Self::on_read_answer`],
-    /// [`Self::on_rebase_answer`]).
-    ///
-    /// A response that echoes none — its owner gone, its walk cancelled or sent again — changes
-    /// nothing and says [`Diagnostic::StaleProbeResponse`].
+    /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]);
+    /// a burst it concluded does what that comes to ([`Self::conclude`]). One that echoes no walk
+    /// in flight — its owner gone, its walk cancelled or sent again — changes nothing and says
+    /// [`Diagnostic::StaleProbeResponse`].
     pub(crate) fn on_probe_response(&mut self, response: ProbeResponse, step: &mut Step) {
         let ProbeResponse { owner: id, correlation, outcome } = response;
-        let Some((watch, held, walk)) = self.watches.get(id).and_then(|watch| {
-            let held = watch.state.held()?;
-            let walk = held.walk().filter(|walk| walk.correlation == correlation)?;
-            Some((watch, held, walk))
-        }) else {
-            step.say(Diagnostic::StaleProbeResponse { owner: id, correlation });
-            return;
-        };
-        let answer = certify_answer(id, watch, held, walk, outcome, step);
-        if held.post_fire_burst().is_some() {
-            self.on_rebase_answer(id, answer, step);
-        } else {
-            self.on_read_answer(id, answer, step);
-        }
-    }
-
-    /// The walk `id`'s burst waits for before its fire answered `answer`: what that says is taken
-    /// in, and the burst moves on. It concludes; it ends, where its last answer could not read or
-    /// its anchor is lost; or it reads on, resting for its next read, or, its deadline reached,
-    /// taking its closing read at once, whose answer is its last
-    /// ([`crate::watch::PreFireBurst::reads_last`]).
-    fn on_read_answer(&mut self, id: WatchId, answer: WalkAnswer, step: &mut Step) {
-        match answer {
-            // What was read is taken into the view before it is judged, so the watch set follows
-            // the tree at the pace of reads: a first answer, the anchor's over no view, is the view
-            // whole, and any other is grafted onto it.
-            WalkAnswer::Read(root, tree) => {
-                let origin = if root.is_base()
-                    && self.watches.get(id).and_then(|watch| watch.state.view()).is_none()
-                {
-                    self.hold_view(id, tree, step)
-                } else if let Some(Commit { prior, diff }) = self.graft(id, &root, &tree, step) {
-                    // Sorted against what the walk was sent for, which the note then owes.
-                    self.lend(id, step, |state, turn| {
-                        state.sort_diff(&root, &diff, &prior, &tree, turn)
-                    })
-                    .flatten()
-                } else {
-                    debug_assert!(false, "a view holds no place for an answer: {id:?} at {root:?}");
-                    return self.abandon_burst(id, step);
-                };
-                // Judged once noted, since what was read may have opened the window again.
-                self.write_burst(id, step, |held, now, _| held.note_walk_read(origin, now));
-                if let Some(watch) = self.watches.get(id)
-                    && let Some(burst) = watch.state.held().and_then(HeldAnchor::pre_fire_burst)
-                    && let Some(reason) = burst.verdict(self.watches.settle_spec(watch).settle)
-                {
-                    return self.conclude(id, &reason, step);
-                }
-            }
-            // Read again a `settle` on, but where it was the burst's last: the burst gives up rather
-            // than rest again against a region that stays unreadable, and names the first of it. A
-            // want of a resource names none, and has said its own line.
-            WalkAnswer::Unread(unread) => {
-                self.write_burst(id, step, HeldAnchor::note_walk_unread);
-                self.name_unread(id, unread.as_ref(), step);
-                if let Some(watch) = self.watches.get(id)
-                    && let Some(burst) = watch.state.held().and_then(HeldAnchor::pre_fire_burst)
-                    && burst.reads_last()
-                {
-                    if let Some(unread) = unread {
-                        step.say(Diagnostic::QuiescenceCeilingUnreadable {
-                            watch: watch.reference(id),
-                            first_unread: Arc::clone(unread.first()).into(),
-                        });
-                    }
-                    return self.abandon_burst(id, step);
-                }
-            }
-            // A departure the walk read. The next read takes the listing that held the root, one
-            // level up, so a root that goes on vanishing climbs to the anchor in at most its depth.
-            WalkAnswer::Gone(root) => {
-                self.write_burst(id, step, |held, now, _| held.note_walk_read(None, now));
-                self.note(id, &EntryNote::Gone(root), NoteOrigin::Own, step);
-            }
-            // The watch looks for what the name holds in the step's round. Where that is the anchor
-            // it holds, nothing was read of it: the burst reads again, and never gives up on this.
-            WalkAnswer::Vanished => {
-                step.doubts.insert(id);
-                self.write_burst(id, step, HeldAnchor::note_walk_unread);
-            }
-            // The watch rests on the denial and takes no look: an anchor still there would be found,
-            // read and denied again, a walk's round trip at a time, for as long as it is denied.
-            WalkAnswer::Denied(anchor) => {
-                return self.lose_anchor(id, DescentFinding::Denied(anchor), step);
-            }
-        }
-        if self.is_deadline_reached(id) {
-            self.send_read(id, Reach::Close, step);
-        } else {
-            self.write_burst(id, step, |held, _, spec| held.rest_burst(spec));
-        }
-    }
-
-    /// [`Self::on_read_answer`]'s twin past the fire: the read after `id`'s run answered `answer`,
-    /// and the burst ends, whatever that says. It is a cut of the post-command tree, which proves
-    /// nothing, so no other read is taken for it.
-    fn on_rebase_answer(&mut self, id: WatchId, answer: WalkAnswer, step: &mut Step) {
-        // What was found of the anchor while the run was awaited was left to this read, and the watch
-        // may stand on an object that left the name. Asked before the answer ends the burst that
-        // says so; the look follows in the step's round, and passes by a watch the answer took its
-        // anchor from.
-        let held = self.watches.get(id).and_then(|watch| watch.state.held());
-        if held.is_some_and(HeldAnchor::is_in_doubt) {
-            step.doubts.insert(id);
-        }
-        match answer {
-            // Never sorted: what the commands wrote unannounced, owed, would restart a burst after
-            // each run without end.
-            WalkAnswer::Read(root, tree) => {
-                if self.graft(id, &root, &tree, step).is_none() {
-                    debug_assert!(false, "a view holds no place for an answer: {id:?} at {root:?}");
-                    return self.abandon_burst(id, step);
-                }
-                self.lend(id, step, |state, turn| state.rebase_baseline(turn));
-                self.end_burst(id, step);
-            }
-            // The view stays the tree the fire was decided on, and the baseline where the run's end
-            // left it, never moved blind.
-            WalkAnswer::Unread(unread) => {
-                self.name_unread(id, unread.as_ref(), step);
-                self.abandon_burst(id, step);
-            }
-            // The root left its name after the walk was sent: a removal while the command ran names
-            // the listing that held it, at or above which the walk would have been rooted. What the
-            // run absorbed is not left owed: all the walk was sent for was at or under the root,
-            // and went with it.
-            WalkAnswer::Gone(root) => {
-                self.note(id, &EntryNote::Gone(root), NoteOrigin::Own, step);
-                self.end_burst(id, step);
-            }
-            // What the look finds is measured against the baseline the run's end left.
-            WalkAnswer::Vanished => {
-                step.doubts.insert(id);
-                self.abandon_burst(id, step);
-            }
-            WalkAnswer::Denied(anchor) => {
-                self.lose_anchor(id, DescentFinding::Denied(anchor), step);
+        match self.lend(id, step, |state, turn| state.on_answer(correlation, outcome, turn)) {
+            Some(AnswerVerdict::Taken) => {}
+            Some(AnswerVerdict::Concluded(reason)) => self.conclude(id, &reason, step),
+            Some(AnswerVerdict::Stale) | None => {
+                step.say(Diagnostic::StaleProbeResponse { owner: id, correlation });
             }
         }
     }
@@ -366,21 +225,11 @@ mod tests {
         harness
     }
 
-    /// [`rebasing`], an overflow under the run having put the hold in doubt too: the read's answer
-    /// sends the watch down its path.
-    fn rebasing_in_doubt() -> Harness {
-        let mut harness = reading();
-        harness.conclude("w");
-        harness.step(Input::SensorOverflow);
-        harness.end_run("w", EffectOutcome::Ok);
-        harness
-    }
-
     // ---- an answer no walker gives its read ----
 
     /// A listing answering a file anchor's stat is the walker's breach, loud in a debug build: a
     /// stat that finds a directory in the file's place answers it gone, as which a release one takes
-    /// the listing ([`crate::probe::certify_answer`]) rather than graft it onto a file's view.
+    /// the listing (`HeldAnchor::certify_answer`) rather than graft it onto a file's view.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
@@ -423,11 +272,10 @@ mod tests {
     /// A read denied at its anchor, a Seed's, a closing read or the one after a run, rests the watch
     /// on that denial: it says the read failed and that the watch is parked, on no refusal of the
     /// anchor's watch, and nothing besides. The denial is the read's answer, so none is left to
-    /// cancel; and it takes the anchor from the watch, so a doubt of its hold, which would find that
-    /// anchor there and read it again, takes no look.
+    /// cancel.
     #[test]
     fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
-        for mut harness in [seeding(), reading(), rebasing(), rebasing_in_doubt()] {
+        for mut harness in [seeding(), reading(), rebasing()] {
             let denial = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
             let denied = harness.answer("w", denial);
             assert!(denied.probe_ops.is_empty(), "{:?}", denied.probe_ops);

@@ -11,6 +11,7 @@
 //! crate's root exports it.
 
 mod account;
+mod answer;
 mod conclusion;
 mod graft;
 mod path;
@@ -20,28 +21,27 @@ mod turn;
 mod watches;
 
 pub use account::{ReactionAccount, WatchAccount};
-pub(crate) use graft::Commit;
+pub(crate) use answer::AnswerVerdict;
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
-    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach, Reaction,
-    Run, StableReason, Walk,
+    Deadline, DescentFinding, HeldAnchor, NoteOrigin, PreFireBurst, Reaction, Run, StableReason,
+    Walk,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use path::Prefix;
 use smallvec::smallvec;
 use specter_core::{
-    ClassSet, DescentWitness, Diff, EntryPath, EntryRef, ResourceId, ResourceKind, ScanConfig,
-    WatchId, WatchParameters, WatchRef, WatchRequest, WatchTarget, WindowOrigin,
+    ClassSet, DescentWitness, Diff, EntryRef, ResourceId, ResourceKind, ScanConfig, WatchId,
+    WatchParameters, WatchRef, WatchRequest, WatchTarget,
 };
 use state::{
-    ActiveBurst, AnchorState, AwaitVerdict, DescentState, MintNarration, MintSpec, MintState,
-    PathScope, SpawnState, ViewDebt, ViewVerdict, diff_tree,
+    ActiveBurst, AnchorState, AwaitVerdict, DescentState, EntryNote, MintNarration, MintSpec,
+    MintState, PathScope, Reach, SpawnState, ViewDebt, ViewVerdict, diff_tree,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
-use turn::Turn;
 
 /// One watch, in three parts by who writes each: its founding, an edit, and the steps that reach it.
 #[derive(Debug)]
@@ -304,7 +304,7 @@ impl WatchState {
     /// The tree at its anchor as last read whole ([`HeldAnchor::view`]); `None` too while it holds
     /// none.
     #[must_use]
-    pub(crate) fn view(&self) -> Option<&TreeSnapshot> {
+    fn view(&self) -> Option<&TreeSnapshot> {
         self.held()?.view()
     }
 
@@ -399,31 +399,6 @@ impl WatchState {
         holds.then(|| held.kind())
     }
 
-    /// The read after its run is committed: the baseline moves to the view, but for what is kept of
-    /// it as it moves ([`Baseline::rebase`]).
-    pub(crate) fn rebase_baseline(&mut self, turn: &Turn<'_>) {
-        if let AnchorState::Held(held) = &self.anchor {
-            self.baseline.rebase(held, &turn.seat().path);
-        } else {
-            debug_assert!(false, "rebase_baseline: no anchor held");
-        }
-    }
-
-    /// Sort what a commit at its walk's `root` shows ([`ViewDebt::sort`]): `diff`, between `prior`,
-    /// the view there before the commit, and `answer`. Its entries are read under the watch's path,
-    /// in the classes its shape's proof holds.
-    pub(crate) fn sort_diff(
-        &mut self, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot, answer: &TreeSnapshot,
-        turn: &Turn<'_>,
-    ) -> Option<WindowOrigin> {
-        let AnchorState::Held(held) = &mut self.anchor else {
-            debug_assert!(false, "sort_diff: no anchor held");
-            return None;
-        };
-        let Seat { path, scan_config, .. } = turn.seat();
-        held.debt.sort(diff, &root.under(path), prior, answer, scan_config.proof_classes())
-    }
-
     /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
     pub(crate) fn note_absorb_fold(&mut self) {
         match &mut self.reaction {
@@ -457,13 +432,13 @@ mod tests {
 
     use super::{
         AnchorState, Baseline, ClassSet, HeldAnchor, PathScope, Reaction, Run, SpawnState,
-        StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState, WindowOrigin,
+        StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
         AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
-        ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowTrigger,
+        ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowOrigin, WindowTrigger,
     };
     use std::path::Path;
     use std::sync::Arc;

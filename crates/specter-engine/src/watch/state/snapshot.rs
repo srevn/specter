@@ -31,7 +31,7 @@ impl TreeSnapshot {
 
     /// The kind of the anchor it was read at.
     #[must_use]
-    pub(crate) const fn kind(&self) -> ResourceKind {
+    pub(in crate::watch) const fn kind(&self) -> ResourceKind {
         match self {
             Self::File(_) => ResourceKind::File,
             Self::Dir(_) => ResourceKind::Dir,

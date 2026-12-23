@@ -14,10 +14,11 @@ mod snapshot;
 pub(super) use anchor::{AnchorState, DescentState};
 pub(crate) use anchor::{DescentFinding, HeldAnchor};
 pub use burst::RunEnd;
-pub(super) use burst::{ActiveBurst, AwaitVerdict, PostFirePhase, PreFirePhase, WindowOpening};
-pub(crate) use burst::{Deadline, NoteOrigin, PreFireBurst, Reach, Run, StableReason, Walk};
-pub(crate) use debt::EntryNote;
-pub(super) use debt::{PathScope, ViewDebt};
+pub(super) use burst::{
+    ActiveBurst, AwaitVerdict, PostFirePhase, PreFirePhase, Reach, WindowOpening,
+};
+pub(crate) use burst::{Deadline, NoteOrigin, PreFireBurst, Run, StableReason, Walk};
+pub(super) use debt::{EntryNote, PathScope, ViewDebt};
 pub(crate) use reaction::Reaction;
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(super) use reaction::{DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, SpawnState};

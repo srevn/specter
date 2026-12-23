@@ -217,7 +217,7 @@ mod tests {
     fn drained(harness: Harness) -> Engine {
         let (mut engine, watch, ..) = engine_of(harness);
         let mut step = Step::new(Instant::now());
-        engine.write_burst(watch, &mut step, |held, _, _| held.drain_burst());
+        engine.lend(watch, &mut step, |state, turn| state.drain_burst(turn));
         engine
     }
 

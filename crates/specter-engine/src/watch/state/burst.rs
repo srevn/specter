@@ -101,13 +101,13 @@ pub(in crate::watch) enum PreFirePhase {
 pub(crate) struct Walk {
     pub(crate) correlation: ProbeCorrelation,
     /// Its path under the anchor.
-    pub(crate) root: EntryPath,
+    pub(in crate::watch) root: EntryPath,
     pub(in crate::watch) sent: Instant,
 }
 
 /// Which read a pre-fire burst rests for, or has in flight.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Reach {
+pub(in crate::watch) enum Reach {
     /// What a listing's event or a departure asked for: the listings said to have moved, and no more.
     /// Its answer is committed and sorted, and never judged: it shows new entries, so they are
     /// watched and timed, and its "no difference" proves nothing.
@@ -407,7 +407,7 @@ impl PreFireBurst {
 
     /// Whether the answer of its walk in flight is its last: a closing read's, the deadline reached.
     #[must_use]
-    pub(crate) const fn reads_last(&self) -> bool {
+    pub(super) const fn reads_last(&self) -> bool {
         matches!(self.deadline, Deadline::Reached)
             && matches!(self.phase, PreFirePhase::Verifying { reach: Reach::Close, .. })
     }
@@ -416,7 +416,7 @@ impl PreFireBurst {
     /// does not. A closing read's does where it met the window closed, and, the deadline reached,
     /// where it met it open, forced by what last opened it. A look's never does.
     #[must_use]
-    pub(crate) fn verdict(&self, settle: Duration) -> Option<StableReason> {
+    pub(super) fn verdict(&self, settle: Duration) -> Option<StableReason> {
         let PreFirePhase::Verifying { reach: Reach::Close, walk } = &self.phase else {
             return None;
         };
@@ -441,10 +441,26 @@ impl PreFireBurst {
         self.phase = PreFirePhase::Draining;
     }
 
+    /// The walk in flight is done with what it was sent for, by its answer at `now`: that was read,
+    /// or went with the walk's root. It is owed every later closing read ([`ViewDebt::owe_covered`]).
+    /// A look paces the next read ([`Self::pace`]). A closing read was sent for every directory no
+    /// walk could read — they are its own chains, which an unread walk named again — so none is
+    /// unread, and one that closes again is named again.
+    pub(super) fn finish_walk(&mut self, debt: &mut ViewDebt, now: Instant) {
+        debt.owe_covered();
+        match self.phase {
+            PreFirePhase::Verifying { reach: Reach::Look, walk: Walk { sent, .. } } => {
+                self.pace(sent, now);
+            }
+            PreFirePhase::Verifying { reach: Reach::Close, .. } => debt.clear_unread(),
+            PreFirePhase::Batching { .. } | PreFirePhase::Draining => {}
+        }
+    }
+
     /// A look sent at `sent` answered at `now`: the next read waits [`LOOK_REST`] times what it cost,
     /// from its answer. The cost is the engine's own measure, emission to answer: under a busy pool
     /// it counts the wait for a worker too.
-    pub(super) fn pace(&mut self, sent: Instant, now: Instant) {
+    fn pace(&mut self, sent: Instant, now: Instant) {
         self.next_read = now + now.saturating_duration_since(sent).saturating_mul(LOOK_REST);
     }
 }

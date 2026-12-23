@@ -302,7 +302,7 @@ impl Watches {
     /// an instant or a window is written, so an edit moves the next one and leaves one written as
     /// it is.
     #[must_use]
-    pub(crate) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
+    pub(super) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
         // The kind first: a dynamic watch has parameters too, its matches' to run.
         match watch.state.reaction {
             Reaction::Mint { .. } => DISCOVERY_SETTLE,

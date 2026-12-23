@@ -1,5 +1,5 @@
-//! What a watch's burst comes to once it concludes: a run it crosses its fire to await, until its
-//! commands have ended, or a pin; a dynamic watch's pass, as it closes; and the window of an
+//! What a watch's burst comes to once it concludes: a run, held back, or awaited past its fire until
+//! its commands have ended, or a pin; a dynamic watch's pass, as it closes; and the window of an
 //! operator's `absorb`, under which a burst that would run pins.
 
 use crate::discovery::UnsupportedMatch;
@@ -16,6 +16,15 @@ use std::time::Duration;
 const FANOUT_WARNING_THRESHOLD: usize = 1000;
 
 impl WatchState {
+    /// Its burst concluded on a run, which is held back ([`crate::watch::HeldAnchor::drain_burst`]).
+    pub(crate) fn drain_burst(&mut self, turn: &Turn<'_>) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "drain_burst: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        held.drain_burst();
+    }
+
     /// Its burst, concluded by `reason`, crosses its fire and awaits `run`
     /// ([`crate::watch::HeldAnchor::fire_burst`]), counted, for its Effects are out.
     pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason, turn: &Turn<'_>) {
@@ -119,7 +128,7 @@ impl WatchState {
         // Read before it folds, as at every release: what no watch speaks for may have moved since
         // it drained, and left out of the fold would be run on later.
         if let Some(held) = self.held_mut().filter(|held| held.is_draining()) {
-            held.rest_burst(turn.spec());
+            held.read_on(turn);
         }
     }
 

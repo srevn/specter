@@ -10,8 +10,8 @@ use crate::watch::state::burst::{
 use crate::watch::state::debt::{EntryNote, PathScope, ViewDebt};
 use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
-    CorrelationId, DescentWitness, DirSnapshot, EffectOutcome, ProbeFailure, ResourceId,
-    ResourceKind, SettleSpec, StateLabel, UnwatchableKind, WindowOrigin, WindowTrigger,
+    ClassSet, CorrelationId, DescentWitness, Diff, DirSnapshot, EffectOutcome, ProbeFailure,
+    ResourceId, ResourceKind, SettleSpec, StateLabel, UnwatchableKind, WindowOrigin, WindowTrigger,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -69,7 +69,7 @@ pub(crate) struct HeldAnchor {
     /// What of the view is owed a read, whatever the burst does. Boxed, as a burst's sides are: each
     /// run reads every watch for what holds it back ([`crate::coverage::is_held`]), and passes this
     /// by.
-    pub(in crate::watch) debt: Box<ViewDebt>,
+    debt: Box<ViewDebt>,
     /// The burst it is in; `None` where it rests. What holds a `Draining` one back is kept nowhere:
     /// it is asked of the live tree and the registry at each consult ([`crate::coverage::is_held`]).
     burst: Option<ActiveBurst>,
@@ -240,6 +240,13 @@ impl HeldAnchor {
         }
     }
 
+    /// Whether the read its burst before its fire has in flight is its last
+    /// ([`PreFireBurst::reads_last`]).
+    #[must_use]
+    pub(in crate::watch) fn reads_last(&self) -> bool {
+        self.pre_fire_burst().is_some_and(PreFireBurst::reads_last)
+    }
+
     /// `note` is said, from `origin`, at `now`.
     ///
     /// At rest a burst is born on it, its window open at the entry it names, and rests for its first
@@ -347,10 +354,17 @@ impl HeldAnchor {
     }
 
     /// The burst holds no walk, and rests for the read it takes next ([`PreFireBurst::rest`]) until
-    /// that read is due.
-    pub(crate) fn rest_burst(&mut self, spec: SettleSpec) {
-        if let Some((debt, burst)) = self.pre_fire_mut() {
-            burst.rest_again(debt, spec.settle);
+    /// that read is due. Its bound reached, it rests no more: hands back its closing read, which it
+    /// takes now, its caller's to send ([`Self::send_read`]).
+    #[must_use]
+    pub(in crate::watch) fn rest_burst(&mut self, spec: SettleSpec) -> Option<Reach> {
+        let (debt, burst) = self.pre_fire_mut()?;
+        match burst.deadline {
+            Deadline::Armed(_) => {
+                burst.rest_again(debt, spec.settle);
+                None
+            }
+            Deadline::Reached => Some(Reach::Close),
         }
     }
 
@@ -413,33 +427,51 @@ impl HeldAnchor {
         }
     }
 
-    /// The walk in flight read: its answer is the view, or its root is gone. What it was sent for
-    /// is owed every later closing read, and the window opens at `now` where what it shows asks for
-    /// quiet, by `origin` ([`ViewDebt::sort`], [`Baseline::note_first_view`]). A look paces the next
-    /// read ([`PreFireBurst::pace`]). A closing read was sent for every directory no walk could read
-    /// — they are its own chains, which an unread walk named again — so none is unread, and one that
-    /// closes again is named again.
-    pub(crate) fn note_walk_read(&mut self, origin: Option<WindowOrigin>, now: Instant) {
-        let Some((debt, burst)) = self.pre_fire_mut() else {
-            return;
-        };
-        debt.owe_covered();
-        match burst.phase {
-            PreFirePhase::Verifying { reach: Reach::Look, walk: Walk { sent, .. } } => {
-                burst.pace(sent, now);
-            }
-            PreFirePhase::Verifying { reach: Reach::Close, .. } => debt.clear_unread(),
-            PreFirePhase::Batching { .. } | PreFirePhase::Draining => {}
-        }
+    /// What the commit of the walk in flight shows is sorted against what that walk was sent for
+    /// ([`ViewDebt::sort`]), so before the walk is finished ([`PreFireBurst::finish_walk`]). Hands
+    /// back what opens the window again ([`Self::note_walk_read`]).
+    #[must_use]
+    pub(in crate::watch) fn sort_diff(
+        &mut self, diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot,
+        proof: ClassSet,
+    ) -> Option<WindowOrigin> {
+        self.debt.sort(diff, base, prior, answer, proof)
+    }
+
+    /// The walk in flight read, and its answer is in the view: it is finished
+    /// ([`PreFireBurst::finish_walk`]), and the window opens at `now` where what it shows asks for
+    /// quiet, by `origin` ([`Self::sort_diff`], [`Baseline::note_first_view`]). Hands back why that
+    /// concludes the burst, where it does ([`PreFireBurst::verdict`]), judged once noted: what was
+    /// read may have opened the window again.
+    #[must_use]
+    pub(in crate::watch) fn note_walk_read(
+        &mut self, origin: Option<WindowOrigin>, now: Instant, spec: SettleSpec,
+    ) -> Option<StableReason> {
+        let (debt, burst) = self.pre_fire_mut()?;
+        burst.finish_walk(debt, now);
         if let Some(origin) = origin {
             burst.opened = Some(WindowOpening { at: now, origin });
+        }
+        burst.verdict(spec.settle)
+    }
+
+    /// The walk in flight found nothing at its root, `root`, below the anchor: it is finished
+    /// ([`PreFireBurst::finish_walk`]), and that departure is said, the window opening at it at
+    /// `now`. The burst is not judged, its bound reached or not: the view holds `root` still, and
+    /// the listing that held it is yet to be read.
+    pub(in crate::watch) fn note_walk_gone(&mut self, root: Arc<Path>, now: Instant) {
+        if let Some((debt, burst)) = self.pre_fire_mut() {
+            let note = &EntryNote::Gone(root);
+            burst.finish_walk(debt, now);
+            debt.note(note);
+            burst.opened = Some(WindowOpening { at: now, origin: note.into() });
         }
     }
 
     /// The walk in flight could not read what it was sent for, as said at `now`: that is named again,
     /// and the next read waits a `settle`. A read that could not be taken asks for a read, not for
     /// quiet: the window stays as it was.
-    pub(crate) fn note_walk_unread(&mut self, now: Instant, spec: SettleSpec) {
+    pub(in crate::watch) fn note_walk_unread(&mut self, now: Instant, spec: SettleSpec) {
         if let Some((debt, burst)) = self.pre_fire_mut() {
             debt.name_covered();
             burst.next_read = now + spec.settle;
@@ -453,7 +485,7 @@ impl HeldAnchor {
     }
 
     /// The burst concluded, and its run is held back.
-    pub(crate) fn drain_burst(&mut self) {
+    pub(in crate::watch) fn drain_burst(&mut self) {
         if let Some((_, burst)) = self.pre_fire_mut() {
             burst.drain();
         }
@@ -555,7 +587,7 @@ impl HeldAnchor {
     /// Whether the hold is in doubt from while a run was awaited: what put the whole subtree in doubt
     /// then ([`Self::owe_whole`]) may be of the anchor, and was left to the read after the run.
     #[must_use]
-    pub(crate) fn is_in_doubt(&self) -> bool {
+    pub(in crate::watch) fn is_in_doubt(&self) -> bool {
         match &self.burst {
             Some(ActiveBurst::PostFire(burst)) => {
                 matches!(burst.absorbed().unwrap_or_else(|| self.debt.owed()), PathScope::Whole)

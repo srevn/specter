@@ -194,6 +194,15 @@ impl WatchState {
             held.send_read(reach, turn);
         }
     }
+
+    /// Its burst, which drained, is held back no more, and reads on ([`HeldAnchor::read_on`]).
+    pub(crate) fn read_on(&mut self, turn: &mut Turn<'_>) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "read_on: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        held.read_on(turn);
+    }
 }
 
 impl HeldAnchor {
@@ -235,10 +244,18 @@ impl HeldAnchor {
         self.send_read(Reach::Close, turn);
     }
 
+    /// The burst before its fire reads on: it rests for the read it takes next, or, its bound
+    /// reached, sends its closing read at once ([`Self::rest_burst`]).
+    pub(super) fn read_on(&mut self, turn: &mut Turn<'_>) {
+        if let Some(reach) = self.rest_burst(turn.spec()) {
+            self.send_read(reach, turn);
+        }
+    }
+
     /// The burst before its fire sends a read of `reach`, in place of any walk in flight, and waits
     /// for its answer ([`Self::wait_for_read`]). What the read takes is one value
     /// ([`Self::take_read`]), from which the walk's root and its obligation follow ([`walk`]).
-    pub(super) fn send_read(&mut self, reach: Reach, turn: &mut Turn<'_>) {
+    fn send_read(&mut self, reach: Reach, turn: &mut Turn<'_>) {
         // Had of the burst before the prober is asked, which takes a walk in place of its owner's
         // last: one sent past a fire would lose the read that burst waits for.
         let Some(read) = self.take_read(reach, || turn.unwatched()) else {
@@ -269,19 +286,6 @@ impl HeldAnchor {
             self.wait_for_rebase(walk);
         } else {
             self.end_burst(turn.now(), turn.spec());
-        }
-    }
-
-    /// The walk in flight had cause to read each directory of `unread` and could not: each that is
-    /// news to the burst is named ([`Diagnostic::QuiescenceUnreadable`], [`Self::note_unread`]).
-    pub(super) fn name_unread(&mut self, unread: Option<&NonEmptyPathSet>, turn: &mut Turn<'_>) {
-        for dir in unread.into_iter().flat_map(NonEmptyPathSet::iter) {
-            if self.note_unread(dir) {
-                turn.say(Diagnostic::QuiescenceUnreadable {
-                    watch: turn.reference(),
-                    unread: Arc::clone(dir).into(),
-                });
-            }
         }
     }
 }

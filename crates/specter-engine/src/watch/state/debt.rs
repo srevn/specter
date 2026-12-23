@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// What an event, or a bind's or a walk's finding, says of an entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum EntryNote {
+pub(in crate::watch) enum EntryNote {
     /// A directory's entry list moved.
     Listing(Arc<Path>),
     /// A file changed.
@@ -465,7 +465,7 @@ impl ViewDebt {
     /// held until it went. A directory renamed in this diff is heard under its old name, the watch
     /// the kernel reports it by until a commit claims the new.
     #[must_use]
-    pub(in crate::watch) fn sort(
+    pub(super) fn sort(
         &mut self, diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot,
         proof: ClassSet,
     ) -> Option<WindowOrigin> {
