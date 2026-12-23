@@ -238,6 +238,50 @@ fn boundary_dir_structure_drops_for_outer_watch_via_inner_watch() {
     assert_eq!(harness.watch("inner").label(), StateLabel::Batching, "the inner watch's burst");
 }
 
+/// `boundary_dir_structure_drops_for_outer_watch_via_inner_watch`, the outer watch's mask hearing
+/// no listing: it is the mask that drops the change, for the shape is asked after it.
+#[test]
+fn a_boundary_dirs_change_drops_by_the_mask_before_the_shape() {
+    let mut harness = Harness::new(["/x/sub/"]);
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/x", ClassSet::CONTENT) });
+    harness.read("outer");
+    harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
+    harness.read("inner");
+
+    harness.disk_mut().create("/x/sub/new");
+    let made = harness.inject("/x/sub", FsEvent::Changed(ClassSet::STRUCTURE)).diagnostics;
+
+    assert!(matches!(made[..], [Diagnostic::EventClassDropped { .. }]), "{made:?}");
+}
+
+/// While its command runs a watch says one line of each event: absorbed, where the watch is told
+/// it, and dropped, and no more, where its mask holds none of the event's classes or the change is
+/// in a boundary. Each drop is heard here by another watch's claim on the slot.
+#[test]
+fn what_is_dropped_under_a_run_is_not_said_absorbed() {
+    let mut harness = Harness::new(["/x/sub/", "/x/f"]);
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/x", DEFAULT_EVENTS) });
+    harness.attach(request("mode", "/x/f", ClassSet::METADATA));
+    harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
+    for name in ["outer", "mode", "inner"] {
+        harness.read(name);
+    }
+    harness.disk_mut().write("/x/f", 1);
+    harness.inject("/x/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.conclude("outer");
+
+    for (at, classes, tag) in [
+        ("/x", ClassSet::STRUCTURE, "event_absorbed_by_run"),
+        ("/x/f", ClassSet::METADATA, "event_class_dropped"),
+        ("/x/sub", ClassSet::STRUCTURE, "event_outside_proof_object"),
+    ] {
+        let said = harness.inject(at, FsEvent::Changed(classes)).diagnostics;
+        assert_eq!(said.iter().map(|line| line.tag().as_str()).collect::<Vec<_>>(), [tag]);
+    }
+}
+
 /// A directory a watch's scan lists but does not descend into holds no watch of the watch's: the
 /// listing's watch, which reports its coming and going, is all the scan needs, where a file beside
 /// it, which the scan reads, is watched under the mask.
@@ -407,6 +451,28 @@ fn a_watched_directorys_departure_is_read_at_its_listing() {
     harness.advance(Duration::ZERO);
 
     assert_eq!(chains(&harness, "w"), [Path::new("/w")]);
+}
+
+/// An event at an entry is all its watch is told of it: neither a change there nor a departure puts
+/// its hold in doubt, so it takes no look down its path, and no line says that a bind found the entry
+/// otherwise than read.
+#[test]
+fn an_event_at_an_entry_is_all_its_watch_is_told() {
+    let mut harness = Harness::new(["/w/d/"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    let looked = harness.watcher().looks().len();
+
+    harness.disk_mut().create("/w/d/x");
+    let changed = harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.disk_mut().remove("/w/d");
+    let gone = harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+
+    for said in [changed.diagnostics, gone.diagnostics] {
+        assert!(said.is_empty(), "{said:?}");
+    }
+    assert_eq!(harness.watcher().looks().len(), looked, "no look down its path");
+    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "the events opened its burst");
 }
 
 /// A directory's departure, heard at its own watch, unbinds it before what waits there acts: the

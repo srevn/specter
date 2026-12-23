@@ -407,6 +407,27 @@ fn a_directory_gone_between_its_look_and_its_bind_is_waited_for_above() {
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
+/// A waiting watch whose stand is asked for again and finds nothing there takes that for where its
+/// path stops: `outer`, detached, narrows the watch on `/g/p` to the listing `waits` hears, and the
+/// bind finds nothing at the name, as a bind can where a look found it. `waits` climbs to `/g`, and
+/// the look that follows its bind there finds `/g/p` again.
+#[test]
+fn a_waiting_watch_whose_stand_asked_again_finds_nothing_climbs() {
+    let mut harness = Harness::new(["/g/p/"]);
+    harness.attach(request("waits", "/g/p/x", NO_EVENTS));
+    harness.attach(request("outer", "/g/p", ClassSet::METADATA));
+    harness.read("outer");
+    let asked = harness.watcher().asks().len();
+    harness.watcher_mut().answer_next("/g/p", WatchOutcome::Vanished);
+
+    harness.detach("outer");
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/g/p", "/g", "/g/p"]);
+    let waiting =
+        StateAccount::Pending { awaits: "x".into(), under: path("/g/p"), unwatchable: None };
+    assert_eq!(harness.watch("waits").state(harness.now()), waiting);
+}
+
 /// A bind that finds another object at its name than the one it registered, the name renamed over
 /// as the ask is put, finds nothing there, and the watch that asked rests on it: standing on the
 /// directory above, which another watch holds bound, it says it waits for the name. The rename's
@@ -493,6 +514,24 @@ fn a_directory_placed_anew_sends_down_a_watch_waiting_there_and_no_refused_one()
 
     assert_eq!(harness.watcher().asks()[asked..], ["/q", "/", "/q/x"]);
     assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(harness.watch("refused").label(), StateLabel::Parked);
+}
+
+/// A directory's watch, kept, is no news to a watch that waits there, which was told all it heard
+/// since it came to stand. `/q/r` refuses its watch and then takes one, which nothing says, and a
+/// watch attached at `/q` has `/q` asked for again, the directory it was on still: `refused` rests
+/// on, and `/q/r` is not asked again.
+#[test]
+fn a_directory_kept_tells_a_watch_waiting_there_nothing() {
+    let mut harness = Harness::new(["/q/r/"]);
+    harness.watcher_mut().refuse("/q/r", PRESSURE);
+    harness.attach(request("refused", "/q/r/s", NO_EVENTS));
+    harness.watcher_mut().accept("/q/r");
+    let asked = harness.watcher().asks().len();
+
+    harness.attach(request("outer", "/q", NO_EVENTS));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/q", "/"], "`outer`'s anchor and its stand");
     assert_eq!(harness.watch("refused").label(), StateLabel::Parked);
 }
 
