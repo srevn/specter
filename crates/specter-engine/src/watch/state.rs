@@ -11,8 +11,8 @@ mod debt;
 mod reaction;
 mod snapshot;
 
+pub(crate) use anchor::{AnchorState, DescentFinding, HeldAnchor};
 pub(super) use anchor::{AnchorView, DescentState};
-pub(crate) use anchor::{DescentFinding, HeldAnchor, WatchState};
 pub use burst::RunEnd;
 pub(super) use burst::{ActiveBurst, PostFireBurst, PostFirePhase, PreFirePhase, WindowOpening};
 pub(crate) use burst::{

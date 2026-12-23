@@ -79,10 +79,10 @@ pub(crate) struct Watches {
     by_number: SlotMap<WatchId, Watch>,
     by_name: BTreeMap<Arc<str>, WatchId>,
     minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
-    /// The bursts that are due, each at its instant ([`crate::watch::WatchState::due`]) and then by
-    /// its watch's number: the order [`crate::Engine::on_due`] takes them in.
+    /// The bursts that are due, each at its instant ([`crate::watch::AnchorState::due`]) and then
+    /// by its watch's number: the order [`crate::Engine::on_due`] takes them in.
     due: BTreeSet<(Instant, WatchId)>,
-    /// The watches whose burst drains ([`crate::watch::WatchState::is_draining`]), in their numbers'
+    /// The watches whose burst drains ([`crate::watch::AnchorState::is_draining`]), in their numbers'
     /// order, as [`Self::iter`] yields them: the sweep rests them in the order a scan of every watch
     /// would.
     draining: BTreeSet<WatchId>,

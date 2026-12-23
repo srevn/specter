@@ -25,7 +25,7 @@ use std::iter;
 ///   for it as it ends;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
 ///   drains, or whose bursts filed as due (`Watches::due`) are not each at the instant its watch's
-///   state says (`WatchState::due`): the edges that write a burst file its watch by it, and a watch
+///   state says (`AnchorState::due`): the edges that write a burst file its watch by it, and a watch
 ///   or a burst assigned whole through `Watches::get_mut` files nothing;
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
 ///   or run kept past one, and no slot below it that one of them holds; a refusal that stands on it

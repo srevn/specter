@@ -8,8 +8,8 @@ use crate::graft::{Commit, graft, hold_view};
 use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
 use crate::watch::{
-    AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
-    PreFireBurst, Reach, TreeSnapshot, Watch, WatchState,
+    AnchorState, AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin,
+    OrphanVerdict, PreFireBurst, Reach, TreeSnapshot, Watch,
 };
 use smallvec::SmallVec;
 use specter_core::{
@@ -409,7 +409,7 @@ impl Engine {
     ///
     /// # Per-watch dispatch
     ///
-    /// - **In a burst past its conclusion** ([`WatchState::has_concluded`]) — it keeps its place
+    /// - **In a burst past its conclusion** ([`AnchorState::has_concluded`]) — it keeps its place
     ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
     ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
@@ -443,13 +443,13 @@ impl Engine {
                 continue;
             };
             match watch.state() {
-                WatchState::Pending(_) => {
+                AnchorState::Pending(_) => {
                     step.descents.insert(id);
                 }
-                WatchState::Held(_) if watch.state().has_concluded() => {
+                AnchorState::Held(_) if watch.state().has_concluded() => {
                     self.watches.write_burst(id, |held, _| held.owe_whole(Some(step.now)));
                 }
-                WatchState::Held(held) => {
+                AnchorState::Held(held) => {
                     let asked = (held.burst().is_none() && !held.debt().is_empty())
                         .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
                     self.read_whole_subtree(id, asked, step);

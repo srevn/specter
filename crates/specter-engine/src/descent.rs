@@ -25,7 +25,7 @@ use crate::graft::release_view;
 use crate::probe::ProbeOp;
 use crate::step::Step;
 use crate::tree::ClaimKey;
-use crate::watch::{DescentFinding, Watch, WatchState};
+use crate::watch::{AnchorState, DescentFinding, Watch};
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
@@ -198,14 +198,14 @@ impl Engine {
         let ended = watch.hold_anchor(kind);
         let asked = watch.appearance();
         match ended {
-            WatchState::Held(last) => {
+            AnchorState::Held(last) => {
                 release_view(&last, id, watch.anchor(), &mut self.tree, step);
                 // What it held back it may hold no longer: a scan may refuse the file that took a
                 // directory's name, and a burst an `absorb` takes in, born in place of a run's read,
                 // runs nothing.
                 step.hold_dropped = true;
             }
-            WatchState::Pending(descent) => {
+            AnchorState::Pending(descent) => {
                 if descent.finding().is_some() {
                     step.say(Diagnostic::PendingPathMaterialized {
                         watch: watch.reference(id),

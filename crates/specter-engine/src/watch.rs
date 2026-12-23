@@ -17,8 +17,8 @@ mod watches;
 pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
-    AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, MintNarration, NoteOrigin,
-    PathScope, PreFireBurst, Reach, Reaction, Run, StableReason, ViewDebt, Walk, WatchState,
+    AnchorState, AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, MintNarration,
+    NoteOrigin, PathScope, PreFireBurst, Reach, Reaction, Run, StableReason, ViewDebt, Walk,
     diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
@@ -78,7 +78,7 @@ pub(crate) struct Watch {
     /// What it knows of its anchor and holds of it, and what it is doing about it: its state machine.
     /// Written by [`Self::hold_anchor`] and [`Self::lose_anchor`], which move it between its two
     /// sides, and inside either by that side's own edges.
-    state: WatchState,
+    state: AnchorState,
 }
 
 impl Watch {
@@ -168,7 +168,7 @@ impl Watch {
             anchor,
             prefix: None,
             baseline: Baseline::Unset,
-            state: WatchState::Pending(DescentState::new(witness)),
+            state: AnchorState::Pending(DescentState::new(witness)),
         }
     }
 
@@ -282,7 +282,7 @@ impl Watch {
     /// holds none, or of another kind, is a breach, loud in a debug build: a release one drops the
     /// first, and holds the anchor as the second was read.
     pub(crate) fn install_view(&mut self, tree: TreeSnapshot) {
-        let WatchState::Held(held) = &mut self.state else {
+        let AnchorState::Held(held) = &mut self.state else {
             debug_assert!(false, "install_view: a view on a watch that holds no anchor");
             return;
         };
@@ -300,7 +300,7 @@ impl Watch {
     /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
     /// anchor's return keeps what it is measured against until a burst concludes.
     pub(crate) fn rebase_baseline(&mut self) {
-        if let WatchState::Held(held) = &self.state
+        if let AnchorState::Held(held) = &self.state
             && let Some(view) = held.view()
         {
             self.baseline.rebase(view, &held.kept(), &self.path);
@@ -315,7 +315,7 @@ impl Watch {
     pub(crate) fn sort_diff(
         &mut self, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot, answer: &TreeSnapshot,
     ) -> Option<WindowOrigin> {
-        let WatchState::Held(held) = &mut self.state else {
+        let AnchorState::Held(held) = &mut self.state else {
             return None;
         };
         held.debt.sort(
@@ -334,18 +334,18 @@ impl Watch {
     /// wait, what the watch had come to rest on and seen of its path; or what it held of the last
     /// object, its burst out of it, the claims under whose view are the caller's to let go. Inverse
     /// of [`Self::lose_anchor`].
-    pub(crate) fn hold_anchor(&mut self, kind: ResourceKind) -> WatchState {
+    pub(crate) fn hold_anchor(&mut self, kind: ResourceKind) -> AnchorState {
         match &mut self.state {
-            WatchState::Held(held) => {
+            AnchorState::Held(held) => {
                 let last = held.replace(kind);
                 self.note_appeared();
-                WatchState::Held(last)
+                AnchorState::Held(last)
             }
-            WatchState::Pending(descent) => {
+            AnchorState::Pending(descent) => {
                 if descent.witness == DescentWitness::Appeared {
                     self.note_appeared();
                 }
-                std::mem::replace(&mut self.state, WatchState::Held(HeldAnchor::new(kind)))
+                std::mem::replace(&mut self.state, AnchorState::Held(HeldAnchor::new(kind)))
             }
         }
     }
@@ -387,7 +387,7 @@ impl Watch {
     /// stood. Inverse of [`Self::hold_anchor`], and the registry's to call, which files the watch
     /// by it ([`Watches::lose_anchor`]).
     ///
-    /// While its run is awaited a watch gives up nothing ([`WatchState::awaits_run`]): asked then,
+    /// While its run is awaited a watch gives up nothing ([`AnchorState::awaits_run`]): asked then,
     /// it is left as it is, a breach, loud in a debug build.
     fn lose_anchor(&mut self) -> Option<HeldAnchor> {
         if self.state.awaits_run() {
@@ -395,9 +395,9 @@ impl Watch {
             return None;
         }
         let descent = DescentState::new(DescentWitness::Unobserved);
-        match std::mem::replace(&mut self.state, WatchState::Pending(descent)) {
-            WatchState::Held(held) => Some(held),
-            kept @ WatchState::Pending(_) => {
+        match std::mem::replace(&mut self.state, AnchorState::Pending(descent)) {
+            AnchorState::Held(held) => Some(held),
+            kept @ AnchorState::Pending(_) => {
                 self.state = kept;
                 None
             }
@@ -409,15 +409,15 @@ impl Watch {
     /// on nothing.
     pub(crate) fn wait_on(&mut self, finding: DescentFinding) -> bool {
         match &mut self.state {
-            WatchState::Pending(descent) => descent.finding.replace(finding) != Some(finding),
-            WatchState::Held(_) => false,
+            AnchorState::Pending(descent) => descent.finding.replace(finding) != Some(finding),
+            AnchorState::Held(_) => false,
         }
     }
 
     /// Its path was seen incomplete: an anchor it finds from now on appeared. Nothing where it holds
     /// its anchor.
     pub(crate) const fn note_incomplete(&mut self) {
-        if let WatchState::Pending(descent) = &mut self.state {
+        if let AnchorState::Pending(descent) = &mut self.state {
             descent.witness = DescentWitness::Appeared;
         }
     }
@@ -452,9 +452,9 @@ impl Watch {
         self.prefix.take_if(|prefix| *prefix == resource).is_some()
     }
 
-    /// Borrow the state machine: the read path of every `&self` [`WatchState`] projection.
+    /// Borrow the state machine: the read path of every `&self` [`AnchorState`] projection.
     #[must_use]
-    pub(crate) const fn state(&self) -> &WatchState {
+    pub(crate) const fn state(&self) -> &AnchorState {
         &self.state
     }
 
@@ -462,8 +462,8 @@ impl Watch {
     #[must_use]
     pub(crate) const fn held(&self) -> Option<&HeldAnchor> {
         match &self.state {
-            WatchState::Pending(_) => None,
-            WatchState::Held(held) => Some(held),
+            AnchorState::Pending(_) => None,
+            AnchorState::Held(held) => Some(held),
         }
     }
 
@@ -471,8 +471,8 @@ impl Watch {
     /// by the registry, which files the watch by it ([`Watches::write_burst`]).
     const fn held_mut(&mut self) -> Option<&mut HeldAnchor> {
         match &mut self.state {
-            WatchState::Pending(_) => None,
-            WatchState::Held(held) => Some(held),
+            AnchorState::Pending(_) => None,
+            AnchorState::Held(held) => Some(held),
         }
     }
 
@@ -689,9 +689,9 @@ impl Watch {
 
     /// What is kept of the watch as it leaves under its number `id`: the run it awaits, at its anchor
     /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none. Its arms
-    /// are [`WatchState::outstanding`]'s, which the removal's line reads before this keeps the run.
+    /// are [`AnchorState::outstanding`]'s, which the removal's line reads before this keeps the run.
     fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
-        let WatchState::Held(held) = self.state else {
+        let AnchorState::Held(held) = self.state else {
             return None;
         };
         let kind = held.kind();
@@ -713,8 +713,8 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::{
-        AbsorbMode, AwaitVerdict, Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration,
-        Reaction, Run, SpawnState, StableReason, TreeSnapshot, Watch, WatchOrigin, WatchState,
+        AbsorbMode, AnchorState, AwaitVerdict, Baseline, ClassSet, DescentFinding, HeldAnchor,
+        MintNarration, Reaction, Run, SpawnState, StableReason, TreeSnapshot, Watch, WatchOrigin,
         WindowOrigin, WindowTrigger,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request, run};
@@ -1224,7 +1224,7 @@ mod tests {
         assert_eq!(watch.baseline(), &kept, "the loss leaves the baseline");
         assert!(watch.lose_anchor().is_none(), "it holds none");
 
-        let WatchState::Pending(ended) = watch.hold_anchor(ResourceKind::File) else {
+        let AnchorState::Pending(ended) = watch.hold_anchor(ResourceKind::File) else {
             panic!("it held no anchor");
         };
         assert_eq!(ended.witness(), DescentWitness::Unobserved, "a loss sees nothing of its path");
@@ -1256,7 +1256,7 @@ mod tests {
                 watch.note_incomplete();
             }
 
-            let WatchState::Pending(ended) = watch.hold_anchor(kind) else {
+            let AnchorState::Pending(ended) = watch.hold_anchor(kind) else {
                 panic!("it held no anchor");
             };
 

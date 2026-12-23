@@ -5,8 +5,8 @@ use crate::coverage::{holding_descendants, holding_runs};
 use crate::engine::Engine;
 use crate::watch::state::{ActiveBurst, PostFirePhase, PreFirePhase, WindowOpening};
 use crate::watch::{
-    AbsorbWindow, Baseline, Deadline, DescentFinding, FireHistory, PathScope, PreFireBurst,
-    Reaction, TreeSnapshot, ViewDebt, Watch, WatchState,
+    AbsorbWindow, AnchorState, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
+    PreFireBurst, Reaction, TreeSnapshot, ViewDebt, Watch,
 };
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
@@ -92,7 +92,7 @@ impl<'e> WatchAccount<'e> {
             unwatchable,
         };
         match self.watch.state() {
-            WatchState::Pending(descent) => match descent.finding() {
+            AnchorState::Pending(descent) => match descent.finding() {
                 Some(DescentFinding::Absent(name)) => awaiting(name, None),
                 Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
                 Some(
@@ -104,7 +104,7 @@ impl<'e> WatchAccount<'e> {
                 // anchor.
                 None => awaiting(self.watch.anchor(), None),
             },
-            WatchState::Held(held) => match held.burst() {
+            AnchorState::Held(held) => match held.burst() {
                 None => StateAccount::Idle { left_unread: left_unread(held.debt().owed()) },
                 Some(ActiveBurst::PreFire(burst)) => {
                     // The door finds a watch the registry holds, so its tree's burst opens for its

@@ -16,9 +16,9 @@ use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::time::Instant;
 
-/// Watch state machine.
+/// Whether a watch holds its anchor, with what it knows of it or holds of it.
 #[derive(Debug)]
-pub(crate) enum WatchState {
+pub(crate) enum AnchorState {
     /// It holds no anchor. Between steps it rests where its path stopped; inside a step's round it
     /// may hold a claim on its anchor that awaits its answer.
     Pending(DescentState),
@@ -26,7 +26,7 @@ pub(crate) enum WatchState {
     Held(HeldAnchor),
 }
 
-impl WatchState {
+impl AnchorState {
     /// The word the watch reads, on `list` and `show`: its burst's phase, `idle` where it is in none,
     /// and where it holds no anchor its descent's ([`DescentState::label`]).
     #[must_use]
@@ -661,8 +661,8 @@ impl DescentFinding {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, DescentState, HeldAnchor, NoteOrigin, PostFireBurst, PostFirePhase,
-        PreFireBurst, PreFirePhase, Reach, StableReason, WatchState, WindowOpening,
+        ActiveBurst, AnchorState, DescentState, HeldAnchor, NoteOrigin, PostFireBurst,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, StableReason, WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, path_scope, run, walk};
     use crate::watch::state::burst::Deadline;
@@ -673,18 +673,18 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    fn pending() -> WatchState {
-        WatchState::Pending(DescentState::new(DescentWitness::Unobserved))
+    fn pending() -> AnchorState {
+        AnchorState::Pending(DescentState::new(DescentWitness::Unobserved))
     }
 
     /// At rest over a directory nothing has read.
-    fn resting() -> WatchState {
-        WatchState::Held(HeldAnchor::new(ResourceKind::Dir))
+    fn resting() -> AnchorState {
+        AnchorState::Held(HeldAnchor::new(ResourceKind::Dir))
     }
 
     /// [`resting`]'s watch, in `burst`.
-    fn in_burst(burst: ActiveBurst) -> WatchState {
-        WatchState::Held(HeldAnchor { burst: Some(burst), ..HeldAnchor::new(ResourceKind::Dir) })
+    fn in_burst(burst: ActiveBurst) -> AnchorState {
+        AnchorState::Held(HeldAnchor { burst: Some(burst), ..HeldAnchor::new(ResourceKind::Dir) })
     }
 
     /// A burst before its fire, in `phase`.
