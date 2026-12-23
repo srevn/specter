@@ -377,15 +377,6 @@ pub enum Diagnostic {
         prior_kind: ResourceKind,
         response_kind: ResourceKind,
     },
-    /// A walk's answer that the watch's view holds no place for: its root, at `path`, lies below a
-    /// directory the view holds no listing of, or where the Tree holds no slot. A contract breach,
-    /// since every walk roots at its anchor or at a directory its view lists as read, whose slot
-    /// its watch's claim holds: the view stays, and the next walk converges.
-    SpliceCrossedUncovered {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-    },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
     /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed. Not
     /// said under a run the deadline forced, which absorbs nothing.
@@ -554,7 +545,6 @@ impl Diagnostic {
             | Self::WatchParked { watch, .. }
             | Self::WatchClaimPurged { watch, .. }
             | Self::AnchorKindMismatch { watch, .. }
-            | Self::SpliceCrossedUncovered { watch, .. }
             | Self::EventAbsorbedByRun { watch, .. }
             | Self::QuiescenceCeilingUnreadable { watch, .. }
             | Self::QuiescenceUnreadable { watch, .. }
@@ -629,7 +619,6 @@ tags!(
         WatchParked: "watch_parked",
         WatchClaimPurged: "watch_claim_purged",
         AnchorKindMismatch: "anchor_kind_mismatch",
-        SpliceCrossedUncovered: "splice_crossed_uncovered",
         EventAbsorbedByRun: "event_absorbed_by_run",
         QuiescenceCeilingUnreadable: "quiescence_ceiling_unreadable",
         QuiescenceUnreadable: "quiescence_unreadable",

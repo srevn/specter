@@ -795,13 +795,6 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
         "the dynamic watch's tree drops the note at its bound: {:?}",
         out.diagnostics,
     );
-    assert!(
-        !out.diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::SpliceCrossedUncovered { .. })),
-        "{:?}",
-        out.diagnostics,
-    );
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the dynamic watch stays at rest");
     assert_eq!(harness.watch("disc@/srv/a/log").label(), StateLabel::Batching, "the match's wakes");
     let fired = harness.conclude("disc@/srv/a/log");
@@ -970,13 +963,6 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         detached(&out),
         [(log, DetachReason::MatchVanished, None)],
         "its waiting tree reaped"
-    );
-    assert!(
-        !out.diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::SpliceCrossedUncovered { .. })),
-        "{:?}",
-        out.diagnostics,
     );
     assert!(harness.engine().watch("disc@/srv/a/log").is_none());
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle);

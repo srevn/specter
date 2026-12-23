@@ -464,18 +464,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "watch=watch@/srv/a  prior_kind=dir  response_kind=file",
         ),
         (
-            Diagnostic::SpliceCrossedUncovered {
-                watch: reference("watch@/srv/a", 92, Some(192)),
-                path: path(b"/srv/a/b\xe9"),
-            },
-            json!({
-                "diag": "splice_crossed_uncovered", "level": "warn",
-                "watch": "watch@/srv/a", "id": id(92), "minted_by": id(192),
-                "path": "/srv/a/b\u{fffd}",
-            }),
-            "watch=watch@/srv/a  path=/srv/a/b\u{fffd}",
-        ),
-        (
             // A change in every class, so the order its words are joined in is pinned whole.
             Diagnostic::EventAbsorbedByRun {
                 watch: reference("watch@/srv/a", 100, Some(200)),

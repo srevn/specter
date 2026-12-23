@@ -281,7 +281,6 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::PendingPathUnwatchable { .. }
         | Diagnostic::WatchParked { .. }
         | Diagnostic::WatchClaimPurged { .. }
-        | Diagnostic::SpliceCrossedUncovered { .. }
         | Diagnostic::QuiescenceCeilingUnreadable { .. }
         | Diagnostic::QuiescenceUnreadable { .. }
         | Diagnostic::SensorOverflow

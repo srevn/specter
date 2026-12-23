@@ -6,8 +6,8 @@ use crate::model::{ClaimKey, HeldAnchor, Tree, TreeSnapshot, Watch, Watches, dif
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirSnapshot, EntryPath, LossyPath,
-    ResourceId, ResourceKind, WatchId, WindowOrigin,
+    ChildEntry, ClassSet, Diff, DirChild, DirSnapshot, EntryPath, ResourceId, ResourceKind,
+    WatchId, WindowOrigin,
 };
 
 /// The classes the kernel watch on `entry`, which `listing` holds, is asked with for `watch`, where
@@ -230,7 +230,7 @@ fn claim_departed(watch: WatchId, base: ResourceId, tree: &mut Tree, out: &mut S
 /// no entry, and has no claim to bring.
 ///
 /// Returns what it moved; `None` where the watch holds no view, the view no place for the answer,
-/// or the Tree no slot, which changes nothing.
+/// or the Tree no slot, which changes nothing and says nothing.
 #[must_use]
 pub(crate) fn graft(
     id: WatchId, root: &EntryPath, answer: &TreeSnapshot, tree: &mut Tree, watches: &mut Watches,
@@ -240,17 +240,8 @@ pub(crate) fn graft(
     // Before any release or claim, so an answer the view holds no place for leaves the Tree as it
     // is. The root's slot is found, never made: the root is the anchor, or a directory the view lists
     // as read, whose slot its watch's claim holds.
-    let Some(((view, prior), base)) = watch
-        .view()
-        .and_then(|view| view.splice(root, answer))
-        .zip(tree.find_descendant(watch.anchor(), root))
-    else {
-        out.diagnostics.push(Diagnostic::SpliceCrossedUncovered {
-            watch: watch.reference(id),
-            path: LossyPath::from(&*root.under(watch.path())),
-        });
-        return None;
-    };
+    let (view, prior) = watch.view()?.splice(root, answer)?;
+    let base = tree.find_descendant(watch.anchor(), root)?;
     // At the root's slot, the base of every release and claim, so no entry walks the path to it
     // again.
     let diff = diff_tree(&prior, answer);
@@ -471,9 +462,8 @@ mod tests {
     mod graft {
         use super::*;
         use specter_core::testkit::covered;
-        use specter_core::{Diagnostic, DirMetadata, DirSnapshot, LossyPath};
+        use specter_core::{DirMetadata, DirSnapshot};
         use std::collections::BTreeMap;
-        use std::path::Path;
         use std::sync::Arc;
         use std::time::{Duration, UNIX_EPOCH};
 
@@ -704,9 +694,9 @@ mod tests {
             assert_eq!(asks(&engine.tree, &out), [(sub, structure), (below, structure)]);
         }
 
-        /// An answer the view holds no place for moves nothing and is said, by its root's path: one
-        /// read below a directory the view holds no listing of, though the Tree holds a slot there;
-        /// and, over no view, one read at the anchor or below it.
+        /// An answer the view holds no place for moves nothing: one read below a directory the view
+        /// holds no listing of, though the Tree holds a slot there; and, over no view, one read at
+        /// the anchor or below it.
         #[test]
         fn refuses_an_answer_its_view_holds_no_place_for() {
             let (mut engine, watch) = holding(ClassSet::STRUCTURE);
@@ -720,13 +710,11 @@ mod tests {
 
                 assert!(moved.is_none(), "{moved:?}");
                 assert!(out.asks.is_empty(), "{:?}", out.asks);
-                let live = engine.watches.get(watch).expect("attached");
-                let path = LossyPath::from(&*entry_path(relative).under(Path::new("/root")));
                 assert_eq!(
-                    out.diagnostics[..],
-                    [Diagnostic::SpliceCrossedUncovered { watch: live.reference(watch), path }]
+                    engine.watches.get(watch).and_then(Watch::view),
+                    view.as_ref(),
+                    "the view as it was"
                 );
-                assert_eq!(live.view(), view.as_ref(), "the view as it was");
             };
 
             refused(&mut engine, "");

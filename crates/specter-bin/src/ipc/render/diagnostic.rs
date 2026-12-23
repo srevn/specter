@@ -201,7 +201,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "prior_kind", prior_kind)?;
             field(out, styler, "response_kind", response_kind)
         }
-        Diagnostic::SpliceCrossedUncovered { path, .. } => field(out, styler, "path", path),
         Diagnostic::QuiescenceCeilingUnreadable { first_unread, .. } => {
             field(out, styler, "first_unread", first_unread)
         }
