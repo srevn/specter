@@ -497,6 +497,16 @@ mod tests {
         harness
     }
 
+    /// [`rebasing`], an overflow under the run having put the hold in doubt too: the read's answer
+    /// sends the watch down its path.
+    fn rebasing_in_doubt() -> Harness {
+        let mut harness = reading();
+        harness.conclude("w");
+        harness.step(Input::SensorOverflow);
+        harness.end_run("w", EffectOutcome::Ok);
+        harness
+    }
+
     // ---- an answer no walker gives its read ----
 
     /// A listing answering a file anchor's stat is the walker's breach, loud in a debug build: a
@@ -543,10 +553,11 @@ mod tests {
 
     /// A read denied at its anchor, a Seed's, a closing read or the one after a run, rests the watch
     /// on that denial, never on a refusal of the anchor's watch. The denial is the read's answer,
-    /// so none is left to cancel.
+    /// so none is left to cancel; and it takes the anchor from the watch, so a doubt of its hold,
+    /// which would find that anchor there and read it again, takes no look.
     #[test]
     fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
-        for mut harness in [seeding(), reading(), rebasing()] {
+        for mut harness in [seeding(), reading(), rebasing(), rebasing_in_doubt()] {
             let denial = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
             let denied = harness.answer("w", denial);
             assert!(denied.probe_ops.is_empty(), "{:?}", denied.probe_ops);

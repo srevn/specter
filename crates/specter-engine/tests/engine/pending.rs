@@ -538,6 +538,31 @@ fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
     assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
 }
 
+/// A watch stopped below the directory it stands on rests there at once, whoever's ask is out for
+/// that directory: `parked`, denied its read of `/p`, and `waits`, which stands there for `/p/x`,
+/// are sent down by one change, a link made at that name. `parked` claims its anchor first, so `/p`
+/// is asked for as `waits` is stopped, and the answer, kept, is news to `parked` alone.
+#[test]
+fn a_watch_rests_where_it_stands_as_another_asks_there() {
+    let mut harness = Harness::new(["/p/"]);
+    harness.attach(request("parked", "/p", NO_EVENTS));
+    harness.attach(request("waits", "/p/x", NO_EVENTS));
+    harness.answer("parked", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    harness.disk_mut().symlink("/p/x");
+    let asked = harness.watcher().asks().len();
+
+    let linked = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/p"], "`parked`'s, for its anchor");
+    assert_eq!(said(&linked), ["pending_path_unwatchable", "pending_path_materialized"]);
+    let rests = StateAccount::Pending {
+        awaits: "x".into(),
+        under: path("/p"),
+        unwatchable: Some(UnwatchableKind::Symlink),
+    };
+    assert_eq!(harness.watch("waits").state(harness.now()), rests);
+}
+
 /// An anchor whose watch another watch's claim holds bound is held at its own claim's answer: the
 /// ask, kept, tells the watch that holds it nothing, its first read still the one in flight.
 #[test]
