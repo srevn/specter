@@ -415,8 +415,8 @@ mod tests {
     use crate::tree::Tree;
     use crate::watch::state::DISCOVERY_SETTLE;
     use crate::watch::{
-        AnchorState, DescentFinding, EntryNote, FireHistory, HeldAnchor, NoteOrigin, Reach,
-        Reaction, Run, RunEnd, StableReason, Watch, WatchOrigin, WatchState,
+        AnchorState, AwaitVerdict, DescentFinding, EntryNote, FireHistory, HeldAnchor, NoteOrigin,
+        Reach, Reaction, Run, RunEnd, StableReason, Watch, WatchOrigin, WatchState,
     };
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
@@ -769,6 +769,12 @@ mod tests {
         watches.write_burst(watch, drain);
         watches.write_burst(watch, |held, _| held.fire_burst(run(1, 1), &StableReason::Natural));
         assert_eq!(filed(&watches), (vec![], vec![]), "a fire takes it out of both");
+        // The run's one command ends, and with it the run.
+        let ended = watches.write_burst(watch, |held, _| {
+            let correlation = CorrelationId::from(1);
+            held.note_effect_completion(correlation, EffectOutcome::Ok, Path::new("/w"))
+        });
+        assert!(matches!(ended, Some(AwaitVerdict::Ended(_))), "{ended:?}");
         start(&mut watches, watch, t0);
         watches.write_burst(watch, drain);
         watches.write_burst(watch, |held, spec| held.abandon_burst(t0, spec));

@@ -482,7 +482,7 @@ impl PostFireBurst {
     /// joins [`Self::failed`], read under `base`: its file's path, or the whole subtree for a subtree
     /// run's. `Rebasing` awaits none, and a completion no run awaits joins nothing.
     #[must_use]
-    pub(in crate::watch) fn note_effect_completion(
+    pub(super) fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
     ) -> AwaitVerdict {
         let PostFirePhase::Awaiting(run) = &mut self.phase else {

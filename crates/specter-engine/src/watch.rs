@@ -556,18 +556,15 @@ impl WatchState {
     }
 
     /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
-    /// the run the watch awaits, whose [`Run`] is the count's one writer: [`AwaitVerdict::Unawaited`]
+    /// the run the watch awaits ([`HeldAnchor::note_effect_completion`]): [`AwaitVerdict::Unawaited`]
     /// where it awaits none. What a failed Effect was handed is read under `path`, the watch's.
     #[must_use]
     pub(crate) fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome, path: &Arc<Path>,
     ) -> AwaitVerdict {
-        match self.held_mut().and_then(|held| held.burst.as_mut()) {
-            Some(ActiveBurst::PostFire(burst)) => {
-                burst.note_effect_completion(correlation, outcome, path)
-            }
-            Some(ActiveBurst::PreFire(_)) | None => AwaitVerdict::Unawaited,
-        }
+        self.held_mut().map_or(AwaitVerdict::Unawaited, |held| {
+            held.note_effect_completion(correlation, outcome, path)
+        })
     }
 
     /// A fire of `count` Effects at `now` ([`SpawnState::record_fired`]): at most once a fire.

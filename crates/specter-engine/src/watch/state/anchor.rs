@@ -3,17 +3,18 @@
 //! in, with the edges that write the two.
 
 use crate::watch::state::burst::{
-    ActiveBurst, Deadline, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    Reach, Run, StableReason, Walk, WindowOpening,
+    ActiveBurst, AwaitVerdict, Deadline, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst,
+    PreFirePhase, Reach, Run, StableReason, Walk, WindowOpening,
 };
 use crate::watch::state::debt::{EntryNote, PathScope, ViewDebt};
 use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
-    DescentWitness, DirSnapshot, ProbeFailure, ResourceId, ResourceKind, SettleSpec, StateLabel,
-    UnwatchableKind, WindowOrigin, WindowTrigger,
+    CorrelationId, DescentWitness, DirSnapshot, EffectOutcome, ProbeFailure, ResourceId,
+    ResourceKind, SettleSpec, StateLabel, UnwatchableKind, WindowOrigin, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -60,10 +61,11 @@ impl AnchorState {
 /// burst's phase, or an instant it is due at, is one of this, reached outside [`crate::watch`]
 /// through [`crate::watch::Watches::write_burst`] alone, so a watch is always filed by the burst it
 /// holds. An edge of one side of the fire, or of a burst's end, that finds no such burst is its
-/// caller's breach: loud in a debug build, and it writes nothing, but for what is due, whose taker
-/// panics in every build ([`Self::take_due`]). The watch's own edges write here too, reached as the
-/// watch is ([`crate::watch::Watches::get_mut`]), which files nothing, and move neither: they install
-/// a view, sort a commit and count a completion.
+/// caller's breach, and so is one that would end a run with a command still out, for its last
+/// completion alone ends a run ([`Self::awaits_run`]). Each is loud in a debug build, and writes
+/// nothing, but for what is due, whose taker panics in every build ([`Self::take_due`]). The watch's
+/// own edges write here too, reached as the watch is ([`crate::watch::Watches::get_mut`]), which
+/// files nothing, and move neither: they install a view, sort a commit and count a completion.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(in crate::watch) view: AnchorView,
@@ -296,6 +298,10 @@ impl HeldAnchor {
     pub(crate) fn renew_burst(
         &mut self, asked: Option<WindowOrigin>, now: Instant, spec: SettleSpec,
     ) {
+        if self.awaits_run() {
+            debug_assert!(false, "renew_burst: the watch awaits its run");
+            return;
+        }
         self.debt.owe(PathScope::Whole);
         let opened = asked.map(|origin| WindowOpening { at: now, origin });
         match &mut self.burst {
@@ -428,8 +434,27 @@ impl HeldAnchor {
         }
     }
 
+    /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
+    /// the run the watch awaits: [`AwaitVerdict::Unawaited`] where it awaits none. What a failed
+    /// Effect was handed is read under `base` ([`PostFireBurst::note_effect_completion`]).
+    #[must_use]
+    pub(in crate::watch) fn note_effect_completion(
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
+    ) -> AwaitVerdict {
+        match &mut self.burst {
+            Some(ActiveBurst::PostFire(burst)) => {
+                burst.note_effect_completion(correlation, outcome, base)
+            }
+            Some(ActiveBurst::PreFire(_)) | None => AwaitVerdict::Unawaited,
+        }
+    }
+
     /// The run is over, and its one read is sent, `walk`. The run, counted out, drops here.
     pub(crate) fn send_rebase(&mut self, walk: Walk) {
+        if self.awaits_run() {
+            debug_assert!(false, "send_rebase: the watch awaits its run");
+            return;
+        }
         if let Some(ActiveBurst::PostFire(burst)) = &mut self.burst {
             burst.phase = PostFirePhase::Rebasing { walk, opened: None };
         } else {
@@ -499,6 +524,10 @@ impl HeldAnchor {
     /// burst's own, past it what was said since the run was over — and at its birth, by an event,
     /// where neither did. A window it opens itself was opened by no one entry.
     pub(crate) fn end_burst(&mut self, now: Instant, spec: SettleSpec) {
+        if self.awaits_run() {
+            debug_assert!(false, "end_burst: the watch awaits its run");
+            return;
+        }
         let Some(ended) = &self.burst else {
             debug_assert!(false, "end_burst: the watch rests");
             return;
@@ -522,6 +551,10 @@ impl HeldAnchor {
     /// born of it would read again at every `settle` a directory that stays closed. Where anything
     /// else was said or is owed, one is born ([`Self::end_burst`]), and reads it too.
     pub(crate) fn abandon_burst(&mut self, now: Instant, spec: SettleSpec) {
+        if self.awaits_run() {
+            debug_assert!(false, "abandon_burst: the watch awaits its run");
+            return;
+        }
         match &mut self.burst {
             // Asked before what the run absorbed joins what is owed.
             Some(ActiveBurst::PostFire(burst)) if !self.debt.is_empty() => {
@@ -649,14 +682,15 @@ impl DescentFinding {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, HeldAnchor, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst,
-        PreFirePhase, Reach, StableReason, WindowOpening,
+        ActiveBurst, AwaitVerdict, CorrelationId, EffectOutcome, HeldAnchor, NoteOrigin,
+        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, Reach, StableReason,
+        WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, path_scope, run, walk};
     use crate::watch::state::burst::Deadline;
     use crate::watch::state::debt::{EntryNote, PathScope};
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
-    use specter_core::{ResourceKind, WindowTrigger};
+    use specter_core::{ResourceKind, Termination, WindowTrigger};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -710,6 +744,13 @@ mod tests {
         let mut held = proving();
         held.fire_burst(run(1, 1), reason);
         held
+    }
+
+    /// The one command of the run `held` awaits, handed the file `0`, ends as `outcome`: the run's
+    /// last completion, counted.
+    fn end_run(held: &mut HeldAnchor, outcome: EffectOutcome) {
+        let counted = held.note_effect_completion(CorrelationId::from(1), outcome, Path::new("/w"));
+        assert!(matches!(counted, AwaitVerdict::Ended(_)), "{counted:?}");
     }
 
     /// What a run the deadline forced as an event held its window open was concluded by.
@@ -773,10 +814,9 @@ mod tests {
         let now = said_at + SETTLE / 2;
         let file = EntryNote::File(at("/w/c1"));
         let here = Some(WindowOpening { at: said_at, origin: (&file).into() });
-        let scenes = [
-            (proving(), NoteOrigin::Event, here),
-            (awaiting(&StableReason::Natural), NoteOrigin::Own, None),
-        ];
+        let mut ran = awaiting(&StableReason::Natural);
+        end_run(&mut ran, EffectOutcome::Ok);
+        let scenes = [(proving(), NoteOrigin::Event, here), (ran, NoteOrigin::Own, None)];
         for (mut held, origin, last) in scenes {
             held.note(&file, origin, said_at, SETTLE_SPEC);
 
@@ -850,6 +890,7 @@ mod tests {
         for besides in [None, Some(EntryNote::File(at("/w/c2")))] {
             let mut held = awaiting(&StableReason::Natural);
             held.note(&EntryNote::File(at("/w/c6")), NoteOrigin::Event, now, SETTLE_SPEC);
+            end_run(&mut held, EffectOutcome::Ok);
             held.send_rebase(walk(now));
             if let Some(note) = &besides {
                 held.note(note, NoteOrigin::Event, now, SETTLE_SPEC);
@@ -884,15 +925,15 @@ mod tests {
         }
         assert!(held.kept().is_empty(), "a pin");
 
-        let failed = path_scope(&["/w/failed"]);
-        let fired = PostFireBurst::new(run(1, 1), &StableReason::Natural);
-        held.burst = Some(ActiveBurst::PostFire(Box::new(PostFireBurst { failed, ..fired })));
-        assert_eq!(paths(&held.kept()), [Path::new("/w/failed")], "the run's last completion");
+        held.fire_burst(run(1, 1), &StableReason::Natural);
+        end_run(&mut held, EffectOutcome::Failed(Termination::Exit { code: 1 }));
+        assert_eq!(paths(&held.kept()), [Path::new("/w/0")], "the run's last completion");
         held.send_rebase(walk(now));
-        let at_the_answer = ["/w/d", "/w/d/gone", "/w/f", "/w/failed", "/w/owed"].map(Path::new);
+        let at_the_answer = ["/w/0", "/w/d", "/w/d/gone", "/w/f", "/w/owed"].map(Path::new);
         assert_eq!(paths(&held.kept()), at_the_answer);
 
         let mut held = awaiting(&forced());
+        end_run(&mut held, EffectOutcome::Ok);
         assert!(held.kept().is_empty(), "a forced run's input is folded as any run's is");
         held.send_rebase(walk(now));
         assert!(matches!(*held.kept(), PathScope::Whole), "and nothing its read finds");
