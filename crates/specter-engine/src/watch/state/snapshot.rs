@@ -1,10 +1,10 @@
-//! An anchor's tree as a read hands it back whole: its hash, an answer spliced into it, and the diff
-//! of two.
+//! An anchor's tree as a read hands it back whole: its hash, an answer spliced into it, a bound entry
+//! compared with it, and the diff of two.
 
 use smallvec::smallvec;
 use specter_core::{
-    Diff, DirSnapshot, EntryPath, EntryRef, LeafEntry, ResourceKind, diff_dir_pair, diff_leaf,
-    splice,
+    ChildEntry, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryPath, EntryRef,
+    EntryStat, FsIdentity, LeafEntry, ResourceKind, diff_dir_pair, diff_leaf, listing_at, splice,
 };
 use std::sync::Arc;
 
@@ -64,6 +64,82 @@ impl TreeSnapshot {
             (Self::Dir(_), Self::File(_)) | (Self::File(_), Self::File(_) | Self::Dir(_)) => None,
         }
     }
+
+    /// How `bound`, a bind's stat of the entry `names` lead to from the anchor, of the anchor itself
+    /// where there are none, stands against this tree's read of that entry. `None` where it holds
+    /// no such read: of a name it does not list, or of one below a leaf.
+    #[must_use]
+    pub(crate) fn compare(&self, names: &[&str], bound: EntryStat) -> Option<ViewVerdict> {
+        Some(match (self, names) {
+            (Self::File(leaf), []) => ViewVerdict::leaf(leaf, bound),
+            (Self::Dir(root), []) => ViewVerdict::dir(root.root_metadata(), bound),
+            (Self::Dir(root), [above @ .., name]) => {
+                match listing_at(root, above.iter().copied())?.entries().get(*name)? {
+                    ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
+                    ChildEntry::Dir(DirChild::Covered(listing)) => {
+                        ViewVerdict::dir(listing.root_metadata(), bound)
+                    }
+                    ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
+                        ViewVerdict::identity(*read, bound)
+                    }
+                }
+            }
+            // A file lists nothing.
+            (Self::File(_), [_, ..]) => return None,
+        })
+    }
+}
+
+/// How an entry a bind found stands against a tree's read of it ([`TreeSnapshot::compare`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ViewVerdict {
+    /// The bind found what the tree holds.
+    AsRead,
+    /// The object the tree holds, moved since it was read: a directory's listing, or a file.
+    Moved(ResourceKind),
+    /// Another object under the name.
+    Other,
+}
+
+impl ViewVerdict {
+    /// A leaf read as `leaf`: as read where the bind found a regular file of its identity and stamp.
+    fn leaf(leaf: &LeafEntry, bound: EntryStat) -> Self {
+        match bound {
+            EntryStat::File { fs_id, stamp }
+                if leaf.kind() == EntryKind::File && leaf.fs_id() == fs_id =>
+            {
+                if leaf.stamp() == Some(stamp) {
+                    Self::AsRead
+                } else {
+                    Self::Moved(ResourceKind::File)
+                }
+            }
+            EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
+        }
+    }
+
+    /// A directory listed under `read`.
+    fn dir(read: DirMetadata, bound: EntryStat) -> Self {
+        match bound {
+            EntryStat::Dir(metadata) if metadata.fs_id() == read.fs_id() => {
+                if metadata == read {
+                    Self::AsRead
+                } else {
+                    Self::Moved(ResourceKind::Dir)
+                }
+            }
+            EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
+        }
+    }
+
+    /// A directory the tree holds by its identity alone, `read`: a boundary, which the shape does
+    /// not list, or one no walk could read.
+    fn identity(read: FsIdentity, bound: EntryStat) -> Self {
+        match bound {
+            EntryStat::Dir(metadata) if metadata.fs_id() == read => Self::AsRead,
+            EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
+        }
+    }
 }
 
 /// [`Diff`] over two parallel [`TreeSnapshot`] trees: what `new` shows over `old`.
@@ -91,10 +167,32 @@ pub(crate) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
 
 #[cfg(test)]
 mod tests {
-    use super::{TreeSnapshot, diff_tree};
-    use specter_core::testkit::{dir_snapshot, entry_path, file_leaf};
-    use specter_core::{EntryKind, EntryPath, EntryRef};
+    use super::{TreeSnapshot, ViewVerdict, diff_tree};
+    use specter_core::testkit::{
+        covered_at, denied, dir_snapshot, dir_snapshot_nested_at, entry_path, file_leaf, leaf,
+        uncovered,
+    };
+    use specter_core::{
+        DirMetadata, EntryKind, EntryPath, EntryRef, EntryStat, FsIdentity, ResourceKind, Stamp,
+    };
     use std::sync::Arc;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// A regular file's stat, as the fixtures' leaves are read: size `size`, mtime the epoch.
+    fn file(inode: u64, size: u64) -> EntryStat {
+        EntryStat::File {
+            fs_id: FsIdentity::synthetic(inode, 0),
+            stamp: Stamp::synthetic(size, UNIX_EPOCH),
+        }
+    }
+
+    /// A directory's stat, its mtime `secs` past the epoch the fixtures' listings are stamped at.
+    fn dir(inode: u64, secs: u64) -> EntryStat {
+        EntryStat::Dir(DirMetadata::synthetic(
+            UNIX_EPOCH + Duration::from_secs(secs),
+            FsIdentity::synthetic(inode, 0),
+        ))
+    }
 
     /// A file's leaf takes the place of another at the anchor, which is handed back, and nowhere
     /// below it; neither kind of tree holds a place for an answer of the other.
@@ -108,6 +206,55 @@ mod tests {
         assert_eq!(filed.splice(&entry_path("a"), &answer), None, "below a leaf");
         assert_eq!(filed.splice(&base, &listed), None, "a listing over a leaf");
         assert_eq!(listed.splice(&base, &answer), None, "a leaf over a listing");
+    }
+
+    /// The compare tells a read entry from a moved one, whose kind it says, and from another object
+    /// under its name: for a leaf, by identity, kind and stamp; for a listed directory, the root
+    /// among them, by identity and stamp; for one held by its identity alone, by that. A name the
+    /// tree lacks and one below a leaf have no read to compare.
+    #[test]
+    fn the_compare_tells_a_read_entry_from_a_moved_one_and_another_object() {
+        let listed = TreeSnapshot::Dir(dir_snapshot_nested_at(
+            1,
+            &[
+                ("f", leaf(EntryKind::File, 2)),
+                ("link", leaf(EntryKind::Symlink, 3)),
+                ("d", covered_at(4, &[("g", leaf(EntryKind::File, 5))])),
+                ("rim", uncovered(6)),
+                ("shut", denied(7)),
+            ],
+        ));
+        let filed = TreeSnapshot::File(file_leaf(EntryKind::File, 8));
+        let as_read = Some(ViewVerdict::AsRead);
+        let moved = |kind| Some(ViewVerdict::Moved(kind));
+        let other = Some(ViewVerdict::Other);
+        for (tree, names, bound, verdict) in [
+            (&listed, "", dir(1, 0), as_read),
+            (&listed, "", dir(1, 1), moved(ResourceKind::Dir)),
+            (&listed, "", dir(9, 0), other),
+            (&listed, "f", file(2, 0), as_read),
+            (&listed, "f", file(2, 1), moved(ResourceKind::File)),
+            (&listed, "f", file(9, 0), other),
+            // A directory of the file's number, and a file of the link's.
+            (&listed, "f", dir(2, 0), other),
+            (&listed, "link", file(3, 0), other),
+            (&listed, "d", dir(4, 0), as_read),
+            (&listed, "d", dir(4, 1), moved(ResourceKind::Dir)),
+            (&listed, "d", dir(9, 0), other),
+            (&listed, "d/g", file(5, 0), as_read),
+            // No stamp of it is held.
+            (&listed, "rim", dir(6, 9), as_read),
+            (&listed, "rim", dir(9, 0), other),
+            (&listed, "shut", dir(7, 9), as_read),
+            (&listed, "absent", file(9, 0), None),
+            (&listed, "f/below", file(9, 0), None),
+            (&filed, "", file(8, 0), as_read),
+            (&filed, "", file(9, 0), other),
+            (&filed, "below", file(9, 0), None),
+        ] {
+            let names: Vec<_> = names.split_terminator('/').collect();
+            assert_eq!(tree.compare(&names, bound), verdict, "{names:?}, found as {bound:?}");
+        }
     }
 
     #[test]

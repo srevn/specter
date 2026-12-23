@@ -22,7 +22,7 @@ pub(crate) use reaction::Reaction;
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(super) use reaction::{DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, SpawnState};
 pub use snapshot::TreeSnapshot;
-pub(crate) use snapshot::diff_tree;
+pub(crate) use snapshot::{ViewVerdict, diff_tree};
 
 use specter_core::{DirSnapshot, WindowOrigin, WindowTrigger};
 use std::path::Path;

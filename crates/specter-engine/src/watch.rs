@@ -22,7 +22,7 @@ pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
     Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach, Reaction,
-    Run, StableReason, Walk, diff_tree,
+    Run, StableReason, ViewVerdict, Walk, diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 

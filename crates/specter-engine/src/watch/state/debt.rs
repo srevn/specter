@@ -2,10 +2,10 @@
 //! no read could read, and what a commit shows that nothing said.
 
 use crate::watch::state::burst::{Reach, StableReason};
-use crate::watch::state::snapshot::TreeSnapshot;
+use crate::watch::state::snapshot::{TreeSnapshot, ViewVerdict};
 use specter_core::{
     ChildEntry, ClassSet, Diff, EntryKind, EntryPath, EntryRef, FsEvent, LeafEntry, LossyPath,
-    WindowOrigin, WindowTrigger,
+    ResourceKind, WindowOrigin, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,19 @@ impl EntryNote {
             }
             FsEvent::Changed(_) => Self::File(path),
             FsEvent::Gone(_) => Self::Gone(path),
+        }
+    }
+
+    /// What a bind says of the entry at `path`, which stands as `verdict` against a view's read of
+    /// it: what moved, as an event there would say it, and another object under the name as the read
+    /// one's departure. `None` where the bind found it as read.
+    #[must_use]
+    pub(crate) fn from_verdict(path: &Arc<Path>, verdict: ViewVerdict) -> Option<Self> {
+        match verdict {
+            ViewVerdict::AsRead => None,
+            ViewVerdict::Moved(ResourceKind::Dir) => Some(Self::Listing(Arc::clone(path))),
+            ViewVerdict::Moved(ResourceKind::File) => Some(Self::File(Arc::clone(path))),
+            ViewVerdict::Other => Some(Self::Gone(Arc::clone(path))),
         }
     }
 
@@ -702,7 +715,9 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafE
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryNote, PathScope, StableReason, ViewDebt, WindowTrigger};
+    use super::{
+        EntryNote, PathScope, ResourceKind, StableReason, ViewDebt, ViewVerdict, WindowTrigger,
+    };
     use crate::watch::state::burst::Reach;
     use crate::watch::state::tests::{opened, paths};
     use crate::watch::tests::path_scope;
@@ -721,6 +736,22 @@ mod tests {
             debt.note(note);
         }
         debt
+    }
+
+    /// A bind's finding is noted as an event there would be: a listing that moved, a file that
+    /// changed, and another object under the name as the read one's departure. An entry as read is
+    /// not noted.
+    #[test]
+    fn a_binds_finding_is_noted_as_an_event_there_would_be() {
+        let entry = at("/w/x");
+        for (verdict, note) in [
+            (ViewVerdict::AsRead, None),
+            (ViewVerdict::Moved(ResourceKind::Dir), Some(EntryNote::Listing(at("/w/x")))),
+            (ViewVerdict::Moved(ResourceKind::File), Some(EntryNote::File(at("/w/x")))),
+            (ViewVerdict::Other, Some(EntryNote::Gone(at("/w/x")))),
+        ] {
+            assert_eq!(EntryNote::from_verdict(&entry, verdict), note, "{verdict:?}");
+        }
     }
 
     /// What a walk was sent for is owed once it read, at the chain it read for each, and is named

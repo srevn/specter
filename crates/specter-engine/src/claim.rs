@@ -36,15 +36,12 @@
 use crate::Engine;
 use crate::step::Step;
 use crate::tree::{ClaimKey, Resource, Tree};
-use crate::watch::{DescentFinding, EntryNote, HeldAnchor, NoteOrigin, TreeSnapshot};
+use crate::watch::{DescentFinding, EntryNote, HeldAnchor, NoteOrigin, ViewVerdict};
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
-    FsIdentity, LeafEntry, LossyPath, ResourceId, WatchFailure, WatchId, WatchOutcome, Watcher,
-    listing_at,
+    ClaimKind, ClassSet, Diagnostic, EntryStat, LossyPath, ResourceId, WatchFailure, WatchId,
+    WatchOutcome, Watcher,
 };
-use std::path::Path;
-use std::sync::Arc;
 
 /// `key` claims `resource`'s watch with `mask`, in place of what it claimed there before, and the
 /// sensor is owed a word of the slot, `key` among the claims that asked, where [`Tree::claim`] says
@@ -77,53 +74,6 @@ pub(crate) fn release_watch(tree: &mut Tree, resource: ResourceId, key: ClaimKey
 pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, step: &mut Step) {
     if tree.reask(resource) {
         step.asks.entry(resource).or_default();
-    }
-}
-
-/// How a bound entry stands against a view of it.
-#[derive(Debug, Eq, PartialEq)]
-enum ViewVerdict {
-    /// The bind found what the view holds.
-    AsRead,
-    /// The view's object, moved since it was read.
-    Moved,
-    /// Another object under the name.
-    Other,
-}
-
-impl ViewVerdict {
-    /// A leaf read as `leaf`: as read where the bind found a regular file of its identity and stamp.
-    fn leaf(leaf: &LeafEntry, bound: &EntryStat) -> Self {
-        match *bound {
-            EntryStat::File { fs_id, stamp }
-                if leaf.kind() == EntryKind::File && leaf.fs_id() == fs_id =>
-            {
-                if leaf.stamp() == Some(stamp) { Self::AsRead } else { Self::Moved }
-            }
-            EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
-        }
-    }
-
-    /// A directory listed under `read`.
-    fn dir(read: DirMetadata, bound: &EntryStat) -> Self {
-        match *bound {
-            EntryStat::Dir(metadata) if metadata.fs_id() == read.fs_id() => {
-                if metadata == read {
-                    Self::AsRead
-                } else {
-                    Self::Moved
-                }
-            }
-            EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
-        }
-    }
-
-    /// A directory the view holds by its identity alone: a boundary the shape does not list.
-    fn identity(read: FsIdentity, bound: &EntryStat) -> Self {
-        match *bound {
-            EntryStat::Dir(metadata) if metadata.fs_id() == read => Self::AsRead,
-            EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
-        }
     }
 }
 
@@ -290,10 +240,10 @@ impl Engine {
     ) {
         match outcome {
             WatchOutcome::Kept(bound) if self.tree.refusal(resource).is_none() => {
-                self.keep(resource, askers, &bound, step);
+                self.keep(resource, askers, bound, step);
             }
             WatchOutcome::Kept(bound) | WatchOutcome::Placed(bound) => {
-                self.place(resource, askers, &bound, step);
+                self.place(resource, askers, bound, step);
             }
             WatchOutcome::Vanished => self.vanish(resource, askers, step),
             WatchOutcome::Failed(failure) => self.refuse(resource, failure, step),
@@ -312,7 +262,7 @@ impl Engine {
     /// watch then holds what its anchor's watch is on. Past its fire it is told nothing: its view
     /// is the tree its run was decided on, and the read to come says what the name holds.
     fn keep(
-        &mut self, resource: ResourceId, askers: &[ClaimKey], bound: &EntryStat, step: &mut Step,
+        &mut self, resource: ResourceId, askers: &[ClaimKey], bound: EntryStat, step: &mut Step,
     ) {
         self.tree.bind(resource, bound.kind());
         for claim in self.claims(resource) {
@@ -362,7 +312,7 @@ impl Engine {
     /// on; moved, what moved it went unheard, or it is another object under a number the last one
     /// freed.
     fn place(
-        &mut self, resource: ResourceId, askers: &[ClaimKey], bound: &EntryStat, step: &mut Step,
+        &mut self, resource: ResourceId, askers: &[ClaimKey], bound: EntryStat, step: &mut Step,
     ) {
         self.tree.bind(resource, bound.kind());
         step.descents.extend(self.anchored_without_claim(resource));
@@ -430,7 +380,9 @@ impl Engine {
                     }
                 }
                 ClaimKey::Descendant(id) => {
-                    self.note_finding(id, askers, resource, EntryNote::Gone, step);
+                    if let Some(path) = self.tree.path_of(resource) {
+                        self.note_finding(id, askers, resource, &EntryNote::Gone(path), step);
+                    }
                 }
             }
         }
@@ -495,143 +447,66 @@ impl Engine {
     }
 
     /// Compare what was bound at `resource` with `id`'s read of the entry there, taken before the
-    /// registration that bound it, and tell the watch where it is not as read
-    /// ([`Self::note_finding`]): moved since, as what was compared, a directory's listing or a file;
-    /// another object under its name, as the read object's departure.
+    /// registration that bound it ([`Self::view_verdict`]), and tell the watch where it is not as
+    /// read ([`EntryNote::from_verdict`], [`Self::note_finding`]).
     fn check_view(
-        &mut self, id: WatchId, askers: &[ClaimKey], resource: ResourceId, bound: &EntryStat,
+        &mut self, id: WatchId, askers: &[ClaimKey], resource: ResourceId, bound: EntryStat,
         step: &mut Step,
     ) {
-        let note = match (self.view_verdict(id, resource, bound), bound) {
-            // Read as bound, or an entry the view holds no read of.
-            (Some(ViewVerdict::AsRead) | None, _) => return,
-            (Some(ViewVerdict::Moved), EntryStat::Dir(_)) => EntryNote::Listing,
-            (Some(ViewVerdict::Moved), EntryStat::File { .. }) => EntryNote::File,
-            (Some(ViewVerdict::Other), _) => EntryNote::Gone,
-        };
-        self.note_finding(id, askers, resource, note, step);
+        if let Some(verdict) = self.view_verdict(id, resource, bound)
+            && let Some(path) = self.tree.path_of(resource)
+            && let Some(note) = EntryNote::from_verdict(&path, verdict)
+        {
+            self.note_finding(id, askers, resource, &note, step);
+        }
     }
 
-    /// How `bound` stands against `id`'s read of what is at `resource` — its view's root at its
-    /// anchor, and the entry in the listing that holds it below — `None` where the view holds no
-    /// read of it.
+    /// How `bound` stands against `id`'s read of what is at `resource`, its anchor or an entry of
+    /// its view ([`crate::watch::TreeSnapshot::compare`]), `None` where the view holds no read of it.
     fn view_verdict(
-        &self, id: WatchId, resource: ResourceId, bound: &EntryStat,
+        &self, id: WatchId, resource: ResourceId, bound: EntryStat,
     ) -> Option<ViewVerdict> {
         let watch = self.watches.get(id)?;
         let names = self.tree.names_between(watch.seat.anchor, resource)?;
-        let held = watch.state.held()?;
-        let Some((name, above)) = names.split_last() else {
-            return Some(match held.view()? {
-                TreeSnapshot::File(leaf) => ViewVerdict::leaf(leaf, bound),
-                TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_metadata(), bound),
-            });
-        };
-        Some(match listing_at(held.view_dir()?, above.iter().copied())?.entries().get(*name)? {
-            ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
-            ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
-                ViewVerdict::dir(entry_listing.root_metadata(), bound)
-            }
-            ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
-                ViewVerdict::identity(*read, bound)
-            }
-        })
+        watch.state.view()?.compare(&names, bound)
     }
 
     /// The entry at `resource`, which `id`'s view does not hold as a bind found it, is noted for
-    /// its next read as `note` says it of the entry's path: from the watch's own bind where its claim
-    /// is among `askers`, and from another's, or no claim's, as an overflow's ask and a narrowed
-    /// union's are, elsewhere. A departure is read at the listing that held the entry
-    /// ([`EntryNote::chain`]). A bind's finding is not an event, but it is noted as one is
-    /// ([`Self::note`]), whatever the watch's mask: it asked for the slot's watch, and a view that
-    /// is not the disk with nothing stepped for it is the claim's own falsifier.
+    /// its next read, as `note` says: from the watch's own bind where its claim is among `askers`,
+    /// and from another's, or no claim's, as an overflow's ask and a narrowed union's are, elsewhere.
+    /// A departure is read at the listing that held the entry ([`EntryNote::chain`]). A bind's
+    /// finding is not an event, but it is noted as one is ([`Self::note`]), whatever the watch's
+    /// mask: it asked for the slot's watch, and a view that is not the disk with nothing stepped
+    /// for it is the claim's own falsifier.
     fn note_finding(
-        &mut self, id: WatchId, askers: &[ClaimKey], resource: ResourceId,
-        note: fn(Arc<Path>) -> EntryNote, step: &mut Step,
+        &mut self, id: WatchId, askers: &[ClaimKey], resource: ResourceId, note: &EntryNote,
+        step: &mut Step,
     ) {
         let (Some(watch), Some(path)) = (self.watches.get(id), self.tree.path_of(resource)) else {
             return;
         };
-        step.say(Diagnostic::BoundNotAsRead {
-            watch: watch.reference(id),
-            path: Arc::clone(&path).into(),
-        });
+        step.say(Diagnostic::BoundNotAsRead { watch: watch.reference(id), path: path.into() });
         let origin = if askers.contains(&ClaimKey::Descendant(id)) {
             NoteOrigin::Own
         } else {
             NoteOrigin::Other
         };
-        self.note(id, &note(path), origin, step);
+        self.note(id, note, origin, step);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewVerdict, claim_watch, release_watch};
+    use super::{claim_watch, release_watch};
     use crate::Engine;
     use crate::input::Input;
     use crate::step::Step;
     use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
     use crate::tree::{ClaimKey, Resource, Tree};
     use smallvec::smallvec;
-    use specter_core::testkit::file_leaf;
-    use specter_core::{
-        ClassSet, DirMetadata, EntryKind, EntryStat, FsIdentity, ResourceId, Stamp, StateLabel,
-        WatchId, WatchOutcome, WatchRequest,
-    };
+    use specter_core::{ClassSet, ResourceId, StateLabel, WatchId, WatchOutcome, WatchRequest};
     use std::collections::BTreeMap;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
-
-    /// A regular file's stat, as the fixtures' leaves are read: size `size`, mtime the epoch.
-    fn file(inode: u64, size: u64) -> EntryStat {
-        EntryStat::File {
-            fs_id: FsIdentity::synthetic(inode, 0),
-            stamp: Stamp::synthetic(size, UNIX_EPOCH),
-        }
-    }
-
-    /// A directory's stat, its mtime `secs` past the epoch the fixtures' listings are stamped at.
-    fn dir(inode: u64, secs: u64) -> EntryStat {
-        EntryStat::Dir(DirMetadata::synthetic(
-            UNIX_EPOCH + Duration::from_secs(secs),
-            FsIdentity::synthetic(inode, 0),
-        ))
-    }
-
-    /// The compare tells an entry as read from one moved since and from another object under its
-    /// name: for a leaf, by identity, kind and stamp; for a listed directory, by its stamp; for one
-    /// the view holds by identity alone, by that.
-    #[test]
-    fn the_compare_tells_a_read_entry_from_a_moved_one_and_another_object() {
-        let leaf = file_leaf(EntryKind::File, 7);
-        assert_eq!(ViewVerdict::leaf(&leaf, &file(7, 0)), ViewVerdict::AsRead);
-        assert_eq!(ViewVerdict::leaf(&leaf, &file(7, 1)), ViewVerdict::Moved);
-        assert_eq!(ViewVerdict::leaf(&leaf, &file(8, 0)), ViewVerdict::Other);
-        assert_eq!(
-            ViewVerdict::leaf(&leaf, &dir(7, 0)),
-            ViewVerdict::Other,
-            "a directory of its number"
-        );
-        let link = file_leaf(EntryKind::Symlink, 7);
-        assert_eq!(
-            ViewVerdict::leaf(&link, &file(7, 0)),
-            ViewVerdict::Other,
-            "a file of the link's number"
-        );
-
-        let listed = DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(3, 0));
-        assert_eq!(ViewVerdict::dir(listed, &dir(3, 0)), ViewVerdict::AsRead);
-        assert_eq!(ViewVerdict::dir(listed, &dir(3, 1)), ViewVerdict::Moved);
-        assert_eq!(ViewVerdict::dir(listed, &dir(4, 0)), ViewVerdict::Other);
-
-        let boundary = FsIdentity::synthetic(5, 0);
-        assert_eq!(
-            ViewVerdict::identity(boundary, &dir(5, 9)),
-            ViewVerdict::AsRead,
-            "no stamp is held"
-        );
-        assert_eq!(ViewVerdict::identity(boundary, &dir(6, 0)), ViewVerdict::Other);
-    }
+    use std::time::Instant;
 
     /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
