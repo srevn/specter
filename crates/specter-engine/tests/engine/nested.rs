@@ -76,14 +76,11 @@ fn draining_through(events: ClassSet) -> Harness {
     harness
 }
 
-/// A watch settled while a watch nested in its tree runs a command drains for as long as the nested
-/// watch's burst runs: through its run, the read after it, which a mask hearing no listing takes
-/// after every run, and the burst that read restarts in place on a write heard while it read, run
-/// and all. That burst's end releases it, once, to rest for the close its window passed long before,
-/// so its read goes at once. The parent hears its files' metadata alone and the child their content,
-/// so each change below wakes one of them.
-#[test]
-fn parent_stays_gated_across_child_run_restart() {
+/// `parent` on `/src`, hearing its files' metadata alone, and `child` on `/src/foo`, hearing their
+/// content, so a change in one class wakes one of them. A write to `bar`, said in both, has the
+/// closing read of each in flight: the child's, answered first, runs it before the parent's
+/// concludes.
+fn reading_together() -> Harness {
     let mut harness = Harness::new(["/src/foo/bar"]);
     for (name, anchor, events) in
         [("parent", "/src", ClassSet::METADATA), ("child", "/src/foo", ClassSet::CONTENT)]
@@ -91,13 +88,23 @@ fn parent_stays_gated_across_child_run_restart() {
         harness.attach(request(name, anchor, events));
         harness.read(name);
     }
-    let held = |harness: &Harness| harness.watch("parent").label() == StateLabel::Draining;
     harness.disk_mut().write("/src/foo/bar", 1);
     for class in [ClassSet::CONTENT, ClassSet::METADATA] {
         harness.inject("/src/foo/bar", FsEvent::Changed(class));
     }
-    // Both windows close at once: the child's read runs it before the parent's concludes.
     harness.advance_to_read("parent");
+    harness
+}
+
+/// A watch settled while a watch nested in its tree runs a command drains for as long as the nested
+/// watch's burst runs: through its run, the read after it, which a mask hearing no listing takes
+/// after every run, and the burst that read restarts in place on a write heard while it read, run
+/// and all. That burst's end releases it, once, to rest for the close its window passed long before,
+/// so its read goes at once.
+#[test]
+fn parent_stays_gated_across_child_run_restart() {
+    let mut harness = reading_together();
+    let held = |harness: &Harness| harness.watch("parent").label() == StateLabel::Draining;
     let fired = harness.read("child");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     harness.read("parent");
@@ -121,6 +128,24 @@ fn parent_stays_gated_across_child_run_restart() {
     assert_eq!(read_ms(&harness, "parent"), 0, "the restarted burst's end releases the parent");
 }
 
+/// `absorb` armed on the parent while the child's command runs: a burst that folds runs nothing, so
+/// nothing holds it back. It folds at its closing read, where one that would run drains until that
+/// command ends (`parent_stays_gated_across_child_run_restart`).
+#[test]
+fn a_burst_an_absorb_takes_in_folds_while_a_nested_command_runs() {
+    let mut harness = reading_together();
+    harness.read("child");
+    assert_eq!(harness.watch("child").label(), StateLabel::Awaiting, "fixture: the child runs");
+    harness.step(Input::ArmAbsorb { watch: harness.watch("parent").id(), duration: None });
+
+    let concluded = harness.read("parent");
+
+    let parent = harness.watch("parent");
+    let folded = Diagnostic::QuiescenceAbsorbed { watch: parent.reference() };
+    assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
+    assert_eq!(parent.label(), StateLabel::Idle);
+}
+
 /// `absorb` armed on the child while its burst settles, the parent draining for it: the child's burst
 /// will fold and run nothing, so the arm releases the parent, whose read goes at once while the child
 /// still reads.
@@ -138,23 +163,10 @@ fn a_child_burst_met_by_an_absorb_while_its_parent_drains() {
 /// `absorb` armed on the child while its command runs, the parent draining for it, and a write said
 /// while the read after the run is in flight: that read restarts the child's burst in place, born
 /// under the window to fold, which releases the parent, whose read goes at once while the restarted
-/// burst rests. The parent hears its files' metadata alone and the child their content, as in
-/// `parent_stays_gated_across_child_run_restart`.
+/// burst rests.
 #[test]
 fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
-    let mut harness = Harness::new(["/src/foo/bar"]);
-    for (name, anchor, events) in
-        [("parent", "/src", ClassSet::METADATA), ("child", "/src/foo", ClassSet::CONTENT)]
-    {
-        harness.attach(request(name, anchor, events));
-        harness.read(name);
-    }
-    harness.disk_mut().write("/src/foo/bar", 1);
-    for class in [ClassSet::CONTENT, ClassSet::METADATA] {
-        harness.inject("/src/foo/bar", FsEvent::Changed(class));
-    }
-    // Both windows close at once: the child's read runs it before the parent's concludes.
-    harness.advance_to_read("parent");
+    let mut harness = reading_together();
     let fired = harness.read("child");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     harness.read("parent");
