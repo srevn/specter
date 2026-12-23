@@ -264,36 +264,26 @@ fn chain_reaches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::anchor_request;
+    use crate::Engine;
+    use crate::testkit::{Harness, anchor_request};
     use specter_core::{GlobPattern, SubtreeScan, SubtreeScanBuilder, WatchRequest};
     use std::num::NonZeroU32;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    /// The subtree `Watch` fixture: `scan`, heard by the fixtures' mask, at rest holding its anchor
-    /// as `kind`. These cells read a watch's anchor, the kind it holds it as and its scan, so each
-    /// reads as a variation of its scan. Each watch is named anew: the registry holds one watch a
-    /// name.
-    fn watch_with(resource: ResourceId, kind: ResourceKind, scan: SubtreeScan) -> Watch {
-        static NAMED: AtomicU32 = AtomicU32::new(0);
-        let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));
-        let request = WatchRequest { scan, ..anchor_request(&name, "/w") };
-        let mut watch = Watch::requested(resource, &request);
-        let _ = watch.hold_anchor(kind);
-        watch
-    }
-
-    /// [`watch_with`] holding a directory, the dominant shape.
-    fn watch_at(resource: ResourceId, scan: SubtreeScan) -> Watch {
-        watch_with(resource, ResourceKind::Dir, scan)
-    }
-
-    /// The slot `segment` under `parent`.
-    fn child(tree: &mut Tree, parent: ResourceId, segment: &str) -> ResourceId {
-        tree.ensure_child(parent, segment).expect("test live parent")
-    }
 
     fn glob(source: &str) -> GlobPattern {
         GlobPattern::compile(source).expect("test glob compiles")
+    }
+
+    /// `requests`' watches over a disk holding `paths`, each read, and at rest.
+    fn at_rest<const N: usize, const M: usize>(
+        paths: [&str; N], requests: [WatchRequest; M],
+    ) -> Harness {
+        let mut harness = Harness::new(paths);
+        for request in requests {
+            let name = request.name.clone();
+            harness.attach(request);
+            harness.read(&name);
+        }
+        harness
     }
 
     /// The fold's rules over values: a scan and the names below an anchor, with no `Tree` and no
@@ -432,9 +422,57 @@ mod tests {
         }
     }
 
-    /// The climb's rules over a place and the watches attached above it.
+    /// Which watches an event at a slot reaches, read off an engine.
+    mod covering_watches {
+        use super::*;
+        use specter_core::{ProbeFailure, ProbeOutcome};
+
+        /// An event at a slot reaches each watch whose scan takes the slot, at the class the scan
+        /// gives it: `listed` lists the entries of `/p` alone, so `d` is its boundary and `x`, under
+        /// `d`, none of its own. It reaches no watch that holds no anchor, `x`'s own among them:
+        /// `denied` rests on its denial while the watch `whole` claims on `x` still reports there.
+        #[test]
+        fn a_slot_is_covered_by_the_scans_of_the_watches_that_hold_their_anchor() {
+            let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+            let listed = WatchRequest { scan, ..anchor_request("listed", "/p") };
+            let mut harness = at_rest(["/p/d/x/"], [anchor_request("whole", "/p"), listed]);
+            harness.attach(anchor_request("denied", "/p/d/x"));
+            harness.answer("denied", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+
+            let [whole, listed, denied] =
+                ["whole", "listed", "denied"].map(|name| harness.watch(name).id());
+            let Engine { tree, watches, .. } = harness.engine();
+            let x = watches.get(denied).expect("attached").anchor();
+            let d = tree.parent(x).expect("a slot below /p");
+            let covering = |slot| {
+                covering_watches(tree, watches, slot, ResourceKind::Dir, &mut ScanPath::default())
+            };
+            assert_eq!(covering(x)[..], [(whole, CoverageClass::Interior)]);
+            assert_eq!(
+                covering(d)[..],
+                [(whole, CoverageClass::Interior), (listed, CoverageClass::Boundary)]
+            );
+        }
+    }
+
+    /// The climb's rules over a place and the watches filed above it.
     mod chain_reaches {
         use super::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        /// A watch at `resource` that reads its tree under `scan`, as it is founded: the climb reads
+        /// a watch's place and its scan, and nothing it holds. Each is named anew: the registry holds
+        /// one watch a name.
+        fn watch_at(resource: ResourceId, scan: SubtreeScan) -> Watch {
+            static NAMED: AtomicU32 = AtomicU32::new(0);
+            let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));
+            Watch::requested(resource, &WatchRequest { scan, ..anchor_request(&name, "/w") })
+        }
+
+        /// The slot `segment` under `parent`.
+        fn child(tree: &mut Tree, parent: ResourceId, segment: &str) -> ResourceId {
+            tree.ensure_child(parent, segment).expect("test live parent")
+        }
 
         /// Whether the watch `ancestor` is on the chain of a holder at `anchor`, a directory.
         fn reaches(tree: &Tree, watches: &Watches, anchor: ResourceId, ancestor: WatchId) -> bool {
@@ -516,188 +554,112 @@ mod tests {
         }
     }
 
+    /// Which watches hold another's run back, read off an engine each cell drives: the watches above
+    /// hear nothing, so what is said to a nested one asks no burst of theirs for quiet.
     mod holding_descendants {
         use super::*;
-        use specter_core::{WindowOrigin, WindowTrigger};
-        use std::time::Instant;
+        use specter_core::{ClassSet, FsEvent};
 
-        /// A watch at `resource` with `builder`'s config, left `Idle`.
-        fn attach_idle(
-            tree: &mut Tree, watches: &mut Watches, resource: ResourceId,
-            builder: SubtreeScanBuilder,
-        ) -> WatchId {
-            watches.insert(tree, watch_at(resource, builder.build()))
+        /// The fixtures' watch `name` on `anchor`, hearing `events`.
+        fn request(name: &str, anchor: &str, events: ClassSet) -> WatchRequest {
+            WatchRequest { events, ..anchor_request(name, anchor) }
         }
 
-        /// What asks a burst for quiet as an event does, at no one entry.
-        const fn asked() -> WindowOrigin {
-            WindowOrigin { by: WindowTrigger::Event, path: None }
+        /// The watches that hold `ancestor`'s run back, as the query yields them.
+        fn holders<'h>(harness: &'h Harness, ancestor: &str) -> Vec<&'h str> {
+            let Engine { tree, watches, .. } = harness.engine();
+            let ancestor = watches.get(harness.watch(ancestor).id()).expect("attached");
+            holding_descendants(tree, watches, ancestor, ScanPath::default())
+                .map(|(_, holder)| &**holder.name())
+                .collect()
         }
 
-        /// A watch at `resource` under the default scan, holding it as `kind`, driven into a pre-fire
-        /// burst that `asked` asks for quiet, if anything does. It rests, in `Batching`: these
-        /// watches are never stepped.
-        fn attach_active(
-            tree: &mut Tree, watches: &mut Watches, resource: ResourceId, kind: ResourceKind,
-            asked: Option<WindowOrigin>,
-        ) -> WatchId {
-            let id =
-                watches.insert(tree, watch_with(resource, kind, SubtreeScan::builder().build()));
-            watches.write_burst(id, |held, spec| held.renew_burst(asked, Instant::now(), spec));
-            id
-        }
-
-        /// Whether a watch below the watch `ancestor` holds its run back.
-        fn held(tree: &Tree, watches: &Watches, ancestor: WatchId) -> bool {
-            let ancestor = watches.get(ancestor).expect("an attached watch");
-            holding_descendants(tree, watches, ancestor, ScanPath::default()).next().is_some()
-        }
-
+        /// A watch holds those its chain runs through, and not each its place lies under. `a` and
+        /// `mid` list their anchors' entries alone, so `deep`, two names below `a`, holds it through
+        /// the watch on `mid`, and does not before that one is there.
         #[test]
         fn follows_transitive_chain_not_subtree() {
-            // a(recursive, max_depth=1) → mid(recursive, unbounded) → deep(holding). `a` does NOT
-            // directly cover `deep` (depth 2 > max_depth 1), but `deep`'s chain climbs to `mid`,
-            // whose watch covers it, and on from `mid`, which `a` covers as a boundary, so the
-            // predicate is true *via the intermediate broader watch*. Pins: the query is the
-            // transitive chain, not the raw subtree filtered by whether `a` covers each watch
-            // directly.
-            let mut tree = Tree::default();
-            let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let a = child(&mut tree, fs_root, "a");
-            let mid = child(&mut tree, a, "mid");
-            let deep = child(&mut tree, mid, "deep");
-            let watch_a = attach_idle(
-                &mut tree,
-                &mut watches,
-                a,
-                SubtreeScan::builder().max_depth(NonZeroU32::new(1)),
-            );
-            let _ = attach_idle(&mut tree, &mut watches, mid, SubtreeScan::builder());
-            let _ = attach_active(&mut tree, &mut watches, deep, ResourceKind::Dir, Some(asked()));
+            let [a, mid] = [("a", "/a"), ("mid", "/a/mid")].map(|(name, anchor)| {
+                let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+                WatchRequest { scan, ..anchor_request(name, anchor) }
+            });
+            let deep = request("deep", "/a/mid/deep", ClassSet::STRUCTURE);
+            let mut harness = at_rest(["/a/mid/deep/"], [a, deep]);
+            harness.inject("/a/mid/deep", FsEvent::Changed(ClassSet::STRUCTURE));
+            assert!(holders(&harness, "a").is_empty(), "`a` does not cover it");
 
-            assert!(
-                covering_watches(
-                    &tree,
-                    &watches,
-                    deep,
-                    ResourceKind::Dir,
-                    &mut ScanPath::default()
-                )
-                .iter()
-                .all(|&(covering, _)| covering != watch_a),
-                "premise: `a` does not cover `deep` (depth 2 > max_depth 1)",
-            );
-            assert!(
-                held(&tree, &watches, watch_a),
-                "true via the transitive chain deep → p_mid → p_a",
-            );
-            // Sanity: with the deep watch Idle the predicate is false.
-            let mut watches_idle = Watches::default();
-            let mut tree2 = Tree::default();
-            let fs_root2 = tree2.ensure_root();
-            let a2 = child(&mut tree2, fs_root2, "a");
-            let mid2 = child(&mut tree2, a2, "mid");
-            let deep2 = child(&mut tree2, mid2, "deep");
-            let watch_a2 = attach_idle(
-                &mut tree2,
-                &mut watches_idle,
-                a2,
-                SubtreeScan::builder().max_depth(NonZeroU32::new(1)),
-            );
-            let _ = attach_idle(&mut tree2, &mut watches_idle, mid2, SubtreeScan::builder());
-            let _ = attach_idle(&mut tree2, &mut watches_idle, deep2, SubtreeScan::builder());
-            assert!(!held(&tree2, &watches_idle, watch_a2));
+            harness.attach(mid);
+
+            assert_eq!(holders(&harness, "a"), ["deep"]);
         }
 
+        /// A watch holds those above its anchor, and none beside it there.
         #[test]
         fn excludes_co_anchor_watch() {
-            // Two watches co-located at the ancestor's own Resource. The strict-descendancy ascent
-            // starts above a candidate's own anchor, so a co-anchor watch whose burst holds does
-            // NOT make the predicate true for its sibling.
-            let mut tree = Tree::default();
-            let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root");
-            let watch_a = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
-            let _ = attach_active(&mut tree, &mut watches, root, ResourceKind::Dir, Some(asked()));
-            assert!(
-                !held(&tree, &watches, watch_a),
-                "a co-anchor watch is not a strict descendant",
-            );
+            let above = anchor_request("above", "/p");
+            let beside = anchor_request("beside", "/p/root");
+            let holder = request("holder", "/p/root", ClassSet::STRUCTURE);
+            let mut harness = at_rest(["/p/root/"], [above, beside, holder]);
+
+            harness.inject("/p/root", FsEvent::Changed(ClassSet::STRUCTURE));
+
+            assert_eq!(holders(&harness, "above"), ["holder"]);
+            assert!(holders(&harness, "beside").is_empty(), "a co-anchor is not a descendant");
         }
 
+        /// Each watch that holds is yielded, in the registry's order, and one at rest beside them
+        /// is not.
         #[test]
         fn yields_each_holder_among_idle_siblings() {
-            // root → {c1(Idle), c2(holding), c3(holding)}: each holder is yielded, the idle sibling
-            // not, and a first suffices for the predicate.
-            let mut tree = Tree::default();
-            let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root");
-            let c1 = child(&mut tree, root, "c1");
-            let c2 = child(&mut tree, root, "c2");
-            let c3 = child(&mut tree, root, "c3");
-            let root_watch = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
-            let _ = attach_idle(&mut tree, &mut watches, c1, SubtreeScan::builder());
-            let watch_c2 =
-                attach_active(&mut tree, &mut watches, c2, ResourceKind::Dir, Some(asked()));
-            let watch_c3 =
-                attach_active(&mut tree, &mut watches, c3, ResourceKind::Dir, Some(asked()));
-            let ancestor = watches.get(root_watch).expect("an attached watch");
-            let holders: Vec<WatchId> =
-                holding_descendants(&tree, &watches, ancestor, ScanPath::default())
-                    .map(|(holder, _)| holder)
-                    .collect();
-            assert_eq!(holders, [watch_c2, watch_c3], "in the map's order");
-            assert!(held(&tree, &watches, root_watch));
+            let [c1, c2, c3] = ["c1", "c2", "c3"]
+                .map(|name| request(name, &format!("/root/{name}"), ClassSet::STRUCTURE));
+            let mut harness = at_rest(
+                ["/root/c1/", "/root/c2/", "/root/c3/"],
+                [anchor_request("root", "/root"), c1, c2, c3],
+            );
+            assert!(holders(&harness, "root").is_empty(), "each at rest");
+
+            for anchor in ["/root/c2", "/root/c3"] {
+                harness.inject(anchor, FsEvent::Changed(ClassSet::STRUCTURE));
+            }
+
+            assert_eq!(holders(&harness, "root"), ["c2", "c3"]);
         }
 
+        /// A watch's first read, which nothing asks for quiet, holds no one; the same burst, asked
+        /// for quiet as that read is in flight, does.
         #[test]
         fn false_for_a_cold_descendant() {
-            // A descendant's first read, which nothing asked for quiet, holds no ancestor; the same
-            // burst asked for quiet does.
-            let topo = |asked: Option<WindowOrigin>| {
-                let mut tree = Tree::default();
-                let mut watches = Watches::default();
-                let fs_root = tree.ensure_root();
-                let root = child(&mut tree, fs_root, "root");
-                let c = child(&mut tree, root, "c");
-                let root_watch = attach_idle(&mut tree, &mut watches, root, SubtreeScan::builder());
-                let _ = attach_active(&mut tree, &mut watches, c, ResourceKind::Dir, asked);
-                held(&tree, &watches, root_watch)
-            };
-            assert!(!topo(None), "a cold descendant holds no one");
-            assert!(topo(Some(asked())), "the same descendant asked for quiet holds its ancestor");
+            let mut harness = at_rest(["/root/c/"], [anchor_request("root", "/root")]);
+            harness.attach(request("c", "/root/c", ClassSet::STRUCTURE));
+            assert!(harness.watch("c").is_probing(), "fixture: its first read");
+            assert!(holders(&harness, "root").is_empty(), "a cold descendant holds no one");
+
+            harness.inject("/root/c", FsEvent::Changed(ClassSet::STRUCTURE));
+
+            assert_eq!(holders(&harness, "root"), ["c"]);
         }
 
         /// A holder's own name is read as the kind it holds, and a hop's as a directory: the watch
-        /// of `*.rs` at `/p` is held by a run on a file at `x.rs`, and by one at `m/x.txt` through
-        /// the watch at `m`, which it passes as a directory, and not by one at `x.txt`.
+        /// of `*.rs` at `/p` is held by one on the file `x.rs`, and by one on `m/x.txt` through the
+        /// watch at `m`, which it passes as a directory, and not by one on `x.txt`.
         #[test]
         fn a_file_holder_is_read_as_a_file_and_a_hop_as_a_directory() {
-            let mut tree = Tree::default();
-            let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let p = child(&mut tree, fs_root, "p");
-            let m = child(&mut tree, p, "m");
-            let rust = attach_idle(
-                &mut tree,
-                &mut watches,
-                p,
-                SubtreeScan::builder().pattern(glob("*.rs")),
+            let scan = SubtreeScan::builder().pattern(glob("*.rs")).build();
+            let rust = WatchRequest { scan, ..anchor_request("rust", "/p") };
+            let files = ["/p/x.txt", "/p/x.rs", "/p/m/x.txt"];
+            let [txt, rs, m_txt] = files.map(|file| request(file, file, ClassSet::CONTENT));
+            let mut harness = at_rest(files, [rust, anchor_request("m", "/p/m"), txt, rs, m_txt]);
+
+            for file in files {
+                harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+            }
+
+            assert_eq!(
+                holders(&harness, "rust"),
+                ["/p/x.rs", "/p/m/x.txt"],
+                "`*.rs` refuses `x.txt`, and passes `m`"
             );
-            let _ = attach_idle(&mut tree, &mut watches, m, SubtreeScan::builder());
-            let [_, rs, m_txt] = [(p, "x.txt"), (p, "x.rs"), (m, "x.txt")].map(|(parent, name)| {
-                let file = child(&mut tree, parent, name);
-                attach_active(&mut tree, &mut watches, file, ResourceKind::File, Some(asked()))
-            });
-            let rust = watches.get(rust).expect("an attached watch");
-            let holders: Vec<WatchId> =
-                holding_descendants(&tree, &watches, rust, ScanPath::default())
-                    .map(|(holder, _)| holder)
-                    .collect();
-            assert_eq!(holders, [rs, m_txt], "`*.rs` refuses `x.txt`, and passes `m`");
         }
     }
 }

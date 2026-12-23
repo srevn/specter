@@ -400,8 +400,8 @@ mod tests {
     use crate::tree::Tree;
     use crate::watch::state::{DISCOVERY_SETTLE, WatchOrigin};
     use crate::watch::{
-        DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd,
-        StableReason, Watch,
+        AnchorState, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reach, Reaction, Run,
+        RunEnd, StableReason, Watch,
     };
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
@@ -423,6 +423,11 @@ mod tests {
     /// The watch `name` a request declared at `resource`, as it is founded.
     fn declared(name: &str, resource: ResourceId) -> Watch {
         Watch::requested(resource, &anchor_request(name, "/w"))
+    }
+
+    /// [`declared`]'s watch, at rest holding its anchor as `kind`, none of it read.
+    fn at_rest(name: &str, resource: ResourceId, kind: ResourceKind) -> Watch {
+        Watch { state: AnchorState::Held(HeldAnchor::new(kind)), ..declared(name, resource) }
     }
 
     /// The dynamic watch `name` at `resource`, as it is founded.
@@ -497,9 +502,7 @@ mod tests {
     fn a_removal_that_keeps_a_run_leaves_its_number_listed_and_keeps_its_kind() {
         let (mut tree, resource) = tree_with("a.rs");
         let mut watches = Watches::default();
-        let mut held = declared("w", resource);
-        let _ = held.hold_anchor(ResourceKind::File);
-        let watch = watches.insert(&mut tree, held);
+        let watch = watches.insert(&mut tree, at_rest("w", resource, ResourceKind::File));
         fire(&mut watches, watch, run(1, 1));
         let reference = watches.get(watch).expect("filed").reference(watch);
 
@@ -523,9 +526,7 @@ mod tests {
     fn an_orphan_run_counts_its_own_completions_and_its_last_lets_its_slot_go() {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
-        let mut held = declared("w", resource);
-        let _ = held.hold_anchor(ResourceKind::Dir);
-        let watch = watches.insert(&mut tree, held);
+        let watch = watches.insert(&mut tree, at_rest("w", resource, ResourceKind::Dir));
         fire(&mut watches, watch, run(5, 2));
         let reference = watches.get(watch).expect("filed").reference(watch);
         watches.remove(&mut tree, watch);
@@ -592,7 +593,7 @@ mod tests {
         assert_eq!(watches.active_count(), 0, "one resting on a refusal reads parked");
 
         let live = watches.get_mut(watch).expect("filed");
-        let _ = live.hold_anchor(ResourceKind::Dir);
+        *live = at_rest("w", resource, ResourceKind::Dir);
         assert_eq!(watches.active_count(), 0, "one at rest is excluded");
 
         start(&mut watches, watch, Instant::now());
@@ -708,9 +709,7 @@ mod tests {
     fn what_is_due_and_the_watches_that_drain_follow_the_edges_that_write_a_burst() {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
-        let mut held = declared("w", resource);
-        let _ = held.hold_anchor(ResourceKind::Dir);
-        let watch = watches.insert(&mut tree, held);
+        let watch = watches.insert(&mut tree, at_rest("w", resource, ResourceKind::Dir));
         let t0 = Instant::now();
         let bound = t0 + MAX_SETTLE;
         let filed = |watches: &Watches| {
@@ -763,7 +762,7 @@ mod tests {
         let lost = watches.lose_anchor(watch).expect("it held its anchor");
         assert!(lost.burst().is_some(), "its burst handed back with it");
         assert_eq!(filed(&watches), (vec![], vec![]), "a loss takes it out of both");
-        let _ = watches.get_mut(watch).expect("filed").hold_anchor(ResourceKind::Dir);
+        *watches.get_mut(watch).expect("filed") = at_rest("w", resource, ResourceKind::Dir);
         start(&mut watches, watch, t0);
         watches.write_burst(watch, drain);
         watches.remove(&mut tree, watch);

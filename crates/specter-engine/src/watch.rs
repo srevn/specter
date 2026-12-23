@@ -742,11 +742,14 @@ mod tests {
         state
     }
 
+    /// `watch` at rest, holding its anchor as `kind`, none of it read.
+    fn holding(watch: Watch, kind: ResourceKind) -> Watch {
+        Watch { state: AnchorState::Held(HeldAnchor::new(kind)), ..watch }
+    }
+
     /// The fixtures' watch at `resource`, at rest holding its anchor as `kind`.
     fn at_rest(resource: ResourceId, kind: ResourceKind) -> Watch {
-        let mut watch = founded(resource);
-        let _ = watch.hold_anchor(kind);
-        watch
+        holding(founded(resource), kind)
     }
 
     /// `watch`, which holds its anchor, is in a burst before its fire, to read its tree whole from
@@ -847,12 +850,11 @@ mod tests {
         assert!(!watch.differs());
     }
 
-    /// An anchor seen to appear is measured against absence: every entry its view holds is created.
+    /// An anchor that appeared is measured against absence: every entry its view holds is created.
     #[test]
     fn an_appearance_is_measured_against_absence() {
-        let mut watch = founded(ResourceId::default());
-        watch.note_incomplete();
-        let _ = watch.hold_anchor(ResourceKind::Dir);
+        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
+        watch.baseline = Baseline::Absent;
         let files = [("a", EntryKind::File, 1), ("b", EntryKind::File, 2)];
         watch.install_view(TreeSnapshot::Dir(dir_snapshot(&files)));
         assert_eq!(watch.baseline(), &Baseline::Absent, "a view over absence is no first read");
@@ -888,9 +890,8 @@ mod tests {
             watch
         };
         let chain = || {
-            let mut watch = Watch::requested(resource, &discovery_request("disc", "/srv/*/log"));
-            let _ = watch.hold_anchor(ResourceKind::Dir);
-            watch
+            let request = discovery_request("disc", "/srv/*/log");
+            holding(Watch::requested(resource, &request), ResourceKind::Dir)
         };
         let absorbing = || {
             let mut watch = subtree();
@@ -977,11 +978,11 @@ mod tests {
     fn a_completion_counts_toward_the_run_the_watch_awaits() {
         let correlation = CorrelationId::from;
         let resource = ResourceId::default();
-        let mut watch = founded(resource);
         let outcome = EffectOutcome::Ok;
 
+        let mut watch = founded(resource);
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
-        let _ = watch.hold_anchor(ResourceKind::Dir);
+        let mut watch = at_rest(resource, ResourceKind::Dir);
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);
         start(&mut watch, None, Instant::now());
         assert_eq!(watch.note_effect_completion(correlation(1), outcome), AwaitVerdict::Unawaited);

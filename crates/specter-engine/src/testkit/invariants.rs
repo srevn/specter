@@ -17,6 +17,8 @@ use std::iter;
 ///   watch's descendant claim: a walk roots at such a directory, and is committed at its slot;
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
+/// - a watch that stands on a directory it claims no watch on: no note there would have it look down
+///   its path again;
 /// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
 ///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
 /// - a draining watch whose burst runs nothing (`Watch::holds_ancestors`): what drains has a run
@@ -96,6 +98,13 @@ pub fn assert_invariants(engine: &Engine) {
             watch.path().display(),
         );
         assert!(
+            watch.prefix().is_none_or(|dir| {
+                tree.get(dir).is_some_and(|dir| dir.claims().contains_key(&ClaimKey::Prefix(id)))
+            }),
+            "a watch stands on a directory it claims no watch on: {id:?} on {}",
+            watch.path().display(),
+        );
+        assert!(
             !watch.state().holds_anchor()
                 || anchor.is_some_and(|a| a.claims().contains_key(&ClaimKey::Anchor(id))),
             "a watch holds its anchor and claims no watch there: {id:?} on {}",
@@ -161,82 +170,77 @@ pub fn assert_invariants(engine: &Engine) {
 
 #[cfg(test)]
 mod tests {
-    //! Each rule trips on a breach forged on what the engine keeps, as no step leaves one.
+    //! Each rule trips on a breach forged on an engine as a step leaves it, for no step leaves one;
+    //! but for the two over what the registry files, which it alone writes.
 
     use super::assert_invariants;
-    use crate::Engine;
-    use crate::step::Step;
-    use crate::testkit::{NO_EVENTS, PRESSURE, SETTLE, anchor_request, walk};
+    use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request};
     use crate::tree::ClaimKey;
-    use crate::watch::{EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
-    use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
-    use specter_core::{AbsorbMode, ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::time::Instant;
+    use crate::watch::Watch;
+    use crate::{Engine, Input};
+    use specter_core::{ClassSet, FsEvent, ResourceId, WatchId, WatchRequest};
 
-    /// An engine whose one watch, `w`, anchored at `/d/w`, holds no anchor and no claim: the engine,
-    /// the watch, and the slots of `/d` and `/d/w`.
-    fn watch_at_d_w() -> (Engine, WatchId, ResourceId, ResourceId) {
-        let mut engine = Engine::new();
+    /// `w` on `/d/w`, hearing its listings, at rest over the directory `a` it lists.
+    fn resting() -> Harness {
+        let mut harness = Harness::new(["/d/w/a/"]);
+        let request = anchor_request("w", "/d/w");
+        harness.attach(WatchRequest { events: ClassSet::STRUCTURE, ..request });
+        harness.read("w");
+        harness
+    }
+
+    /// [`resting`]'s watch, told its listing moved, the read of it in flight.
+    fn reading() -> Harness {
+        let mut harness = resting();
+        harness.inject("/d/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.advance_to_read("w");
+        harness
+    }
+
+    /// The engine `harness` leaves, its watch `w`, and the slots of `/d` and `/d/w`.
+    fn engine_of(harness: Harness) -> (Engine, WatchId, ResourceId, ResourceId) {
+        let watch = harness.watch("w").id();
+        let mut engine = harness.into_engine();
         let root = engine.tree.ensure_root();
-        let d = engine.tree.ensure_child(root, "d").expect("a live /");
-        let w = engine.tree.ensure_child(d, "w").expect("a live /d");
-        let id = engine
-            .watches
-            .insert(&mut engine.tree, Watch::requested(w, &anchor_request("w", "/d/w")));
-        (engine, id, d, w)
+        let d = engine.tree.find(root, "d").expect("a slot its claim holds");
+        let w = engine.tree.find(d, "w").expect("its anchor's");
+        (engine, watch, d, w)
     }
 
-    /// The engine [`watch_at_d_w`] gives, its watch holding its anchor over a view of nothing: a
-    /// note starts its burst, which rests for its first read.
-    fn resting_at_d_w() -> (Engine, WatchId) {
-        let (mut engine, watch, _, _) = watch_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.hold_anchor(ResourceKind::Dir);
-        live.install_view(TreeSnapshot::Dir(dir_snapshot(&[])));
-        let note = EntryNote::Listing(Arc::from(Path::new("/d/w")));
-        engine.note(watch, &note, NoteOrigin::Event, &mut Step::new(Instant::now()));
-        (engine, watch)
+    /// The engine `harness` leaves, its watch's burst drained over a read in flight, which no answer
+    /// concluded.
+    fn drained(harness: Harness) -> Engine {
+        let (mut engine, watch, ..) = engine_of(harness);
+        engine.watches.write_burst(watch, |held, _| held.drain_burst());
+        engine
     }
 
-    /// The engine [`resting_at_d_w`] gives, its watch draining though nothing in its tree holds it:
-    /// its burst sends a closing read, which concludes on a run held back.
-    fn draining_at_d_w() -> (Engine, WatchId) {
-        let (mut engine, watch) = resting_at_d_w();
-        engine.watches.write_burst(watch, |held, _| {
-            held.send_read(Reach::Close, walk(Instant::now()));
-            held.drain_burst();
-        });
-        (engine, watch)
-    }
-
-    /// A watch gone from the registry, its claim on the directory it stood on left behind.
+    /// A watch gone from the registry, its claims left behind.
     #[test]
     #[should_panic(expected = "a claim outlives its watch: Prefix(")]
     fn a_claim_that_outlives_its_watch() {
-        let (mut engine, watch, d, _) = watch_at_d_w();
-        let _ = engine.tree.claim(d, ClaimKey::Prefix(watch), ClassSet::STRUCTURE);
+        let (mut engine, watch, ..) = engine_of(resting());
         engine.watches.remove(&mut engine.tree, watch);
         assert_invariants(&engine);
     }
 
-    /// A watch that holds no anchor, its anchor's claim awaiting an answer past the round.
+    /// A watch that waits for its anchor's name, its anchor's claim awaiting an answer past the
+    /// round.
     #[test]
     #[should_panic(expected = "a claim is not where its watch says: Anchor(")]
     fn an_anchors_claim_whose_watch_holds_no_anchor() {
-        let (mut engine, watch, _, w) = watch_at_d_w();
+        let mut harness = Harness::new(["/d/"]);
+        harness.attach(anchor_request("w", "/d/w"));
+        let (mut engine, watch, _, w) = engine_of(harness);
         let _ = engine.tree.claim(w, ClaimKey::Anchor(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
 
-    /// A watch that holds its anchor, `/d/w`, its anchor's claim on `/d`.
+    /// A watch that holds its anchor, `/d/w`, and claims `/d` as one.
     #[test]
     #[should_panic(expected = "a claim is not where its watch says: Anchor(")]
     fn an_anchors_claim_off_its_watchs_anchor() {
-        let (mut engine, watch, d, _) = watch_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.hold_anchor(ResourceKind::Dir);
+        let (mut engine, watch, d, _) = engine_of(resting());
         let _ = engine.tree.claim(d, ClaimKey::Anchor(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
@@ -245,10 +249,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "a claim is not where its watch says: Prefix(")]
     fn a_claim_above_an_anchor_off_its_prefix() {
-        let (mut engine, watch, d, _) = watch_at_d_w();
+        let (mut engine, watch, ..) = engine_of(resting());
         let root = engine.tree.ensure_root();
         let _ = engine.tree.claim(root, ClaimKey::Prefix(watch), ClassSet::STRUCTURE);
-        let _ = engine.watches.get_mut(watch).expect("an attached watch").replace_prefix(d);
         assert_invariants(&engine);
     }
 
@@ -256,26 +259,19 @@ mod tests {
     #[test]
     #[should_panic(expected = "a claim is not where its watch says: Descendant(")]
     fn a_descendants_claim_on_an_entry_its_view_does_not_list() {
-        let (mut engine, watch, _, w) = watch_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.hold_anchor(ResourceKind::Dir);
-        live.install_view(TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, 1)])));
+        let (mut engine, watch, _, w) = engine_of(resting());
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
         let _ = engine.tree.claim(b, ClaimKey::Descendant(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
 
-    /// A watch that holds its anchor, `/d/w`, over a view that lists `a` as read, whose slot holds
-    /// no claim.
+    /// A watch whose view lists `a` as read, its claim there let go.
     #[test]
     #[should_panic(expected = "a directory a view lists as read lacks its claim: ")]
     fn a_directory_its_view_lists_as_read_with_no_claim() {
-        let (mut engine, watch, _, w) = watch_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        let _ = live.hold_anchor(ResourceKind::Dir);
-        let view = dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]);
-        live.install_view(TreeSnapshot::Dir(view));
-        let _ = engine.tree.ensure_child(w, "a").expect("a live /d/w");
+        let (mut engine, watch, _, w) = engine_of(resting());
+        let a = engine.tree.find(w, "a").expect("a slot its claim holds");
+        let _ = engine.tree.release(a, ClaimKey::Descendant(watch));
         assert_invariants(&engine);
     }
 
@@ -283,82 +279,60 @@ mod tests {
     #[test]
     #[should_panic(expected = "a watch's path is not its anchor's: ")]
     fn a_watch_whose_path_is_not_its_anchors() {
-        let (mut engine, _, d, _) = watch_at_d_w();
-        let _ = engine
-            .watches
-            .insert(&mut engine.tree, Watch::requested(d, &anchor_request("v", "/d/w")));
+        let (mut engine, _, d, _) = engine_of(resting());
+        let founded = Watch::requested(d, &anchor_request("v", "/d/w"));
+        let _ = engine.watches.insert(&mut engine.tree, founded);
         assert_invariants(&engine);
     }
 
-    /// A watch that holds its anchor, `/d/w`, whose slot no claim holds.
+    /// A watch that stands on `/d`, its claim there let go.
+    #[test]
+    #[should_panic(expected = "a watch stands on a directory it claims no watch on: ")]
+    fn a_prefix_its_watch_does_not_claim() {
+        let (mut engine, watch, d, _) = engine_of(resting());
+        let _ = engine.tree.release(d, ClaimKey::Prefix(watch));
+        assert_invariants(&engine);
+    }
+
+    /// A watch that holds its anchor, its claim there let go.
     #[test]
     #[should_panic(expected = "a watch holds its anchor and claims no watch there: ")]
     fn a_held_anchor_its_watch_does_not_claim() {
-        let (engine, _) = resting_at_d_w();
+        let (mut engine, watch, _, w) = engine_of(resting());
+        let _ = engine.tree.release(w, ClaimKey::Anchor(watch));
         assert_invariants(&engine);
     }
 
-    /// A watch that holds its anchor, `/d/w`, before its fire, the slot's watch refused.
+    /// A watch that holds its anchor, at rest, the slot's watch refused.
     #[test]
     #[should_panic(expected = "a watch holds its anchor, whose slot is unbound: ")]
     fn a_held_anchor_whose_slot_is_unbound() {
-        let (mut engine, watch) = resting_at_d_w();
-        let anchor = engine.watches.get(watch).expect("an attached watch").anchor();
-        let _ = engine.tree.claim(anchor, ClaimKey::Anchor(watch), NO_EVENTS);
-        let _ = engine.tree.refuse(anchor, PRESSURE);
+        let (mut engine, _, _, w) = engine_of(resting());
+        let _ = engine.tree.refuse(w, PRESSURE);
         assert_invariants(&engine);
     }
 
-    /// A watch that holds its anchor, `/d/w`, draining under an `absorb` window that takes its burst
-    /// in, and that rested nothing.
+    /// A watch that drains, an `absorb` window taking its burst in.
     #[test]
     #[should_panic(expected = "a watch drains for a run it will not start: ")]
     fn a_draining_watch_whose_burst_folds() {
-        let (mut engine, watch) = draining_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        live.arm_absorb(Instant::now() + SETTLE, AbsorbMode::ConsumeOnFirst);
-        let anchor = live.anchor();
-        let _ = engine.tree.claim(anchor, ClaimKey::Anchor(watch), NO_EVENTS);
-        assert_invariants(&engine);
+        let mut harness = reading();
+        harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration: None });
+        assert_invariants(&drained(harness));
     }
 
-    /// A watch that holds its anchor, `/d/w`, draining with nothing nested in its tree.
+    /// A watch that drains, nothing nested in its tree.
     #[test]
     #[should_panic(expected = "a watch drains, held by nothing: ")]
     fn a_draining_watch_held_by_nothing() {
-        let (mut engine, watch) = draining_at_d_w();
-        let anchor = engine.watches.get(watch).expect("an attached watch").anchor();
-        let _ = engine.tree.claim(anchor, ClaimKey::Anchor(watch), NO_EVENTS);
-        assert_invariants(&engine);
-    }
-
-    /// A draining watch replaced whole through the registry's borrow, by the watch its request founds
-    /// at its anchor: the registry files it as draining still.
-    #[test]
-    #[should_panic(expected = "the watches filed as draining are not those that drain")]
-    fn a_watch_filed_as_draining_that_does_not_drain() {
-        let (mut engine, watch) = draining_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        *live = Watch::requested(live.anchor(), &anchor_request("w", "/d/w"));
-        assert_invariants(&engine);
-    }
-
-    /// A resting watch replaced whole through the registry's borrow, by the watch its request founds
-    /// at its anchor: the registry files its burst as due still.
-    #[test]
-    #[should_panic(expected = "the bursts filed as due are not each at the instant it is due")]
-    fn a_watch_filed_as_due_that_is_due_at_nothing() {
-        let (mut engine, watch) = resting_at_d_w();
-        let live = engine.watches.get_mut(watch).expect("an attached watch");
-        *live = Watch::requested(live.anchor(), &anchor_request("w", "/d/w"));
-        assert_invariants(&engine);
+        assert_invariants(&drained(reading()));
     }
 
     /// A slot below `/d` that no claim, no watch and no slot below it holds.
     #[test]
-    #[should_panic(expected = "a slot stands, held by nothing: 3 of the Tree's 4 slots are held")]
+    #[should_panic(expected = "a slot stands, held by nothing: 4 of the Tree's 5 slots are held")]
     fn a_slot_held_by_nothing() {
-        let (mut engine, _, d, _) = watch_at_d_w();
+        let (mut engine, _, d, _) = engine_of(resting());
         let _ = engine.tree.ensure_child(d, "v").expect("a live /d");
         assert_invariants(&engine);
     }
@@ -366,9 +340,9 @@ mod tests {
     /// A slot below `/d` whose one claim, refused, was released, and which no reap took: the refusal
     /// that stands on it holds nothing.
     #[test]
-    #[should_panic(expected = "a slot stands, held by nothing: 3 of the Tree's 4 slots are held")]
+    #[should_panic(expected = "a slot stands, held by nothing: 4 of the Tree's 5 slots are held")]
     fn a_refused_slot_held_by_nothing() {
-        let (mut engine, watch, d, _) = watch_at_d_w();
+        let (mut engine, watch, d, _) = engine_of(resting());
         let v = engine.tree.ensure_child(d, "v").expect("a live /d");
         let key = ClaimKey::Descendant(watch);
         let _ = engine.tree.claim(v, key, NO_EVENTS);
