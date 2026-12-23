@@ -269,54 +269,93 @@ pub(crate) fn graft(
 
 #[cfg(test)]
 mod tests {
-    use super::release_deleted;
-    use crate::model::{Tree, Watch, Watches};
+    use super::{Commit, graft, hold_view, release_view};
+    use crate::Engine;
+    use crate::model::{ClaimKey, TreeSnapshot, Watch};
     use crate::output::StepOutput;
-    use crate::testkit::{PRESSURE, anchor_request, asks};
+    use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
     use smallvec::smallvec;
-    use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf};
+    use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{
-        ClassSet, Diff, EntryKind, EntryRef, FsIdentity, ResourceId, ResourceKind, WatchId,
-        WatchRequest,
+        ChildEntry, ClassSet, DirChild, EntryKind, FsIdentity, ResourceId, ResourceKind, WatchId,
+        WatchRequest, WindowOrigin,
     };
 
-    /// A watch on the directory `/root` under the default scan, attached, its mask `events`: a mask
-    /// that hears files (`content`, `metadata`) watches each regular file a read lists, one that
-    /// hears listings alone (`structure`) the directories alone.
-    fn anchor(events: ClassSet) -> (Tree, Watches, ResourceId, WatchId) {
-        let mut tree = Tree::default();
-        let mut watches = Watches::default();
-        let fs_root = tree.ensure_root();
-        let resource = tree.ensure_child(fs_root, "root").expect("a live /");
-        let mut watch =
-            Watch::requested(resource, &WatchRequest { events, ..anchor_request("root", "/root") });
-        let _ = watch.hold_anchor(ResourceKind::Dir);
-        let watch = watches.insert(&mut tree, watch);
-        (tree, watches, resource, watch)
+    /// The engine, and its one watch: on the directory `/root`, which it holds and has read nothing
+    /// of, its mask `events`. A mask that hears files (`content`, `metadata`) watches each regular
+    /// file a read lists, one that hears listings alone (`structure`) the directories alone.
+    fn holding(events: ClassSet) -> (Engine, WatchId) {
+        let mut harness = Harness::new(["/root/"]);
+        harness.attach(WatchRequest { events, ..anchor_request("w", "/root") });
+        let watch = harness.watch("w").id();
+        (harness.into_engine(), watch)
     }
 
-    mod claim_listed {
+    /// `watch` holds `answer`, a first read's, as its view ([`hold_view`]): what opens its window
+    /// again, and the step.
+    fn hold(
+        engine: &mut Engine, watch: WatchId, answer: TreeSnapshot,
+    ) -> (Option<WindowOrigin>, StepOutput) {
+        let mut out = StepOutput::default();
+        let origin = hold_view(watch, answer, &mut engine.tree, &mut engine.watches, &mut out);
+        (origin, out)
+    }
+
+    /// `answer`, a later read's at `root`, a path under the anchor, is committed to `watch`'s view
+    /// ([`graft`]): what it moved, and the step.
+    fn commit(
+        engine: &mut Engine, watch: WatchId, root: &str, answer: &TreeSnapshot,
+    ) -> (Option<Commit>, StepOutput) {
+        let mut out = StepOutput::default();
+        let Engine { tree, watches, .. } = engine;
+        let commit = graft(watch, &entry_path(root), answer, tree, watches, &mut out);
+        (commit, out)
+    }
+
+    /// `watch`'s view is let go ([`release_view`]): the step.
+    fn release(engine: &mut Engine, watch: WatchId) -> StepOutput {
+        let mut out = StepOutput::default();
+        let live = engine.watches.get(watch).expect("attached");
+        let held = live.held().expect("it holds its anchor");
+        release_view(held, watch, live.anchor(), &mut engine.tree, &mut out);
+        out
+    }
+
+    /// The slot of the entry at `relative` under `watch`'s anchor; `None` where the Tree holds none.
+    fn slot(engine: &Engine, watch: WatchId, relative: &str) -> Option<ResourceId> {
+        let anchor = engine.watches.get(watch).expect("attached").anchor();
+        engine.tree.find_descendant(anchor, &entry_path(relative))
+    }
+
+    /// The listing of `entries` in the directory whose identity is `inode`, as a walk answers it.
+    fn listing(inode: u64, entries: &[(&str, ChildEntry)]) -> TreeSnapshot {
+        TreeSnapshot::Dir(dir_snapshot_nested_at(inode, entries))
+    }
+
+    mod hold_view {
         use super::*;
-        use crate::graft::claim_listed;
-        use specter_core::testkit::{denied, uncovered};
-        use specter_core::{ChildEntry, DirChild};
+        use specter_core::testkit::{denied, dir_snapshot, file_leaf};
+        use specter_core::{FsEvent, LossyPath, WindowTrigger};
+        use std::path::Path;
 
         /// A mask that hears listings alone asks for the directory's watch, and not for the file's,
         /// which takes no slot.
         #[test]
         fn a_structure_only_watch_claims_directories_alone() {
-            let (mut tree, watches, root, watch) = anchor(ClassSet::STRUCTURE);
-            let answer = dir_snapshot_nested_at(
-                100,
-                &[("a.rs", leaf(EntryKind::File, 1)), ("sub", covered_at(2, &[]))],
-            );
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            let answer =
+                listing(100, &[("a.rs", leaf(EntryKind::File, 1)), ("sub", covered_at(2, &[]))]);
 
-            let mut out = StepOutput::default();
-            claim_listed(&answer, watches.get(watch).unwrap(), watch, root, &mut tree, &mut out);
-            assert_eq!(tree.find(root, "a.rs"), None, "the Leaf asks no watch, and takes no slot");
-            let sub = tree.find(root, "sub").expect("a slot for the Dir");
+            let (_, out) = hold(&mut engine, watch, answer);
+
             assert_eq!(
-                asks(&tree, &out),
+                slot(&engine, watch, "a.rs"),
+                None,
+                "the Leaf asks no watch, and takes no slot"
+            );
+            let sub = slot(&engine, watch, "sub").expect("a slot for the Dir");
+            assert_eq!(
+                asks(&engine.tree, &out),
                 [(sub, Some(ClassSet::STRUCTURE))],
                 "the Dir's watch alone"
             );
@@ -327,7 +366,7 @@ mod tests {
         /// symlink `z` nor `locked`, a directory the walk could not read, holds a watch.
         #[test]
         fn a_first_read_takes_a_slot_for_each_entry_it_claims_and_no_other() {
-            let (mut tree, watches, root, watch) = anchor(ClassSet::CONTENT);
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
             let d = covered_at(
                 2,
                 &[
@@ -335,7 +374,7 @@ mod tests {
                     ("g", leaf(EntryKind::File, 5)),
                 ],
             );
-            let answer = dir_snapshot_nested_at(
+            let answer = listing(
                 100,
                 &[
                     ("d", d),
@@ -345,17 +384,20 @@ mod tests {
                 ],
             );
 
-            let mut out = StepOutput::default();
-            claim_listed(&answer, watches.get(watch).unwrap(), watch, root, &mut tree, &mut out);
-            let claimed = ["d", "d/e", "d/e/f", "d/g", "h"].map(|relative| {
-                tree.find_descendant(root, &entry_path(relative)).expect("the entry's slot")
-            });
+            let (_, out) = hold(&mut engine, watch, answer);
+
+            let claimed = ["d", "d/e", "d/e/f", "d/g", "h"]
+                .map(|relative| slot(&engine, watch, relative).expect("the entry's slot"));
             assert_eq!(
-                asks(&tree, &out),
+                asks(&engine.tree, &out),
                 claimed.map(|slot| (slot, Some(ClassSet::CONTENT))),
                 "each asked for, by the slot it took"
             );
-            assert_eq!(tree.len(), 2 + claimed.len(), "`/` and `/root`, and no other beside them");
+            assert_eq!(
+                engine.tree.len(),
+                2 + claimed.len(),
+                "`/` and `/root`, and no other beside them"
+            );
         }
 
         /// A listed directory is asked for at the watch's mask; a mount point — a directory its
@@ -364,7 +406,7 @@ mod tests {
         /// not at all.
         #[test]
         fn watches_a_mount_point_for_its_departure_alone() {
-            let answer = dir_snapshot_nested_at(
+            let answer = listing(
                 100,
                 &[
                     ("listed", covered_at(2, &[])),
@@ -375,32 +417,23 @@ mod tests {
             for (events, mount) in
                 [(ClassSet::STRUCTURE, Some(ClassSet::EMPTY)), (ClassSet::CONTENT, None)]
             {
-                let (mut tree, watches, root, watch) = anchor(events);
-                let mut out = StepOutput::default();
-                let live = watches.get(watch).unwrap();
-                claim_listed(&answer, live, watch, root, &mut tree, &mut out);
-                let slot = |name| tree.find(root, name).expect("a slot the answer lists");
+                let (mut engine, watch) = holding(events);
+
+                let (_, out) = hold(&mut engine, watch, answer.clone());
+
+                let slot = |name| slot(&engine, watch, name).expect("a slot the answer lists");
                 let mut asked = vec![(slot("listed"), Some(events))];
                 asked.extend(mount.map(|mask| (slot("mount"), Some(mask))));
-                assert_eq!(asks(&tree, &out), asked, "{events:?}");
+                assert_eq!(asks(&engine.tree, &out), asked, "{events:?}");
             }
         }
-    }
-
-    mod hold_view {
-        use super::*;
-        use crate::graft::hold_view;
-        use crate::model::TreeSnapshot;
-        use specter_core::testkit::{dir_snapshot, file_leaf};
-        use specter_core::{LossyPath, WindowOrigin, WindowTrigger};
-        use std::path::Path;
 
         /// A first answer is the view, whole. Where it shows any entry, a listing's or a file
         /// anchor's own, the window opens again at an anchor that appeared, by an event, and not at
         /// one the watch attached over; an empty listing shows none.
         #[test]
         fn opens_the_window_again_over_what_an_appearance_shows() {
-            let listing = TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
+            let some = TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
             let file = TreeSnapshot::File(file_leaf(EntryKind::File, 1));
             let empty = TreeSnapshot::Dir(dir_snapshot(&[]));
             let appearance = WindowOrigin {
@@ -408,80 +441,58 @@ mod tests {
                 path: Some(LossyPath::from(Path::new("/root"))),
             };
             for (answer, appeared, origin) in [
-                (&listing, true, Some(&appearance)),
+                (&some, true, Some(&appearance)),
                 (&file, true, Some(&appearance)),
                 (&empty, true, None),
-                (&listing, false, None),
+                (&some, false, None),
                 (&file, false, None),
             ] {
-                let mut tree = Tree::default();
-                let mut watches = Watches::default();
-                let fs_root = tree.ensure_root();
-                let resource = tree.ensure_child(fs_root, "root").expect("a live /");
-                let mut watch = Watch::requested(resource, &anchor_request("root", "/root"));
-                if appeared {
-                    watch.note_incomplete();
+                let root = if answer.kind() == ResourceKind::Dir { "/root/" } else { "/root" };
+                let mut harness = Harness::new([]);
+                if !appeared {
+                    harness.disk_mut().create(root);
                 }
-                let _ = watch.hold_anchor(answer.kind());
-                let watch = watches.insert(&mut tree, watch);
+                harness.attach(anchor_request("w", "/root"));
+                if appeared {
+                    harness.disk_mut().create(root);
+                    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+                }
+                let watch = harness.watch("w").id();
+                let mut engine = harness.into_engine();
 
-                let mut out = StepOutput::default();
-                let opened = hold_view(watch, answer.clone(), &mut tree, &mut watches, &mut out);
+                let (opened, _) = hold(&mut engine, watch, answer.clone());
+
                 assert_eq!(opened.as_ref(), origin, "appeared: {appeared}, over {answer:?}");
-                assert_eq!(watches.get(watch).and_then(Watch::view), Some(answer));
+                assert_eq!(engine.watches.get(watch).and_then(Watch::view), Some(answer));
             }
         }
     }
 
-    mod claim_created {
+    mod graft {
         use super::*;
-        use crate::graft::claim_created;
-        use crate::model::ClaimKey;
-        use specter_core::diff_dir_pair;
+        use specter_core::testkit::covered;
+        use specter_core::{Diagnostic, DirMetadata, DirSnapshot, LossyPath};
+        use std::collections::BTreeMap;
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::time::{Duration, UNIX_EPOCH};
 
+        /// Another directory under a name is a delete and a create of it: the deleted's watch is
+        /// let go and the created's asked for, at a slot of its own.
         #[test]
         fn an_inode_change_releases_then_claims() {
-            // Diff carries both a `deleted` and a `created` entry for "foo" (delete-then-create
-            // across an inode change). Both Dirs ⇒ the deleted's watch let go, the created's asked
-            // for, at a slot of its own.
-            let (mut tree, watches, root, watch) = anchor(ClassSet::STRUCTURE);
-            // Pre-materialise the prior Dir slot with the matching mask.
-            let foo = tree.ensure_child(root, "foo").expect("test live parent");
-            crate::claim::claim_watch(
-                &mut tree,
-                foo,
-                crate::model::ClaimKey::Descendant(watch),
-                ClassSet::STRUCTURE,
-                &mut StepOutput::default(),
-            );
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            hold(&mut engine, watch, listing(100, &[("foo", covered_at(1, &[]))]));
+            let foo = slot(&engine, watch, "foo").expect("the held Dir's slot");
 
-            let diff = Diff {
-                deleted: smallvec![EntryRef {
-                    relative: entry_path("foo"),
-                    kind: EntryKind::Dir,
-                    fs_id: FsIdentity::synthetic(1, 0),
-                }],
-                created: smallvec![EntryRef {
-                    relative: entry_path("foo"),
-                    kind: EntryKind::Dir,
-                    fs_id: FsIdentity::synthetic(2, 0),
-                }],
-                ..Default::default()
-            };
+            let answer = listing(100, &[("foo", covered_at(2, &[]))]);
+            let (_, out) = commit(&mut engine, watch, "", &answer);
 
-            let mut out = StepOutput::default();
-            release_deleted(&diff, watch, root, &mut tree, &mut out);
-            claim_created(
-                &diff,
-                watches.get(watch).unwrap(),
-                watch,
-                root,
-                &dir_snapshot_nested_at(100, &[("foo", covered_at(2, &[]))]),
-                &mut tree,
-                &mut out,
+            let created = slot(&engine, watch, "foo").expect("a slot for the created Dir");
+            assert_eq!(
+                asks(&engine.tree, &out),
+                [(foo, None), (created, Some(ClassSet::STRUCTURE))]
             );
-            let created = tree.find(root, "foo").expect("a slot for the created Dir");
-            assert_eq!(asks(&tree, &out), [(foo, None), (created, Some(ClassSet::STRUCTURE))]);
         }
 
         /// A directory the view held, moved into a created one and given a new entry, puts that entry
@@ -489,30 +500,21 @@ mod tests {
         /// and its ask, once, in the listing that holds it, and the Tree holds no other slot.
         #[test]
         fn a_move_into_a_created_directory_claims_each_entry_once() {
-            let (mut tree, watches, root, watch) = anchor(ClassSet::CONTENT);
-            let view = dir_snapshot_nested_at(
-                100,
-                &[("held", covered_at(2, &[("x", leaf(EntryKind::File, 3))]))],
-            );
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            let view = listing(100, &[("held", covered_at(2, &[("x", leaf(EntryKind::File, 3))]))]);
+            hold(&mut engine, watch, view);
+
             let held = covered_at(
                 2,
                 &[("new", leaf(EntryKind::File, 4)), ("x", leaf(EntryKind::File, 3))],
             );
-            let answer = dir_snapshot_nested_at(
-                100,
-                &[(
-                    "c",
-                    covered_at(
-                        5,
-                        &[
-                            ("a", leaf(EntryKind::File, 6)),
-                            ("held", held),
-                            ("z", leaf(EntryKind::File, 7)),
-                        ],
-                    ),
-                )],
+            let c = covered_at(
+                5,
+                &[("a", leaf(EntryKind::File, 6)), ("held", held), ("z", leaf(EntryKind::File, 7))],
             );
-            let diff = diff_dir_pair(&view, &answer);
+            let (moved, out) = commit(&mut engine, watch, "", &listing(100, &[("c", c)]));
+
+            let diff = moved.expect("the splice reaches the root").diff;
             let entries: Vec<&str> = diff
                 .created
                 .iter()
@@ -524,192 +526,67 @@ mod tests {
                 ["c", "c/a", "c/held/new", "c/z", "c/held", "c/held/x"],
                 "premise: the new entry comes before its directory's own, a rename's"
             );
-
-            let mut out = StepOutput::default();
-            claim_created(
-                &diff,
-                watches.get(watch).unwrap(),
-                watch,
-                root,
-                &answer,
-                &mut tree,
-                &mut out,
-            );
             let slots: Vec<ResourceId> = entries
                 .iter()
-                .map(|relative| {
-                    tree.find_descendant(root, &entry_path(relative)).expect("the entry's slot")
-                })
+                .map(|relative| slot(&engine, watch, relative).expect("the entry's slot"))
                 .collect();
-            assert_eq!(tree.len(), 2 + slots.len(), "`/` and `/root`, and no other beside them");
+            assert_eq!(
+                engine.tree.len(),
+                2 + slots.len(),
+                "`/` and `/root`, and no other beside them"
+            );
             let claim = ClaimKey::Descendant(watch);
-            let asked = slots.into_iter().map(|slot| (slot, smallvec![claim])).collect();
-            assert_eq!(out.asks, asked);
+            let claimed: BTreeMap<_, _> =
+                out.asks.into_iter().filter(|(_, askers)| !askers.is_empty()).collect();
+            assert_eq!(claimed, slots.into_iter().map(|slot| (slot, smallvec![claim])).collect());
         }
-    }
 
-    mod release_deleted {
-        use super::*;
-        use specter_core::SubtreeScan;
-        use std::num::NonZeroU32;
-
+        /// A directory gone lets its watch go.
         #[test]
         fn a_dir_deletion_releases_its_watch() {
-            // Diff carries a single `deleted` entry for a covered Dir; the helper must release the
-            // watch's claim, and the slot's watch is let go.
-            let (mut tree, _, root, watch) = anchor(ClassSet::STRUCTURE);
-            // Materialise the Dir slot first so the delete path has something to `release_watch`
-            // against. Pre-populate with the same claim release_deleted will drop on delete (the
-            // watch's events, here STRUCTURE).
-            let sub_dir = tree.ensure_child(root, "sub").expect("test live parent");
-            crate::claim::claim_watch(
-                &mut tree,
-                sub_dir,
-                crate::model::ClaimKey::Descendant(watch),
-                ClassSet::STRUCTURE,
-                &mut StepOutput::default(),
-            );
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            hold(&mut engine, watch, listing(100, &[("sub", covered_at(2, &[]))]));
+            let sub = slot(&engine, watch, "sub").expect("the held Dir's slot");
 
-            let diff = Diff {
-                deleted: smallvec![EntryRef {
-                    relative: entry_path("sub"),
-                    kind: EntryKind::Dir,
-                    fs_id: FsIdentity::synthetic(2, 0),
-                }],
-                ..Default::default()
-            };
+            let (_, out) = commit(&mut engine, watch, "", &listing(100, &[]));
 
-            let mut out = StepOutput::default();
-            release_deleted(&diff, watch, root, &mut tree, &mut out);
-            assert_eq!(asks(&tree, &out), [(sub_dir, None)], "the deleted Dir's watch let go");
+            assert_eq!(asks(&engine.tree, &out), [(sub, None)], "the deleted Dir's watch let go");
         }
 
+        /// So does a file, under a mask that hears files.
         #[test]
         fn a_file_deletion_releases_its_watch() {
-            // A mask that hears files: a covered Leaf holds its watch's claim, and its deletion lets
-            // it go, as its creation claimed it.
-            let (mut tree, _, root, watch) = anchor(ClassSet::CONTENT);
-            let leaf = tree.ensure_child(root, "a.rs").expect("test live parent");
-            crate::claim::claim_watch(
-                &mut tree,
-                leaf,
-                crate::model::ClaimKey::Descendant(watch),
-                ClassSet::CONTENT,
-                &mut StepOutput::default(),
-            );
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            hold(&mut engine, watch, listing(100, &[("a.rs", leaf(EntryKind::File, 1))]));
+            let file = slot(&engine, watch, "a.rs").expect("the held Leaf's slot");
 
-            let diff = Diff {
-                deleted: smallvec![EntryRef {
-                    relative: entry_path("a.rs"),
-                    kind: EntryKind::File,
-                    fs_id: FsIdentity::synthetic(1, 0),
-                }],
-                ..Default::default()
-            };
+            let (_, out) = commit(&mut engine, watch, "", &listing(100, &[]));
 
-            let mut out = StepOutput::default();
-            release_deleted(&diff, watch, root, &mut tree, &mut out);
-            assert_eq!(asks(&tree, &out), [(leaf, None)]);
+            assert_eq!(asks(&engine.tree, &out), [(file, None)]);
         }
 
+        /// A bind can place a shared slot's watch anew on a directory between this watch's claim
+        /// and its release: at the rim of its scan a directory is a boundary, which takes no kernel
+        /// watch. The release gives the file's claim back all the same, or it, the slot and its
+        /// kernel watch would stay for the daemon's lifetime.
         #[test]
         fn a_release_gives_back_the_held_watch_whatever_the_slot_became() {
-            // A bind can place a shared slot's watch anew on a directory between this watch's install
-            // and its release: at the rim of a one-level bound a directory is a boundary, where no
-            // install puts a kernel watch. The release gives the file's claim back all the same, or
-            // it, the slot and its kernel watch would stay for the daemon's lifetime.
-            let mut tree = Tree::default();
-            let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let resource = tree.ensure_child(fs_root, "root").expect("a live /");
-            let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-            let request = WatchRequest {
-                scan: one_level,
-                events: ClassSet::CONTENT,
-                ..anchor_request("root", "/root")
-            };
-            let mut watch = Watch::requested(resource, &request);
-            let _ = watch.hold_anchor(ResourceKind::Dir);
-            let watch = watches.insert(&mut tree, watch);
-            let leaf = tree.ensure_child(resource, "current").expect("test live parent");
-            crate::claim::claim_watch(
-                &mut tree,
-                leaf,
-                crate::model::ClaimKey::Descendant(watch),
-                ClassSet::CONTENT,
-                &mut StepOutput::default(),
-            );
-
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            hold(&mut engine, watch, listing(100, &[("current", leaf(EntryKind::File, 1))]));
+            let file = slot(&engine, watch, "current").expect("the held Leaf's slot");
             // Placed anew: another claim's bind found a directory under the name.
-            tree.bind(leaf, ResourceKind::Dir);
+            engine.tree.bind(file, ResourceKind::Dir);
 
-            let diff = Diff {
-                deleted: smallvec![EntryRef {
-                    relative: entry_path("current"),
-                    kind: EntryKind::File,
-                    fs_id: FsIdentity::synthetic(1, 0),
-                }],
-                ..Default::default()
-            };
-            let mut out = StepOutput::default();
-            release_deleted(&diff, watch, resource, &mut tree, &mut out);
-            assert_eq!(
-                asks(&tree, &out),
-                [(leaf, None)],
-                "a release gives back the watch the watch holds, whatever the slot's kind became",
-            );
+            let (_, out) =
+                commit(&mut engine, watch, "", &listing(100, &[("current", uncovered(2))]));
+
+            assert_eq!(asks(&engine.tree, &out), [(file, None)]);
         }
-    }
-
-    mod release_view {
-        use super::*;
-        use crate::graft::{hold_view, release_view};
-        use crate::model::{ClaimKey, TreeSnapshot};
-
-        /// A view let go gives back its watch's claim at each slot it holds, `d/e` below `d`, and
-        /// reaps both; it passes `d/f`, a file that holds no slot, and leaves `g` the slot another
-        /// watch's claim holds.
-        #[test]
-        fn gives_back_its_claims_at_every_depth_and_leaves_another_watchs_slot() {
-            let (mut tree, mut watches, root, watch) = anchor(ClassSet::STRUCTURE);
-            let d = covered_at(2, &[("e", covered_at(3, &[])), ("f", leaf(EntryKind::File, 4))]);
-            let view = dir_snapshot_nested_at(100, &[("d", d), ("g", leaf(EntryKind::File, 5))]);
-            let view = TreeSnapshot::Dir(view);
-            let mut seeded = StepOutput::default();
-            let _ = hold_view(watch, view, &mut tree, &mut watches, &mut seeded);
-            let d = tree.find(root, "d").expect("the listed directory's slot");
-            let e = tree.find(d, "e").expect("the slot of the directory it lists");
-            let g = tree.ensure_child(root, "g").expect("a live /root");
-            let another = ClaimKey::Descendant(WatchId::default());
-            crate::claim::claim_watch(&mut tree, g, another, ClassSet::CONTENT, &mut seeded);
-
-            let mut out = StepOutput::default();
-            let held = watches.get(watch).and_then(Watch::held).expect("it holds its anchor");
-            release_view(held, watch, root, &mut tree, &mut out);
-            assert_eq!(asks(&tree, &out), [(d, None), (e, None)], "the view's two watches let go");
-            assert_eq!(tree.find(root, "g"), Some(g), "another watch's slot stands");
-            assert_eq!(tree.len(), 3, "`/`, `/root` and `g`, and no other beside them");
-        }
-    }
-
-    mod graft {
-        use super::*;
-        use crate::graft::{graft, hold_view};
-        use crate::model::{ClaimKey, TreeSnapshot};
-        use specter_core::testkit::{covered, uncovered};
-        use specter_core::{
-            ChildEntry, Diagnostic, DirChild, DirMetadata, DirSnapshot, EntryPath, LossyPath,
-        };
-        use std::collections::BTreeMap;
-        use std::path::Path;
-        use std::sync::Arc;
-        use std::time::{Duration, UNIX_EPOCH};
 
         /// An answer whose entries the view holds is installed for its stamps — here a listing below
         /// the root whose stamp moved with no net change — and asks for no watch.
         #[test]
         fn installs_the_stamps_of_an_answer_whose_entries_the_view_holds() {
-            let (mut tree, mut watches, _, watch) = anchor(ClassSet::STRUCTURE);
             let view = |secs| {
                 let stamp = DirMetadata::synthetic(
                     UNIX_EPOCH + Duration::from_secs(secs),
@@ -720,46 +597,41 @@ mod tests {
                     &[("sub", covered(Arc::new(DirSnapshot::new(stamp, [].into()))))],
                 )
             };
-            watches.get_mut(watch).unwrap().install_view(TreeSnapshot::Dir(view(0)));
-            let answer = view(1);
-            let prior = watches.get(watch).and_then(Watch::view_dir).map(|view| view.dir_hash());
-            assert_eq!(prior, Some(answer.dir_hash()));
+            let (held, answer) = (view(0), view(1));
+            assert_eq!(held.dir_hash(), answer.dir_hash(), "premise: the entries are the same");
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            hold(&mut engine, watch, TreeSnapshot::Dir(held));
 
-            let mut out = StepOutput::default();
             let taken = TreeSnapshot::Dir(Arc::clone(&answer));
-            graft(watch, &EntryPath::BASE, &taken, &mut tree, &mut watches, &mut out)
-                .expect("the splice reaches the root");
+            let (_, out) = commit(&mut engine, watch, "", &taken);
+
             assert!(out.asks.is_empty(), "{:?}", out.asks);
-            let view = watches.get(watch).and_then(Watch::view_dir).expect("the view");
+            let view = engine.watches.get(watch).and_then(Watch::view_dir).expect("the view");
             assert!(Arc::ptr_eq(view, &answer), "the answer is the view, its stamps with it");
         }
 
+        /// A watch that hears files watches its regular file; then the file is replaced by a FIFO,
+        /// beside a symlink and a new regular file. The replaced file gives its watch back, the new
+        /// file takes one, and the FIFO and the symlink take none.
         #[test]
         fn watches_no_symlink_or_special_leaf() {
-            // A watch that hears files watches its regular file; then the file is replaced by a FIFO,
-            // beside a symlink and a new regular file. The replaced file gives its watch back, the
-            // new file takes one, and the FIFO and the symlink take none.
-            let (mut tree, mut watches, root, watch) = anchor(ClassSet::CONTENT);
-            let view = dir_snapshot_nested_at(100, &[("f", leaf(EntryKind::File, 1))]);
-            let mut first = StepOutput::default();
-            let _ = hold_view(watch, TreeSnapshot::Dir(view), &mut tree, &mut watches, &mut first);
-            let file = tree.find(root, "f").expect("the regular file's slot");
-            assert_eq!(asks(&tree, &first), [(file, Some(ClassSet::CONTENT))], "it takes a watch");
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            hold(&mut engine, watch, listing(100, &[("f", leaf(EntryKind::File, 1))]));
+            let file = slot(&engine, watch, "f").expect("the regular file's slot");
 
-            let answer = TreeSnapshot::Dir(dir_snapshot_nested_at(
+            let answer = listing(
                 100,
                 &[
                     ("f", leaf(EntryKind::Special, 2)),
                     ("l", leaf(EntryKind::Symlink, 3)),
                     ("r", leaf(EntryKind::File, 4)),
                 ],
-            ));
-            let mut second = StepOutput::default();
-            graft(watch, &EntryPath::BASE, &answer, &mut tree, &mut watches, &mut second)
-                .expect("the splice reaches the root");
-            let r = tree.find(root, "r").expect("a slot");
+            );
+            let (_, out) = commit(&mut engine, watch, "", &answer);
+
+            let r = slot(&engine, watch, "r").expect("a slot");
             assert_eq!(
-                asks(&tree, &second),
+                asks(&engine.tree, &out),
                 [(file, None), (r, Some(ClassSet::CONTENT))],
                 "one watch given back, one taken"
             );
@@ -771,27 +643,28 @@ mod tests {
         /// is one.
         #[test]
         fn tells_a_mount_point_by_the_listing_that_holds_it() {
-            let (mut tree, mut watches, root, watch) = anchor(ClassSet::STRUCTURE);
             let unlisted = |inode, device| {
                 ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, device)))
             };
-            let holding = |entries: &[(&str, ChildEntry)]| {
+            // `/root`'s listing of `held`, a directory on another device, which lists `entries`.
+            let held = |entries: &[(&str, ChildEntry)]| {
                 let entries = entries.iter().map(|(name, entry)| ((*name).into(), entry.clone()));
                 let stamp = DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(2, 1));
-                let held = covered(Arc::new(DirSnapshot::new(stamp, entries.collect())));
-                TreeSnapshot::Dir(dir_snapshot_nested_at(100, &[("held", held)]))
+                let listed = covered(Arc::new(DirSnapshot::new(stamp, entries.collect())));
+                listing(100, &[("held", listed)])
             };
-            let mut seeded = StepOutput::default();
-            let _ = hold_view(watch, holding(&[]), &mut tree, &mut watches, &mut seeded);
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            hold(&mut engine, watch, held(&[]));
 
-            let answer = holding(&[("mount", unlisted(3, 2)), ("rim", unlisted(4, 1))]);
-            let mut out = StepOutput::default();
-            graft(watch, &EntryPath::BASE, &answer, &mut tree, &mut watches, &mut out)
-                .expect("the splice reaches the root");
-            let mount = tree
-                .find_descendant(root, &entry_path("held/mount"))
-                .expect("the mount point's slot");
-            assert_eq!(asks(&tree, &out), [(mount, Some(ClassSet::EMPTY))], "its watch alone");
+            let answer = held(&[("mount", unlisted(3, 2)), ("rim", unlisted(4, 1))]);
+            let (_, out) = commit(&mut engine, watch, "", &answer);
+
+            let mount = slot(&engine, watch, "held/mount").expect("the mount point's slot");
+            assert_eq!(
+                asks(&engine.tree, &out),
+                [(mount, Some(ClassSet::EMPTY))],
+                "its watch alone"
+            );
         }
 
         /// A commit asks again for each slot at or under its root — the root's own included — whose
@@ -800,51 +673,35 @@ mod tests {
         /// another watch's view claims.
         #[test]
         fn asks_again_for_the_departed_slots_its_view_still_shows() {
-            let (mut tree, mut watches, root, watch) = anchor(ClassSet::STRUCTURE);
-            let listing = || {
-                dir_snapshot_nested_at(
-                    2,
-                    &[
-                        ("below", covered_at(3, &[])),
-                        ("refused", covered_at(4, &[])),
-                        ("theirs", leaf(EntryKind::File, 5)),
-                    ],
-                )
-            };
-            let view = dir_snapshot_nested_at(
-                1,
-                &[
-                    ("sub", covered(listing())),
-                    ("other", covered_at(6, &[("elsewhere", covered_at(7, &[]))])),
-                ],
-            );
-            let view = TreeSnapshot::Dir(view);
-            let mut seeded = StepOutput::default();
-            let _ = hold_view(watch, view, &mut tree, &mut watches, &mut seeded);
-            let slot = |relative| {
-                tree.find_descendant(root, &entry_path(relative)).expect("a slot the view holds")
-            };
+            let entries = [
+                ("below", covered_at(3, &[])),
+                ("refused", covered_at(4, &[])),
+                ("theirs", leaf(EntryKind::File, 5)),
+            ];
+            let other = covered_at(6, &[("elsewhere", covered_at(7, &[]))]);
+            let view = listing(1, &[("sub", covered_at(2, &entries)), ("other", other)]);
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            hold(&mut engine, watch, view);
             let [sub, below, refused, elsewhere] =
-                ["sub", "sub/below", "sub/refused", "other/elsewhere"].map(slot);
-            let theirs = tree.ensure_child(sub, "theirs").expect("a live sub");
+                ["sub", "sub/below", "sub/refused", "other/elsewhere"]
+                    .map(|relative| slot(&engine, watch, relative).expect("a slot the view holds"));
+            let theirs = engine.tree.ensure_child(sub, "theirs").expect("a live sub");
             let another = ClaimKey::Descendant(WatchId::default());
-            crate::claim::claim_watch(&mut tree, theirs, another, ClassSet::CONTENT, &mut seeded);
+            let _ = engine.tree.claim(theirs, another, ClassSet::CONTENT);
             for departed in [sub, below, theirs, elsewhere] {
-                tree.depart(departed);
+                engine.tree.depart(departed);
             }
-            let _ = tree.refuse(refused, PRESSURE);
+            let _ = engine.tree.refuse(refused, PRESSURE);
 
-            let mut out = StepOutput::default();
-            let answer = TreeSnapshot::Dir(listing());
-            graft(watch, &entry_path("sub"), &answer, &mut tree, &mut watches, &mut out)
-                .expect("the splice reaches the root");
+            let (_, out) = commit(&mut engine, watch, "sub", &listing(2, &entries));
+
             let claim = ClaimKey::Descendant(watch);
             assert_eq!(
                 out.asks,
                 BTreeMap::from([(sub, smallvec![claim]), (below, smallvec![claim])])
             );
             let structure = Some(ClassSet::STRUCTURE);
-            assert_eq!(asks(&tree, &out), [(sub, structure), (below, structure)]);
+            assert_eq!(asks(&engine.tree, &out), [(sub, structure), (below, structure)]);
         }
 
         /// An answer the view holds no place for moves nothing and is said, by its root's path: one
@@ -852,34 +709,30 @@ mod tests {
         /// and, over no view, one read at the anchor or below it.
         #[test]
         fn refuses_an_answer_its_view_holds_no_place_for() {
-            let (mut tree, mut watches, root, watch) = anchor(ClassSet::STRUCTURE);
-            let a = tree.ensure_child(root, "a").expect("a live /root");
-            let _ = tree.ensure_child(a, "b").expect("a live a");
-            let answer = TreeSnapshot::Dir(dir_snapshot_nested_at(200, &[]));
-            let mut refused = |relative: &str, view: Option<TreeSnapshot>| {
-                if let Some(view) = &view {
-                    watches.get_mut(watch).unwrap().install_view(view.clone());
-                }
-                let mut out = StepOutput::default();
-                let root = entry_path(relative);
-                let commit = graft(watch, &root, &answer, &mut tree, &mut watches, &mut out);
-                assert!(commit.is_none(), "{commit:?}");
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            let root = slot(&engine, watch, "").expect("the anchor's slot");
+            let a = engine.tree.ensure_child(root, "a").expect("a live /root");
+            let _ = engine.tree.ensure_child(a, "b").expect("a live a");
+            let refused = |engine: &mut Engine, relative: &str| {
+                let view = engine.watches.get(watch).and_then(Watch::view).cloned();
+
+                let (moved, out) = commit(engine, watch, relative, &listing(200, &[]));
+
+                assert!(moved.is_none(), "{moved:?}");
                 assert!(out.asks.is_empty(), "{:?}", out.asks);
-                let live = watches.get(watch).unwrap();
+                let live = engine.watches.get(watch).expect("attached");
+                let path = LossyPath::from(&*entry_path(relative).under(Path::new("/root")));
                 assert_eq!(
                     out.diagnostics[..],
-                    [Diagnostic::SpliceCrossedUncovered {
-                        watch: live.reference(watch),
-                        path: LossyPath::from(&*root.under(Path::new("/root"))),
-                    }]
+                    [Diagnostic::SpliceCrossedUncovered { watch: live.reference(watch), path }]
                 );
                 assert_eq!(live.view(), view.as_ref(), "the view as it was");
             };
 
-            refused("", None);
-            refused("a/b", None);
-            let unlisted = dir_snapshot_nested_at(100, &[("a", uncovered(2))]);
-            refused("a/b", Some(TreeSnapshot::Dir(unlisted)));
+            refused(&mut engine, "");
+            refused(&mut engine, "a/b");
+            hold(&mut engine, watch, listing(100, &[("a", uncovered(2))]));
+            refused(&mut engine, "a/b");
         }
 
         /// A file made a directory under one inode number diffs as a delete and a create
@@ -887,63 +740,55 @@ mod tests {
         /// directory, and for what it lists: its identity alone would read the entry as unchanged.
         #[test]
         fn a_kind_flip_under_one_inode_claims_a_new_slot() {
-            let (mut tree, mut watches, root, watch) = anchor(ClassSet::CONTENT);
-            let prior_foo = tree.ensure_child(root, "foo").expect("test live parent");
-            crate::claim::claim_watch(
-                &mut tree,
-                prior_foo,
-                crate::model::ClaimKey::Descendant(watch),
-                ClassSet::CONTENT,
-                &mut StepOutput::default(),
+            let (as_file, as_dir) = (
+                leaf(EntryKind::File, 42),
+                covered_at(42, &[("nested.rs", leaf(EntryKind::File, 99))]),
             );
-            let prior_current = dir_snapshot_nested_at(100, &[("foo", leaf(EntryKind::File, 42))]);
-            let prior = TreeSnapshot::Dir(Arc::clone(&prior_current));
-            watches.get_mut(watch).unwrap().install_view(prior);
-            // A directory's identity is its listing's root metadata: stamped with the file's inode.
-            let nested_subtree = covered_at(42, &[("nested.rs", leaf(EntryKind::File, 99))]);
-            let answer = dir_snapshot_nested_at(200, &[("foo", nested_subtree)]);
-            let prior_foo_child = prior_current.entries().get("foo").unwrap();
-            let new_foo_child = answer.entries().get("foo").unwrap();
-            assert_eq!(prior_foo_child.fs_id().inode(), new_foo_child.fs_id().inode());
-            assert_eq!(prior_foo_child.fs_id().device(), new_foo_child.fs_id().device());
-            assert_ne!(
-                prior_foo_child.kind(),
-                new_foo_child.kind(),
-                "premise: a file and a directory at the same inode",
-            );
+            assert_eq!(as_file.fs_id(), as_dir.fs_id(), "premise: one identity for the two");
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            hold(&mut engine, watch, listing(100, &[("foo", as_file)]));
+            let file = slot(&engine, watch, "foo").expect("the held Leaf's slot");
 
-            let answer = TreeSnapshot::Dir(answer);
-            let mut out = StepOutput::default();
-            graft(watch, &EntryPath::BASE, &answer, &mut tree, &mut watches, &mut out)
-                .expect("the splice reaches the root");
+            let (_, out) = commit(&mut engine, watch, "", &listing(200, &[("foo", as_dir)]));
 
-            let new_foo = tree
-                .find(root, "foo")
-                .expect("graft must materialise a Tree slot for the directory `foo` holds now");
-            assert_ne!(
-                new_foo, prior_foo,
-                "kind-flip must reap the prior slot and allocate a fresh-generation one",
+            assert!(engine.tree.get(file).is_none(), "the file's slot is reaped");
+            let [dir, nested] = ["foo", "foo/nested.rs"]
+                .map(|relative| slot(&engine, watch, relative).expect("the entry's slot"));
+            let content = Some(ClassSet::CONTENT);
+            assert_eq!(
+                asks(&engine.tree, &out),
+                [(file, None), (dir, content), (nested, content)],
+                "the file's watch let go, the directory's and its file's asked for"
             );
-            assert!(
-                tree.get(prior_foo).is_none(),
-                "prior File slot must be reaped after kind flip"
-            );
+        }
+    }
 
-            assert!(
-                tree.get(new_foo).is_some_and(crate::model::Resource::is_claimed),
-                "new Dir slot must carry the watch's descendant claim",
+    mod release_view {
+        use super::*;
+
+        /// A view let go gives back its watch's claim at each slot it holds, `d/e` below `d`, and
+        /// reaps both; it passes `d/f`, a file that holds no slot, and leaves `g` the slot another
+        /// watch's claim holds.
+        #[test]
+        fn gives_back_its_claims_at_every_depth_and_leaves_another_watchs_slot() {
+            let (mut engine, watch) = holding(ClassSet::STRUCTURE);
+            let d = covered_at(2, &[("e", covered_at(3, &[])), ("f", leaf(EntryKind::File, 4))]);
+            hold(&mut engine, watch, listing(100, &[("d", d), ("g", leaf(EntryKind::File, 5))]));
+            let [root, d, e] = ["", "d", "d/e"]
+                .map(|relative| slot(&engine, watch, relative).expect("a directory's slot"));
+            let g = engine.tree.ensure_child(root, "g").expect("a live /root");
+            let another = ClaimKey::Descendant(WatchId::default());
+            let _ = engine.tree.claim(g, another, ClassSet::CONTENT);
+
+            let out = release(&mut engine, watch);
+
+            assert_eq!(
+                asks(&engine.tree, &out),
+                [(d, None), (e, None)],
+                "the view's two watches let go"
             );
-            assert!(
-                asks(&tree, &out).contains(&(new_foo, Some(ClassSet::CONTENT))),
-                "the new Dir slot's watch must be asked for"
-            );
-            let nested = tree
-                .find(new_foo, "nested.rs")
-                .expect("descendant `nested.rs` must be materialised");
-            assert!(
-                tree.get(nested).is_some_and(crate::model::Resource::is_claimed),
-                "a watch that hears files claims what the new directory lists",
-            );
+            assert_eq!(slot(&engine, watch, "g"), Some(g), "another watch's slot stands");
+            assert_eq!(engine.tree.len(), 3, "`/`, `/root` and `g`, and no other beside them");
         }
     }
 }
