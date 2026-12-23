@@ -7,9 +7,9 @@ use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag,
     EffectCompletion, EffectOutcome, EffectScope, EffectTarget, EntryPath, Failures, FsEvent,
-    LookOutcome, Placeholder, ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample,
-    ScopeAccount, SpawnSpec, StateAccount, StateLabel, Termination, WatchParameters, WatchRequest,
-    WindowAccount, WindowTrigger,
+    GlobPattern, LookOutcome, Placeholder, ProbeFailure, ProbeOutcome, ProbeRead, Rename,
+    ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount, StateLabel, SubtreeScan,
+    Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -89,11 +89,13 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
 
 /// A burst that concludes on a view that differs from its baseline runs its watch's program once
 /// over its subtree, unforced: the Effect names the watch, its program and the anchor it runs in, a
-/// directory, and carries no diff its program does not name.
+/// directory, and carries what its scan leaves out, and no diff its program does not name.
 #[test]
 fn a_run_carries_its_watch_its_program_and_its_anchor() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("test", "/src"));
+    let left_out = GlobPattern::compile("*.o").expect("a glob");
+    let scan = SubtreeScan::builder().exclude(left_out.clone()).build();
+    harness.attach(WatchRequest { scan, ..request("test", "/src") });
     harness.read("test");
     harness.disk_mut().create("/src/a.rs");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -109,6 +111,7 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
     assert!(!effect.forced, "its window closed short of its deadline");
     assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);
     assert_eq!((&*effect.anchor_path, effect.anchor_kind), (Path::new("/src"), ResourceKind::Dir));
+    assert_eq!(effect.exclude[..], [left_out], "what its scan leaves out");
     assert!(effect.diff().is_none(), "its program names no diff");
 }
 
@@ -931,22 +934,24 @@ fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
     assert_eq!(fmt.baseline(), &Baseline::Snapshot(view), "the view is the baseline");
 }
 
-/// A per-file watch runs on the files a change holds alone: a directory the change makes runs
-/// nothing.
+/// A per-file watch runs on the files and the symlinks a change holds alone, a symlink targeting a
+/// file in practice: a directory and a FIFO the change makes run nothing.
 #[test]
-fn a_per_file_watch_runs_no_directory_a_change_makes() {
+fn a_per_file_run_is_handed_files_and_symlinks_alone() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
+    harness.disk_mut().symlink("/src/link");
     harness.disk_mut().create("/src/main.rs");
     harness.disk_mut().create("/src/newdir/");
+    harness.disk_mut().fifo("/src/pipe");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("fmt");
 
     let files: Vec<Option<&str>> =
         fired.effects.iter().map(|effect| effect.file().map(EntryPath::as_str)).collect();
-    assert_eq!(files, [Some("main.rs")], "newdir runs nothing");
+    assert_eq!(files, [Some("link"), Some("main.rs")], "newdir and pipe run nothing");
 }
 
 /// A file renamed inside the tree reaches the diff as renamed alone, neither created nor modified:

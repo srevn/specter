@@ -24,14 +24,25 @@ fn default_subtree_root_watches_each_file() {
     assert_eq!(harness.watcher().watched("/src/file.txt"), Some(DEFAULT_EVENTS));
 }
 
-/// A mask that hears listings alone watches no file: the anchor and its parent are all it holds.
+/// A mask that hears listings alone watches no file, and lets each directory go past the files beside
+/// it, which hold no watch to let go: one a read finds gone, then one the view lists to its detach.
 #[test]
-fn structure_only_subtree_watches_no_file() {
-    let mut harness = Harness::new(["/src/file.txt"]);
+fn a_structure_only_mask_watches_no_file_and_lets_each_directory_go_past_them() {
+    let mut harness = Harness::new(["/src/a/", "/src/b", "/src/c", "/src/d/"]);
     harness.attach(request("ls-only", "/src", ClassSet::STRUCTURE));
     harness.read("ls-only");
+    assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a", "/src/d"]);
 
-    assert_eq!(harness.watcher().held(), ["/", "/src"]);
+    for gone in ["/src/a", "/src/b"] {
+        harness.disk_mut().remove(gone);
+    }
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("ls-only");
+    harness.read("ls-only");
+    assert_eq!(harness.watcher().held(), ["/", "/src", "/src/d"]);
+
+    harness.detach("ls-only");
+    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
 /// Two watches on one anchor whose masks differ: the anchor's watch, asked for again as the second

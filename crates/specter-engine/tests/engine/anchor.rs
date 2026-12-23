@@ -581,6 +581,28 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
     assert_eq!(harness.watcher().held(), held, "given up, not parked: nothing let go");
 }
 
+/// A closing read whose root is gone leaves no directory its burst could not read, all it was sent
+/// for having gone with the root: the one it was denied, made again and denied again, is named again.
+#[test]
+fn a_directory_gone_and_made_again_closed_is_named_again() {
+    let mut harness = walking_below_the_anchor();
+    let denied = harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    assert_eq!(unreadable(&denied), [path("/w/d/e")]);
+    harness.advance_to_read("w");
+    harness.disk_mut().remove("/w/d/e");
+    harness.read("w");
+    // The look at the listing that held it, which shows it gone.
+    harness.advance_to_read("w");
+    harness.read("w");
+    harness.disk_mut().create("/w/d/e/");
+    harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("w");
+
+    let closed = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/d/e"]));
+
+    assert_eq!(unreadable(&closed), [path("/w/d/e")], "named again, in the same burst");
+}
+
 /// `w` on `/w`, whose view lists `d/f`: its run over a write at `f`, the command having written `f`
 /// again, and the read after the run in flight, rooted at `f`'s listing.
 fn rebasing_below_the_anchor() -> Harness {

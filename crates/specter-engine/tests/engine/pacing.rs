@@ -4,11 +4,13 @@
 //! `settle` after the storm stops, unforced. And a look's pace, which ends with the tree it read.
 
 use super::{path, read_ms, reads_in_ms, request, undischarged};
+use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
+use std::path::Path;
 use std::time::Duration;
 
 /// `build` on `/src`, hearing its files' content alone, at rest over `paths`.
@@ -105,6 +107,25 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
         harness.advance(SETTLE + Duration::from_millis(10));
         assert_eq!(read_ms(&harness, "build"), 10, "answer {cycle}'s next read, a settle after it");
     }
+}
+
+/// A look whose root below the anchor is gone holds back the next read as one that read does: twenty
+/// times what it cost, from its answer.
+#[test]
+fn a_look_whose_root_is_gone_paces_the_next_as_one_that_read_does() {
+    let mut harness = Harness::new(["/src/d/"]);
+    harness.attach(request("build", "/src", DEFAULT_EVENTS));
+    harness.read("build");
+    harness.disk_mut().create("/src/d/a.rs");
+    harness.inject("/src/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.disk_mut().remove("/src/d");
+    // Its look, sent at once, takes half a settle.
+    harness.advance(SETTLE / 2);
+    assert_eq!(root_path(harness.request("build")), Path::new("/src/d"), "rooted at d's listing");
+
+    harness.read("build");
+
+    assert_eq!(reads_in_ms(&harness, "build"), 1000, "twenty times what the look cost");
 }
 
 /// What a look cost holds back the reads of the tree it read, and of no other: read whole anew, over
