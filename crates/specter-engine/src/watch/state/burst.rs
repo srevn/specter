@@ -5,6 +5,7 @@ use crate::watch::state::debt::{PathScope, ViewDebt};
 use specter_core::{
     CorrelationId, EffectOutcome, EntryPath, Failures, ProbeCorrelation, SettleSpec, WindowOrigin,
 };
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -150,8 +151,8 @@ pub(crate) struct PostFireBurst {
     pub(super) phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
-    /// it ([`crate::watch::HeldAnchor::kept`]).
-    pub(super) failed: PathScope,
+    /// it ([`Self::kept`]).
+    failed: PathScope,
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
     /// answered — each as the chain a walk reads for it ([`crate::watch::EntryNote`]); the whole
@@ -475,6 +476,25 @@ impl PostFireBurst {
     #[must_use]
     pub(super) const fn absorbed(&self) -> Option<&PathScope> {
         self.absorbed.as_ref()
+    }
+
+    /// What the baseline keeps where it moves past this fire ([`crate::watch::Baseline::rebase`]),
+    /// `debt` being what the view is owed. At the run's last completion, what the run failed, the
+    /// view being the tree the fire was decided on. At the answer of the read after it, also every
+    /// path the view is owed, and each entry as it was said — a listing, a file, a departure its
+    /// own: the burst that follows reads them, and runs where they differ. A forced run's read folds
+    /// nothing: it may find moved what no path that was said names.
+    #[must_use]
+    pub(super) fn kept(&self, debt: &ViewDebt) -> Cow<'_, PathScope> {
+        match (&self.phase, &self.absorbed) {
+            (PostFirePhase::Awaiting(_), _) => Cow::Borrowed(&self.failed),
+            (PostFirePhase::Rebasing { .. }, None) => Cow::Owned(PathScope::Whole),
+            (PostFirePhase::Rebasing { .. }, Some(_)) => {
+                let mut kept = debt.paths();
+                kept.union(self.failed.clone());
+                Cow::Owned(kept)
+            }
+        }
     }
 
     /// Apply the completion of the Effect minted `correlation`, which ended as `outcome` says,

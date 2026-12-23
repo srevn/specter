@@ -310,7 +310,9 @@ impl Watches {
     }
 
     /// What `watch`'s bursts are timed by: the settle of the parameters it runs
-    /// ([`Self::parameters`]), or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]).
+    /// ([`Self::parameters`]), or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]). Read where
+    /// an instant or a window is written, so an edit moves the next one and leaves one written as
+    /// it is.
     #[must_use]
     pub(crate) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
         // The kind first: a dynamic watch has parameters too, its matches' to run.
@@ -798,6 +800,14 @@ mod tests {
         state.history()
     }
 
+    /// `watch`, one that runs, ran `count` Effects at `now`.
+    fn record_fired(watches: &mut Watches, watch: WatchId, count: NonZeroU32, now: Instant) {
+        watches.lend(watch, |watch, _| match &mut watch.state.reaction {
+            Reaction::Spawn(state) => state.record_fired(count, now),
+            Reaction::Mint { .. } => panic!("a watch that runs"),
+        });
+    }
+
     /// A rebind replaces the parameters and keeps what the watch's runs left: a program swap changes
     /// *what runs*, not what ran.
     #[test]
@@ -806,8 +816,8 @@ mod tests {
         let resource = tree.ensure_root();
         let mut watches = Watches::default();
         let watch = watches.insert(&mut tree, declared("w", resource));
-        let (fired, fired_at) = (NonZeroU32::new(7).expect("seven"), Instant::now());
-        watches.get_mut(watch).expect("filed").state.record_fired(fired, fired_at);
+        let fired_at = Instant::now();
+        record_fired(&mut watches, watch, NonZeroU32::new(7).expect("seven"), fired_at);
 
         let program = anchor_request("w", "/w").parameters.spawn.program().clone();
         let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
@@ -862,8 +872,11 @@ mod tests {
         let other_a = watches.insert(&mut tree, minted(&watches, other, at_a, "/srv/a"));
         let op = watches.insert(&mut tree, declared("op", resource));
         let beside = [other_a, op];
-        watches.get_mut(a).expect("filed").state.record_fired(NonZeroU32::MIN, Instant::now());
-        watches.get_mut(disc).expect("filed").state.close_enumeration();
+        record_fired(&mut watches, a, NonZeroU32::MIN, Instant::now());
+        watches.lend(disc, |watch, _| match &mut watch.state.reaction {
+            Reaction::Mint { state, .. } => state.close_enumeration(),
+            Reaction::Spawn(_) => panic!("a dynamic watch mints"),
+        });
 
         let program = anchor_request("w", "/w").parameters.spawn.program().clone();
         let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };

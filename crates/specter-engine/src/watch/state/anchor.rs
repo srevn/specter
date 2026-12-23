@@ -2,6 +2,7 @@
 //! of it; while it holds it, the tree as last read, what of it is owed a read, and the burst it is
 //! in, with the edges that write the two.
 
+use crate::watch::state::Baseline;
 use crate::watch::state::burst::{
     ActiveBurst, AwaitVerdict, Deadline, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst,
     PreFirePhase, Reach, Run, StableReason, Walk, WindowOpening,
@@ -12,7 +13,6 @@ use specter_core::{
     CorrelationId, DescentWitness, DirSnapshot, EffectOutcome, ProbeFailure, ResourceId,
     ResourceKind, SettleSpec, StateLabel, UnwatchableKind, WindowOrigin, WindowTrigger,
 };
-use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -115,11 +115,6 @@ impl HeldAnchor {
     #[must_use]
     pub(crate) const fn debt(&self) -> &ViewDebt {
         &self.debt
-    }
-
-    /// The `&mut` mirror of [`Self::debt`].
-    pub(crate) const fn debt_mut(&mut self) -> &mut ViewDebt {
-        &mut self.debt
     }
 
     /// The view's listing, where it is a directory's.
@@ -461,12 +456,35 @@ impl HeldAnchor {
         }
     }
 
-    /// The burst, concluded by `reason`, crosses its fire, awaiting `run`: what the view is owed
-    /// stands beside it, and its instants have no reader past it.
-    pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason) {
-        if self.pre_fire_mut().is_some() {
+    /// The burst, concluded by `reason`, crosses its fire, awaiting `run`: what the conclusion proved
+    /// is owed no more ([`ViewDebt::discharge`]), and the burst's instants have no reader past it.
+    pub(in crate::watch) fn fire_burst(&mut self, run: Run, reason: &StableReason) {
+        if let Some((debt, _)) = self.pre_fire_mut() {
+            debt.discharge(reason);
             self.burst = Some(ActiveBurst::PostFire(Box::new(PostFireBurst::new(run, reason))));
         }
+    }
+
+    /// The burst, concluded by `reason`, starts no run: what the conclusion proved is owed no more
+    /// ([`ViewDebt::discharge`]), `baseline` is the view from now on, whatever was said of it since,
+    /// and the burst ends ([`Self::end_burst`]). One over no view, a first read's in flight, has
+    /// concluded on nothing: its caller's breach, as one past its fire is.
+    pub(in crate::watch) fn pin_burst(
+        &mut self, reason: &StableReason, baseline: &mut Baseline, now: Instant, spec: SettleSpec,
+    ) {
+        let Self { view: AnchorView::Read(view), debt, burst: Some(ActiveBurst::PreFire(_)) } =
+            self
+        else {
+            debug_assert!(
+                false,
+                "pin_burst: no burst before its fire over a view: {:?}",
+                self.burst
+            );
+            return;
+        };
+        debt.discharge(reason);
+        *baseline = Baseline::Snapshot(view.clone());
+        self.end_burst(now, spec);
     }
 
     /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
@@ -540,28 +558,6 @@ impl HeldAnchor {
                 matches!(burst.absorbed().unwrap_or_else(|| self.debt.owed()), PathScope::Whole)
             }
             Some(ActiveBurst::PreFire(_)) | None => false,
-        }
-    }
-
-    /// What the baseline keeps where it moves now ([`crate::watch::Baseline::rebase`]). At a pin,
-    /// nothing. At the run's last completion, what the run failed, the view being the tree the fire
-    /// was decided on. At the answer of the read after it, also every path the view is owed, and
-    /// each entry as it was said — a listing, a file, a departure its own: the burst that follows
-    /// reads them, and runs where they differ. A forced run's read folds nothing: it may find moved
-    /// what no path that was said names.
-    #[must_use]
-    pub(super) fn kept(&self) -> Cow<'_, PathScope> {
-        let Some(ActiveBurst::PostFire(burst)) = &self.burst else {
-            return Cow::Owned(PathScope::default());
-        };
-        match (&burst.phase, burst.absorbed()) {
-            (PostFirePhase::Awaiting(_), _) => Cow::Borrowed(&burst.failed),
-            (PostFirePhase::Rebasing { .. }, None) => Cow::Owned(PathScope::Whole),
-            (PostFirePhase::Rebasing { .. }, Some(_)) => {
-                let mut kept = self.debt.paths();
-                kept.union(burst.failed.clone());
-                Cow::Owned(kept)
-            }
         }
     }
 
@@ -733,16 +729,17 @@ impl DescentFinding {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AwaitVerdict, CorrelationId, EffectOutcome, HeldAnchor, NoteOrigin,
-        PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, Reach, StableReason,
-        WindowOpening,
+        ActiveBurst, AnchorView, AwaitVerdict, Baseline, CorrelationId, EffectOutcome, HeldAnchor,
+        NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, Reach, StableReason,
+        TreeSnapshot, WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC};
     use crate::watch::state::burst::Deadline;
     use crate::watch::state::debt::{EntryNote, PathScope};
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
     use crate::watch::tests::{path_scope, run, walk};
-    use specter_core::{ResourceKind, Termination, WindowTrigger};
+    use specter_core::testkit::file_leaf;
+    use specter_core::{EntryKind, ResourceKind, Termination, WindowTrigger};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -754,8 +751,9 @@ mod tests {
 
     /// A burst past its fire, in `phase`.
     fn post_fire(phase: PostFirePhase) -> ActiveBurst {
-        let fired = PostFireBurst::new(run(1, 1), &StableReason::Natural);
-        ActiveBurst::PostFire(Box::new(PostFireBurst { phase, ..fired }))
+        let mut burst = PostFireBurst::new(run(1, 1), &StableReason::Natural);
+        burst.phase = phase;
+        ActiveBurst::PostFire(Box::new(burst))
     }
 
     /// `is_draining` is true of a burst in `Draining`, and of nothing else.
@@ -787,7 +785,7 @@ mod tests {
     fn proving() -> HeldAnchor {
         let mut held = HeldAnchor::new(ResourceKind::Dir);
         held.renew_burst(None, Instant::now(), SETTLE_SPEC);
-        held.debt_mut().discharge(&StableReason::Natural);
+        held.debt.discharge(&StableReason::Natural);
         held
     }
 
@@ -885,16 +883,16 @@ mod tests {
             ] {
                 held.take_note(&note, NoteOrigin::Event, now, SETTLE_SPEC);
             }
-            let said = past_fire(&held).absorbed().unwrap_or_else(|| held.debt().owed());
+            let said = past_fire(&held).absorbed().unwrap_or_else(|| held.debt.owed());
             assert_eq!(paths(said), ["/w/d", "/w/f", "/w/g"].map(Path::new), "{reason:?}");
-            assert_eq!(held.debt().is_empty(), absorbs, "{reason:?}");
+            assert_eq!(held.debt.is_empty(), absorbs, "{reason:?}");
             assert!(!held.is_in_doubt(), "{reason:?}");
 
             held.owe_whole(Some(now));
             held.take_note(&EntryNote::File(at("/w/f")), NoteOrigin::Event, now, SETTLE_SPEC);
 
             assert!(held.is_in_doubt(), "{reason:?}");
-            assert_eq!(held.debt().is_empty(), absorbs, "{reason:?}");
+            assert_eq!(held.debt.is_empty(), absorbs, "{reason:?}");
         }
     }
 
@@ -927,8 +925,8 @@ mod tests {
             );
             assert_eq!(burst.opened, Some(expected));
             assert_eq!(burst.deadline(), Deadline::Armed(now + MAX_SETTLE));
-            assert!(held.debt().owed().is_empty());
-            let told = held.debt().closing_read(PathScope::default);
+            assert!(held.debt.owed().is_empty());
+            let told = held.debt.closing_read(PathScope::default);
             assert_eq!(paths(&told), [Path::new("/w/c1")]);
         }
 
@@ -945,12 +943,12 @@ mod tests {
         let now = said_at + SETTLE / 2;
         let mut held = proving();
         held.take_note(&EntryNote::File(at("/w/c2")), NoteOrigin::Event, said_at, SETTLE_SPEC);
-        held.debt_mut().owe(path_scope(&["/w/c1"]));
+        held.debt.owe(path_scope(&["/w/c1"]));
 
         held.end_burst(now, SETTLE_SPEC);
 
         assert_eq!(window(&held), Some(opened(now, WindowTrigger::Surprise)));
-        assert_eq!(paths(held.debt().owed()), [Path::new("/w/c1")]);
+        assert_eq!(paths(held.debt.owed()), [Path::new("/w/c1")]);
     }
 
     /// A burst that gives up before its fire rests, all it was told, sent a walk for and owed the
@@ -960,7 +958,7 @@ mod tests {
     fn a_burst_that_gives_up_leaves_what_it_was_told_owed() {
         let now = Instant::now();
         let mut held = proving();
-        held.debt_mut().owe(path_scope(&["/w/c0"]));
+        held.debt.owe(path_scope(&["/w/c0"]));
         held.take_note(&EntryNote::File(at("/w/c3")), NoteOrigin::Event, now, SETTLE_SPEC);
         let _ = held.take_read(Reach::Close, PathScope::default).expect("a burst before its fire");
         held.wait_for_read(Reach::Close, walk(now));
@@ -969,12 +967,12 @@ mod tests {
         held.abandon_burst(now, SETTLE_SPEC);
 
         assert!(held.burst().is_none(), "at rest");
-        assert_eq!(paths(held.debt().owed()), ["/w/c0", "/w/c3", "/w/d"].map(Path::new));
-        assert!(held.debt().look().is_empty(), "it announces nothing");
+        assert_eq!(paths(held.debt.owed()), ["/w/c0", "/w/c3", "/w/d"].map(Path::new));
+        assert!(held.debt.look().is_empty(), "it announces nothing");
 
         held.take_note(&EntryNote::File(at("/w/c4")), NoteOrigin::Event, now, SETTLE_SPEC);
         held.abandon_burst(now, SETTLE_SPEC);
-        assert_eq!(paths(held.debt().owed()), ["/w/c0", "/w/c3", "/w/c4", "/w/d"].map(Path::new));
+        assert_eq!(paths(held.debt.owed()), ["/w/c0", "/w/c3", "/w/c4", "/w/d"].map(Path::new));
     }
 
     /// What a run absorbed and the read after it could not read is owed. Alone it waits at rest;
@@ -993,7 +991,7 @@ mod tests {
 
             held.abandon_burst(now, SETTLE_SPEC);
 
-            assert_eq!(paths(held.debt().owed()), [Path::new("/w/c6")], "{besides:?}");
+            assert_eq!(paths(held.debt.owed()), [Path::new("/w/c6")], "{besides:?}");
             match besides {
                 None => assert!(held.burst().is_none(), "it waits for the next change"),
                 Some(_) => {
@@ -1003,34 +1001,50 @@ mod tests {
         }
     }
 
-    /// The baseline keeps nothing at a pin, what the run failed at its last completion, and at the
-    /// answer of the read after it every path the view is owed too, and each entry as it was said:
-    /// a departure keeps its own. At a forced run's it keeps the whole subtree, whatever was said.
+    /// A pin moves the baseline to the view whole, whatever was said of it since the read that
+    /// concluded was sent: another burst is born to read that, and measures it against the tree the
+    /// pin took.
+    #[test]
+    fn a_pin_moves_the_baseline_to_the_view_whole() {
+        let now = Instant::now();
+        let view = TreeSnapshot::File(file_leaf(EntryKind::File, 1));
+        let mut held = HeldAnchor { view: AnchorView::Read(view.clone()), ..proving() };
+        held.take_note(&EntryNote::File(at("/w")), NoteOrigin::Event, now, SETTLE_SPEC);
+        let mut baseline = Baseline::Absent;
+
+        held.pin_burst(&StableReason::Natural, &mut baseline, now, SETTLE_SPEC);
+
+        assert_eq!(baseline, Baseline::Snapshot(view));
+        assert!(matches!(held.burst(), Some(ActiveBurst::PreFire(_))), "{:?}", held.burst());
+    }
+
+    /// Past a run the baseline keeps what that run failed at its last completion, and at the answer
+    /// of the read after it every path the view is owed too, and each entry as it was said: a
+    /// departure keeps its own. At a forced run's it keeps the whole subtree, whatever was said.
     #[test]
     fn the_baseline_keeps_what_failed_and_past_the_run_all_the_view_is_owed() {
         let now = Instant::now();
-        let mut held = proving();
-        held.debt_mut().owe(path_scope(&["/w/owed"]));
+        let mut held = awaiting(&StableReason::Natural);
+        held.debt.owe(path_scope(&["/w/owed"]));
         for note in [
             EntryNote::Listing(at("/w/d")),
             EntryNote::File(at("/w/f")),
             EntryNote::Gone(at("/w/d/gone")),
         ] {
-            held.take_note(&note, NoteOrigin::Event, now, SETTLE_SPEC);
+            held.take_note(&note, NoteOrigin::Own, now, SETTLE_SPEC);
         }
-        assert!(held.kept().is_empty(), "a pin");
+        let kept = |held: &HeldAnchor| past_fire(held).kept(&held.debt).into_owned();
 
-        held.fire_burst(run(1, 1), &StableReason::Natural);
         end_run(&mut held, EffectOutcome::Failed(Termination::Exit { code: 1 }));
-        assert_eq!(paths(&held.kept()), [Path::new("/w/0")], "the run's last completion");
+        assert_eq!(paths(&kept(&held)), [Path::new("/w/0")], "the run's last completion");
         held.wait_for_rebase(walk(now));
         let at_the_answer = ["/w/0", "/w/d", "/w/d/gone", "/w/f", "/w/owed"].map(Path::new);
-        assert_eq!(paths(&held.kept()), at_the_answer);
+        assert_eq!(paths(&kept(&held)), at_the_answer);
 
         let mut held = awaiting(&forced());
         end_run(&mut held, EffectOutcome::Ok);
-        assert!(held.kept().is_empty(), "a forced run's input is folded as any run's is");
+        assert!(kept(&held).is_empty(), "a forced run's input is folded as any run's is");
         held.wait_for_rebase(walk(now));
-        assert!(matches!(*held.kept(), PathScope::Whole), "and nothing its read finds");
+        assert!(matches!(kept(&held), PathScope::Whole), "and nothing its read finds");
     }
 }

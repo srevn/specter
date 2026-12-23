@@ -1,5 +1,6 @@
-//! What a step does with an event, an overflow, a walk's answer, what is due, a run's end or an
-//! `absorb`, at each watch it reaches: through its burst, or by putting its hold in doubt.
+//! What a step does with an event, an overflow, a walk's answer or what is due, at each watch it
+//! reaches: through its burst, or by putting its hold in doubt; and which watch it tells of a
+//! command's end or an `absorb`.
 
 use crate::Engine;
 use crate::claim::reask_watch;
@@ -12,8 +13,8 @@ use crate::watch::{
 };
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, Diagnostic, EffectCompletion, EntryPath, FsEvent, ProbeResponse,
-    ResourceId, ResourceKind, SettleSpec, WatchId, WindowOrigin, WindowTrigger,
+    ClassSet, Diagnostic, EffectCompletion, EntryPath, FsEvent, ProbeResponse, ResourceId,
+    ResourceKind, WatchId, WindowOrigin, WindowTrigger,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -253,7 +254,7 @@ impl Engine {
                 if self.commit(id, &root, &tree, step).is_none() {
                     return self.abandon_burst(id, step);
                 }
-                self.rebase_baseline(id);
+                self.lend(id, step, |state, turn| state.rebase_baseline(turn));
                 self.end_burst(id, step);
             }
             // The view stays the tree the fire was decided on, and the baseline where the run's end
@@ -417,46 +418,17 @@ impl Engine {
         step.say(Diagnostic::SensorOverflow);
     }
 
-    /// Arm (or re-arm) the operator `absorb` window on each watch `watch` runs on
-    /// ([`crate::watch::Watches::firing`]) — the [`crate::Input::ArmAbsorb`] handler. Deriving a
-    /// window's `(expiry, mode)` from the operator's `duration` is the one place this policy lives:
-    /// `None` ⇒ a one-shot window one `settle` interval of that watch wide
-    /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
-    /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them), one of no width
-    /// (`--for 0s`) taking in the burst in flight and nothing after it.
-    ///
-    /// A burst before its fire folds by a window armed as it goes on
-    /// ([`crate::watch::WatchState::folds`]): the replication's events may open a burst before the
-    /// signal arrives. It then holds nothing back ([`crate::watch::WatchState::holds_ancestors_as`]),
-    /// and nothing holds it back: one that drains rests for its reconfirm read, whose conclusion
-    /// asks the window before what holds it ([`Self::conclude`]). A stale `watch`, or a dynamic watch
-    /// that holds no match, arms nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in
-    /// `firing`' order, so a `tail` sees every arm, not only the eventual
-    /// [`Diagnostic::QuiescenceAbsorbed`] fold.
+    /// Dispatch a [`crate::Input::ArmAbsorb`]: each watch `watch` runs on, in the order of
+    /// [`crate::watch::Watches::firing`], arms its window for `duration`
+    /// ([`crate::watch::WatchState::on_absorb`]). A stale `watch`, or a dynamic watch that holds no
+    /// match, arms nothing.
     pub(crate) fn on_arm_absorb(
         &mut self, watch: WatchId, duration: Option<Duration>, step: &mut Step,
     ) {
         // Collected before the first arm, which takes a watch of the registry `firing` reads.
         let firing: SmallVec<[WatchId; 4]> = self.watches.firing(watch).collect();
         for id in firing {
-            let Some(SettleSpec { settle, .. }) = self.settle_spec(id) else {
-                continue;
-            };
-            let (expiry, mode) = match duration {
-                Some(d) => (step.now + d, AbsorbMode::PersistUntil),
-                None => (step.now + settle, AbsorbMode::ConsumeOnFirst),
-            };
-            let Some(watch) = self.watches.get_mut(id) else {
-                continue;
-            };
-            watch.state.arm_absorb(expiry, mode);
-            step.say(Diagnostic::AbsorbArmed { watch: watch.reference(id), mode });
-            step.hold_dropped = true;
-            // Read before it folds, as at every release: what no watch speaks for may have moved
-            // since it drained, and left out of the fold would be run on later.
-            if watch.state.held().is_some_and(HeldAnchor::is_draining) {
-                self.write_burst(id, step, |held, _, spec| held.rest_burst(spec));
-            }
+            self.lend(id, step, |state, turn| state.on_absorb(duration, turn));
         }
     }
 

@@ -18,9 +18,9 @@ pub(super) use burst::{ActiveBurst, AwaitVerdict, PostFirePhase, PreFirePhase, W
 pub(crate) use burst::{Deadline, NoteOrigin, PreFireBurst, Reach, Run, StableReason, Walk};
 pub(super) use debt::PathScope;
 pub(crate) use debt::{EntryNote, ViewDebt};
+pub(crate) use reaction::Reaction;
 pub use reaction::{AbsorbWindow, FireHistory};
-pub(super) use reaction::{DISCOVERY_SETTLE, MintSpec, MintState, SpawnState};
-pub(crate) use reaction::{MintNarration, Reaction};
+pub(super) use reaction::{DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, SpawnState};
 pub use snapshot::TreeSnapshot;
 pub(crate) use snapshot::diff_tree;
 
@@ -68,18 +68,17 @@ impl Baseline {
         }
     }
 
-    /// Move to the view `held` holds, but for what is kept of it as it moves ([`HeldAnchor::kept`]),
-    /// each path read under `base`, the watch's ([`Self::move_to`]). A watch that holds no view has
-    /// nothing to move to: its caller's breach, loud in a debug build, and nothing moves.
-    ///
-    /// Never called on a looping arm: an anchor's return keeps what it is measured against until a
-    /// burst concludes.
+    /// Past its fire, move to the view `held` holds, but for what is kept of this one as it moves
+    /// ([`burst::PostFireBurst::kept`]), each path read under `base`, the watch's
+    /// ([`Self::move_to`]): before it a pin takes the view whole ([`HeldAnchor::pin_burst`]). Asked
+    /// where no burst is past its fire, or no view is held, it is its caller's breach, loud in a
+    /// debug build, and moves nothing.
     pub(super) fn rebase(&mut self, held: &HeldAnchor, base: &Path) {
-        let Some(view) = held.view() else {
-            debug_assert!(false, "rebase: no view to move the baseline to");
+        let (Some(view), Some(burst)) = (held.view(), held.post_fire_burst()) else {
+            debug_assert!(false, "rebase: no view past a fire to move the baseline to");
             return;
         };
-        self.move_to(view, &held.kept(), base);
+        self.move_to(view, &burst.kept(held.debt()), base);
     }
 
     /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the

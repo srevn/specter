@@ -20,23 +20,24 @@ mod watches;
 pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
-    AnchorState, Deadline, DescentFinding, EntryNote, HeldAnchor, MintNarration, NoteOrigin,
-    PreFireBurst, Reach, Reaction, Run, StableReason, ViewDebt, Walk, diff_tree,
+    AnchorState, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach,
+    Reaction, Run, StableReason, ViewDebt, Walk, diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use smallvec::smallvec;
 use specter_core::{
-    AbsorbMode, ClassSet, DescentWitness, Diff, EntryPath, EntryRef, ResourceId, ResourceKind,
-    ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest, WatchTarget, WindowOrigin,
+    ClassSet, DescentWitness, Diff, EntryPath, EntryRef, ResourceId, ResourceKind, ScanConfig,
+    WatchId, WatchParameters, WatchRef, WatchRequest, WatchTarget, WindowOrigin,
 };
 use state::{
-    ActiveBurst, AnchorView, AwaitVerdict, DescentState, MintSpec, MintState, PathScope, SpawnState,
+    ActiveBurst, AnchorView, AwaitVerdict, DescentState, MintNarration, MintSpec, MintState,
+    PathScope, SpawnState,
 };
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+use turn::Turn;
 
 /// One watch, in three parts by who writes each: its founding, an edit, and the steps that reach it.
 #[derive(Debug)]
@@ -429,11 +430,11 @@ impl WatchState {
         held.view = AnchorView::Read(tree);
     }
 
-    /// Move the baseline to the view, but for what is kept of it as it moves, each path read under
-    /// `path`, the watch's ([`Baseline::rebase`]).
-    pub(crate) fn rebase_baseline(&mut self, path: &Path) {
+    /// The read after its run is committed: the baseline moves to the view, but for what is kept of
+    /// it as it moves ([`Baseline::rebase`]).
+    pub(crate) fn rebase_baseline(&mut self, turn: &Turn<'_>) {
         if let AnchorState::Held(held) = &self.anchor {
-            self.baseline.rebase(held, path);
+            self.baseline.rebase(held, &turn.seat().path);
         } else {
             debug_assert!(false, "rebase_baseline: no anchor held");
         }
@@ -549,29 +550,6 @@ impl WatchState {
         self.prefix.take_if(|prefix| *prefix == resource).is_some()
     }
 
-    /// A fire of `count` Effects at `now` ([`SpawnState::record_fired`]): at most once a fire.
-    pub(crate) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
-        match &mut self.reaction {
-            Reaction::Spawn(state) => state.record_fired(count, now),
-            Reaction::Mint { .. } => {
-                debug_assert!(false, "record_fired: a dynamic watch runs no command");
-            }
-        }
-    }
-
-    /// Arm (or re-arm) the operator `absorb` window: the last writer wins, over the whole window.
-    /// It takes in the burst it finds in flight before its fire, as one woken inside it
-    /// ([`Self::folds`]). A dynamic watch holds no window: one handed here is a breach, loud in a
-    /// debug build.
-    pub(crate) fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
-        match &mut self.reaction {
-            Reaction::Spawn(state) => state.arm_absorb(expiry, mode),
-            Reaction::Mint { .. } => {
-                debug_assert!(false, "arm_absorb: a dynamic watch runs no command");
-            }
-        }
-    }
-
     /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
     pub(crate) fn note_absorb_fold(&mut self) {
         match &mut self.reaction {
@@ -596,27 +574,6 @@ impl WatchState {
             }
         }
     }
-
-    /// Whether the dynamic watch makes `what` now ([`MintState::narrate_once`]).
-    pub(crate) fn narrate_once(&mut self, what: MintNarration) -> bool {
-        match &mut self.reaction {
-            Reaction::Mint { state, .. } => state.narrate_once(what),
-            Reaction::Spawn(_) => {
-                debug_assert!(false, "narrate_once: a watch that runs mints nothing");
-                false
-            }
-        }
-    }
-
-    /// The dynamic watch's pass leaves a certified set ([`MintState::close_enumeration`]).
-    pub(crate) fn close_enumeration(&mut self) {
-        match &mut self.reaction {
-            Reaction::Mint { state, .. } => state.close_enumeration(),
-            Reaction::Spawn(_) => {
-                debug_assert!(false, "close_enumeration: a watch that runs mints nothing");
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -625,17 +582,16 @@ mod tests {
     //! for the tests of this module's files; then the unit's own.
 
     use super::{
-        AbsorbMode, AnchorState, Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration,
-        PathScope, Reaction, Run, SpawnState, StableReason, TreeSnapshot, Walk, Watch, WatchOrigin,
-        WatchState, WindowOrigin,
+        AnchorState, Baseline, ClassSet, DescentFinding, HeldAnchor, PathScope, Reaction, Run,
+        SpawnState, StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState, WindowOrigin,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
     use crate::tree::Tree;
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
-        CorrelationId, DescentWitness, EntryKind, EntryPath, ProbeCorrelation, ProbeFailure,
-        ResourceId, ResourceKind, ScanConfig, StateLabel, SubtreeScan, UnwatchableKind,
-        WatchRequest, WindowTrigger,
+        AbsorbMode, CorrelationId, DescentWitness, EntryKind, EntryPath, ProbeCorrelation,
+        ProbeFailure, ResourceId, ResourceKind, ScanConfig, StateLabel, SubtreeScan,
+        UnwatchableKind, WatchRequest, WindowTrigger,
     };
     use std::path::Path;
     use std::sync::Arc;
@@ -697,6 +653,16 @@ mod tests {
     /// The fixtures' watch at `resource`, at rest holding its anchor as `kind`.
     fn at_rest(resource: ResourceId, kind: ResourceKind) -> Watch {
         holding(founded(resource), kind)
+    }
+
+    /// The fixtures' watch at rest on a directory, its `absorb` window armed until `expiry`.
+    fn absorbing(expiry: Instant) -> Watch {
+        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
+        let Reaction::Spawn(state) = &mut watch.state.reaction else {
+            panic!("a watch a request declared runs");
+        };
+        state.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
+        watch
     }
 
     /// `watch`, which holds its anchor, is in a burst before its fire, to read its tree whole from
@@ -778,8 +744,7 @@ mod tests {
         );
     }
 
-    /// A first view over a baseline never set is the baseline; a later one moves it only through a
-    /// rebase.
+    /// A first view over a baseline never set is the baseline, and a later one leaves it.
     #[test]
     fn a_first_view_is_the_baseline() {
         let resource = ResourceId::default();
@@ -792,10 +757,6 @@ mod tests {
         watch.state.install_view(listing(2));
         assert_eq!(watch.state.baseline(), &first, "a view stands");
         assert!(watch.state.differs());
-
-        watch.state.rebase_baseline(&watch.seat.path);
-        assert_eq!(watch.state.baseline(), &Baseline::Snapshot(listing(2)));
-        assert!(!watch.state.differs());
     }
 
     /// An anchor that appeared is measured against absence: every entry its view holds is created.
@@ -846,11 +807,6 @@ mod tests {
             let request = discovery_request("disc", "/srv/*/log");
             holding(Watch::requested(resource, &request), ResourceKind::Dir)
         };
-        let absorbing = || {
-            let mut watch = subtree();
-            watch.state.arm_absorb(Instant::now() + MAX_SETTLE, AbsorbMode::ConsumeOnFirst);
-            watch
-        };
         let holds = |mut watch: Watch, asked| {
             start(&mut watch, asked, Instant::now());
             watch.state.holds_ancestors_as()
@@ -861,7 +817,8 @@ mod tests {
         assert_eq!(holds(subtree(), asked), dir, "a burst asked for quiet holds");
         assert_eq!(holds(read(&[1]), None), None, "a cold one does not");
         assert_eq!(holds(read(&[1, 2]), None), dir, "one that differs already does");
-        assert_eq!(holds(absorbing(), asked), None, "a burst that folds runs nothing");
+        let folding = absorbing(Instant::now() + MAX_SETTLE);
+        assert_eq!(holds(folding, asked), None, "a burst that folds runs nothing");
         assert_eq!(holds(chain(), asked), None, "a pattern's burst runs no command");
         assert_eq!(subtree().state.holds_ancestors_as(), None, "a watch at rest holds no one");
         let mut fired = at_rest(resource, ResourceKind::File);
@@ -934,67 +891,20 @@ mod tests {
         let before = Instant::now();
         let armed = before + SETTLE;
         let ends = armed + SETTLE;
-        let absorbing = |expiry: Option<Instant>| {
-            let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-            if let Some(expiry) = expiry {
-                watch.state.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
-            }
-            watch
-        };
-        let folds = |woken, expiry| {
-            let mut watch = absorbing(expiry);
+        let folds = |woken, mut watch: Watch| {
             start(&mut watch, None, woken);
             watch.state.folds()
         };
 
-        assert!(folds(armed, Some(ends)), "woken inside it");
-        assert!(folds(before, Some(ends)), "met by its arming");
-        assert!(folds(before, Some(armed)), "met by one of no width");
-        assert!(!folds(ends, Some(ends)), "woken as it ends");
-        assert!(!folds(armed, None), "no window");
-        let mut watch = absorbing(Some(ends));
+        assert!(folds(armed, absorbing(ends)), "woken inside it");
+        assert!(folds(before, absorbing(ends)), "met by its arming");
+        assert!(folds(before, absorbing(armed)), "met by one of no width");
+        assert!(!folds(ends, absorbing(ends)), "woken as it ends");
+        assert!(!folds(armed, at_rest(ResourceId::default(), ResourceKind::Dir)), "no window");
+        let mut watch = absorbing(ends);
         assert!(!watch.state.folds(), "at rest");
         fire(&mut watch, run(1, 1));
         assert!(!watch.state.folds(), "past its fire");
-    }
-
-    /// `note_absorb_fold` bumps `absorb_count` **unconditionally** (the fold happened), then retires
-    /// the window only when the current window is a `ConsumeOnFirst`. `PersistUntil` survives the
-    /// bump; an unarmed (`None`) window stays `None` while the count still advances.
-    #[test]
-    fn note_absorb_fold_bumps_count_and_consumes_only_consume_on_first() {
-        let resource = ResourceId::default();
-        let base = Instant::now();
-
-        // ConsumeOnFirst: count bumps, window retires.
-        let mut consume = at_rest(resource, ResourceKind::Dir);
-        consume.state.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
-        consume.state.note_absorb_fold();
-        assert_eq!(spawn_state(&consume).absorb_count(), 1);
-        assert!(
-            consume.state.absorb_window_if_live(base).is_none(),
-            "ConsumeOnFirst retires on the first fold",
-        );
-
-        // PersistUntil: count bumps, window stands.
-        let mut persist = at_rest(resource, ResourceKind::Dir);
-        persist.state.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
-        persist.state.note_absorb_fold();
-        assert_eq!(spawn_state(&persist).absorb_count(), 1);
-        assert!(
-            persist.state.absorb_window_if_live(base).is_some(),
-            "PersistUntil survives the fold"
-        );
-
-        // No window: count still bumps unconditionally, stays None.
-        let mut unarmed = at_rest(resource, ResourceKind::Dir);
-        unarmed.state.note_absorb_fold();
-        assert_eq!(
-            spawn_state(&unarmed).absorb_count(),
-            1,
-            "the bump is unconditional — the fold happened even with no live window",
-        );
-        assert!(unarmed.state.absorb_window_if_live(base).is_none());
     }
 
     /// A conclusion that owed no run counts where something asked its burst for quiet, and nowhere
@@ -1079,15 +989,6 @@ mod tests {
             Arc::ptr_eq(parameters.spawn.program(), request.parameters.spawn.program()),
             "Watch::requested must not allocate a new ActionProgram",
         );
-    }
-
-    /// A dynamic watch's edge aimed at a watch that runs is a routing error: loud in a debug build,
-    /// and in a release build no line is made.
-    #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "a watch that runs mints nothing"))]
-    fn narrate_once_on_a_watch_that_runs_is_loud_in_debug_and_makes_no_line() {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        assert!(!watch.state.narrate_once(MintNarration::FanoutThreshold));
     }
 
     /// An anchor's loss hands back what was held of it and leaves the baseline and the prefix,

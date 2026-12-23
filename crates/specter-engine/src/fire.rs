@@ -29,10 +29,10 @@ impl Engine {
     /// - otherwise it is handed the difference ([`Self::emit`]): the burst awaits its run, or pins
     ///   where none started.
     ///
-    /// While it is held in `Draining` all it read is owed still. Otherwise it ends here, and what
-    /// its conclusion proved is discharged first ([`crate::watch::ViewDebt::discharge`]): the fire
-    /// takes its place, or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and it
-    /// ends, another born on what is owed still ([`Self::end_burst`]).
+    /// While it is held in `Draining` all it read is owed still. Otherwise the watch is told which
+    /// it came to, in one turn: the run it crosses its fire to await
+    /// ([`crate::watch::WatchState::fire_burst`]), or the pin
+    /// ([`crate::watch::WatchState::pin_burst`]).
     pub(crate) fn conclude(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
@@ -67,16 +67,10 @@ impl Engine {
                 }
             }
         };
-        self.write_burst(id, step, |held, _, _| held.debt_mut().discharge(reason));
-        match run {
-            Some(run) => {
-                self.write_burst(id, step, |held, _, _| held.fire_burst(run, reason));
-            }
-            None => {
-                self.rebase_baseline(id);
-                self.end_burst(id, step);
-            }
-        }
+        self.lend(id, step, |state, turn| match run {
+            Some(run) => state.fire_burst(run, reason, turn),
+            None => state.pin_burst(reason, turn),
+        });
     }
 
     /// Hand `id`, a watch that runs, the view's difference from its baseline
@@ -87,10 +81,8 @@ impl Engine {
     /// forced the conclusion (`reason`), every Effect is told so, and its line says what last opened
     /// the window the deadline cut short.
     ///
-    /// Returns the [`Run`] of the Effects the step then runs, or `None` where it runs none. A watch
-    /// that ran is counted ([`crate::watch::WatchState::record_fired`]) and narrated once
-    /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends as its commands
-    /// do ([`crate::watch::WatchState::on_effect_complete`]).
+    /// Returns the [`Run`] of the Effects the step then runs, said in one line
+    /// ([`Diagnostic::WatchFired`], counting a per-file run's files), or `None` where it runs none.
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) -> Option<Run> {
         let watch = self.watches.get(id)?;
@@ -151,18 +143,7 @@ impl Engine {
             }
         };
         step.say(Diagnostic::WatchFired { watch: watch.reference(id), count: run.len(), forced });
-        if let Some(watch) = self.watches.get_mut(id) {
-            watch.state.record_fired(run.len(), step.now);
-        }
         Some(run)
-    }
-
-    /// Move `id`'s baseline to its view, but for what is kept of it
-    /// ([`crate::watch::WatchState::rebase_baseline`]).
-    pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
-        if let Some(watch) = self.watches.get_mut(id) {
-            watch.state.rebase_baseline(&watch.seat.path);
-        }
     }
 
     /// Rest each draining watch ([`crate::watch::Watches::draining`]) that nothing holds

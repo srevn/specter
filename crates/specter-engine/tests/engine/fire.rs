@@ -630,9 +630,10 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
     assert_eq!(history.fire_count, 0);
 }
 
-/// A per-file run of two files is one line counting both, and counts their completions alike, a
-/// failure first, then ends at its last: the watch keeps how its run ended there — two commands,
-/// one failed, as it ended — and says the failure there, and nothing at the first.
+/// A per-file run of two files is one line counting both, as the watch's own count does, and counts
+/// their completions alike, a failure first, then ends at its last: the watch keeps how its run ended
+/// there — two commands, one failed, as it ended — and says the failure there, and nothing at the
+/// first.
 #[test]
 fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut harness = Harness::new(["/src/"]);
@@ -651,6 +652,10 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         _ => None,
     });
     assert_eq!(counted, Some(2), "the run's line counts both files");
+    let ReactionAccount::Spawn { history, .. } = harness.watch("fmt").reaction() else {
+        panic!("a watch runs its program")
+    };
+    assert_eq!(history.fire_count, 2, "and so does the watch");
     let commands = NonZeroU32::new(2).expect("two files");
     let awaiting = |ended| StateAccount::Awaiting { commands, ended };
     assert_eq!(harness.watch("fmt").state(harness.now()), awaiting(0));

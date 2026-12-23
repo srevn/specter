@@ -172,7 +172,7 @@ impl MintSpec {
 
 /// A line a dynamic watch makes once in its lifetime ([`MintState::narrate_once`]).
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum MintNarration {
+pub(in crate::watch) enum MintNarration {
     /// [`specter_core::Diagnostic::DiscoveryFanoutThreshold`]: its matches grew past the warning
     /// threshold.
     FanoutThreshold,
@@ -236,7 +236,7 @@ impl MintState {
 
 #[cfg(test)]
 mod tests {
-    use super::{MintEntry, MintNarration, MintState, SpawnState};
+    use super::{AbsorbMode, MintEntry, MintNarration, MintState, SpawnState};
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
 
@@ -255,6 +255,29 @@ mod tests {
         state.record_fired(NonZeroU32::new(3).expect("three"), t1);
         assert_eq!(state.history().fire_count, 4, "second fire aggregates: 1 + 3 = 4");
         assert_eq!(state.history().last_fired_at, Some(t1), "timestamp advances");
+    }
+
+    /// A fold is counted whatever window took it in, or none, and spends the window where the mode
+    /// it holds then is [`AbsorbMode::ConsumeOnFirst`]: one that persists stands.
+    #[test]
+    fn a_fold_is_counted_and_spends_a_one_shot_window_alone() {
+        let now = Instant::now();
+        let expiry = now + Duration::from_millis(10);
+        for (mode, stands) in [
+            (Some(AbsorbMode::ConsumeOnFirst), false),
+            (Some(AbsorbMode::PersistUntil), true),
+            (None, false),
+        ] {
+            let mut state = SpawnState::default();
+            if let Some(mode) = mode {
+                state.arm_absorb(expiry, mode);
+            }
+
+            state.note_absorb_fold();
+
+            assert_eq!(state.absorb_count(), 1, "{mode:?}");
+            assert_eq!(state.absorb_window_if_live(now).is_some(), stands, "{mode:?}");
+        }
     }
 
     /// Each line is made once in a dynamic watch's lifetime, and making one leaves the other unmade.

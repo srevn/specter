@@ -1,11 +1,43 @@
-//! What a watch's run comes to as its commands end: each is counted, and the last ends the run, how
-//! it ended kept and said, the baseline moved over the run's input and its one read sent.
+//! What a watch's burst comes to once it concludes: a run it crosses its fire to await, until its
+//! commands have ended, or a pin; a dynamic watch's pass, as it closes; and the window of an
+//! operator's `absorb`, under which a burst that would run pins.
 
+use crate::discovery::UnsupportedMatch;
 use crate::watch::turn::Turn;
-use crate::watch::{AnchorState, AwaitVerdict, Reaction, RunEnd, WatchState};
-use specter_core::{CorrelationId, Diagnostic, EffectOutcome};
+use crate::watch::{
+    AnchorState, AwaitVerdict, MintNarration, Reaction, Run, RunEnd, StableReason, WatchState,
+};
+use specter_core::{AbsorbMode, CorrelationId, Diagnostic, EffectOutcome};
+use std::time::Duration;
+
+/// A dynamic watch that holds more matches than this makes [`Diagnostic::DiscoveryFanoutThreshold`],
+/// once in its lifetime: the pattern is matching more targets than typical — likely a too-broad
+/// pattern.
+const FANOUT_WARNING_THRESHOLD: usize = 1000;
 
 impl WatchState {
+    /// Its burst, concluded by `reason`, crosses its fire and awaits `run`
+    /// ([`crate::watch::HeldAnchor::fire_burst`]), counted, for its Effects are out.
+    pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason, turn: &Turn<'_>) {
+        let Self { anchor: AnchorState::Held(held), reaction: Reaction::Spawn(state), .. } = self
+        else {
+            debug_assert!(false, "fire_burst: a watch that runs nothing (watch = {:?})", turn.id());
+            return;
+        };
+        state.record_fired(run.len(), turn.now());
+        held.fire_burst(run, reason);
+    }
+
+    /// Its burst, concluded by `reason`, starts no run, and pins
+    /// ([`crate::watch::HeldAnchor::pin_burst`]).
+    pub(crate) fn pin_burst(&mut self, reason: &StableReason, turn: &Turn<'_>) {
+        let Self { anchor: AnchorState::Held(held), baseline, .. } = self else {
+            debug_assert!(false, "pin_burst: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        held.pin_burst(reason, baseline, turn.now(), turn.spec());
+    }
+
     /// The command of the Effect minted `correlation` ended as `outcome` says, and counts toward
     /// the run the watch awaits ([`crate::watch::HeldAnchor::note_effect_completion`]), whose last
     /// ends it ([`Self::end_run`]). One no run awaits is said
@@ -57,5 +89,70 @@ impl WatchState {
         // what was said since holding its fire-time state there.
         baseline.rebase(held, &turn.seat().path);
         held.read_after_run(turn);
+    }
+
+    /// An operator arms the watch's `absorb` window, or arms it again: the last writer wins, over
+    /// the whole window, and each is said ([`Diagnostic::AbsorbArmed`]), so a `tail` sees every arm
+    /// and not the folds alone. `None` is a one-shot window one `settle` of the watch wide
+    /// ([`AbsorbMode::ConsumeOnFirst`]), to cover a single expected replication; `Some(duration)`
+    /// one of that width ([`AbsorbMode::PersistUntil`]), to cover a run of them. One of no width
+    /// (`--for 0s`) takes in the burst in flight and nothing after it.
+    ///
+    /// The window takes in a burst it finds before its fire, as one woken inside it
+    /// ([`Self::folds`]): the replication's events may open a burst before the operator's word
+    /// arrives. That burst holds nothing back from then on ([`Self::holds_ancestors_as`]), and
+    /// nothing holds it back: one that drains rests for its reconfirm read, which folds.
+    ///
+    /// A dynamic watch runs nothing to fold: asked of one it is its caller's breach, loud in a debug
+    /// build, and arms nothing.
+    pub(crate) fn on_absorb(&mut self, duration: Option<Duration>, turn: &mut Turn<'_>) {
+        let Reaction::Spawn(state) = &mut self.reaction else {
+            debug_assert!(false, "on_absorb: a watch that runs nothing (watch = {:?})", turn.id());
+            return;
+        };
+        let (width, mode) = match duration {
+            Some(duration) => (duration, AbsorbMode::PersistUntil),
+            None => (turn.spec().settle, AbsorbMode::ConsumeOnFirst),
+        };
+        state.arm_absorb(turn.now() + width, mode);
+        turn.say(Diagnostic::AbsorbArmed { watch: turn.reference(), mode });
+        // Read before it folds, as at every release: what no watch speaks for may have moved since
+        // it drained, and left out of the fold would be run on later.
+        if let Some(held) = self.held_mut().filter(|held| held.is_draining()) {
+            held.rest_burst(turn.spec());
+        }
+    }
+
+    /// A dynamic watch's pass is over, and leaves it `minted_count` matches, one kept beneath a
+    /// denied directory among them. It says, each once in its lifetime, that the pass went on without
+    /// a match no watch can anchor, `unsupported` ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]),
+    /// and that its matches grew past [`FANOUT_WARNING_THRESHOLD`]; and its enumeration closes, the
+    /// set the pass leaves being certified.
+    pub(crate) fn close_pass(
+        &mut self, minted_count: usize, unsupported: Option<&UnsupportedMatch>, turn: &mut Turn<'_>,
+    ) {
+        let Reaction::Mint { state, .. } = &mut self.reaction else {
+            debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
+            return;
+        };
+        if let Some(UnsupportedMatch { dir, name, kind }) = unsupported
+            && state.narrate_once(MintNarration::UnsupportedAnchorKind)
+        {
+            turn.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
+                watch: turn.reference(),
+                path: dir.join(name.as_str()).into(),
+                kind: *kind,
+            });
+        }
+        // The count first: a pass below the threshold leaves its line unmade.
+        if minted_count > FANOUT_WARNING_THRESHOLD
+            && state.narrate_once(MintNarration::FanoutThreshold)
+        {
+            turn.say(Diagnostic::DiscoveryFanoutThreshold {
+                watch: turn.reference(),
+                count: minted_count,
+            });
+        }
+        state.close_enumeration();
     }
 }

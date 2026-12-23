@@ -174,9 +174,6 @@ impl Engine {
     #[track_caller]
     pub(crate) fn end_burst(&mut self, id: WatchId, step: &mut Step) {
         self.write_burst(id, step, HeldAnchor::end_burst);
-        // A pin has moved the baseline before this, past the loan: where the view alone kept the
-        // hold, it was gone before the burst was, and the loan met none to drop.
-        step.hold_dropped = true;
     }
 
     #[track_caller]

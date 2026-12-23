@@ -12,7 +12,7 @@ use crate::watch::{HeldAnchor, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ResourceId, ResourceKind, ScanPath, SettleSpec, WatchId, WatchRequest, Watcher,
+    ResourceId, ResourceKind, ScanPath, WatchId, WatchRequest, Watcher,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -146,14 +146,6 @@ impl Engine {
         let watch = self.watches.get(id).expect("a watch is held from its filing");
         step.say(Diagnostic::WatchAttached { watch: watch.reference(id) });
         id
-    }
-
-    /// What `id`'s bursts are timed by ([`Watches::settle_spec`]): a match's is its dynamic watch's.
-    /// Read where an instant or a window is written, so a rebind moves the next one and leaves one
-    /// written as it is. `None` for a number the registry lacks.
-    #[must_use]
-    pub(crate) fn settle_spec(&self, id: WatchId) -> Option<SettleSpec> {
-        self.watches.get(id).map(|watch| self.watches.settle_spec(watch))
     }
 
     /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. The read it

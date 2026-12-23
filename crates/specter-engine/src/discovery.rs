@@ -3,10 +3,10 @@
 //!
 //! A dynamic watch walks its chain and stamps a watch on each match ([`crate::watch::Reaction`]'s
 //! `Mint`). It fires attachments and detachments, never Effects, so nothing here writes burst state
-//! or meets the Draining gate: the burst leaves through the ordinary silent seal. What it mints comes
-//! and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed
-//! where its anchor appeared ([`crate::watch::WatchState::hold_anchor`]); its matches leave before
-//! it does ([`Engine::detach`]).
+//! or meets the Draining gate: the burst pins, as any that starts no run. What it mints comes and
+//! goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed where
+//! its anchor appeared ([`crate::watch::WatchState::hold_anchor`]); its matches leave before it does
+//! ([`Engine::detach`]).
 //!
 //! A pass reads the view once, beside the Tree and the baseline, into a [`MatchSet`] — the matches
 //! `T`, each at its slot — and holds it against the matches the dynamic watch holds, `M`
@@ -30,7 +30,7 @@
 use crate::Engine;
 use crate::step::Step;
 use crate::tree::Tree;
-use crate::watch::{HeldAnchor, MintNarration, Reaction};
+use crate::watch::{HeldAnchor, Reaction};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
@@ -40,11 +40,6 @@ use specter_core::{
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-
-/// A dynamic watch that holds more matches than this makes [`Diagnostic::DiscoveryFanoutThreshold`],
-/// once in its lifetime: the pattern is matching more targets than typical — likely a too-broad
-/// pattern.
-const FANOUT_WARNING_THRESHOLD: usize = 1000;
 
 /// How the branch a match sits in stood in the baseline the pass reconciles against.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,10 +62,10 @@ struct Match {
 /// A match no watch can anchor ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept as its
 /// directory's path and its name: it may have no slot, and the two are joined only for the line a
 /// dynamic watch makes once.
-struct UnsupportedMatch {
-    dir: Arc<Path>,
-    name: CompactString,
-    kind: UnwatchableKind,
+pub(crate) struct UnsupportedMatch {
+    pub(crate) dir: Arc<Path>,
+    pub(crate) name: CompactString,
+    pub(crate) kind: UnwatchableKind,
 }
 
 /// What a certified snapshot says of a pattern, read beside the Tree and the baseline.
@@ -179,7 +174,8 @@ pub(crate) fn narrate_denied(watch: &WatchRef, denied: &NonEmptyPathSet, step: &
 impl Engine {
     /// Reconcile the matches the dynamic watch `discovery` holds against its view — what its
     /// conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
-    /// then [`Self::mint_missing`] at each match, [`Self::reap_vanished`] and [`Self::close_pass`].
+    /// then [`Self::mint_missing`] at each match and [`Self::reap_vanished`], and the dynamic watch
+    /// is told what they leave it ([`crate::watch::WatchState::close_pass`]).
     ///
     /// Matches go in path order, which is the order the step says their lines in, and identically
     /// driven engines mint identical numbers. Every mint precedes every reap, so no number a reap
@@ -212,7 +208,7 @@ impl Engine {
             &mut self.tree,
             watch.seat.anchor,
             root,
-            // The seal that follows rebases the baseline onto `root`; until then it is the prior.
+            // The pin that follows moves the baseline to `root`; until then it is the prior.
             PriorDir::root(watch.state.baseline().dir(), root.root_metadata().fs_id()),
             chain.terminus_depth(),
         );
@@ -220,7 +216,11 @@ impl Engine {
             self.mint_missing(discovery, matched, miss, step);
         }
         self.reap_vanished(discovery, &matches, step);
-        self.close_pass(discovery, &matches, step);
+        // Counted once the pass has reaped, or what vanished would count toward the fan-out.
+        let minted_count = self.watches.minted(discovery).len();
+        self.lend(discovery, step, |state, turn| {
+            state.close_pass(minted_count, matches.unsupported.as_ref(), turn);
+        });
     }
 
     /// Mint `template`'s match at `matched` unless it holds one there. In a branch that stood the
@@ -254,35 +254,6 @@ impl Engine {
         for watch in vanished {
             self.detach(watch, DetachReason::MatchVanished, step);
         }
-    }
-
-    /// Name the match the pass went on without, hold the fan-out to its threshold, and close the
-    /// dynamic watch's enumeration: the set the pass leaves is certified.
-    fn close_pass(&mut self, template: WatchId, matches: &MatchSet, step: &mut Step) {
-        // The live total, a match kept beneath a denied directory included, compared before the line
-        // is spent: a pass below the threshold leaves it unmade.
-        let count = self.watches.minted(template).len();
-        let Some(watch) = self.watches.get_mut(template) else {
-            return;
-        };
-        if let Some(skipped) = &matches.unsupported
-            && watch.state.narrate_once(MintNarration::UnsupportedAnchorKind)
-        {
-            step.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
-                watch: watch.reference(template),
-                path: skipped.dir.join(skipped.name.as_str()).into(),
-                kind: skipped.kind,
-            });
-        }
-        if count > FANOUT_WARNING_THRESHOLD
-            && watch.state.narrate_once(MintNarration::FanoutThreshold)
-        {
-            step.say(Diagnostic::DiscoveryFanoutThreshold {
-                watch: watch.reference(template),
-                count,
-            });
-        }
-        watch.state.close_enumeration();
     }
 }
 

@@ -404,7 +404,7 @@ impl ViewDebt {
     /// A conclusion by `reason` proved all that is owed, but where a read found motion no event had
     /// said ([`WindowTrigger::Surprise`]) and the deadline cut its window short: nothing will
     /// announce the next motion there, so it stays owed.
-    pub(crate) fn discharge(&mut self, reason: &StableReason) {
+    pub(super) fn discharge(&mut self, reason: &StableReason) {
         match reason {
             StableReason::Forced(WindowOrigin { by: WindowTrigger::Surprise, .. }) => {}
             StableReason::Natural | StableReason::Forced(_) => self.owed = PathScope::default(),
