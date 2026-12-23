@@ -27,8 +27,9 @@ use std::sync::Arc;
 /// ask for a directory again.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum ClaimKey {
-    /// The watch's own anchor, `Watch.anchor`: held, or, on a watch that holds no anchor, awaiting
-    /// the answer that holds it — inside a step's round alone. Mask is `Watch.events`.
+    /// The watch's own anchor ([`crate::watch::Seat::anchor`]): held, or, on a watch that holds no
+    /// anchor, awaiting the answer that holds it — inside a step's round alone. Mask is the watch's
+    /// ([`crate::watch::Seat::events`]).
     Anchor(WatchId),
     /// A directory of the watch's path above its anchor: the one it stands on
     /// ([`crate::watch::WatchState::prefix`]), where it waits for the path below or hears its
@@ -36,7 +37,7 @@ pub(crate) enum ClaimKey {
     /// a step's round alone. Mask is `STRUCTURE`.
     Prefix(WatchId),
     /// The watch's view lists the entry at this Resource, below its anchor, and the commit that
-    /// showed it asked for this slot's watch. Mask is `Watch.events`, or no class for a mount point,
+    /// showed it asked for this slot's watch. Mask is the watch's, or no class for a mount point,
     /// which is watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot
     /// but each (Resource, watch) pair holds at most one entry.
     Descendant(WatchId),

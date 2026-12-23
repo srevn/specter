@@ -14,9 +14,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 /// Re-watch with a widened mask should make new event classes deliverable. Specifically: a
-/// CONTENT-only registration filters out a `metadata` change; widening to `CONTENT | METADATA` (a
-/// fresh `Watch` op the engine emits when `Resource.events_union` changes) reports it, and a
-/// subsequent chmod then fires a `metadata` change.
+/// CONTENT-only registration filters out a `metadata` change; widening to `CONTENT | METADATA`, as
+/// the engine asks where the union of a slot's claims moves, reports it, and a subsequent chmod then
+/// fires a `metadata` change.
 #[test]
 fn rewatch_with_widened_mask_delivers_new_classes() {
     let temp_dir = TempDir::new().unwrap();
