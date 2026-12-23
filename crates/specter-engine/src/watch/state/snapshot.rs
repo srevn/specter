@@ -69,7 +69,9 @@ impl TreeSnapshot {
     /// where there are none, stands against this tree's read of that entry. `None` where it holds
     /// no such read: of a name it does not list, or of one below a leaf.
     #[must_use]
-    pub(crate) fn compare(&self, names: &[&str], bound: EntryStat) -> Option<ViewVerdict> {
+    pub(in crate::watch) fn compare(
+        &self, names: &[&str], bound: EntryStat,
+    ) -> Option<ViewVerdict> {
         Some(match (self, names) {
             (Self::File(leaf), []) => ViewVerdict::leaf(leaf, bound),
             (Self::Dir(root), []) => ViewVerdict::dir(root.root_metadata(), bound),
@@ -92,7 +94,7 @@ impl TreeSnapshot {
 
 /// How an entry a bind found stands against a tree's read of it ([`TreeSnapshot::compare`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ViewVerdict {
+pub(in crate::watch) enum ViewVerdict {
     /// The bind found what the tree holds.
     AsRead,
     /// The object the tree holds, moved since it was read: a directory's listing, or a file.

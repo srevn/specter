@@ -329,7 +329,6 @@ mod tests {
     use crate::probe::ProbeOp;
     use crate::step::StepOutput;
     use crate::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
-    use crate::watch::DescentFinding;
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
@@ -422,18 +421,24 @@ mod tests {
     }
 
     /// A read denied at its anchor, a Seed's, a closing read or the one after a run, rests the watch
-    /// on that denial, never on a refusal of the anchor's watch. The denial is the read's answer,
-    /// so none is left to cancel; and it takes the anchor from the watch, so a doubt of its hold,
-    /// which would find that anchor there and read it again, takes no look.
+    /// on that denial: it says the read failed and that the watch is parked, on no refusal of the
+    /// anchor's watch, and nothing besides. The denial is the read's answer, so none is left to
+    /// cancel; and it takes the anchor from the watch, so a doubt of its hold, which would find that
+    /// anchor there and read it again, takes no look.
     #[test]
     fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
         for mut harness in [seeding(), reading(), rebasing(), rebasing_in_doubt()] {
             let denial = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
             let denied = harness.answer("w", denial);
             assert!(denied.probe_ops.is_empty(), "{:?}", denied.probe_ops);
-            let watch = harness.watch("w").id();
-            let parked = harness.engine().watches.get(watch).expect("parked");
-            assert_eq!(parked.state.finding(), Some(DescentFinding::Denied(parked.seat.anchor)));
+            assert!(
+                matches!(
+                    denied.diagnostics[..],
+                    [Diagnostic::ProbeFailed { .. }, Diagnostic::WatchParked { refusal: None, .. }]
+                ),
+                "{:?}",
+                denied.diagnostics
+            );
         }
     }
 

@@ -43,7 +43,7 @@ impl EntryNote {
     /// it: what moved, as an event there would say it, and another object under the name as the read
     /// one's departure. `None` where the bind found it as read.
     #[must_use]
-    pub(crate) fn from_verdict(path: &Arc<Path>, verdict: ViewVerdict) -> Option<Self> {
+    pub(in crate::watch) fn from_verdict(path: &Arc<Path>, verdict: ViewVerdict) -> Option<Self> {
         match verdict {
             ViewVerdict::AsRead => None,
             ViewVerdict::Moved(ResourceKind::Dir) => Some(Self::Listing(Arc::clone(path))),

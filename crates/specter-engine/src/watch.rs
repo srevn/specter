@@ -22,7 +22,7 @@ pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
     Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach, Reaction,
-    Run, StableReason, ViewVerdict, Walk, diff_tree,
+    Run, StableReason, Walk, diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
@@ -34,7 +34,7 @@ use specter_core::{
 };
 use state::{
     ActiveBurst, AnchorState, AnchorView, AwaitVerdict, DescentState, MintNarration, MintSpec,
-    MintState, PathScope, SpawnState, ViewDebt,
+    MintState, PathScope, SpawnState, ViewDebt, ViewVerdict,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -306,16 +306,6 @@ impl WatchState {
         self.held()?.view()
     }
 
-    /// What stopped the watch's path where it last came to rest; `None` where it has not, or holds
-    /// its anchor.
-    #[must_use]
-    pub(crate) const fn finding(&self) -> Option<DescentFinding> {
-        match &self.anchor {
-            AnchorState::Pending(descent) => descent.finding(),
-            AnchorState::Held(_) => None,
-        }
-    }
-
     /// The directory of its path its claim above its anchor stands on.
     #[must_use]
     pub(crate) const fn prefix(&self) -> Option<ResourceId> {
@@ -450,14 +440,6 @@ impl WatchState {
         };
         let Seat { path, scan_config, .. } = turn.seat();
         held.debt.sort(diff, &root.under(path), prior, answer, scan_config.proof_classes())
-    }
-
-    /// Its path was seen incomplete ([`DescentState::note_incomplete`]). Nothing where it holds its
-    /// anchor.
-    pub(crate) const fn note_incomplete(&mut self) {
-        if let AnchorState::Pending(descent) = &mut self.anchor {
-            descent.note_incomplete();
-        }
     }
 
     /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
@@ -597,8 +579,10 @@ mod tests {
     fn a_new_watch_holds_no_anchor() {
         let resource = ResourceId::default();
         let watch = founded(resource);
-        assert!(watch.state.held().is_none());
-        assert_eq!((watch.state.finding(), watch.state.prefix()), (None, None));
+        let AnchorState::Pending(descent) = &watch.state.anchor else {
+            panic!("a founding holds no anchor");
+        };
+        assert_eq!((descent.finding(), watch.state.prefix()), (None, None));
         assert_eq!(watch.state.baseline(), &Baseline::Unset);
         // It keeps nothing of a run: no window armed, no fold, no fire.
         let state = spawn_state(&watch);

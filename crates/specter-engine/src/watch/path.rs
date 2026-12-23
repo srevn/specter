@@ -1,16 +1,34 @@
-//! A watch's way to its anchor: the directory of its path it stands on, its anchor held and lost by
-//! one act each, and what it rests on where its path stops.
+//! A watch's way to its anchor: the directory of its path it stands on, what it does with a look
+//! down that path and with news of the watches it claims there, its anchor held and lost by one act
+//! each, and what it rests on where its path stops.
 //!
-//! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile waits,
-//! at both acts, for the read after the run.
+//! Without its anchor a watch stands by answers: on the directory it waits in by whichever claim's
+//! answer bound that ([`Prefix::stand`]), and at its anchor by its own, which it asks whoever else's
+//! watch stands there ([`WatchState::on_look`]). An answer that finds nothing at the name, or
+//! refuses, is what it rests on, standing on the directory above ([`WatchState::stop`]).
+//!
+//! While it holds its anchor it moves by findings alone. A note says one object left one name, at
+//! some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
+//! the directory it stands on by whichever claim bound that, puts the hold in doubt at most, and
+//! the watch looks down its path in the same step ([`crate::Engine::descend`]). A look says what a
+//! name holds, and a bind that its watch is on it: the anchor is held at the answer that finds
+//! another object there, and lost at the one that finds none or is refused
+//! ([`WatchState::hold_anchor`], [`WatchState::lose_anchor`]).
+//!
+//! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile, to
+//! hold it anew or to lose it, waits for the read after the run.
 
+use crate::claim::SlotNews;
 use crate::tree::ClaimKey;
 use crate::watch::turn::Turn;
-use crate::watch::{AnchorState, DescentFinding, DescentState, HeldAnchor, WatchState};
-use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, LossyPath, ProbeFailure, ResourceId, ResourceKind,
-    WatchRefusal,
+use crate::watch::{
+    AnchorState, DescentFinding, DescentState, HeldAnchor, ViewVerdict, WatchState,
 };
+use specter_core::{
+    ClaimKind, ClassSet, DescentWitness, Diagnostic, LossyPath, ProbeFailure, ResourceId,
+    ResourceKind, WatchRefusal,
+};
+use std::sync::Arc;
 
 /// The directory of its path a watch stands on, by its one claim above its anchor
 /// ([`ClaimKey::Prefix`]): where it waits, or, while it holds its anchor, the nearest directory above
@@ -80,7 +98,7 @@ impl Prefix {
 
     /// The watch comes to stand on `dir`, which its claim holds and an answer bound: its claim on
     /// the directory it leaves, if on another, is let go.
-    pub(super) fn move_to(&mut self, dir: ResourceId, turn: &mut Turn<'_>) {
+    fn move_to(&mut self, dir: ResourceId, turn: &mut Turn<'_>) {
         if let Some(left) = self.0.replace(dir).filter(|&left| left != dir) {
             turn.release(left, ClaimKey::Prefix);
         }
@@ -88,7 +106,7 @@ impl Prefix {
 
     /// Its claim on `dir` is let go, whether the watch stood there or awaited an answer; returns
     /// whether it stood there.
-    pub(super) fn leave(&mut self, dir: ResourceId, turn: &mut Turn<'_>) -> bool {
+    fn leave(&mut self, dir: ResourceId, turn: &mut Turn<'_>) -> bool {
         turn.release(dir, ClaimKey::Prefix);
         self.0.take_if(|prefix| *prefix == dir).is_some()
     }
@@ -100,8 +118,8 @@ impl WatchState {
     ///
     /// - A watch without its anchor claims the one that is there, which asks whoever else's watch
     ///   stands there ([`crate::tree::Tree::claim`]): at the answer it holds it, or loses the claim
-    ///   to an absence or a refusal ([`crate::Engine::on_watch_outcome`]). Where its path stopped,
-    ///   it is stopped too ([`Self::stop`]).
+    ///   to an absence or a refusal ([`Self::on_anchor_news`]). Where its path stopped, it is stopped
+    ///   too ([`Self::stop`]).
     /// - One that holds its anchor, in doubt that it still does, has the anchor's watch asked again,
     ///   by no claim: the answer says whether the anchor is the one it holds. It stands again nearest
     ///   it ([`Prefix::stand_nearest`]). Where its path stopped, or a lookup was refused, the anchor
@@ -127,11 +145,125 @@ impl WatchState {
         }
     }
 
-    /// The anchor's watch is on an object of `kind` the watch has not read, as its slot's answer
-    /// found it ([`crate::Engine::on_watch_outcome`]): the anchor it waited for, or another under
-    /// the name of the one it held. The watch holds it, and reads it whole at once, asked for quiet
-    /// where it appeared ([`HeldAnchor::read_whole_subtree`],
-    /// [`crate::watch::Baseline::appearance`]).
+    /// `news` of its anchor's watch, which it claims ([`crate::Engine::tell`]): a bind holds the
+    /// anchor where the watch waited for it, and where what it bound is not what the view holds
+    /// ([`Self::hold_anchor`]); an answer that finds nothing there, or refuses, loses it, held or
+    /// awaited ([`Self::lose_anchor`]); and a departure puts the hold in doubt.
+    pub(crate) fn on_anchor_news(&mut self, news: SlotNews, turn: &mut Turn<'_>) {
+        let anchor = turn.seat().anchor;
+        match (&self.anchor, news) {
+            // Its claim awaited this answer.
+            (AnchorState::Pending(_), SlotNews::Kept(bound) | SlotNews::Placed(bound)) => {
+                self.hold_anchor(bound.kind(), turn);
+            }
+            // The view is of another object where a run replaced its anchor, whose watch moved at
+            // once, and the read after it took nothing: the watch then holds what its anchor's watch
+            // is on. Past its fire the view is the tree its run was decided on, and the read to come
+            // says what the name holds.
+            (AnchorState::Held(held), SlotNews::Kept(bound)) => {
+                if held.post_fire_burst().is_none()
+                    && held.compare(anchor, bound, turn) == Some(ViewVerdict::Other)
+                {
+                    self.hold_anchor(bound.kind(), turn);
+                }
+            }
+            // Held on where the view has it just as it was bound, and there alone. Unread, the read
+            // in flight may be of the object the last registration was on; moved, what moved it went
+            // unheard, or it is another object under a number the last one freed.
+            (AnchorState::Held(held), SlotNews::Placed(bound)) => {
+                if held.compare(anchor, bound, turn) != Some(ViewVerdict::AsRead) {
+                    self.hold_anchor(bound.kind(), turn);
+                }
+            }
+            (_, SlotNews::Vanished) => self.lose_anchor(DescentFinding::Absent(anchor), turn),
+            (state, SlotNews::Refused(failure)) => {
+                // Said of a claim it held by, and gives up: one that awaited the refused answer held
+                // nothing, and one whose holder awaits its run stays.
+                if let AnchorState::Held(held) = state
+                    && !held.awaits_run()
+                {
+                    turn.say(Diagnostic::WatchClaimPurged {
+                        watch: turn.reference(),
+                        claim: ClaimKind::Anchor,
+                        path: Arc::clone(&turn.seat().path).into(),
+                        failure,
+                    });
+                }
+                self.lose_anchor(DescentFinding::Refused(anchor), turn);
+            }
+            (_, SlotNews::Departed) => turn.doubt_hold(),
+        }
+    }
+
+    /// `news` of the watch of `dir`, a directory of its path, which it stands on or awaits an answer
+    /// of ([`crate::Engine::tell`]). By a bind it stands there. By any other news it stands there
+    /// no more: an answer that finds nothing, or refuses, stops it at `dir` ([`Self::stop`]), and
+    /// after a departure it looks down its path again. A hold that stood there is put in doubt, in
+    /// place of either, by whatever says the directory may be another: a watch placed anew, an
+    /// absence, a departure.
+    pub(crate) fn on_prefix_news(&mut self, dir: ResourceId, news: SlotNews, turn: &mut Turn<'_>) {
+        match news {
+            // Its claim awaited this answer. A watch that waits looks again: its last look is older
+            // than the watch it now stands by.
+            SlotNews::Kept(_) | SlotNews::Placed(_) if self.prefix.dir() != Some(dir) => {
+                self.prefix.move_to(dir, turn);
+                if !self.holds_anchor() {
+                    turn.look_again();
+                }
+            }
+            // It stood there, and was told all that was said since.
+            SlotNews::Kept(_) => {}
+            // It stood there by a registration that may have been on another directory, which puts
+            // in doubt what it knows by that: its hold, or the absence it rests on. A refusal it
+            // rests on is no word of the path, and stands.
+            SlotNews::Placed(_) => match &self.anchor {
+                AnchorState::Held(_) => turn.doubt_hold(),
+                AnchorState::Pending(descent) => {
+                    if descent.finding().is_some_and(|finding| !finding.is_refusal()) {
+                        turn.look_again();
+                    }
+                }
+            },
+            // Its claim goes whichever side of its anchor it is on, so before that is asked. One
+            // that holds its anchor and only awaited `dir` is in no doubt, and climbs.
+            SlotNews::Vanished => {
+                if self.prefix.leave(dir, turn) && self.holds_anchor() {
+                    turn.doubt_hold();
+                } else {
+                    self.stop(DescentFinding::Absent(dir), turn);
+                }
+            }
+            // Said of a claim it stood by: one that awaited the refused answer never stood.
+            SlotNews::Refused(failure) => {
+                if self.prefix.leave(dir, turn)
+                    && let Some(path) = turn.path_of(dir)
+                {
+                    turn.say(Diagnostic::WatchClaimPurged {
+                        watch: turn.reference(),
+                        claim: ClaimKind::Prefix,
+                        path: path.into(),
+                        failure,
+                    });
+                }
+                self.stop(DescentFinding::Refused(dir), turn);
+            }
+            SlotNews::Departed => {
+                self.prefix.leave(dir, turn);
+                match &mut self.anchor {
+                    AnchorState::Held(_) => turn.doubt_hold(),
+                    AnchorState::Pending(descent) => {
+                        descent.note_incomplete();
+                        turn.look_again();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The anchor's watch is on an object of `kind` the watch has not read, as a bind found it
+    /// ([`Self::on_anchor_news`]): the anchor it waited for, or another under the name of the one
+    /// it held. The watch holds it, and reads it whole at once, asked for quiet where it appeared
+    /// ([`HeldAnchor::read_whole_subtree`], [`crate::watch::Baseline::appearance`]).
     ///
     /// - Another under the name appeared. What was held of the last goes, the claims under its view
     ///   let go ([`HeldAnchor::replace`]), but for its burst before its fire: that stands, its
@@ -142,7 +274,7 @@ impl WatchState {
     ///
     /// While its run is awaited the finding waits for the read after it, which is then of the whole
     /// subtree ([`HeldAnchor::owe_whole`]), and none of this is done.
-    pub(super) fn hold_anchor(&mut self, kind: ResourceKind, turn: &mut Turn<'_>) {
+    fn hold_anchor(&mut self, kind: ResourceKind, turn: &mut Turn<'_>) {
         let Self { anchor, prefix, baseline, reaction } = self;
         match anchor {
             AnchorState::Held(held) if held.awaits_run() => held.owe_whole(Some(turn.now())),
@@ -202,18 +334,17 @@ impl WatchState {
 
     /// The watch is stopped at `finding`: a look down its path met it ([`Self::on_look`]), its anchor
     /// was lost to it ([`Self::lose_anchor`]), or an ask at the slot of its stand was refused there
-    /// or found nothing ([`crate::Engine::refuse`], [`crate::Engine::vanish`]). An absence marks
-    /// its path seen incomplete, believed or not; then the watch comes to stand on the directory
-    /// above the finding's slot, and waits there ([`DescentState::wait`]) — now where it stands
-    /// there, and by the answer where its claim there awaits one
-    /// ([`crate::Engine::on_watch_outcome`]). So an ask's finding climbs: a watch refused the
-    /// directory it would stand on, or told nothing is there, stands on the one above, and where it
-    /// ends does not turn on where it stood. Where no directory is above, `/` having refused its
-    /// watch, it waits standing where it stood, deaf to its path until an overflow, its anchor's
-    /// slot bound anew ([`crate::Engine::place`]), or a reload that replaces it.
+    /// or found nothing ([`Self::on_prefix_news`]). An absence marks its path seen incomplete,
+    /// believed or not; then the watch comes to stand on the directory above the finding's slot,
+    /// and waits there ([`DescentState::wait`]) — now where it stands there, and by the answer where
+    /// its claim there awaits one ([`Self::on_prefix_news`]). So an ask's finding climbs: a watch
+    /// refused the directory it would stand on, or told nothing is there, stands on the one above,
+    /// and where it ends does not turn on where it stood. Where no directory is above, `/` having
+    /// refused its watch, it waits standing where it stood, deaf to its path until an overflow, its
+    /// anchor's slot bound anew ([`SlotNews::Placed`]), or a reload that replaces it.
     ///
     /// A watch that holds its anchor rests on nothing: where it stands moves, and no more.
-    pub(super) fn stop(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {
+    fn stop(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {
         let Self { anchor, prefix, .. } = self;
         let above = turn.tree().parent(finding.resource());
         match anchor {
@@ -241,14 +372,10 @@ impl DescentState {
         if !self.wait_on(finding) {
             return;
         }
-        // Each slot read below is of the watch's path, which its anchor's holds live.
-        let prefix = match prefix.dir().map(|dir| turn.tree().path_of(dir)) {
+        let prefix = match prefix.dir().map(|dir| turn.path_of(dir)) {
             Some(Some(path)) => Some(LossyPath::from(path)),
             // No line, rather than one that says it stands on none.
-            Some(None) => {
-                debug_assert!(false, "wait: its prefix is gone (watch = {:?})", turn.id());
-                return;
-            }
+            Some(None) => return,
             None => None,
         };
         match (finding, prefix, turn.tree().name(finding.resource())) {
@@ -282,10 +409,9 @@ impl DescentState {
             // The slot's own line may be long past, so the park says the refusal, as the Tree holds
             // it: a copy in the watch's rest would go stale at another watch's ask.
             (DescentFinding::Refused(slot), prefix, _) => {
-                let tree = turn.tree();
-                let refusal = tree
+                let refusal = turn
                     .path_of(slot)
-                    .zip(tree.refusal(slot))
+                    .zip(turn.tree().refusal(slot))
                     .map(|(path, failure)| WatchRefusal { path: path.into(), failure });
                 debug_assert!(
                     refusal.is_some(),

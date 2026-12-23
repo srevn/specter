@@ -17,6 +17,7 @@ use specter_core::{
     ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef,
     listing_at,
 };
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -130,10 +131,27 @@ impl<'s> Turn<'s> {
         self.step.asks.contains_key(&resource)
     }
 
+    /// The path of `resource`, a directory of the watch's path or an entry of its view, which its
+    /// anchor's slot or its claim there holds live. `None` where the Tree lost it, the engine's own
+    /// fault, loud in a debug build at the reader: what was to be said of it goes unsaid.
+    #[track_caller]
+    #[must_use]
+    pub(super) fn path_of(&self, resource: ResourceId) -> Option<Arc<Path>> {
+        let path = self.tree.path_of(resource);
+        debug_assert!(path.is_some(), "path_of: {resource:?} is gone (watch = {:?})", self.id);
+        path
+    }
+
     /// The watch, which holds no anchor, looks down its path again once no ask is left
     /// ([`Step::descents`]).
     pub(super) fn look_again(&mut self) {
         self.step.descents.insert(self.id);
+    }
+
+    /// The hold the watch has of its anchor is in doubt: it looks down its path once no ask is left,
+    /// to say whether it still does ([`Step::doubts`]).
+    pub(super) fn doubt_hold(&mut self) {
+        self.step.doubts.insert(self.id);
     }
 
     /// What a read takes of the watch's view because no kernel watch speaks for it
@@ -235,27 +253,10 @@ impl Engine {
     }
 }
 
-/// The same of a claim's holder, which may hold no anchor. Nothing of a number the registry lacks:
-/// a claim that outlives its watch is the breach of the removal that left it.
+/// The same of an anchor's loss, an act of the state whole, for it takes what is held out of it.
+/// Nothing of a number the registry lacks.
 impl Engine {
-    pub(crate) fn hold_anchor(&mut self, id: WatchId, kind: ResourceKind, step: &mut Step) {
-        self.lend(id, step, |state, turn| state.hold_anchor(kind, turn));
-    }
-
     pub(crate) fn lose_anchor(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
         self.lend(id, step, |state, turn| state.lose_anchor(finding, turn));
-    }
-
-    pub(crate) fn stop(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
-        self.lend(id, step, |state, turn| state.stop(finding, turn));
-    }
-
-    pub(crate) fn move_prefix(&mut self, id: WatchId, dir: ResourceId, step: &mut Step) {
-        self.lend(id, step, |state, turn| state.prefix.move_to(dir, turn));
-    }
-
-    /// Returns whether it stood on `dir`.
-    pub(crate) fn leave_prefix(&mut self, id: WatchId, dir: ResourceId, step: &mut Step) -> bool {
-        self.lend(id, step, |state, turn| state.prefix.leave(dir, turn)) == Some(true)
     }
 }

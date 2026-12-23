@@ -43,6 +43,14 @@ pub(crate) enum ClaimKey {
 }
 
 impl ClaimKey {
+    /// The watch whose claim it is.
+    #[must_use]
+    pub(crate) const fn holder(self) -> WatchId {
+        match self {
+            Self::Anchor(watch) | Self::Prefix(watch) | Self::Descendant(watch) => watch,
+        }
+    }
+
     /// Whether its holder reads the slot's own entry: an anchor's does, by its watch's reads, and a
     /// descendant's, by the walk that lists it. A prefix's holder looks at the names below it.
     pub(super) const fn reads(self) -> bool {

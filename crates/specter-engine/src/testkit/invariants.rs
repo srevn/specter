@@ -42,10 +42,8 @@ pub fn assert_invariants(engine: &Engine) {
     for id in tree.bound().chain(tree.unbound()) {
         let resource = tree.get(id).expect("a marked slot is live");
         for &key in resource.claims().keys() {
-            let (ClaimKey::Anchor(watch) | ClaimKey::Prefix(watch) | ClaimKey::Descendant(watch)) =
-                key;
             let path = resource.path().display();
-            let Some(holder) = watches.get(watch) else {
+            let Some(holder) = watches.get(key.holder()) else {
                 panic!("a claim outlives its watch: {key:?} on {path}");
             };
             assert!(

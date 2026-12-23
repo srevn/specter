@@ -1,15 +1,17 @@
-//! What a watch reads: what it is told for its next read, by an event or an overflow, what falls
-//! due, each read it sends and what that takes, and the rule a walk's root is chosen by.
+//! What a watch reads: what it is told for its next read, by an event, a bind of an entry or an
+//! overflow, what falls due, each read it sends and what that takes, and the rule a walk's root is
+//! chosen by.
 
+use crate::claim::SlotNews;
 use crate::coverage::CoverageClass;
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::turn::Turn;
 use crate::watch::{
-    AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, WatchState,
+    AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, ViewVerdict, WatchState,
 };
 use specter_core::{
-    ClassSet, Diagnostic, DirSnapshot, EntryPath, FsEvent, NonEmptyPathSet, ProofObligation,
-    ResourceKind, WatchId, WindowOrigin, WindowTrigger,
+    ClassSet, Diagnostic, DirSnapshot, EntryPath, EntryStat, FsEvent, NonEmptyPathSet,
+    ProofObligation, ResourceId, ResourceKind, WatchId, WindowOrigin, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -119,6 +121,39 @@ impl WatchState {
         }
     }
 
+    /// `news` of the watch of `entry`, an entry of its view, which answers the watch's own ask or
+    /// another's, as `origin` says ([`crate::Engine::tell`]). Where the view does not hold the entry
+    /// as the ask found it, that is said ([`Diagnostic::BoundNotAsRead`]), and noted for the next
+    /// read as an event is ([`HeldAnchor::note`]), whatever the mask: the entry's watch was asked
+    /// for, and a view that is not the disk with nothing stepped for it is the claim's own falsifier.
+    pub(crate) fn on_entry_news(
+        &mut self, entry: ResourceId, news: SlotNews, origin: NoteOrigin, turn: &mut Turn<'_>,
+    ) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "on_entry_news: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        let Some(path) = turn.path_of(entry) else {
+            return;
+        };
+        let note = match (news, origin) {
+            // A watch that stood vouches for every read but one taken before the entry's own claim
+            // asked; one placed anew, for none.
+            (SlotNews::Kept(bound), NoteOrigin::Own) | (SlotNews::Placed(bound), _) => held
+                .compare(entry, bound, turn)
+                .and_then(|verdict| EntryNote::from_verdict(&path, verdict)),
+            (SlotNews::Vanished, _) => Some(EntryNote::Gone(Arc::clone(&path))),
+            // A refused entry stays in the view, unwatched, and every closing read reads it
+            // ([`Seat::unwatched_entries`]). A departure is told by the event that says it, which
+            // the kernel still owes where a look found it.
+            (SlotNews::Kept(_) | SlotNews::Refused(_) | SlotNews::Departed, _) => return,
+        };
+        if let Some(note) = note {
+            turn.say(Diagnostic::BoundNotAsRead { watch: turn.reference(), path: path.into() });
+            held.note(&note, origin, turn);
+        }
+    }
+
     /// The sensor lost word of its tree, and nothing the watch read before the loss stands:
     ///
     /// - **In a burst past its conclusion** ([`HeldAnchor::has_concluded`]) — it keeps its place
@@ -171,6 +206,17 @@ impl HeldAnchor {
         } else {
             self.take_note(note, origin, turn.now(), turn.spec());
         }
+    }
+
+    /// How `bound`, a bind's stat of what is at `resource`, the anchor or an entry of the view,
+    /// stands against the view's read of it ([`crate::watch::TreeSnapshot::compare`]). `None` where
+    /// the view holds none, as where nothing at the anchor is read.
+    #[must_use]
+    pub(super) fn compare(
+        &self, resource: ResourceId, bound: EntryStat, turn: &Turn<'_>,
+    ) -> Option<ViewVerdict> {
+        let names = turn.tree().names_between(turn.seat().anchor, resource)?;
+        self.view()?.compare(&names, bound)
     }
 
     /// Nothing read vouches for the tree — none of it is read, or an overflow lost word of it — so
