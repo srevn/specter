@@ -2,17 +2,20 @@
 //! lent to one act alone, for what names its watch by a number.
 
 use crate::Engine;
+use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::counter::MonotonicCounter;
+use crate::graft::release_view;
 use crate::probe::ProbeOp;
 use crate::step::Step;
-use crate::tree::Tree;
+use crate::tree::{ClaimKey, Tree};
 use crate::watch::{
-    EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, Walk, Watch, WatchOrigin, WatchState,
+    DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, Walk, Watch,
+    WatchOrigin, WatchState,
 };
 use specter_core::{
-    Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeRead, ProbeRequest,
-    ProofObligation, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, WindowOrigin,
-    listing_at,
+    ClassSet, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeRead, ProbeRequest,
+    ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef,
+    WindowOrigin, listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,7 +24,7 @@ use std::time::Instant;
 /// and what the watch may read and ask of the step.
 ///
 /// Its parts are this file's own, and each verb speaks under the turn's own number: an act names no
-/// read and no line but its own watch's.
+/// claim, no read and no line but its own watch's.
 #[derive(Debug)]
 pub(crate) struct Turn<'s> {
     id: WatchId,
@@ -29,7 +32,7 @@ pub(crate) struct Turn<'s> {
     origin: &'s WatchOrigin,
     /// What the watch's bursts are timed by ([`crate::watch::Watches::settle_spec`]).
     spec: SettleSpec,
-    tree: &'s Tree,
+    tree: &'s mut Tree,
     correlations: &'s mut MonotonicCounter<ProbeCorrelation>,
     step: &'s mut Step,
 }
@@ -93,6 +96,40 @@ impl<'s> Turn<'s> {
         self.step.say(line);
     }
 
+    /// The slots, to be read: a claim of the watch is moved by the verbs below.
+    #[must_use]
+    pub(super) const fn tree(&self) -> &Tree {
+        self.tree
+    }
+
+    /// The watch claims `resource`'s watch with `mask`, in the role `key` names ([`claim_watch`]).
+    pub(super) fn claim(
+        &mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey, mask: ClassSet,
+    ) {
+        claim_watch(self.tree, resource, key(self.id), mask, self.step);
+    }
+
+    /// The watch lets go of `resource`'s watch, in the role `key` names ([`release_watch`]).
+    pub(super) fn release(&mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey) {
+        release_watch(self.tree, resource, key(self.id), self.step);
+    }
+
+    /// The watch lets go of each claim it holds under the view of `held` ([`release_view`]).
+    pub(super) fn release_view(&mut self, held: &HeldAnchor) {
+        release_view(held, self.id, self.seat.anchor, self.tree, self.step);
+    }
+
+    /// The watch's anchor is asked for again, by no claim ([`reask_watch`]).
+    pub(super) fn reask_anchor(&mut self) {
+        reask_watch(self.tree, self.seat.anchor, self.step);
+    }
+
+    /// Whether the step owes the sensor a word of `resource`, whoever asked: its answer is to come.
+    #[must_use]
+    pub(super) fn is_ask_out(&self, resource: ResourceId) -> bool {
+        self.step.asks.contains_key(&resource)
+    }
+
     /// What a read takes of the watch's view because no kernel watch speaks for it
     /// ([`Seat::unwatched_entries`]).
     #[must_use]
@@ -128,6 +165,11 @@ impl<'s> Turn<'s> {
             },
         });
         walk
+    }
+
+    /// The walk the watch has in flight is let go: no answer of it is to come.
+    pub(super) fn cancel_walk(&mut self) {
+        self.step.push_probe_op(ProbeOp::Cancel { owner: self.id });
     }
 }
 
@@ -191,5 +233,30 @@ impl Engine {
             .flatten();
         debug_assert!(written.is_some(), "no anchor held to lend (watch = {id:?})");
         written
+    }
+}
+
+/// The same of a claim's holder, which may hold no anchor. Nothing of a number the registry lacks:
+/// a claim that outlives its watch is the breach of the removal that left it.
+impl Engine {
+    pub(crate) fn hold_anchor(&mut self, id: WatchId, kind: ResourceKind, step: &mut Step) {
+        self.lend(id, step, |state, turn| state.hold_anchor(kind, turn));
+    }
+
+    pub(crate) fn lose_anchor(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
+        self.lend(id, step, |state, turn| state.lose_anchor(finding, turn));
+    }
+
+    pub(crate) fn stop(&mut self, id: WatchId, finding: DescentFinding, step: &mut Step) {
+        self.lend(id, step, |state, turn| state.stop(finding, turn));
+    }
+
+    pub(crate) fn move_prefix(&mut self, id: WatchId, dir: ResourceId, step: &mut Step) {
+        self.lend(id, step, |state, turn| state.prefix.move_to(dir, turn));
+    }
+
+    /// Returns whether it stood on `dir`.
+    pub(crate) fn leave_prefix(&mut self, id: WatchId, dir: ResourceId, step: &mut Step) -> bool {
+        self.lend(id, step, |state, turn| state.prefix.leave(dir, turn)) == Some(true)
     }
 }

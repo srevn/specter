@@ -11,8 +11,8 @@ mod debt;
 mod reaction;
 mod snapshot;
 
-pub(crate) use anchor::{AnchorState, DescentFinding, HeldAnchor};
-pub(super) use anchor::{AnchorView, DescentState};
+pub(super) use anchor::{AnchorState, AnchorView, DescentState};
+pub(crate) use anchor::{DescentFinding, HeldAnchor};
 pub use burst::RunEnd;
 pub(super) use burst::{ActiveBurst, AwaitVerdict, PostFirePhase, PreFirePhase, WindowOpening};
 pub(crate) use burst::{Deadline, NoteOrigin, PreFireBurst, Reach, Run, StableReason, Walk};
@@ -65,6 +65,14 @@ impl Baseline {
             Self::Absent | Self::Snapshot(_) => {
                 Some(WindowOrigin { by: WindowTrigger::Event, path: Some(Arc::clone(path).into()) })
             }
+        }
+    }
+
+    /// The anchor appeared: a baseline never set is absence, so all the anchor holds is new. One
+    /// that was set stands: an anchor that returns is measured against what it left.
+    pub(super) fn note_appeared(&mut self) {
+        if matches!(self, Self::Unset) {
+            *self = Self::Absent;
         }
     }
 

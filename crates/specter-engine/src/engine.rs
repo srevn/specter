@@ -106,8 +106,9 @@ impl Engine {
     /// is resolved or parsed here.
     ///
     /// The match takes its listing's word for its anchor and no look: it claims the terminus
-    /// ([`Self::claim_anchor`]) and is held at that claim's answer, having seen of its path what
-    /// the entry says — an enumeration pins cold, an appearance is measured against absence and runs.
+    /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer, having seen of
+    /// its path what the entry says — an enumeration pins cold, an appearance is measured against
+    /// absence and runs.
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `WatchAttached`.
     pub(crate) fn mint(
@@ -135,7 +136,7 @@ impl Engine {
         };
         let path = Arc::clone(&watch.seat.path);
         let id = self.register(watch, step);
-        self.claim_anchor(id, step);
+        self.lend(id, step, |state, turn| state.on_look(None, turn));
         step.say(Diagnostic::DiscoveryMinted { watch: reference, path: path.into(), kind, entry });
     }
 

@@ -18,20 +18,20 @@
 //! the registration left.
 //!
 //! A claim a watch without its anchor makes stands by an answer: the anchor's by its own, which it
-//! asks whoever else's watch stands there ([`Engine::claim_anchor`]), and the one above the anchor
-//! by whichever claim's answer bound that directory ([`Engine::stand`]). Between its claim and that
-//! answer it awaits, inside one round: a `Prefix` claim on a slot that is not its holder's prefix,
-//! an `Anchor` claim whose holder holds no anchor. An answer that finds nothing at the name, or
-//! refuses, is what the watch rests on, standing on the directory above ([`Engine::vanish`],
-//! [`Engine::refuse`]).
+//! asks whoever else's watch stands there ([`crate::watch::WatchState::on_look`]), and the one above
+//! the anchor by whichever claim's answer bound that directory ([`crate::watch::WatchState::stop`]).
+//! Between its claim and that answer it awaits, inside one round: a `Prefix` claim on a slot that
+//! is not its holder's prefix, an `Anchor` claim whose holder holds no anchor. An answer that finds
+//! nothing at the name, or refuses, is what the watch rests on, standing on the directory above
+//! ([`Engine::vanish`], [`Engine::refuse`]).
 //!
 //! A watch that holds its anchor moves by findings alone. A note says one object left one name, at
 //! some instant past, and nothing of what the names hold now: so news of its anchor's name, or of
 //! the directory it stands on by whichever claim bound that, puts the hold in doubt, and the watch
 //! looks down its path in the same step ([`Engine::descend`]). A look says what a name holds, and a
 //! bind that its watch is on it: the anchor is held at the answer that finds another object there,
-//! and lost at the one that finds none or is refused ([`Engine::hold_anchor`],
-//! [`Engine::lose_anchor`]).
+//! and lost at the one that finds none or is refused ([`crate::watch::WatchState::hold_anchor`],
+//! [`crate::watch::WatchState::lose_anchor`]).
 
 use crate::Engine;
 use crate::step::Step;
@@ -212,15 +212,14 @@ impl Engine {
                     step.doubts.insert(id);
                 }
                 ClaimKey::Prefix(id) => {
-                    release_watch(&mut self.tree, resource, claim, step);
-                    let Some(watch) = self.watches.get_mut(id) else {
+                    self.leave_prefix(id, resource, step);
+                    let Some(watch) = self.watches.get(id) else {
                         continue;
                     };
-                    watch.state.leave_prefix(resource);
                     if watch.state.holds_anchor() {
                         step.doubts.insert(id);
                     } else {
-                        watch.state.note_incomplete();
+                        self.lend(id, step, |state, _| state.note_incomplete());
                         step.descents.insert(id);
                     }
                 }
@@ -397,14 +396,14 @@ impl Engine {
     }
 
     /// The watch found nothing at the slot's name, or another object than the one it registered: an
-    /// observation taken as the ask was put, which a watch rests on as on a look's ([`Self::stand`]).
-    /// The slot is unbound ([`Tree::depart`]). An anchor there is lost, held or awaited
-    /// ([`Self::lose_anchor`]). A watch whose claim there is a stand is stopped at the slot, that
-    /// claim gone, and rests on the absence standing on the directory above ([`Self::stop`]), which
-    /// for one that holds its anchor is the climb alone; but one that holds its anchor and stood
-    /// there looks down its path to say whether it still does ([`Self::descend`]). Each view that
-    /// lists the entry is told it left. Who is anchored there with no claim is told nothing: it waits
-    /// elsewhere, and the answer says the name holds nothing.
+    /// observation taken as the ask was put, which a watch rests on as on a look's. The slot is
+    /// unbound ([`Tree::depart`]). An anchor there is lost, held or awaited ([`Self::lose_anchor`]).
+    /// A watch whose claim there is a stand is stopped at the slot, that claim gone, and rests on
+    /// the absence standing on the directory above ([`Self::stop`]), which for one that holds its
+    /// anchor is the climb alone; but one that holds its anchor and stood there looks down its path
+    /// to say whether it still does ([`Self::descend`]). Each view that lists the entry is told it
+    /// left. Who is anchored there with no claim is told nothing: it waits elsewhere, and the answer
+    /// says the name holds nothing.
     ///
     /// No watch without its anchor is sent down by it: sent down, one would look again at a name
     /// its look and its bind disagree on, without end, and two anchored at that name would send each
@@ -422,11 +421,9 @@ impl Engine {
                     self.lose_anchor(id, DescentFinding::Absent(resource), step);
                 }
                 ClaimKey::Prefix(id) => {
-                    release_watch(&mut self.tree, resource, claim, step);
-                    let Some(watch) = self.watches.get_mut(id) else {
-                        continue;
-                    };
-                    if watch.state.leave_prefix(resource) && watch.state.holds_anchor() {
+                    if self.leave_prefix(id, resource, step)
+                        && self.watches.get(id).is_some_and(|watch| watch.state.holds_anchor())
+                    {
                         step.doubts.insert(id);
                     } else {
                         self.stop(id, DescentFinding::Absent(resource), step);
@@ -446,7 +443,7 @@ impl Engine {
     /// on the unbound slot, its entry in the view, and the next claim that arrives there asks again.
     ///
     /// The slot's line is said where the refusal is news to the slot, as the Tree answers, and each
-    /// watch that comes to rest on it says so on its own ([`Self::wait`]). One that rests there asks
+    /// watch that comes to rest on it says so on its own ([`Self::stop`]). One that rests there asks
     /// again at each change of the directory it stands on, which is how a replaced directory or a
     /// repaired file is found, and a refusal that only repeats says nothing.
     /// [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on and gives up: one that
@@ -480,9 +477,8 @@ impl Engine {
                     self.lose_anchor(id, refusal, step);
                 }
                 ClaimKey::Prefix(id) => {
-                    release_watch(&mut self.tree, resource, claim, step);
-                    if let Some(watch) = self.watches.get_mut(id)
-                        && watch.state.leave_prefix(resource)
+                    if self.leave_prefix(id, resource, step)
+                        && let Some(watch) = self.watches.get(id)
                     {
                         step.say(Diagnostic::WatchClaimPurged {
                             watch: watch.reference(id),

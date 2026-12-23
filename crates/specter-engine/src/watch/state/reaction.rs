@@ -30,6 +30,18 @@ pub(crate) enum Reaction {
     Mint { spec: MintSpec, state: MintState },
 }
 
+impl Reaction {
+    /// The anchor appeared: a dynamic watch holds a certified set, the empty one, so a match its
+    /// pass finds in a branch that stood appeared ([`MintState::close_enumeration`]).
+    pub(in crate::watch) const fn note_appeared(&mut self) {
+        // Its pass could not read this off its Seed: a cold Seed an event interrupts has its window
+        // opened too.
+        if let Self::Mint { state, .. } = self {
+            state.close_enumeration();
+        }
+    }
+}
+
 /// What a watch that runs keeps at rest: what its runs left, its `absorb` window, and the bursts it
 /// folded or that owed no run.
 #[derive(Debug, Default)]

@@ -20,7 +20,7 @@ use std::time::Instant;
 
 /// Whether a watch holds its anchor, with what it knows of it or holds of it.
 #[derive(Debug)]
-pub(crate) enum AnchorState {
+pub(in crate::watch) enum AnchorState {
     /// It holds no anchor. Between steps it rests where its path stopped; inside a step's round it
     /// may hold a claim on its anchor that awaits its answer.
     Pending(DescentState),
@@ -53,9 +53,9 @@ impl AnchorState {
 
 /// What a watch holds of its anchor.
 ///
-/// It is given up whole: the anchor's loss hands it back ([`crate::watch::Watches::lose_anchor`]),
-/// and another object under the name takes its place, its burst alone standing ([`Self::replace`]).
-/// The baseline is no part of it ([`crate::watch::Baseline`]).
+/// It is given up whole: with the anchor's loss ([`crate::watch::WatchState::lose_anchor`]), or as
+/// another object under the name takes its place, its burst alone standing ([`Self::replace`]). The
+/// baseline is no part of it ([`crate::watch::Baseline`]).
 ///
 /// The burst says when the tree is read and the debt what is owed a read. An edge that moves the
 /// burst's phase, or an instant it is due at, is one of this, called in its watch's turn alone
@@ -648,15 +648,15 @@ pub(in crate::watch) enum AnchorView {
 ///
 /// Nothing of a look down its path is kept: a descent is a step's, and between steps the watch rests.
 #[derive(Debug)]
-pub(crate) struct DescentState {
+pub(in crate::watch) struct DescentState {
     /// What stopped its path where it last came to rest: none until it has, since the watch was
     /// founded or lost its anchor. A prefix that moves or goes leaves it, so a watch that finds its
     /// anchor after it rested says so wherever it stood since.
-    pub(in crate::watch) finding: Option<DescentFinding>,
+    finding: Option<DescentFinding>,
     /// `Appeared` once its path was seen incomplete: an anchor found after that appeared. Never back,
     /// and never by an event: a listing's note names no entry, so it cannot tell the awaited name
     /// from a sibling's.
-    pub(in crate::watch) witness: DescentWitness,
+    witness: DescentWitness,
 }
 
 impl DescentState {
@@ -666,19 +666,31 @@ impl DescentState {
     }
 
     #[must_use]
-    pub(crate) const fn finding(&self) -> Option<DescentFinding> {
+    pub(in crate::watch) const fn finding(&self) -> Option<DescentFinding> {
         self.finding
     }
 
     #[must_use]
-    pub(crate) const fn witness(&self) -> DescentWitness {
+    pub(in crate::watch) const fn witness(&self) -> DescentWitness {
         self.witness
+    }
+
+    /// The watch comes to rest on `finding`; returns whether that is news: `false` where it rested
+    /// on it already.
+    #[must_use]
+    pub(in crate::watch) fn wait_on(&mut self, finding: DescentFinding) -> bool {
+        self.finding.replace(finding) != Some(finding)
+    }
+
+    /// Its path was seen incomplete: an anchor it finds from now on appeared.
+    pub(in crate::watch) const fn note_incomplete(&mut self) {
+        self.witness = DescentWitness::Appeared;
     }
 
     /// The word the watch reads: `parked` where it rests on a refusal, `pending` where it waits for
     /// a name, or has not come to rest.
     #[must_use]
-    pub(crate) const fn label(&self) -> StateLabel {
+    pub(in crate::watch) const fn label(&self) -> StateLabel {
         match self.finding {
             Some(finding) if finding.is_refusal() => StateLabel::Parked,
             Some(_) | None => StateLabel::Pending,
@@ -705,7 +717,7 @@ pub(crate) enum DescentFinding {
 impl DescentFinding {
     /// The slot it was met at.
     #[must_use]
-    pub(crate) const fn resource(self) -> ResourceId {
+    pub(in crate::watch) const fn resource(self) -> ResourceId {
         match self {
             Self::Absent(resource)
             | Self::Unwatchable(resource, _)
@@ -729,9 +741,10 @@ impl DescentFinding {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AnchorView, AwaitVerdict, Baseline, CorrelationId, EffectOutcome, HeldAnchor,
-        NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, Reach, StableReason,
-        TreeSnapshot, WindowOpening,
+        ActiveBurst, AnchorView, AwaitVerdict, Baseline, CorrelationId, DescentFinding,
+        DescentState, DescentWitness, EffectOutcome, HeldAnchor, NoteOrigin, PostFireBurst,
+        PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, Reach, ResourceId, StableReason,
+        StateLabel, TreeSnapshot, UnwatchableKind, WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC};
     use crate::watch::state::burst::Deadline;
@@ -770,6 +783,26 @@ mod tests {
         ] {
             let held = HeldAnchor { burst, ..HeldAnchor::new(ResourceKind::Dir) };
             assert_eq!(held.is_draining(), draining, "{held:?}");
+        }
+    }
+
+    /// A watch without its anchor reads `parked` where it rests on a refusal, a lookup's, a watch's
+    /// or a read's, and `pending` where it waits for a name, or has not come to rest.
+    #[test]
+    fn a_watch_without_its_anchor_reads_by_what_it_rests_on() {
+        let resource = ResourceId::default();
+        let denied = ProbeFailure::Denied { errno: 13 };
+        let mut descent = DescentState::new(DescentWitness::Unobserved);
+        assert_eq!(descent.label(), StateLabel::Pending, "not come to rest");
+        for (finding, label) in [
+            (DescentFinding::Absent(resource), StateLabel::Pending),
+            (DescentFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
+            (DescentFinding::Failed(resource, denied), StateLabel::Parked),
+            (DescentFinding::Refused(resource), StateLabel::Parked),
+            (DescentFinding::Denied(resource), StateLabel::Parked),
+        ] {
+            assert!(descent.wait_on(finding), "news: {finding:?}");
+            assert_eq!(descent.label(), label, "{finding:?}");
         }
     }
 

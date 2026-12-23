@@ -186,13 +186,6 @@ impl Watches {
         self.by_number.get_mut(id)
     }
 
-    /// `id` holds its anchor no longer: hands back all it held of it, a burst it was in among it,
-    /// which is filed nowhere from then on ([`crate::watch::WatchState::lose_anchor`]), and whose
-    /// walk in flight is the caller's to cancel. `None` where it held none.
-    pub(crate) fn lose_anchor(&mut self, id: WatchId) -> Option<HeldAnchor> {
-        self.lend(id, |watch, _| watch.state.lose_anchor()).flatten()
-    }
-
     /// Lend `id`'s watch to `write`, with what its bursts are timed by ([`Self::settle_spec`]), and
     /// file it by the burst it then holds, so none it was in stays filed; hands back what `write`
     /// does. `None` for a number the registry lacks. A step's one loan of a watch is its turn's,
@@ -402,8 +395,9 @@ mod tests {
     use crate::watch::state::DISCOVERY_SETTLE;
     use crate::watch::tests::{run, walk};
     use crate::watch::{
-        AnchorState, AwaitVerdict, DescentFinding, EntryNote, FireHistory, HeldAnchor, NoteOrigin,
-        Reach, Reaction, Run, RunEnd, StableReason, Watch, WatchOrigin, WatchState,
+        AnchorState, AwaitVerdict, DescentFinding, DescentState, EntryNote, FireHistory,
+        HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd, StableReason, Watch, WatchOrigin,
+        WatchState,
     };
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
@@ -460,6 +454,19 @@ mod tests {
             write(watch.state.held_mut().expect("it holds its anchor"), spec)
         });
         written.expect("filed")
+    }
+
+    /// `watch` is on the side `anchor` says of its anchor, written as a turn writes it
+    /// ([`Watches::lend`]).
+    fn write_anchor(watches: &mut Watches, watch: WatchId, anchor: AnchorState) {
+        watches.lend(watch, |watch, _| watch.state.anchor = anchor).expect("filed");
+    }
+
+    /// A watch without its anchor, resting on `finding`.
+    fn resting(finding: DescentFinding) -> AnchorState {
+        let mut descent = DescentState::new(DescentWitness::Unobserved);
+        assert!(descent.wait_on(finding), "a first rest is news");
+        AnchorState::Pending(descent)
     }
 
     /// A burst is born of `watch`, which asks nothing for quiet, at `now`: it rests until its birth.
@@ -597,17 +604,18 @@ mod tests {
         assert_eq!(watches.active_count(), 1, "one that has not come to rest reads pending");
         assert_eq!(watches.len(), 1, "len() counts every watch");
 
-        let live = watches.get_mut(watch).expect("filed");
-        let _ = live.state.wait_on(DescentFinding::Absent(resource));
-        assert_eq!(watches.active_count(), 1, "one waiting for a name reads pending");
-
-        let live = watches.get_mut(watch).expect("filed");
-        let _ = live.state.wait_on(DescentFinding::Refused(resource));
-        assert_eq!(watches.active_count(), 0, "one resting on a refusal reads parked");
-
-        let live = watches.get_mut(watch).expect("filed");
-        *live = at_rest("w", resource, ResourceKind::Dir);
-        assert_eq!(watches.active_count(), 0, "one at rest is excluded");
+        for (anchor, count, reads) in [
+            (resting(DescentFinding::Absent(resource)), 1, "one waiting for a name reads pending"),
+            (
+                resting(DescentFinding::Refused(resource)),
+                0,
+                "one resting on a refusal reads parked",
+            ),
+            (AnchorState::Held(HeldAnchor::new(ResourceKind::Dir)), 0, "one at rest is excluded"),
+        ] {
+            write_anchor(&mut watches, watch, anchor);
+            assert_eq!(watches.active_count(), count, "{reads}");
+        }
 
         start(&mut watches, watch, Instant::now());
         assert_eq!(watches.active_count(), 1, "one in a burst is counted");
@@ -782,10 +790,10 @@ mod tests {
         assert_eq!(filed(&watches), (vec![], vec![]), "an end takes it out of both");
         start(&mut watches, watch, t0);
         write_burst(&mut watches, watch, drain);
-        let lost = watches.lose_anchor(watch).expect("it held its anchor");
-        assert!(lost.burst().is_some(), "its burst handed back with it");
+        assert_eq!(filed(&watches), (vec![(bound, watch)], vec![watch]), "premise: in both");
+        write_anchor(&mut watches, watch, resting(DescentFinding::Absent(resource)));
         assert_eq!(filed(&watches), (vec![], vec![]), "a loss takes it out of both");
-        *watches.get_mut(watch).expect("filed") = at_rest("w", resource, ResourceKind::Dir);
+        write_anchor(&mut watches, watch, AnchorState::Held(HeldAnchor::new(ResourceKind::Dir)));
         start(&mut watches, watch, t0);
         write_burst(&mut watches, watch, drain);
         watches.remove(&mut tree, watch);

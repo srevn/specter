@@ -12,6 +12,7 @@
 
 mod account;
 mod conclusion;
+mod path;
 mod read;
 mod state;
 mod turn;
@@ -20,19 +21,20 @@ mod watches;
 pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
-    AnchorState, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach,
-    Reaction, Run, StableReason, ViewDebt, Walk, diff_tree,
+    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach, Reaction,
+    Run, StableReason, ViewDebt, Walk, diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
+use path::Prefix;
 use smallvec::smallvec;
 use specter_core::{
     ClassSet, DescentWitness, Diff, EntryPath, EntryRef, ResourceId, ResourceKind, ScanConfig,
     WatchId, WatchParameters, WatchRef, WatchRequest, WatchTarget, WindowOrigin,
 };
 use state::{
-    ActiveBurst, AnchorView, AwaitVerdict, DescentState, MintNarration, MintSpec, MintState,
-    PathScope, SpawnState,
+    ActiveBurst, AnchorState, AnchorView, AwaitVerdict, DescentState, MintNarration, MintSpec,
+    MintState, PathScope, SpawnState,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -83,13 +85,8 @@ enum WatchOrigin {
 pub(crate) struct WatchState {
     /// What it knows of its anchor or holds of it, and what it is doing about it.
     anchor: AnchorState,
-    /// The directory of its path its one claim above its anchor stands on
-    /// ([`crate::tree::ClaimKey::Prefix`]): where it waits, or, while it holds its anchor, the
-    /// nearest directory above it that bound, by an answer, when it last came to stand. `None` where
-    /// its anchor is `/`, and where no directory it would stand on has bound. Written with its
-    /// claim's edge on the Tree; a claim under its key on any other slot awaits an answer, inside a
-    /// step's round alone.
-    prefix: Option<ResourceId>,
+    /// Where it stands on its path, above its anchor.
+    prefix: Prefix,
     /// What the view is measured against; it outlives the anchor's loss, which takes the view.
     baseline: Baseline,
     /// What it does when its tree settles, and what that keeps: the one discriminant of its kind.
@@ -269,10 +266,10 @@ impl WatchOrigin {
 impl WatchState {
     /// The state of a watch that does as `reaction` says, holds no anchor and has not looked for
     /// it, having seen `witness` of its path: no view, a baseline never set, no prefix, nothing owed.
-    const fn new(reaction: Reaction, witness: DescentWitness) -> Self {
+    fn new(reaction: Reaction, witness: DescentWitness) -> Self {
         Self {
             anchor: AnchorState::Pending(DescentState::new(witness)),
-            prefix: None,
+            prefix: Prefix::default(),
             baseline: Baseline::Unset,
             reaction,
         }
@@ -322,7 +319,7 @@ impl WatchState {
     /// The directory of its path its claim above its anchor stands on.
     #[must_use]
     pub(crate) const fn prefix(&self) -> Option<ResourceId> {
-        self.prefix
+        self.prefix.dir()
     }
 
     /// The baseline ([`Baseline`]).
@@ -459,95 +456,12 @@ impl WatchState {
         )
     }
 
-    /// Hold what its anchor's watch was found on, an object of `kind` it has read nothing of: the
-    /// one it waited for, or another under the name of the one it held, whose burst, if it is in
-    /// one, stands ([`HeldAnchor::replace`]). It appeared where its path was seen incomplete or
-    /// another object held the name ([`Self::note_appeared`]). Hands back what the hold ends: the
-    /// wait, what the watch had come to rest on and seen of its path; or what it held of the last
-    /// object, its burst out of it, the claims under whose view are the caller's to let go. Inverse
-    /// of [`Self::lose_anchor`].
-    pub(crate) fn hold_anchor(&mut self, kind: ResourceKind) -> AnchorState {
-        match &mut self.anchor {
-            AnchorState::Held(held) => {
-                let last = held.replace(kind);
-                self.note_appeared();
-                AnchorState::Held(last)
-            }
-            AnchorState::Pending(descent) => {
-                if descent.witness == DescentWitness::Appeared {
-                    self.note_appeared();
-                }
-                std::mem::replace(&mut self.anchor, AnchorState::Held(HeldAnchor::new(kind)))
-            }
-        }
-    }
-
-    /// The anchor it holds appeared: a baseline never set is absence ([`Baseline::Absent`]), so all
-    /// the anchor holds is new, and a dynamic watch holds a certified set, the empty one, so a match
-    /// its pass finds in a branch that stood appeared ([`MintState::close_enumeration`]). A baseline
-    /// that was set stands: an anchor that returns is measured against what it left.
-    fn note_appeared(&mut self) {
-        if matches!(self.baseline, Baseline::Unset) {
-            self.baseline = Baseline::Absent;
-        }
-        // Its pass could not read this off its Seed: a cold Seed an event interrupts has its window
-        // opened too.
-        if let Reaction::Mint { state, .. } = &mut self.reaction {
-            state.close_enumeration();
-        }
-    }
-
-    /// Hold the anchor no longer, having seen nothing of its path and come to rest on nothing. Hands
-    /// back all it held of it, the burst it was in with it; `None` where it held none, which leaves
-    /// it as it is, with what it rests on and has seen of its path. The baseline stands, for the
-    /// anchor's return to be measured against, and so does the prefix: the watch stands where it
-    /// stood. Inverse of [`Self::hold_anchor`], and the registry's to call, which files the watch
-    /// by it ([`Watches::lose_anchor`]).
-    ///
-    /// While its run is awaited a watch gives up nothing ([`HeldAnchor::awaits_run`]): asked then,
-    /// it is left as it is, a breach, loud in a debug build.
-    fn lose_anchor(&mut self) -> Option<HeldAnchor> {
-        if self.held().is_some_and(HeldAnchor::awaits_run) {
-            debug_assert!(false, "lose_anchor: the watch awaits its run");
-            return None;
-        }
-        let descent = DescentState::new(DescentWitness::Unobserved);
-        match std::mem::replace(&mut self.anchor, AnchorState::Pending(descent)) {
-            AnchorState::Held(held) => Some(held),
-            kept @ AnchorState::Pending(_) => {
-                self.anchor = kept;
-                None
-            }
-        }
-    }
-
-    /// The watch comes to rest on `finding`; returns whether that is news, and writes it where it
-    /// is: `false` where it rested on `finding` already, and where it holds its anchor, which rests
-    /// on nothing.
-    pub(crate) fn wait_on(&mut self, finding: DescentFinding) -> bool {
-        match &mut self.anchor {
-            AnchorState::Pending(descent) => descent.finding.replace(finding) != Some(finding),
-            AnchorState::Held(_) => false,
-        }
-    }
-
-    /// Its path was seen incomplete: an anchor it finds from now on appeared. Nothing where it holds
-    /// its anchor.
+    /// Its path was seen incomplete ([`DescentState::note_incomplete`]). Nothing where it holds its
+    /// anchor.
     pub(crate) const fn note_incomplete(&mut self) {
         if let AnchorState::Pending(descent) = &mut self.anchor {
-            descent.witness = DescentWitness::Appeared;
+            descent.note_incomplete();
         }
-    }
-
-    /// It stands on `dir` from now on; returns the directory it leaves, for its claim there to be
-    /// let go: none where it stood on `dir` already, or on none.
-    pub(crate) fn replace_prefix(&mut self, dir: ResourceId) -> Option<ResourceId> {
-        self.prefix.replace(dir).filter(|left| *left != dir)
-    }
-
-    /// It stands on `resource` no longer, where it did; returns whether it did.
-    pub(crate) fn leave_prefix(&mut self, resource: ResourceId) -> bool {
-        self.prefix.take_if(|prefix| *prefix == resource).is_some()
     }
 
     /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
@@ -582,16 +496,14 @@ mod tests {
     //! for the tests of this module's files; then the unit's own.
 
     use super::{
-        AnchorState, Baseline, ClassSet, DescentFinding, HeldAnchor, PathScope, Reaction, Run,
-        SpawnState, StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState, WindowOrigin,
+        AnchorState, Baseline, ClassSet, HeldAnchor, PathScope, Reaction, Run, SpawnState,
+        StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState, WindowOrigin,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
-    use crate::tree::Tree;
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
-        AbsorbMode, CorrelationId, DescentWitness, EntryKind, EntryPath, ProbeCorrelation,
-        ProbeFailure, ResourceId, ResourceKind, ScanConfig, StateLabel, SubtreeScan,
-        UnwatchableKind, WatchRequest, WindowTrigger,
+        AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
+        ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowTrigger,
     };
     use std::path::Path;
     use std::sync::Arc;
@@ -744,7 +656,8 @@ mod tests {
         );
     }
 
-    /// A first view over a baseline never set is the baseline, and a later one leaves it.
+    /// A first view over a baseline never set is the baseline, and a later one leaves it, one of
+    /// another kind too: the anchor returned as that is measured against what it left.
     #[test]
     fn a_first_view_is_the_baseline() {
         let resource = ResourceId::default();
@@ -757,6 +670,11 @@ mod tests {
         watch.state.install_view(listing(2));
         assert_eq!(watch.state.baseline(), &first, "a view stands");
         assert!(watch.state.differs());
+
+        let mut returned = holding(watch, ResourceKind::File);
+        returned.state.install_view(TreeSnapshot::File(file_leaf(EntryKind::File, 3)));
+        assert_eq!(returned.state.baseline(), &first, "a file took the directory's name");
+        assert!(returned.state.differs());
     }
 
     /// An anchor that appeared is measured against absence: every entry its view holds is created.
@@ -824,63 +742,6 @@ mod tests {
         let mut fired = at_rest(resource, ResourceKind::File);
         fire(&mut fired, run(1, 1));
         assert_eq!(fired.state.holds_ancestors_as(), file, "a run in flight holds, on a file too");
-    }
-
-    /// What a watch came to rest on is written once: the same finding again is no news, another is,
-    /// and a watch that holds its anchor rests on nothing.
-    #[test]
-    fn a_watch_waits_on_what_it_met_once() {
-        let mut tree = Tree::default();
-        let root = tree.ensure_root();
-        let name = tree.ensure_child(root, "a").expect("a live /");
-        let mut watch = founded(name);
-
-        assert!(watch.state.wait_on(DescentFinding::Absent(name)), "a first rest is news");
-        assert!(!watch.state.wait_on(DescentFinding::Absent(name)), "the same rest is none");
-        assert!(watch.state.wait_on(DescentFinding::Refused(name)), "another finding at the slot");
-        assert!(watch.state.wait_on(DescentFinding::Refused(root)), "the same finding at another");
-        assert_eq!(watch.state.finding(), Some(DescentFinding::Refused(root)));
-
-        let _ = watch.state.hold_anchor(ResourceKind::Dir);
-        assert!(!watch.state.wait_on(DescentFinding::Refused(name)), "it holds its anchor");
-        assert_eq!(watch.state.finding(), None);
-    }
-
-    /// A watch without its anchor reads `parked` where it rests on a refusal, a lookup's, a watch's
-    /// or a read's, and `pending` where it waits for a name, or has not come to rest.
-    #[test]
-    fn a_watch_without_its_anchor_reads_by_what_it_rests_on() {
-        let resource = ResourceId::default();
-        let denied = ProbeFailure::Denied { errno: 13 };
-        let mut watch = founded(resource);
-        assert_eq!(watch.state.anchor.label(), StateLabel::Pending, "not come to rest");
-        for (finding, label) in [
-            (DescentFinding::Absent(resource), StateLabel::Pending),
-            (DescentFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
-            (DescentFinding::Failed(resource, denied), StateLabel::Parked),
-            (DescentFinding::Refused(resource), StateLabel::Parked),
-            (DescentFinding::Denied(resource), StateLabel::Parked),
-        ] {
-            let _ = watch.state.wait_on(finding);
-            assert_eq!(watch.state.anchor.label(), label, "{finding:?}");
-        }
-    }
-
-    /// A prefix is replaced, the directory it leaves handed back, and left only where the watch
-    /// stands on the directory named.
-    #[test]
-    fn a_prefix_moves_and_goes_where_the_watch_stands() {
-        let mut tree = Tree::default();
-        let root = tree.ensure_root();
-        let dir = tree.ensure_child(root, "a").expect("a live /");
-        let mut watch = founded(dir);
-
-        assert_eq!(watch.state.replace_prefix(root), None, "it stood nowhere");
-        assert_eq!(watch.state.replace_prefix(dir), Some(root), "the directory it leaves");
-        assert!(!watch.state.leave_prefix(root), "it stands on another");
-        assert_eq!(watch.state.prefix(), Some(dir));
-        assert!(watch.state.leave_prefix(dir));
-        assert_eq!(watch.state.prefix(), None);
     }
 
     /// A burst before its fire folds by a window that ends past what woke it: one live then, or one
@@ -989,84 +850,5 @@ mod tests {
             Arc::ptr_eq(parameters.spawn.program(), request.parameters.spawn.program()),
             "Watch::requested must not allocate a new ActionProgram",
         );
-    }
-
-    /// An anchor's loss hands back what was held of it and leaves the baseline and the prefix,
-    /// whatever kind of object takes the name again: the watch has come to rest on nothing, the
-    /// return is measured against the baseline, and a view over it is no first read. A watch that
-    /// holds none has nothing to hand back.
-    #[test]
-    fn the_baseline_and_the_prefix_outlive_the_anchors_loss() {
-        let mut tree = Tree::default();
-        let dir = tree.ensure_root();
-        let resource = tree.ensure_child(dir, "a").expect("a live /");
-        let mut watch = at_rest(resource, ResourceKind::Dir);
-        watch.state.replace_prefix(dir);
-        watch.state.install_view(listing(1));
-        let kept = Baseline::Snapshot(listing(1));
-
-        let lost = watch.state.lose_anchor().expect("it held its anchor");
-        assert_eq!(lost.view(), Some(&listing(1)), "handed back");
-        assert!(watch.state.held().is_none());
-        assert_eq!(watch.state.finding(), None, "it has come to rest on nothing");
-        assert_eq!(watch.state.prefix(), Some(dir), "it stands where it stood");
-        assert_eq!(watch.state.baseline(), &kept, "the loss leaves the baseline");
-        assert!(watch.state.lose_anchor().is_none(), "it holds none");
-
-        let AnchorState::Pending(ended) = watch.state.hold_anchor(ResourceKind::File) else {
-            panic!("it held no anchor");
-        };
-        assert_eq!(ended.witness(), DescentWitness::Unobserved, "a loss sees nothing of its path");
-        watch.state.install_view(TreeSnapshot::File(file_leaf(EntryKind::File, 2)));
-        assert_eq!(watch.state.baseline(), &kept, "the return is no first read");
-        assert!(watch.state.differs());
-        let diff = watch.state.net_diff();
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!((deleted, created), (vec!["a"], vec![""]));
-    }
-
-    /// Holding the anchor ends the wait: the watch rests over the kind it is handed, a file's or a
-    /// directory's, with no view yet, and what the watch had come to rest on and seen of its path
-    /// is handed back. A path seen incomplete makes a baseline never set absence; one never seen so
-    /// leaves it for the first view to set.
-    #[test]
-    fn a_hold_ends_the_wait_and_hands_back_what_the_watch_met() {
-        let resource = ResourceId::default();
-        let met = DescentFinding::Absent(resource);
-        for (kind, witness, baseline) in [
-            (ResourceKind::Dir, DescentWitness::Appeared, Baseline::Absent),
-            (ResourceKind::File, DescentWitness::Appeared, Baseline::Absent),
-            (ResourceKind::Dir, DescentWitness::Unobserved, Baseline::Unset),
-        ] {
-            let mut watch = founded(resource);
-            let _ = watch.state.wait_on(met);
-            if witness == DescentWitness::Appeared {
-                watch.state.note_incomplete();
-            }
-
-            let AnchorState::Pending(ended) = watch.state.hold_anchor(kind) else {
-                panic!("it held no anchor");
-            };
-
-            assert_eq!((ended.finding(), ended.witness()), (Some(met), witness));
-            assert_eq!(watch.state.anchor.label(), StateLabel::Idle);
-            assert_eq!(watch.state.held().map(HeldAnchor::kind), Some(kind));
-            assert!(watch.state.view().is_none(), "held, not yet read");
-            assert_eq!(watch.state.baseline(), &baseline);
-            watch.state.note_incomplete();
-            assert_eq!(watch.state.anchor.label(), StateLabel::Idle, "nothing where it holds one");
-        }
-    }
-
-    /// While its run is awaited a watch gives up nothing: asked for its anchor then, it is a breach,
-    /// loud in a debug build, and in a release one it keeps its burst and what it holds.
-    #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "lose_anchor: the watch awaits its run"))]
-    fn lose_anchor_on_a_watch_that_awaits_its_run_is_loud_in_debug_and_leaves_it() {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        fire(&mut watch, run(1, 1));
-        assert!(watch.state.lose_anchor().is_none());
-        assert!(watch.state.held().is_some_and(HeldAnchor::awaits_run), "its run stands");
     }
 }
