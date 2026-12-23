@@ -241,11 +241,14 @@ impl DescentState {
         if !self.wait_on(finding) {
             return;
         }
-        // The directory it stands on is a slot of its path, which its anchor's holds live: a miss
-        // says nothing, rather than that it stands on none.
+        // Each slot read below is of the watch's path, which its anchor's holds live.
         let prefix = match prefix.dir().map(|dir| turn.tree().path_of(dir)) {
             Some(Some(path)) => Some(LossyPath::from(path)),
-            Some(None) => return,
+            // No line, rather than one that says it stands on none.
+            Some(None) => {
+                debug_assert!(false, "wait: its prefix is gone (watch = {:?})", turn.id());
+                return;
+            }
             None => None,
         };
         match (finding, prefix, turn.tree().name(finding.resource())) {
@@ -284,6 +287,11 @@ impl DescentState {
                     .path_of(slot)
                     .zip(tree.refusal(slot))
                     .map(|(path, failure)| WatchRefusal { path: path.into(), failure });
+                debug_assert!(
+                    refusal.is_some(),
+                    "wait: {slot:?} refused nothing (watch = {:?})",
+                    turn.id(),
+                );
                 turn.say(Diagnostic::WatchParked { watch: turn.reference(), prefix, refusal });
             }
             // The line before said the denial.
@@ -294,9 +302,11 @@ impl DescentState {
                     refusal: None,
                 });
             }
-            // A look's finding is met below a directory the watch stands on, at a slot its anchor
-            // holds live: a miss says nothing rather than a line with no place.
-            (_, None, _) | (_, _, None) => {}
+            (_, _, None) => {
+                debug_assert!(false, "wait: its finding's slot is gone (watch = {:?})", turn.id());
+            }
+            // `/`, found gone by an ask, is in no directory: a line would have no place.
+            (_, None, _) => {}
         }
     }
 }

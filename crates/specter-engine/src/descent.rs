@@ -79,8 +79,13 @@ impl Engine {
         &self, anchor: ResourceId, watcher: &mut impl Watcher,
         seen: &mut BTreeMap<ResourceId, LookOutcome>,
     ) -> Option<DescentFinding> {
+        // No other slot of its path can be gone, a live slot's ancestors being live. One the Tree
+        // lost has none, and would pass for `/`, whose path nothing stops.
+        debug_assert!(
+            self.tree.get(anchor).is_some(),
+            "look_down: the anchor's slot is gone (anchor = {anchor:?})",
+        );
         let mut look = |name: ResourceId| {
-            // A slot of a live anchor's path is live; one the Tree lost holds nothing.
             *seen.entry(name).or_insert_with(|| {
                 self.tree.get(name).map_or(LookOutcome::Vanished, |slot| watcher.look(slot.path()))
             })
