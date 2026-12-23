@@ -29,7 +29,7 @@ impl EntryNote {
     /// What `event` at `path` says. A change that holds `structure` is a listing's, for a directory
     /// registers no other class and a file never that one; any other change is a file's.
     #[must_use]
-    pub(crate) const fn new(path: Arc<Path>, event: FsEvent) -> Self {
+    pub(in crate::watch) const fn new(path: Arc<Path>, event: FsEvent) -> Self {
         match event {
             FsEvent::Changed(classes) if classes.contains(ClassSet::STRUCTURE) => {
                 Self::Listing(path)
@@ -41,7 +41,7 @@ impl EntryNote {
 
     /// The entry it names: the listing that moved, the file that changed, the name that was left.
     #[must_use]
-    pub(crate) const fn path(&self) -> &Arc<Path> {
+    const fn path(&self) -> &Arc<Path> {
         match self {
             Self::Listing(path) | Self::File(path) | Self::Gone(path) => path,
         }
@@ -251,7 +251,7 @@ impl PathScope {
 /// What is owed leaves by a conclusion or with the view: a walk or a burst that ends short of one
 /// takes nothing with it. When a read is taken is the burst's to say, and nothing here knows a time.
 #[derive(Debug)]
-pub(crate) struct ViewDebt {
+pub(in crate::watch) struct ViewDebt {
     /// What was said that no walk was sent for: each note, and what a walk that could not read was
     /// sent for.
     named: EntryNotes,
@@ -300,7 +300,7 @@ impl ViewDebt {
 
     /// Nothing said that no read answered, and nothing owed.
     #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(in crate::watch) fn is_empty(&self) -> bool {
         self.named.is_empty() && self.covered.is_empty() && self.owed.is_empty()
     }
 

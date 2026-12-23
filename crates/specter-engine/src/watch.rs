@@ -22,7 +22,7 @@ pub use account::{ReactionAccount, WatchAccount};
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{
     Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PreFireBurst, Reach, Reaction,
-    Run, StableReason, ViewDebt, Walk, diff_tree,
+    Run, StableReason, Walk, diff_tree,
 };
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
@@ -34,7 +34,7 @@ use specter_core::{
 };
 use state::{
     ActiveBurst, AnchorState, AnchorView, AwaitVerdict, DescentState, MintNarration, MintSpec,
-    MintState, PathScope, SpawnState,
+    MintState, PathScope, SpawnState, ViewDebt,
 };
 use std::path::Path;
 use std::sync::Arc;

@@ -1,14 +1,15 @@
-//! What a watch reads: what it is told for its next read, what falls due, each read it sends and
-//! what that takes, and the rule a walk's root is chosen by.
+//! What a watch reads: what it is told for its next read, by an event or an overflow, what falls
+//! due, each read it sends and what that takes, and the rule a walk's root is chosen by.
 
+use crate::coverage::CoverageClass;
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::turn::Turn;
 use crate::watch::{
     AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, WatchState,
 };
 use specter_core::{
-    ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation, WatchId,
-    WindowOrigin,
+    ClassSet, Diagnostic, DirSnapshot, EntryPath, FsEvent, NonEmptyPathSet, ProofObligation,
+    ResourceKind, WatchId, WindowOrigin, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -59,6 +60,94 @@ impl Seat {
 }
 
 impl WatchState {
+    /// The kernel says `event` of the object of `kind` at `path`, the watch's anchor or an entry
+    /// its scan covers as `coverage`. It is told for the watch's next read ([`HeldAnchor::note`]),
+    /// but for:
+    ///
+    /// - its anchor's own departure, which no mask opts out of: that has put the hold in doubt
+    ///   already ([`crate::Engine::depart`]);
+    /// - an event in no class its mask holds, at its anchor as below it, which it drops
+    ///   ([`Diagnostic::EventClassDropped`]);
+    /// - a change in a boundary ([`CoverageClass::Boundary`]), which it drops too
+    ///   ([`Diagnostic::EventOutsideProofObject`]): the proof object holds nothing such a change
+    ///   moves, so a burst opened on one could only conclude on its baseline. A departure there moves
+    ///   what it holds, and is told.
+    ///
+    /// An event it does not drop is said absorbed ([`Diagnostic::EventAbsorbedByRun`]) where its
+    /// run absorbs it ([`HeldAnchor::absorbs`]).
+    pub(crate) fn on_event(
+        &mut self, path: &Arc<Path>, kind: ResourceKind, event: FsEvent, coverage: CoverageClass,
+        turn: &mut Turn<'_>,
+    ) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "on_event: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        // A departure is in the class of what it moves, as [`ClassSet`] has it: a directory's place
+        // in its parent, a file's identity.
+        let classes = match (event, kind) {
+            (FsEvent::Changed(classes), _) => classes,
+            (FsEvent::Gone(_), ResourceKind::Dir) => ClassSet::STRUCTURE,
+            (FsEvent::Gone(_), ResourceKind::File) => ClassSet::CONTENT,
+        };
+        match (event, coverage) {
+            // Its anchor's own, told already, is no drop: its run may absorb it.
+            (FsEvent::Gone(_), _) if *path == turn.seat().path => {}
+            // A slot two claims share reports the classes either registered.
+            _ if !turn.seat().events.intersects(classes) => {
+                return turn.say(Diagnostic::EventClassDropped {
+                    watch: turn.reference(),
+                    path: Arc::clone(path).into(),
+                    event,
+                });
+            }
+            (FsEvent::Changed(_), CoverageClass::Boundary) => {
+                return turn.say(Diagnostic::EventOutsideProofObject {
+                    watch: turn.reference(),
+                    path: Arc::clone(path).into(),
+                    event,
+                });
+            }
+            _ => held.note(&EntryNote::new(Arc::clone(path), event), NoteOrigin::Event, turn),
+        }
+        if held.absorbs() {
+            turn.say(Diagnostic::EventAbsorbedByRun {
+                watch: turn.reference(),
+                path: Arc::clone(path).into(),
+                event,
+            });
+        }
+    }
+
+    /// The sensor lost word of its tree, and nothing the watch read before the loss stands:
+    ///
+    /// - **In a burst past its conclusion** ([`HeldAnchor::has_concluded`]) — it keeps its place
+    ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
+    ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
+    ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
+    ///   so one stepped while the command runs lost only what was said under it, and the read after
+    ///   the run takes the whole subtree, the read an overflow asks for. A rebase in flight may have
+    ///   read before the loss, so the burst it restarts reads the whole subtree.
+    /// - **At rest, or in a burst still proving its quiet** — it reads the whole subtree at once
+    ///   ([`HeldAnchor::read_whole_subtree`]), an overflow asking it for no quiet: a burst that
+    ///   stands waits its settle out whole. What a watch at rest owes does ask, at no one entry: it
+    ///   testifies to a change no run answered, and nothing the overflow lost would announce the
+    ///   next there.
+    /// - **Without its anchor** — it has nothing to read: it looks down its path again in the step's
+    ///   round, once the asks are answered, so a note the overflow lost of the directory it stands
+    ///   on cannot leave it waiting for a name that is there.
+    pub(crate) fn on_overflow(&mut self, turn: &mut Turn<'_>) {
+        match &mut self.anchor {
+            AnchorState::Held(held) if held.has_concluded() => held.owe_whole(Some(turn.now())),
+            AnchorState::Held(held) => {
+                let asked = (held.burst().is_none() && !held.debt().is_empty())
+                    .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
+                held.read_whole_subtree(asked, turn);
+            }
+            AnchorState::Pending(_) => turn.look_again(),
+        }
+    }
+
     /// What its burst is due at has fallen: it is taken ([`HeldAnchor::take_due`]), and the read
     /// the burst takes now is sent.
     pub(crate) fn on_due(&mut self, turn: &mut Turn<'_>) {

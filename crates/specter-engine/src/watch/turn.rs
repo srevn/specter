@@ -15,7 +15,7 @@ use crate::watch::{
 use specter_core::{
     ClassSet, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeRead, ProbeRequest,
     ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef,
-    WindowOrigin, listing_at,
+    listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -130,6 +130,12 @@ impl<'s> Turn<'s> {
         self.step.asks.contains_key(&resource)
     }
 
+    /// The watch, which holds no anchor, looks down its path again once no ask is left
+    /// ([`Step::descents`]).
+    pub(super) fn look_again(&mut self) {
+        self.step.descents.insert(self.id);
+    }
+
     /// What a read takes of the watch's view because no kernel watch speaks for it
     /// ([`Seat::unwatched_entries`]).
     #[must_use]
@@ -192,13 +198,6 @@ impl Engine {
         &mut self, id: WatchId, note: &EntryNote, origin: NoteOrigin, step: &mut Step,
     ) {
         self.lend_held(id, step, |held, turn| held.note(note, origin, turn));
-    }
-
-    #[track_caller]
-    pub(crate) fn read_whole_subtree(
-        &mut self, id: WatchId, asked: Option<WindowOrigin>, step: &mut Step,
-    ) {
-        self.lend_held(id, step, |held, turn| held.read_whole_subtree(asked, turn));
     }
 
     #[track_caller]

@@ -36,7 +36,7 @@ const LOOK_REST: u32 = 20;
 /// Each side is boxed: a burst is the one large state a watch holds, and holds only while it runs,
 /// so an idle watch is the size of its other states.
 #[derive(Debug)]
-pub(crate) enum ActiveBurst {
+pub(in crate::watch) enum ActiveBurst {
     PreFire(Box<PreFireBurst>),
     PostFire(Box<PostFireBurst>),
 }

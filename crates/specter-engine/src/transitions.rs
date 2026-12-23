@@ -1,10 +1,9 @@
-//! What a step does with an event, an overflow, a walk's answer or what is due, at each watch it
-//! reaches: through its burst, or by putting its hold in doubt; and which watch it tells of a
-//! command's end or an `absorb`.
+//! Which watches a step reaches, and in what order: with an event, what falls due, a command's end,
+//! an overflow or an `absorb`, each told to a watch in its turn; and what it does with a walk's
+//! answer, at the burst that waits for it.
 
 use crate::Engine;
 use crate::claim::reask_watch;
-use crate::coverage::CoverageClass;
 use crate::graft::Commit;
 use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
@@ -12,10 +11,7 @@ use crate::watch::{
     Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach, WatchState,
 };
 use smallvec::SmallVec;
-use specter_core::{
-    ClassSet, Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, ResourceKind,
-    WatchId, WindowOrigin, WindowTrigger,
-};
+use specter_core::{Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,47 +27,27 @@ impl Engine {
     ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
     ///    of another class reaches it only at a slot a wider claim shares, and has it look as a
     ///    listing's does.
-    /// 3. Per covering watch:
-    ///    - Its anchor's own departure, whatever its mask, is told already, its hold put in doubt
-    ///      by the second step.
-    ///    - Any other event whose classes — a departure's by [`departure_class`] — the watch's
-    ///      `events` hold none of drops with `EventClassDropped` before the watch is told it, at
-    ///      the anchor as below it.
-    ///    - A mask-admitted change at a slot the watch holds as a boundary — a directory its shape
-    ///      lists but does not descend into — cannot move its proof object, and drops with
-    ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
-    ///    - What passes is told to the watch ([`Self::note`]).
-    ///    - By either route, what is told a watch whose run absorbs it is said so
-    ///      (`EventAbsorbedByRun`).
+    /// 3. Each watch whose tree covers the slot ([`crate::coverage::covering_watches`]) is told the
+    ///    event in its turn ([`WatchState::on_event`]).
     pub(crate) fn on_fs_event(&mut self, id: ResourceId, event: FsEvent, step: &mut Step) {
         // A slot with no kind is one no watch was ever placed on, which no kernel notes.
-        let Some((resource, resource_kind)) = self
-            .tree
-            .get(id)
-            .and_then(|resource| resource.is_claimed().then_some((resource, resource.kind()?)))
-        else {
+        let Some((path, kind)) = self.tree.get(id).and_then(|resource| {
+            resource.is_claimed().then_some((Arc::clone(resource.path()), resource.kind()?))
+        }) else {
             step.say(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
         };
-        // One value, the same to every watch the event reaches.
-        let note = EntryNote::new(Arc::clone(resource.path()), event);
 
-        let classes = match event {
-            FsEvent::Changed(classes) => {
-                self.reobserve(id, step);
-                classes
-            }
-            FsEvent::Gone(_) => {
-                self.depart(id, step);
-                departure_class(resource_kind)
-            }
-        };
+        match event {
+            FsEvent::Changed(_) => self.reobserve(id, step),
+            FsEvent::Gone(_) => self.depart(id, step),
+        }
 
         let covering = crate::coverage::covering_watches(
             &self.tree,
             &self.watches,
             id,
-            resource_kind,
+            kind,
             &mut self.coverage_scratch,
         );
         if covering.is_empty() && step.descents.is_empty() && step.doubts.is_empty() {
@@ -80,57 +56,14 @@ impl Engine {
             // a note is no consumer of it, as a held watch's on its anchor's directory is of an entry
             // made beside its anchor. Distinct from `EventOnUnwatchedResource` (a slot no claim leans
             // on, earlier) so log levels can diverge.
-            step.say(Diagnostic::EventNoConsumer { path: Arc::clone(note.path()).into() });
+            step.say(Diagnostic::EventNoConsumer { path: path.into() });
             return;
         }
 
-        for (consumer, class) in covering {
-            let Some(watch) = self.watches.get(consumer) else {
-                continue;
-            };
-            match (event, class) {
-                // An anchor's departure, which no mask opts out of, is told already: it put the hold
-                // in doubt above.
-                (FsEvent::Gone(_), _) if watch.seat.anchor == id => {}
-                // A slot two claims share reports the classes either registered.
-                _ if !watch.seat.events.intersects(classes) => {
-                    step.say(Diagnostic::EventClassDropped {
-                        watch: watch.reference(consumer),
-                        path: Arc::clone(note.path()).into(),
-                        event,
-                    });
-                    continue;
-                }
-                // Proof-relevance guard: of a boundary — a directory the shape lists but does not
-                // descend into; never the anchor, which is Interior — the proof object folds only
-                // its identity, where its parent lists it, so no change at one can move it. Such a
-                // change drops before the watch is told it: it neither opens a burst, which could
-                // only conclude on its baseline, nor extends one. A departure moves that identity,
-                // and is told: a discovery terminus's deletion opens the discovery burst beside its
-                // parent chain directory's own STRUCTURE event.
-                (FsEvent::Changed(_), CoverageClass::Boundary) => {
-                    step.say(Diagnostic::EventOutsideProofObject {
-                        watch: watch.reference(consumer),
-                        path: Arc::clone(note.path()).into(),
-                        event,
-                    });
-                    continue;
-                }
-                // A change that passes the filter, or a covered descendant's departure, is told;
-                // the next probe response reconciles a departed slot through the diff-against-prior
-                // pass.
-                _ => self.note(consumer, &note, NoteOrigin::Event, step),
-            }
-            // Asked once it is told, which takes the engine whole: no event starts a run or ends one.
-            if let Some(watch) = self.watches.get(consumer)
-                && watch.state.held().is_some_and(HeldAnchor::absorbs)
-            {
-                step.say(Diagnostic::EventAbsorbedByRun {
-                    watch: watch.reference(consumer),
-                    path: Arc::clone(note.path()).into(),
-                    event,
-                });
-            }
+        for (watch, coverage) in covering {
+            self.lend(watch, step, |state, turn| {
+                state.on_event(&path, kind, event, coverage, turn);
+            });
         }
     }
 
@@ -302,8 +235,8 @@ impl Engine {
     }
 
     /// Dispatch a [`crate::Input::EffectComplete`] to the watch whose run it is of
-    /// ([`crate::watch::WatchState::on_effect_complete`]). A number the registry lacks is a run's
-    /// kept past its watch, where one is ([`crate::watch::Watches::note_orphan_completion`]).
+    /// ([`WatchState::on_effect_complete`]). A number the registry lacks is a run's kept past its
+    /// watch, where one is ([`crate::watch::Watches::note_orphan_completion`]).
     ///
     /// A run kept past its watch has no baseline, so what a failed command was handed joins nothing.
     /// Its last completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and
@@ -341,25 +274,7 @@ impl Engine {
     /// them: each watch the Tree takes to be bound is asked for again — at once, or by the commit
     /// that still shows its entry ([`reask_watch`]) — and what its answer finds takes its route
     /// ([`Self::on_watch_outcome`]). No watch stands on what it read before the loss, and every burst
-    /// in flight is kept.
-    ///
-    /// # Per-watch dispatch
-    ///
-    /// - **In a burst past its conclusion** ([`HeldAnchor::has_concluded`]) — it keeps its place
-    ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
-    ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
-    ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
-    ///   so one stepped while the command runs lost only what was said under it, and the read after
-    ///   the run takes the whole subtree, the read an overflow asks for. A rebase in flight may have
-    ///   read before the loss, so the burst it restarts reads the whole subtree.
-    /// - **At rest, or in a burst still proving its quiet** — it reads the whole subtree at once
-    ///   ([`Engine::read_whole_subtree`]), an overflow asking it for no quiet: a burst that stands
-    ///   waits its settle out whole. What a watch at rest owes does ask, at no one entry: it
-    ///   testifies to a change no run answered, and nothing the overflow lost would announce the
-    ///   next there.
-    /// - **Without its anchor** — it has nothing to read: it looks down its path again in the step's
-    ///   round, once the asks above are answered, so a note the overflow lost of the directory it
-    ///   stands on cannot leave it waiting for a name that is there.
+    /// in flight is kept: each watch is told in its turn ([`WatchState::on_overflow`]).
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-watch annotation that they were triggered by overflow.
@@ -368,38 +283,22 @@ impl Engine {
         // a refused one waits for a claim to arrive, a departed one for the commit that still shows
         // its entry.
         let bound: Vec<ResourceId> = self.tree.bound().collect();
-        // Each arm below moves its own watch alone, so the watches are taken once, up front.
+        // Collected before the first is told, which takes a watch of the registry they are read from.
         let watches: SmallVec<[WatchId; 8]> = self.watches.iter().map(|(id, _)| id).collect();
 
         for resource in bound {
             reask_watch(&mut self.tree, resource, step);
         }
-        for id in watches {
-            let Some(watch) = self.watches.get(id) else {
-                continue;
-            };
-            match watch.state.held() {
-                None => {
-                    step.descents.insert(id);
-                }
-                Some(held) if held.has_concluded() => {
-                    self.write_burst(id, step, |held, now, _| held.owe_whole(Some(now)));
-                }
-                Some(held) => {
-                    let asked = (held.burst().is_none() && !held.debt().is_empty())
-                        .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
-                    self.read_whole_subtree(id, asked, step);
-                }
-            }
+        for watch in watches {
+            self.lend(watch, step, WatchState::on_overflow);
         }
 
         step.say(Diagnostic::SensorOverflow);
     }
 
     /// Dispatch a [`crate::Input::ArmAbsorb`]: each watch `watch` runs on, in the order of
-    /// [`crate::watch::Watches::firing`], arms its window for `duration`
-    /// ([`crate::watch::WatchState::on_absorb`]). A stale `watch`, or a dynamic watch that holds no
-    /// match, arms nothing.
+    /// [`crate::watch::Watches::firing`], arms its window for `duration` ([`WatchState::on_absorb`]).
+    /// A stale `watch`, or a dynamic watch that holds no match, arms nothing.
     pub(crate) fn on_arm_absorb(
         &mut self, watch: WatchId, duration: Option<Duration>, step: &mut Step,
     ) {
@@ -419,12 +318,6 @@ impl Engine {
             .and_then(HeldAnchor::pre_fire_burst)
             .is_some_and(|burst| burst.deadline() == Deadline::Reached)
     }
-}
-
-/// The class a departure from a slot of `kind` is filtered by, as [`ClassSet`] defines it: a
-/// directory's place in its parent changed, `structure`; a file's identity changed, `content`.
-const fn departure_class(kind: ResourceKind) -> ClassSet {
-    if matches!(kind, ResourceKind::Dir) { ClassSet::STRUCTURE } else { ClassSet::CONTENT }
 }
 
 #[cfg(test)]

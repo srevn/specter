@@ -3,8 +3,8 @@
 //! [`classify`] folds the scope predicate over the names from an anchor down to a target —
 //! [`specter_core::ScanConfig::accepts`] at each, the single source of the predicate, shared with
 //! the walker — then refines an admitted directory by the shape's recursion edge
-//! ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`]. The class per-event routing
-//! reads ([`covering_watches`]) decides whether an `FsEvent` at a slot drives a watch's burst.
+//! ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`], which per-event routing
+//! hands each covering watch beside the event ([`covering_watches`]).
 //!
 //! [`holding_descendants`] is the pure query answering, fresh at each consult point, "which watches
 //! below this one, holding their covering ancestors, have it on their chain?" ([`chain_reaches`],
@@ -98,9 +98,10 @@ fn classify(
 }
 
 /// Walk `target`, read as `target_kind`, and its strict ancestors looking for watches whose class
-/// of `target` is not `Outside`, pairing each with its [`CoverageClass`] — the per-watch class feeds
-/// the routing guard's proof-relevance fork (the same slot can be `Interior` for one watch and
-/// `Boundary` for a co-located other). Returns matches in encounter order.
+/// of `target` is not `Outside`, pairing each with its [`CoverageClass`], by which a watch tells a
+/// change its proof object holds from one it does not ([`crate::watch::WatchState::on_event`]): the
+/// same slot can be `Interior` for one watch and `Boundary` for a co-located other. Returns matches
+/// in encounter order.
 ///
 /// **A watch that holds no anchor is filtered at the source — load-bearing routing policy, not
 /// belt-and-braces.** It holds no kernel watch on its anchor of its own, but the anchor *slot* can

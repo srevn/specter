@@ -110,7 +110,7 @@ impl HeldAnchor {
 
     /// What of the view is owed a read.
     #[must_use]
-    pub(crate) const fn debt(&self) -> &ViewDebt {
+    pub(in crate::watch) const fn debt(&self) -> &ViewDebt {
         &self.debt
     }
 
@@ -125,7 +125,7 @@ impl HeldAnchor {
 
     /// The burst the watch is in; `None` where it rests.
     #[must_use]
-    pub(crate) const fn burst(&self) -> Option<&ActiveBurst> {
+    pub(in crate::watch) const fn burst(&self) -> Option<&ActiveBurst> {
         self.burst.as_ref()
     }
 
@@ -166,7 +166,7 @@ impl HeldAnchor {
     /// True iff its burst is past its conclusion: held in `Draining`, where it concluded and holds
     /// its fire back, or past its fire.
     #[must_use]
-    pub(crate) const fn has_concluded(&self) -> bool {
+    pub(in crate::watch) const fn has_concluded(&self) -> bool {
         self.is_draining() || self.post_fire_burst().is_some()
     }
 
@@ -209,7 +209,7 @@ impl HeldAnchor {
     /// Whether the run the watch awaits absorbs what is said while its commands run, as one the
     /// deadline forced does not ([`PostFireBurst::absorbed`]).
     #[must_use]
-    pub(crate) const fn absorbs(&self) -> bool {
+    pub(in crate::watch) const fn absorbs(&self) -> bool {
         match &self.burst {
             Some(ActiveBurst::PostFire(burst)) => {
                 matches!(burst.phase, PostFirePhase::Awaiting(_)) && burst.absorbed.is_some()
@@ -534,7 +534,7 @@ impl HeldAnchor {
     /// ([`PostFireBurst::absorbed`]). Otherwise it is owed: the read after a run may have read before
     /// the loss, so what is lost as it is out is no run's. Past a fire it then wakes the next burst
     /// at `woken`, where nothing said before did: `None` where it wakes no watch at rest.
-    pub(crate) fn owe_whole(&mut self, woken: Option<Instant>) {
+    pub(in crate::watch) fn owe_whole(&mut self, woken: Option<Instant>) {
         match &mut self.burst {
             Some(ActiveBurst::PostFire(burst)) => match (&burst.phase, &mut burst.absorbed) {
                 (PostFirePhase::Awaiting(_), Some(absorbed)) => *absorbed = PathScope::Whole,
