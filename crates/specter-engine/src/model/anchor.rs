@@ -157,9 +157,10 @@ impl WatchState {
 /// burst's phase, or an instant it is due at, is one of this, reached outside the model through
 /// [`crate::model::Watches::write_burst`] alone, so a watch is always filed by the burst it holds.
 /// An edge of one side of the fire, or of a burst's end, that finds no such burst is its caller's
-/// breach: loud in a debug build, and it writes nothing. The watch's own edges write here too,
-/// reached as the watch is ([`crate::model::Watches::get_mut`]), which files nothing, and move
-/// neither: they install a view, sort a commit and count a completion.
+/// breach: loud in a debug build, and it writes nothing, but for what is due, whose taker panics in
+/// every build ([`Self::take_due`]). The watch's own edges write here too, reached as the watch is
+/// ([`crate::model::Watches::get_mut`]), which files nothing, and move neither: they install a view,
+/// sort a commit and count a completion.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(super) view: AnchorView,
@@ -349,6 +350,39 @@ impl HeldAnchor {
         }
     }
 
+    /// What fell at `at` is taken: the burst's bound, which is reached, or its rest. Hands back the
+    /// read it takes now, its caller's to send ([`Self::send_read`]).
+    ///
+    /// - At its bound, its closing read, but over a walk in flight, which is kept: its answer is
+    ///   the burst's last ([`PreFireBurst::reads_last`]), or the closing read follows it at once,
+    ///   so the bound holds whatever arrives.
+    /// - At its rest, the read it rested for ([`PreFireBurst::rest`]); none where a note or a longer
+    ///   settle moved that read later: it rests again until then, to be taken where that falls.
+    ///
+    /// Panics, in every build, where the burst is not before its fire: handed no read in silence,
+    /// its caller would meet the same instant due again, without end.
+    #[must_use]
+    pub(crate) fn take_due(&mut self, at: Instant, spec: SettleSpec) -> Option<Reach> {
+        let (debt, burst) = self.pre_fire_mut().expect("what is due is a burst's before its fire");
+        // The bound first where the two fall together: the rest taken first would leave the burst
+        // due where it fell.
+        if burst.deadline == Deadline::Armed(at) {
+            burst.deadline = Deadline::Reached;
+            match burst.phase {
+                PreFirePhase::Batching { .. } | PreFirePhase::Draining => Some(Reach::Close),
+                PreFirePhase::Verifying { .. } => None,
+            }
+        } else {
+            match burst.rest(debt, spec.settle) {
+                (reach, due) if due <= at => Some(reach),
+                (_, until) => {
+                    burst.phase = PreFirePhase::Batching { until };
+                    None
+                }
+            }
+        }
+    }
+
     /// The burst sends a read of `reach`, `walk`, for what it covers of what was said
     /// ([`ViewDebt::cover`]), in place of any walk in flight.
     pub(crate) fn send_read(&mut self, reach: Reach, walk: Walk) {
@@ -388,13 +422,6 @@ impl HeldAnchor {
         if let Some((debt, burst)) = self.pre_fire_mut() {
             debt.name_covered();
             burst.next_read = now + spec.settle;
-        }
-    }
-
-    /// The burst's bound is reached.
-    pub(crate) fn reach_deadline(&mut self) {
-        if let Some((_, burst)) = self.pre_fire_mut() {
-            burst.deadline = Deadline::Reached;
         }
     }
 

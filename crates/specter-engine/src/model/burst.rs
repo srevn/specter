@@ -49,8 +49,8 @@ pub(crate) enum ActiveBurst {
 /// ([`Self::verdict`]); a look's never is.
 #[derive(Debug)]
 pub(crate) struct PreFireBurst {
-    /// The burst's bound: written at its birth, and reached by its edge,
-    /// [`crate::model::HeldAnchor::reach_deadline`].
+    /// The burst's bound: armed at its birth, and reached as it is taken
+    /// ([`crate::model::HeldAnchor::take_due`]).
     pub(super) deadline: Deadline,
     /// Which phase the burst is in: written by the held anchor's edges.
     pub(super) phase: PreFirePhase,

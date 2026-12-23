@@ -189,21 +189,23 @@ impl Watches {
     }
 
     /// Lend what `id` holds of its anchor to `write`, with what its bursts are timed by, and file
-    /// the watch by the burst it then holds ([`Self::write_watch`]). The one loan of it outside the
-    /// model, so no edge of a burst leaves its watch filed by the burst it was.
+    /// the watch by the burst it then holds; hands back what `write` does ([`Self::write_watch`]).
+    /// The one loan of it outside the model, so no edge of a burst leaves its watch filed by the
+    /// burst it was.
     ///
     /// A number the registry lacks, or a watch that holds no anchor, lends nothing, and `write` is
-    /// dropped: its caller's breach, loud in a debug build at that call.
+    /// dropped: its caller's breach, loud in a debug build at that call, and `None`.
     #[track_caller]
-    pub(crate) fn write_burst(
-        &mut self, id: WatchId, write: impl FnOnce(&mut HeldAnchor, SettleSpec),
-    ) {
+    pub(crate) fn write_burst<R>(
+        &mut self, id: WatchId, write: impl FnOnce(&mut HeldAnchor, SettleSpec) -> R,
+    ) -> Option<R> {
         // Read before the watch is lent: a match's is its dynamic watch's.
         let spec = self.by_number.get(id).map(|watch| self.settle_spec(watch));
         let written = spec.and_then(|spec| {
             self.write_watch(id, |watch| watch.held_mut().map(|held| write(held, spec)))
         });
         debug_assert!(written.is_some(), "write_burst: no anchor held to lend (watch = {id:?})");
+        written
     }
 
     /// `id` holds its anchor no longer: hands back all it held of it, a burst it was in among it,
@@ -741,7 +743,8 @@ mod tests {
             (vec![(bound, watch)], vec![]),
             "a rest past its bound: its bound"
         );
-        watches.write_burst(watch, |held, _| held.reach_deadline());
+        let taken = watches.write_burst(watch, |held, spec| held.take_due(bound, spec));
+        assert_eq!(taken, Some(Some(Reach::Close)), "the closing read, its bound taken");
         let rest = bound + SETTLE;
         assert_eq!(filed(&watches), (vec![(rest, watch)], vec![]), "its bound reached: its rest");
         watches.write_burst(watch, read);

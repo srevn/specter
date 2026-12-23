@@ -7,7 +7,7 @@ use crate::coverage::CoverageClass;
 use crate::graft::{Commit, graft, hold_view};
 use crate::model::{
     AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
-    PreFireBurst, PreFirePhase, Reach, TreeSnapshot, Watch, WatchState,
+    PreFireBurst, Reach, TreeSnapshot, Watch, WatchState,
 };
 use crate::output::StepOutput;
 use crate::probe::{WalkAnswer, certify_answer};
@@ -308,56 +308,25 @@ impl Engine {
         commit
     }
 
-    /// Each burst due at `now` takes what fell, in the order it fell: its deadline, or the read it
-    /// rests for. Bursts due at one instant go in their watches' order, and a burst whose deadline
-    /// and rest fall together takes its deadline first, as it must: its rest taken first would leave
-    /// it due where it fell, at its deadline. Each take moves its burst's due instant later, or away,
-    /// and writes no other watch, so the loop ends; a debug build asserts it of each take.
+    /// Each burst due at `now` takes what fell ([`HeldAnchor::take_due`]), in the order it fell,
+    /// and the read it takes now is sent. Bursts due at one instant go in their watches' order. Each
+    /// take moves its burst's due instant later, or away, and writes no other watch, so the loop
+    /// ends; a debug build asserts it of each take.
     pub(crate) fn on_due(&mut self, now: Instant, out: &mut StepOutput) {
         while let Some(due @ (at, id)) =
             self.watches.due().first().copied().filter(|&(at, _)| at <= now)
         {
-            let Some(burst) = self.watches.get(id).and_then(Watch::pre_fire_burst) else {
-                unreachable!("what is due is a burst's before its fire (watch = {id:?})");
-            };
-            if burst.deadline() == Deadline::Armed(at) {
-                self.on_deadline_due(id, now, out);
-            } else {
-                self.on_rest_due(id, now, out);
+            let read = self
+                .watches
+                .write_burst(id, |held, spec| held.take_due(at, spec))
+                .expect("a watch filed as due holds its anchor");
+            if let Some(reach) = read {
+                self.transition_to_verifying(id, reach, now, out);
             }
             debug_assert!(
                 self.watches.due().first().is_none_or(|&next| next > due),
                 "a take left its burst due where it fell, or sooner (watch = {id:?})",
             );
-        }
-    }
-
-    /// The burst's deadline fell: it is reached, so its next closing read's answer that read is its
-    /// last. From `Batching` or `Draining` it takes that read at once; in `Verifying` the walk in
-    /// flight is kept — no event cancels it — and is that read, or a look the closing read follows
-    /// at once ([`Self::on_read_answer`]), so the bound holds whatever arrives.
-    fn on_deadline_due(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
-        self.watches.write_burst(watch, |held, _| held.reach_deadline());
-        let Some(burst) = self.watches.get(watch).and_then(Watch::pre_fire_burst) else {
-            unreachable!("a deadline that fell is a burst's before its fire (watch = {watch:?})");
-        };
-        if matches!(burst.phase(), PreFirePhase::Batching { .. } | PreFirePhase::Draining) {
-            self.transition_to_verifying(watch, Reach::Close, now, out);
-        }
-    }
-
-    /// The instant a resting burst rests until fell: it takes the read it rests for where that read
-    /// is due ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again
-    /// where a note moved it later ([`HeldAnchor::rest_burst`]).
-    fn on_rest_due(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
-        let Some((watch, held, burst)) =
-            self.watches.get(id).and_then(|w| Some((w, w.held()?, w.pre_fire_burst()?)))
-        else {
-            unreachable!("a rest that fell is a burst's before its fire (watch = {id:?})");
-        };
-        match burst.rest(held.debt(), self.watches.settle_spec(watch).settle) {
-            (_, at) if now < at => self.watches.write_burst(id, HeldAnchor::rest_burst),
-            (reach, _) => self.transition_to_verifying(id, reach, now, out),
         }
     }
 

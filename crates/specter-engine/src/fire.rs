@@ -71,7 +71,9 @@ impl Engine {
         };
         self.watches.write_burst(id, |held, _| held.debt_mut().discharge(reason));
         match run {
-            Some(run) => self.watches.write_burst(id, |held, _| held.fire_burst(run, reason)),
+            Some(run) => {
+                self.watches.write_burst(id, |held, _| held.fire_burst(run, reason));
+            }
             None => {
                 self.rebase_baseline(id);
                 self.end_burst(id, now, out);
