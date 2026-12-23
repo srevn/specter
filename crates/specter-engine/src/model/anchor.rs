@@ -10,7 +10,7 @@ use crate::model::debt::{EntryNote, PathScope, ViewDebt};
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
     DescentWitness, ProbeFailure, ResourceId, ResourceKind, SettleSpec, StateLabel,
-    UnwatchableKind, WatchStateDiscriminant, WindowOrigin, WindowTrigger,
+    UnwatchableKind, WindowOrigin, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -27,29 +27,8 @@ pub(crate) enum WatchState {
 }
 
 impl WatchState {
-    /// Variant-tag projection used by diagnostics that need to name "what state was the watch
-    /// actually in" without copying the payload. The four discriminants line up with the routing
-    /// classes burst helpers care about: `Idle` (pre-burst), `Pending` (no anchor), `ActivePreFire`
-    /// (batching / verifying / draining), `ActivePostFire` (awaiting / rebasing). Readers that need
-    /// the *phase* (operator display vs routing) call [`Self::label`].
-    #[must_use]
-    pub(crate) const fn discriminant(&self) -> WatchStateDiscriminant {
-        match self {
-            Self::Pending(_) => WatchStateDiscriminant::Pending,
-            Self::Held(held) => match held.burst() {
-                None => WatchStateDiscriminant::Idle,
-                Some(ActiveBurst::PreFire(_)) => WatchStateDiscriminant::ActivePreFire,
-                Some(ActiveBurst::PostFire(_)) => WatchStateDiscriminant::ActivePostFire,
-            },
-        }
-    }
-
-    /// Operator-display projection — one [`StateLabel`] per visible phase. Distinct from
-    /// [`Self::discriminant`]: the discriminant names the *routing classes* the burst helpers branch
-    /// on (collapsing `Batching | Verifying | Draining` to `ActivePreFire` and `Awaiting | Rebasing`
-    /// to `ActivePostFire`), whereas this projection names the eight *phases* an operator reads on
-    /// `list` and `show` — every leaf of the [`PreFirePhase`] / [`PostFirePhase`] split, plus `Idle`
-    /// and the two words of a watch without its anchor ([`DescentState::label`]).
+    /// The word the watch reads, on `list` and `show`: its burst's phase, `idle` where it is in none,
+    /// and where it holds no anchor its descent's ([`DescentState::label`]).
     #[must_use]
     pub(crate) const fn label(&self) -> StateLabel {
         match self {
@@ -177,9 +156,10 @@ impl WatchState {
 /// The burst says when the tree is read and the debt what is owed a read. An edge that moves the
 /// burst's phase, or an instant it is due at, is one of this, reached outside the model through
 /// [`crate::model::Watches::write_burst`] alone, so a watch is always filed by the burst it holds.
-/// An edge of one side of the fire that finds no burst there writes nothing. The watch's own edges
-/// write here too, reached as the watch is ([`crate::model::Watches::get_mut`]), which files nothing,
-/// and move neither: they install a view, sort a commit and count a completion.
+/// An edge of one side of the fire, or of a burst's end, that finds no such burst is its caller's
+/// breach: loud in a debug build, and it writes nothing. The watch's own edges write here too,
+/// reached as the watch is ([`crate::model::Watches::get_mut`]), which files nothing, and move
+/// neither: they install a view, sort a commit and count a completion.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(super) view: AnchorView,
@@ -350,10 +330,21 @@ impl HeldAnchor {
         self.burst = Some(ActiveBurst::PreFire(Box::new(burst)));
     }
 
+    /// Its burst before its fire, beside what its view is owed: what each edge of that side writes.
+    /// Where it is in none, a debug build's panic points at the edge that asked.
+    #[track_caller]
+    fn pre_fire_mut(&mut self) -> Option<(&mut ViewDebt, &mut PreFireBurst)> {
+        let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self else {
+            debug_assert!(false, "no burst before its fire: {:?}", self.burst);
+            return None;
+        };
+        Some((debt, burst))
+    }
+
     /// The burst holds no walk, and rests for the read it takes next ([`PreFireBurst::rest`]) until
     /// that read is due.
     pub(crate) fn rest_burst(&mut self, spec: SettleSpec) {
-        if let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self {
+        if let Some((debt, burst)) = self.pre_fire_mut() {
             burst.rest_again(debt, spec.settle);
         }
     }
@@ -361,7 +352,7 @@ impl HeldAnchor {
     /// The burst sends a read of `reach`, `walk`, for what it covers of what was said
     /// ([`ViewDebt::cover`]), in place of any walk in flight.
     pub(crate) fn send_read(&mut self, reach: Reach, walk: Walk) {
-        if let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self {
+        if let Some((debt, burst)) = self.pre_fire_mut() {
             debt.cover(reach);
             burst.phase = PreFirePhase::Verifying { reach, walk };
         }
@@ -374,7 +365,7 @@ impl HeldAnchor {
     /// — they are its own chains, which an unread walk named again — so none is unread, and one that
     /// closes again is named again.
     pub(crate) fn note_walk_read(&mut self, origin: Option<WindowOrigin>, now: Instant) {
-        let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self else {
+        let Some((debt, burst)) = self.pre_fire_mut() else {
             return;
         };
         debt.owe_covered();
@@ -394,7 +385,7 @@ impl HeldAnchor {
     /// and the next read waits a `settle`. A read that could not be taken asks for a read, not for
     /// quiet: the window stays as it was.
     pub(crate) fn note_walk_unread(&mut self, now: Instant, spec: SettleSpec) {
-        if let Self { debt, burst: Some(ActiveBurst::PreFire(burst)), .. } = self {
+        if let Some((debt, burst)) = self.pre_fire_mut() {
             debt.name_covered();
             burst.next_read = now + spec.settle;
         }
@@ -402,26 +393,23 @@ impl HeldAnchor {
 
     /// The burst's bound is reached.
     pub(crate) fn reach_deadline(&mut self) {
-        if let Some(ActiveBurst::PreFire(burst)) = &mut self.burst {
+        if let Some((_, burst)) = self.pre_fire_mut() {
             burst.deadline = Deadline::Reached;
         }
     }
 
     /// The burst concluded, and its run is held back.
     pub(crate) fn drain_burst(&mut self) {
-        if let Some(ActiveBurst::PreFire(burst)) = &mut self.burst {
+        if let Some((_, burst)) = self.pre_fire_mut() {
             burst.drain();
         }
     }
 
     /// The burst, concluded by `reason`, crosses its fire, awaiting `run`: what the view is owed
-    /// stands beside it, and its instants have no reader past it. A watch that holds no burst before
-    /// its fire is left as it is, loud in a debug build.
+    /// stands beside it, and its instants have no reader past it.
     pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason) {
-        if let Some(ActiveBurst::PreFire(_)) = self.burst {
+        if self.pre_fire_mut().is_some() {
             self.burst = Some(ActiveBurst::PostFire(Box::new(PostFireBurst::new(run, reason))));
-        } else {
-            debug_assert!(false, "fire_burst: no burst before its fire: {:?}", self.burst);
         }
     }
 
@@ -429,6 +417,8 @@ impl HeldAnchor {
     pub(crate) fn send_rebase(&mut self, walk: Walk) {
         if let Some(ActiveBurst::PostFire(burst)) = &mut self.burst {
             burst.phase = PostFirePhase::Rebasing { walk, opened: None };
+        } else {
+            debug_assert!(false, "send_rebase: no burst past its fire: {:?}", self.burst);
         }
     }
 
@@ -495,6 +485,7 @@ impl HeldAnchor {
     /// where neither did. A window it opens itself was opened by no one entry.
     pub(crate) fn end_burst(&mut self, now: Instant, spec: SettleSpec) {
         let Some(ended) = &self.burst else {
+            debug_assert!(false, "end_burst: the watch rests");
             return;
         };
         if self.debt.is_empty() {
@@ -526,7 +517,8 @@ impl HeldAnchor {
                 self.debt.owe(burst.absorbed.take().unwrap_or_default());
                 self.finish_burst();
             }
-            Some(ActiveBurst::PreFire(_)) | None => self.finish_burst(),
+            Some(ActiveBurst::PreFire(_)) => self.finish_burst(),
+            None => debug_assert!(false, "abandon_burst: the watch rests"),
         }
     }
 
@@ -813,8 +805,7 @@ mod tests {
     }
 
     /// No event will announce what is owed: a burst that ends over any of it leaves another whose
-    /// window opens at its birth by a surprise, at no one entry, wherever the last was. A watch at
-    /// rest ends no burst, whatever is owed.
+    /// window opens at its birth by a surprise, at no one entry, wherever the last was.
     #[test]
     fn a_burst_that_ends_over_what_is_owed_leaves_another_whose_window_opens_at_its_birth() {
         let said_at = Instant::now();
@@ -827,11 +818,6 @@ mod tests {
 
         assert_eq!(window(&held), Some(opened(now, WindowTrigger::Surprise)));
         assert_eq!(paths(held.debt().owed()), [Path::new("/w/c1")]);
-
-        held.abandon_burst(now, SETTLE_SPEC);
-        assert!(!held.debt().is_empty(), "fixture: at rest over what is owed");
-        held.end_burst(now, SETTLE_SPEC);
-        assert!(held.burst().is_none());
     }
 
     /// A burst that gives up before its fire rests, all it was told, sent a walk for and owed the

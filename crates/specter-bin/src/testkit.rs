@@ -12,11 +12,10 @@ use serde_json::{Value, json};
 use specter_config::Config;
 use specter_core::testkit::key;
 use specter_core::{
-    AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
-    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent, LossyPath,
-    MintEntry, ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination,
-    UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchRefusal, WatchStateDiscriminant,
-    WindowOrigin, WindowTrigger,
+    AbsorbMode, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, DetachReason,
+    Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent, LossyPath, MintEntry,
+    ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, Termination, UnwatchableKind,
+    WatchFailure, WatchId, WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -735,19 +734,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 "path": "/srv/lost+found\u{fffd}",
             }),
             "watch=watch  path=/srv/lost+found\u{fffd}",
-        ),
-        (
-            Diagnostic::InvalidBurstTransition {
-                watch: reference("watch@/srv/a", 180, Some(280)),
-                helper: BurstHelper::TransitionToVerifying,
-                observed: WatchStateDiscriminant::Idle,
-            },
-            json!({
-                "diag": "invalid_burst_transition", "level": "warn",
-                "watch": "watch@/srv/a", "id": id(180), "minted_by": id(280),
-                "helper": "transition_to_verifying", "observed": "idle",
-            }),
-            "watch=watch@/srv/a  helper=transition_to_verifying  observed=idle",
         ),
     ]
     .into_iter()

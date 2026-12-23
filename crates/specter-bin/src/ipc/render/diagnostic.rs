@@ -233,10 +233,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "kind", kind)
         }
         Diagnostic::DiscoveryFanoutThreshold { count, .. } => field(out, styler, "count", count),
-        Diagnostic::InvalidBurstTransition { helper, observed, .. } => {
-            field(out, styler, "helper", helper)?;
-            field(out, styler, "observed", observed)
-        }
     }
 }
 

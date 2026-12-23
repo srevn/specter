@@ -236,7 +236,7 @@ impl Engine {
         if self.is_deadline_reached(id) {
             self.transition_to_verifying(id, Reach::Close, now, out);
         } else {
-            self.transition_to_batching(id, out);
+            self.watches.write_burst(id, HeldAnchor::rest_burst);
         }
     }
 
@@ -348,7 +348,7 @@ impl Engine {
 
     /// The instant a resting burst rests until fell: it takes the read it rests for where that read
     /// is due ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again
-    /// where a note moved it later ([`Engine::transition_to_batching`]).
+    /// where a note moved it later ([`HeldAnchor::rest_burst`]).
     fn on_rest_due(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
         let Some((watch, held, burst)) =
             self.watches.get(id).and_then(|w| Some((w, w.held()?, w.pre_fire_burst()?)))
@@ -356,7 +356,7 @@ impl Engine {
             unreachable!("a rest that fell is a burst's before its fire (watch = {id:?})");
         };
         match burst.rest(held.debt(), self.watches.settle_spec(watch).settle) {
-            (_, at) if now < at => self.transition_to_batching(id, out),
+            (_, at) if now < at => self.watches.write_burst(id, HeldAnchor::rest_burst),
             (reach, _) => self.transition_to_verifying(id, reach, now, out),
         }
     }

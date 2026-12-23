@@ -288,8 +288,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::RunFailed { .. }
         | Diagnostic::DiscoveryUnsupportedAnchorKind { .. }
         | Diagnostic::DiscoveryFanoutThreshold { .. }
-        | Diagnostic::DiscoveryDenied { .. }
-        | Diagnostic::InvalidBurstTransition { .. } => WireLevel::Warn,
+        | Diagnostic::DiscoveryDenied { .. } => WireLevel::Warn,
 
         // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted.
         Diagnostic::PendingPathMaterialized { .. }
@@ -328,9 +327,8 @@ mod tests {
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
-        AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason,
-        DiagnosticTag, EffectScope, MintEntry, ResourceKind, StateLabel, UnwatchableKind,
-        WatchStateDiscriminant, WindowTrigger,
+        AbsorbMode, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, DiagnosticTag,
+        EffectScope, MintEntry, ResourceKind, StateLabel, UnwatchableKind, WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -515,27 +513,6 @@ mod tests {
                 (DetachReason::TemplateDetached, "template_detached"),
             ],
             DetachReason::ALL,
-        );
-        assert_words(
-            [
-                (BurstHelper::ReadWholeSubtree, "read_whole_subtree"),
-                (BurstHelper::Note, "note"),
-                (BurstHelper::TransitionToBatching, "transition_to_batching"),
-                (BurstHelper::TransitionToVerifying, "transition_to_verifying"),
-                (BurstHelper::TransitionToDraining, "transition_to_draining"),
-                (BurstHelper::TransitionToAwaiting, "transition_to_awaiting"),
-                (BurstHelper::TransitionToRebasing, "transition_to_rebasing"),
-            ],
-            BurstHelper::ALL,
-        );
-        assert_words(
-            [
-                (WatchStateDiscriminant::Idle, "idle"),
-                (WatchStateDiscriminant::Pending, "pending"),
-                (WatchStateDiscriminant::ActivePreFire, "active_pre_fire"),
-                (WatchStateDiscriminant::ActivePostFire, "active_post_fire"),
-            ],
-            WatchStateDiscriminant::ALL,
         );
         assert_words(
             [

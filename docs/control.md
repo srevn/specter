@@ -446,7 +446,6 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `event_no_consumer` | trace | A change at a watched entry no watch needs; ignored. |
 | `event_on_unwatched_resource` | warn | A change at an entry just let go, which it names by a number no screen shows (`resource`); ignored. |
 | `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
-| `invalid_burst_transition` | warn | A daemon fault in a watch's states, caught and refused. Report it. |
 | `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |
 | `pending_path_awaiting_segment` | debug | A watch whose path is not there waits in `prefix` for `segment`. Said once as it comes to wait there; a change in `prefix` has it look again. |
 | `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |

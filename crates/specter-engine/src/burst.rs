@@ -1,15 +1,13 @@
-//! A burst's transitions, each gated, read and emitted here and written by the held anchor's edge
-//! for it; and the rule a walk's root is chosen by.
+//! A burst's transitions, where one is more than the held anchor's edge that writes it: what it
+//! reads, asks the prober, says or marks beside that edge; and the rule a walk's root is chosen by.
 
 use crate::Engine;
-use crate::model::{
-    ClaimKey, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Run, StableReason, Walk, Watch,
-};
+use crate::model::{ClaimKey, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Walk, Watch};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
-    BurstHelper, ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation,
-    WatchId, WatchStateDiscriminant, WindowOrigin,
+    ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation, WatchId,
+    WindowOrigin,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -41,40 +39,6 @@ impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
 }
 
 impl Engine {
-    /// Precondition gate for a burst's transitions. Returns `true` iff `id` is live and in a state
-    /// `helper` may be called in ([`admits`]); on a state mismatch emits
-    /// [`Diagnostic::InvalidBurstTransition`] and returns `false`. A stale `WatchId` (no live slot)
-    /// is a benign post-detach race and returns `false` silently — the diagnostic is reserved for
-    /// genuine state-machine routing breaches.
-    ///
-    /// **Why a gate rather than ad-hoc match-and-return.** A `let ... else { return; }` projection
-    /// would silently drop a misrouted call. Routing the precondition through this gate keeps the
-    /// silent-return semantics on stale ids (the engine already handles slot reaping at the dispatch
-    /// level) while surfacing routing breaches as a typed diagnostic — operators see the helper
-    /// name + observed state and can map straight back to the caller. A diagnostic rather than an
-    /// assert: it is visible in dev/CI and release builds alike, where a `debug_assert!` would panic
-    /// in dev/CI and silently misroute in release.
-    ///
-    /// A gate stops at the burst's side of the fire. The ends of a burst ([`Self::end_burst`],
-    /// [`Self::abandon_burst`]) bypass it, and so does each edge a caller takes itself through
-    /// [`crate::model::Watches::write_burst`]: that caller has proved the state, so a routing
-    /// diagnostic there would be spurious, and an edge that finds no burst it is of writes nothing.
-    fn require(&self, id: WatchId, helper: BurstHelper, out: &mut StepOutput) -> bool {
-        let Some(watch) = self.watches.get(id) else {
-            return false;
-        };
-        let observed = watch.state().discriminant();
-        if admits(helper, observed) {
-            return true;
-        }
-        out.diagnostics.push(Diagnostic::InvalidBurstTransition {
-            watch: watch.reference(id),
-            helper,
-            observed,
-        });
-        false
-    }
-
     /// Nothing `watch` read vouches for its tree — it has read none of it, or an overflow lost word
     /// of it — so it reads the whole subtree at once, and at every later closing read
     /// ([`HeldAnchor::renew_burst`]): silence before that read proves nothing, so a `settle` spent
@@ -88,9 +52,6 @@ impl Engine {
     pub(crate) fn read_whole_subtree(
         &mut self, watch: WatchId, asked: Option<WindowOrigin>, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require(watch, BurstHelper::ReadWholeSubtree, out) {
-            return;
-        }
         self.watches.write_burst(watch, |held, spec| held.renew_burst(asked, now, spec));
         // The read goes at once, over the rest the burst was born to or was in, and in place of a
         // walk in flight, which may have read before the loss, or another tree. That one is not
@@ -103,16 +64,12 @@ impl Engine {
     /// reads the whole subtree at once, asked for quiet where the note says
     /// ([`Self::read_whole_subtree`]).
     ///
-    /// A watch without its anchor is told nothing. An event's dispatch filters it at the source,
-    /// and a bind compares a view, which a held anchor alone has: the gate says such a breach. Each
-    /// caller narrates its own cause.
+    /// A watch without its anchor is told nothing: an event's dispatch filters it at the source,
+    /// and a bind compares a view, which a held anchor alone has. Each caller narrates its own cause.
     pub(crate) fn note(
         &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
     ) {
-        if !self.require(watch, BurstHelper::Note, out) {
-            return;
-        }
         if let Some(held) = self.watches.get(watch).and_then(Watch::held)
             && held.burst().is_none()
             && held.view().is_none()
@@ -121,16 +78,6 @@ impl Engine {
         } else {
             self.watches.write_burst(watch, |held, spec| held.note(note, origin, now, spec));
         }
-    }
-
-    /// The burst waits for no walk, and rests for the read it takes next ([`HeldAnchor::rest_burst`])
-    /// until the instant that read is due: one already past is taken in the tick that rested it or
-    /// the next, and nothing here reads the clock.
-    pub(crate) fn transition_to_batching(&mut self, watch: WatchId, out: &mut StepOutput) {
-        if !self.require(watch, BurstHelper::TransitionToBatching, out) {
-            return;
-        }
-        self.watches.write_burst(watch, HeldAnchor::rest_burst);
     }
 
     /// `id`'s walk had cause to read each directory of `unread` and could not: each that is news to
@@ -166,34 +113,31 @@ impl Engine {
     pub(crate) fn transition_to_verifying(
         &mut self, id: WatchId, reach: Reach, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require(id, BurstHelper::TransitionToVerifying, out) {
-            return;
-        }
-
-        // The read is *loud*: `require` proved an anchor held and nothing mutates watch state between
-        // the gate and here, so a `None` is a broken state machine, not a silent no-probe wedge.
-        let Some((root, obligation)) = self.watches.get(id).and_then(|watch| {
-            let debt = watch.held()?.debt();
-            let read = match reach {
-                Reach::Look => debt.look(),
-                Reach::Close => debt.closing_read(|| self.unwatched_entries(id).into_scope()),
-            };
-            // A burst is born over something said or owed, and its conclusion alone discharges it:
-            // a read of nothing is a should-never, which degrades to the whole subtree.
-            Some(walk(watch, read).unwrap_or_else(|| {
-                debug_assert!(
-                    false,
-                    "transition_to_verifying: nothing to read for watch {id:?}; \
-                     degrading to the whole subtree",
-                );
-                (EntryPath::BASE, ProofObligation::WholeSubtree)
-            }))
-        }) else {
-            unreachable!(
-                "transition_to_verifying: watch {id:?} without its anchor \
-                 after require proved it held"
+        // Asked here and not left to the edge, which past a fire writes nothing: the emission reads
+        // the walk back, and would ask again for the one that burst waits for.
+        let Some((watch, held, _)) =
+            self.watches.get(id).and_then(|w| Some((w, w.held()?, w.pre_fire_burst()?)))
+        else {
+            debug_assert!(
+                false,
+                "transition_to_verifying: no burst before its fire (watch = {id:?})",
             );
+            return;
         };
+        let read = match reach {
+            Reach::Look => held.debt().look(),
+            Reach::Close => held.debt().closing_read(|| self.unwatched_entries(id).into_scope()),
+        };
+        // A burst is born over something said or owed, and its conclusion alone discharges it: a
+        // read of nothing is a should-never, which degrades to the whole subtree.
+        let (root, obligation) = walk(watch, read).unwrap_or_else(|| {
+            debug_assert!(
+                false,
+                "transition_to_verifying: nothing to read for watch {id:?}; \
+                 degrading to the whole subtree",
+            );
+            (EntryPath::BASE, ProofObligation::WholeSubtree)
+        });
 
         self.watches.write_burst(id, |held, _| {
             held.send_read(reach, Walk { correlation: self.correlations.next(), root, sent: now });
@@ -237,31 +181,6 @@ impl Engine {
         walk(watch, held.debt().rebase(burst.absorbed(), unwatched))
     }
 
-    /// Phase: `Verifying` → `Draining`, the burst's run held back ([`HeldAnchor::drain_burst`]). A
-    /// sweep rests it for its reconfirm read once nothing holds it ([`Self::sweep_draining`]).
-    pub(crate) fn transition_to_draining(&mut self, watch: WatchId, out: &mut StepOutput) {
-        if !self.require(watch, BurstHelper::TransitionToDraining, out) {
-            return;
-        }
-        self.watches.write_burst(watch, |held, _| held.drain_burst());
-    }
-
-    /// Phase: `Verifying` → `Awaiting`, the burst, concluded by `reason`, crossing its fire
-    /// ([`HeldAnchor::fire_burst`]).
-    ///
-    /// `run` is the fire's Effects, at least one. `Awaiting` holds it until each has completed, and
-    /// the last routes on ([`Self::on_effect_complete`]). The burst past its fire is due at nothing:
-    /// each command is bounded by its own deadline, where it runs, and a run ends at its last
-    /// completion alone.
-    pub(crate) fn transition_to_awaiting(
-        &mut self, watch: WatchId, run: Run, reason: &StableReason, out: &mut StepOutput,
-    ) {
-        if !self.require(watch, BurstHelper::TransitionToAwaiting, out) {
-            return;
-        }
-        self.watches.write_burst(watch, |held, _| held.fire_burst(run, reason));
-    }
-
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
     /// sent at `now` ([`HeldAnchor::send_rebase`]) and asked of the prober
     /// ([`Self::emit_owner_probe`]): the walk rooted at `root`, to read `obligation`
@@ -270,9 +189,6 @@ impl Engine {
         &mut self, watch: WatchId, root: EntryPath, obligation: ProofObligation, now: Instant,
         out: &mut StepOutput,
     ) {
-        if !self.require(watch, BurstHelper::TransitionToRebasing, out) {
-            return;
-        }
         self.watches.write_burst(watch, |held, _| {
             held.send_rebase(Walk { correlation: self.correlations.next(), root, sent: now });
         });
@@ -288,7 +204,7 @@ impl Engine {
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
     /// run kept past a watch holds a watch of its name wherever that one stands.
-    pub(crate) fn sweep_draining(&mut self, out: &mut StepOutput) {
+    pub(crate) fn sweep_draining(&mut self) {
         let reconfirm: SmallVec<[WatchId; 4]> = self
             .watches
             .draining()
@@ -303,7 +219,7 @@ impl Engine {
             .map(|(id, _)| id)
             .collect();
         for id in reconfirm {
-            self.transition_to_batching(id, out);
+            self.watches.write_burst(id, HeldAnchor::rest_burst);
         }
     }
 
@@ -325,27 +241,6 @@ impl Engine {
     pub(crate) fn abandon_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
         self.watches.write_burst(watch, |held, spec| held.abandon_burst(now, spec));
         out.hold_dropped = true;
-    }
-}
-
-/// Whether `helper` may be called on a watch whose state is `observed`: a watch is told a note, and
-/// its tree read whole, anew, wherever its anchor is held; a burst is written before its fire by
-/// every pre-fire writer, and rebased past it. Total over [`BurstHelper`], so a writer has its
-/// precondition from the commit that adds it.
-const fn admits(helper: BurstHelper, observed: WatchStateDiscriminant) -> bool {
-    match helper {
-        BurstHelper::ReadWholeSubtree | BurstHelper::Note => {
-            !matches!(observed, WatchStateDiscriminant::Pending)
-        }
-        BurstHelper::TransitionToBatching
-        | BurstHelper::TransitionToVerifying
-        | BurstHelper::TransitionToDraining
-        | BurstHelper::TransitionToAwaiting => {
-            matches!(observed, WatchStateDiscriminant::ActivePreFire)
-        }
-        BurstHelper::TransitionToRebasing => {
-            matches!(observed, WatchStateDiscriminant::ActivePostFire)
-        }
     }
 }
 
@@ -403,75 +298,6 @@ pub(crate) fn walk(watch: &Watch, read: PathScope) -> Option<(EntryPath, ProofOb
 
 #[cfg(test)]
 mod tests {
-    use crate::Engine;
-    use crate::model::Reach;
-    use crate::output::StepOutput;
-    use crate::testkit::{Harness, anchor_request, watches};
-    use specter_core::WatchId;
-    use std::time::Instant;
-
-    /// `w` on `/anchor`, an empty directory, at rest.
-    fn engine_with_watch() -> (Engine, WatchId) {
-        let mut harness = Harness::new(["/anchor/"]);
-        harness.attach(anchor_request("w", "/anchor"));
-        harness.read("w");
-        let watch = harness.watch("w").id();
-        (harness.into_engine(), watch)
-    }
-
-    // ---------------------------------------------------------------------------
-    // Precondition diagnostics
-    //
-    // The precondition gates upgrade silent-return on state mismatch to a typed diagnostic
-    // (`InvalidBurstTransition`). The tests below pin each gate variant by invoking a helper on a
-    // deliberately wrong state.
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn precondition_diagnoses_active_helper_called_on_idle() {
-        // `transition_to_verifying` requires a burst before its fire. Calling it on a fresh Idle
-        // watch triggers the precondition: the helper bails without minting a correlation, without
-        // emitting a Probe, and surfaces `InvalidBurstTransition` tagged with `observed: Idle`.
-        let (mut engine, watch) = engine_with_watch();
-        let mut out = StepOutput::default();
-
-        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
-
-        assert!(out.probe_ops().is_empty(), "helper bails before any probe-side side effects");
-        let saw = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                specter_core::Diagnostic::InvalidBurstTransition {
-                    watch: reference,
-                    helper: specter_core::BurstHelper::TransitionToVerifying,
-                    observed: specter_core::WatchStateDiscriminant::Idle,
-                } if reference.id == watch,
-            )
-        });
-        assert!(
-            saw,
-            "InvalidBurstTransition emitted with helper + observed tags; got {:?}",
-            out.diagnostics,
-        );
-    }
-
-    #[test]
-    fn precondition_on_stale_watch_is_silent() {
-        // Stale `WatchId` is a benign post-detach race — no diagnostic. The precondition
-        // discriminates "live but wrong state" (loud) from "no longer exists" (silent).
-        let (mut engine, watch) = engine_with_watch();
-        let _ = engine.dispatch(watches([]), Instant::now());
-        let mut out = StepOutput::default();
-
-        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
-
-        assert!(
-            out.diagnostics.is_empty(),
-            "stale WatchId triggers no diagnostic; got {:?}",
-            out.diagnostics,
-        );
-    }
-
     /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a watch
     /// each test builds: paths root at the deepest directory on the way to their component-LCA that
     /// the watch's view lists as read, the view read alone, and are read as chains; a file anchor,

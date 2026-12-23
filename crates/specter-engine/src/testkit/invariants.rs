@@ -165,7 +165,7 @@ mod tests {
 
     use super::assert_invariants;
     use crate::model::{ClaimKey, EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
-    use crate::testkit::{NO_EVENTS, PRESSURE, SETTLE, anchor_request};
+    use crate::testkit::{NO_EVENTS, PRESSURE, SETTLE, anchor_request, walk};
     use crate::{Engine, StepOutput};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
     use specter_core::{AbsorbMode, ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
@@ -200,17 +200,13 @@ mod tests {
     }
 
     /// The engine [`resting_at_d_w`] gives, its watch draining though nothing in its tree holds it:
-    /// the engine's own transitions take its burst through a closing read, answered, to a conclusion
-    /// held back.
+    /// its burst sends a closing read, which concludes on a run held back.
     fn draining_at_d_w() -> (Engine, WatchId) {
         let (mut engine, watch) = resting_at_d_w();
-        let mut out = StepOutput::default();
-        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
-        engine.transition_to_draining(watch, &mut out);
-        assert!(
-            engine.watches.get(watch).is_some_and(|w| w.state().is_draining()),
-            "fixture: the watch drains"
-        );
+        engine.watches.write_burst(watch, |held, _| {
+            held.send_read(Reach::Close, walk(Instant::now()));
+            held.drain_burst();
+        });
         (engine, watch)
     }
 

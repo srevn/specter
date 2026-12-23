@@ -190,16 +190,20 @@ impl Watches {
 
     /// Lend what `id` holds of its anchor to `write`, with what its bursts are timed by, and file
     /// the watch by the burst it then holds ([`Self::write_watch`]). The one loan of it outside the
-    /// model, so no edge of a burst leaves its watch filed by the burst it was. A watch that holds
-    /// no anchor lends nothing, and `write` is dropped.
+    /// model, so no edge of a burst leaves its watch filed by the burst it was.
+    ///
+    /// A number the registry lacks, or a watch that holds no anchor, lends nothing, and `write` is
+    /// dropped: its caller's breach, loud in a debug build at that call.
+    #[track_caller]
     pub(crate) fn write_burst(
         &mut self, id: WatchId, write: impl FnOnce(&mut HeldAnchor, SettleSpec),
     ) {
         // Read before the watch is lent: a match's is its dynamic watch's.
-        let Some(spec) = self.by_number.get(id).map(|watch| self.settle_spec(watch)) else {
-            return;
-        };
-        self.write_watch(id, |watch| watch.held_mut().map(|held| write(held, spec)));
+        let spec = self.by_number.get(id).map(|watch| self.settle_spec(watch));
+        let written = spec.and_then(|spec| {
+            self.write_watch(id, |watch| watch.held_mut().map(|held| write(held, spec)))
+        });
+        debug_assert!(written.is_some(), "write_burst: no anchor held to lend (watch = {id:?})");
     }
 
     /// `id` holds its anchor no longer: hands back all it held of it, a burst it was in among it,
@@ -401,7 +405,7 @@ mod tests {
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request, run, walk};
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
-        ResourceKind, SettleSpec, SpawnSpec, StateLabel, Termination, WatchId, WatchParameters,
+        ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -699,8 +703,7 @@ mod tests {
     /// writes it. A burst before its fire is due at its rest or at its bound, whichever falls first,
     /// at its rest alone once its bound is reached, and at nothing where it then rests for nothing;
     /// a drain files it as draining, and a rest, a read, a restart, a fire, an end, the anchor's
-    /// loss and the watch's removal each take it out. An edge that finds no burst it is of files
-    /// nothing, and what a watch without its anchor holds is lent to none.
+    /// loss and the watch's removal each take it out.
     #[test]
     fn what_is_due_and_the_watches_that_drain_follow_the_edges_that_write_a_burst() {
         let (mut tree, resource) = tree_with("a");
@@ -708,7 +711,6 @@ mod tests {
         let mut held = declared("w", resource);
         let _ = held.hold_anchor(ResourceKind::Dir);
         let watch = watches.insert(&mut tree, held);
-        let waiting = watches.insert(&mut tree, declared("v", resource));
         let t0 = Instant::now();
         let bound = t0 + MAX_SETTLE;
         let filed = |watches: &Watches| {
@@ -721,21 +723,6 @@ mod tests {
             read(held, spec);
             held.drain_burst();
         };
-
-        watches.write_burst(watch, |held, spec| {
-            held.rest_burst(spec);
-            drain(held, spec);
-            held.reach_deadline();
-            held.end_burst(t0, spec);
-        });
-        watches.write_burst(waiting, |_, _| panic!("it holds no anchor to lend"));
-        start(&mut watches, waiting, t0);
-        let label = |id| watches.get(id).map(|watch| watch.state().label());
-        assert_eq!(
-            [watch, waiting].map(label),
-            [Some(StateLabel::Idle), Some(StateLabel::Pending)]
-        );
-        assert_eq!(filed(&watches), (vec![], vec![]), "a miss files nothing");
 
         start(&mut watches, watch, t0);
         assert_eq!(filed(&watches), (vec![(t0, watch)], vec![]), "a start: its rest");

@@ -24,66 +24,6 @@ pub enum ClaimKind {
 
 crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
 
-/// Identifies the burst-lifecycle helper whose precondition failed.
-///
-/// Tagged onto [`Diagnostic::InvalidBurstTransition`]. Each variant names exactly one helper in
-/// `specter-engine`'s `burst.rs`. Variants are added when a helper is created; helpers without a
-/// typed precondition (the ends of a burst, `end_burst` and `abandon_burst`) are absent by design.
-///
-/// The enum is exported from `specter-core` rather than `specter-engine` because the [`Diagnostic`]
-/// type owns it transitively — the bin layer and integration tests inspect the diagnostic without
-/// depending on the engine's helper module.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BurstHelper {
-    /// `Engine::read_whole_subtree` — the whole subtree read at once, by a pre-fire burst: the one
-    /// that stands, or one born for it, of Idle or in place of a rebase.
-    ReadWholeSubtree,
-    /// `Engine::note` — what an event or a finding said, told a watch that holds its anchor: at rest
-    /// it starts a pre-fire burst.
-    Note,
-    /// `Engine::transition_to_batching` — the burst rests until its next read.
-    TransitionToBatching,
-    /// `Engine::transition_to_verifying` — any phase before the fire → Verifying: a read is sent.
-    TransitionToVerifying,
-    /// `Engine::transition_to_draining` — Verifying → Draining.
-    TransitionToDraining,
-    /// `Engine::transition_to_awaiting` — fire transition (`PreFire` → `PostFire`).
-    TransitionToAwaiting,
-    /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, and its one read is
-    /// sent.
-    TransitionToRebasing,
-}
-
-crate::words!(BurstHelper {
-    ReadWholeSubtree: "read_whole_subtree",
-    Note: "note",
-    TransitionToBatching: "transition_to_batching",
-    TransitionToVerifying: "transition_to_verifying",
-    TransitionToDraining: "transition_to_draining",
-    TransitionToAwaiting: "transition_to_awaiting",
-    TransitionToRebasing: "transition_to_rebasing"
-});
-
-/// A watch's state as [`Diagnostic::InvalidBurstTransition`] names it, coarser than
-/// [`crate::StateLabel`].
-///
-/// A burst is told apart only by whether it has fired, so a phase a burst gains moves no word, and
-/// a watch without its anchor is `pending` whichever word it reads.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum WatchStateDiscriminant {
-    Idle,
-    Pending,
-    ActivePreFire,
-    ActivePostFire,
-}
-
-crate::words!(WatchStateDiscriminant {
-    Idle: "idle",
-    Pending: "pending",
-    ActivePreFire: "active_pre_fire",
-    ActivePostFire: "active_post_fire"
-});
-
 /// Why a watch was detached from the engine, as [`Diagnostic::WatchDetached`] says it, so an operator
 /// tells the lifecycle paths apart without inferring the trigger from the lines around it.
 ///
@@ -592,24 +532,6 @@ pub enum Diagnostic {
         watch: WatchRef,
         path: LossyPath,
     },
-    /// A burst-lifecycle helper was invoked on a watch whose state did not match the helper's typed
-    /// precondition (e.g., [`BurstHelper::TransitionToVerifying`] on a watch in
-    /// [`WatchStateDiscriminant::ActivePostFire`]). The helper bails before mutating any state; this
-    /// variant surfaces the routing breach so the originating dispatcher can be fixed.
-    ///
-    /// `helper` names which entry point bailed; `observed` reports the watch's state at the call. A
-    /// watch the engine no longer holds does NOT emit this variant — that is a benign post-detach
-    /// race, surfaced only when an op targeting it rises through the usual handlers.
-    ///
-    /// Structurally unreachable — every dispatcher gates on the state variant before reaching a
-    /// helper — but the precondition gates the gate, so any future routing regression surfaces here
-    /// instead of silently dropping the transition.
-    InvalidBurstTransition {
-        #[serde(flatten)]
-        watch: WatchRef,
-        helper: BurstHelper,
-        observed: WatchStateDiscriminant,
-    },
 }
 
 impl Diagnostic {
@@ -646,8 +568,7 @@ impl Diagnostic {
             | Self::DiscoveryMinted { watch, .. }
             | Self::DiscoveryUnsupportedAnchorKind { watch, .. }
             | Self::DiscoveryFanoutThreshold { watch, .. }
-            | Self::DiscoveryDenied { watch, .. }
-            | Self::InvalidBurstTransition { watch, .. } => Some(watch),
+            | Self::DiscoveryDenied { watch, .. } => Some(watch),
             Self::StaleProbeResponse { .. }
             | Self::EffectCompleteForUnknownWatch { .. }
             | Self::EventOnUnwatchedResource { .. }
@@ -723,7 +644,6 @@ tags!(
         DiscoveryMinted: "discovery_minted",
         DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
         DiscoveryFanoutThreshold: "discovery_fanout_threshold",
-        DiscoveryDenied: "discovery_denied",
-        InvalidBurstTransition: "invalid_burst_transition"
+        DiscoveryDenied: "discovery_denied"
     }
 );

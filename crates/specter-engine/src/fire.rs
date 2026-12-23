@@ -62,7 +62,7 @@ impl Engine {
                         &mut self.coverage_scratch,
                     )
                 {
-                    self.transition_to_draining(id, out);
+                    self.watches.write_burst(id, |held, _| held.drain_burst());
                     return;
                 } else {
                     self.emit(id, reason, now, out)
@@ -71,7 +71,7 @@ impl Engine {
         };
         self.watches.write_burst(id, |held, _| held.debt_mut().discharge(reason));
         match run {
-            Some(run) => self.transition_to_awaiting(id, run, reason, out),
+            Some(run) => self.watches.write_burst(id, |held, _| held.fire_burst(run, reason)),
             None => {
                 self.rebase_baseline(id);
                 self.end_burst(id, now, out);
