@@ -322,8 +322,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    //! Per-input dispatch tests: each `(state, input)` cell of the transition table gets a focused
-    //! test. The engine's flows through its edge are its test binary's (`tests/engine`).
+    //! The engine's flows through its edge are its test binary's (`tests/engine`).
 
     use crate::Engine;
     use crate::input::Input;
