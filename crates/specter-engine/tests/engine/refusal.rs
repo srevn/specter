@@ -71,6 +71,27 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
+/// A watch whose hold was put in doubt takes no look once a refusal has ended that hold. `/p` is
+/// another directory as an overflow asks for it again, so the watch is to look down its path; and
+/// its anchor's watch, asked for next, is refused. A look would find the anchor there, claim it and
+/// read it, in the step it was refused in.
+#[test]
+fn a_hold_a_refusal_ended_is_in_doubt_no_more() {
+    let mut harness = Harness::new(["/p/w/"]);
+    harness.attach(anchor_request("w", "/p/w"));
+    harness.read("w");
+    harness.disk_mut().rename("/p", "/q");
+    for made in ["/p/", "/p/w/"] {
+        harness.disk_mut().create(made);
+    }
+    harness.refuse_next("/p/w", PRESSURE);
+
+    harness.step(Input::SensorOverflow);
+
+    let parked = StateAccount::Parked { resumes_at: Some(path("/p")) };
+    assert_eq!(harness.watch("w").state(harness.now()), parked);
+}
+
 /// A watch parked by a refusal, its one file written or removed meanwhile, holds its anchor again
 /// at a change beside it, and runs on the difference once its tree has been quiet for a `settle`:
 /// since its first read where that shows the file, seen for the first time, and since it held its

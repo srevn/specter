@@ -136,9 +136,9 @@ fn a_file_carried_across_a_directory_swap_keeps_its_watch() {
     assert_eq!(fired.effects.len(), 1, "another directory runs: {:?}", fired.diagnostics);
 }
 
-/// A read that could not read a directory names it at the first answer that meets it, and again only
-/// for one that joins it, until a read of all it was sent for clears the set: a change heard inside
-/// that read keeps the burst from concluding on it, and the directory is named again.
+/// A read names each directory it could not read at the first answer that meets it, and those that
+/// join it alone at a later one, until a read of all it was sent for clears the set: a change heard
+/// inside that read keeps the burst from concluding on it, and a directory is named again.
 #[test]
 fn an_unread_directory_is_named_once_until_a_full_read() {
     let mut harness = Harness::new(["/w/"]);
@@ -153,12 +153,14 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     harness.advance_to_read("w");
     let again = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
     assert!(unreadable(&again).is_empty(), "and not at the next");
-    harness.disk_mut().create("/w/b/");
+    for made in ["/w/b/", "/w/d/"] {
+        harness.disk_mut().create(made);
+    }
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("w");
-    let joined =
-        harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a", "/w/b"]));
-    assert_eq!(unreadable(&joined), [path("/w/b")], "the one that joins it alone");
+    let dirs = ["/w/a", "/w/b", "/w/d"];
+    let joined = harness.answer("w", undischarged(&harness, harness.request("w"), dirs));
+    assert_eq!(unreadable(&joined), [path("/w/b"), path("/w/d")], "those that join it alone");
 
     harness.advance_to_read("w");
     harness.disk_mut().create("/w/c");
