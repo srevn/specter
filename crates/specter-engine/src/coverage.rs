@@ -654,8 +654,8 @@ mod tests {
 
         #[test]
         fn false_for_a_cold_descendant() {
-            // A descendant's burst that nothing asked for quiet holds no ancestor; the same burst
-            // asked for quiet does.
+            // A descendant's first read, which nothing asked for quiet, holds no ancestor; the same
+            // burst asked for quiet does.
             let topo = |asked: Option<WindowOrigin>| {
                 let mut tree = Tree::default();
                 let mut watches = Watches::default();

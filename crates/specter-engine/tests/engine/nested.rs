@@ -96,6 +96,44 @@ fn reading_together() -> Harness {
     harness
 }
 
+/// `parent` on `/o/src`, hearing its files' metadata alone, draining for `child` on `/o/src/foo`,
+/// whose command runs over a write to `bar`, though nothing asked the parent's burst for quiet: its
+/// run over that write failed, and an overflow then had it read again, its view differing from its
+/// baseline still. `outer` on `/o`, listing its anchor alone, is at rest. The harness, and the end
+/// of the child's command.
+fn draining_unasked() -> (Harness, Input) {
+    let mut harness = Harness::new(["/o/f", "/o/src/foo/bar"]);
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+    harness.step(watches([
+        WatchRequest { scan: one_level, ..request("outer", "/o", ClassSet::CONTENT) },
+        request("parent", "/o/src", ClassSet::METADATA),
+        request("child", "/o/src/foo", ClassSet::CONTENT),
+    ]));
+    for name in ["outer", "parent", "child"] {
+        harness.read(name);
+    }
+    harness.disk_mut().write("/o/src/foo/bar", 1);
+    harness.inject("/o/src/foo/bar", FsEvent::Changed(ClassSet::METADATA));
+    let fired = harness.conclude("parent");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, failed)));
+    harness.read("parent");
+    harness.inject("/o/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+    let fired = harness.conclude("child");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let end = Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
+    harness.step(Input::SensorOverflow);
+    for name in ["outer", "parent"] {
+        harness.read(name);
+    }
+    let StateAccount::Draining { burst, .. } = harness.watch("parent").state(harness.now()) else {
+        panic!("fixture: the parent drains: {:?}", harness.watch("parent").label())
+    };
+    assert_eq!(burst.opened, None, "fixture: nothing asked it for quiet");
+    (harness, end)
+}
+
 /// A watch settled while a watch nested in its tree runs a command drains for as long as the nested
 /// watch's burst runs: through its run, the read after it, which a mask hearing no listing takes
 /// after every run, and the burst that read restarts in place on a write heard while it read, run
@@ -126,6 +164,33 @@ fn parent_stays_gated_across_child_run_restart() {
     assert_eq!(harness.watch("child").label(), StateLabel::Idle);
     harness.advance(Duration::ZERO);
     assert_eq!(read_ms(&harness, "parent"), 0, "the restarted burst's end releases the parent");
+}
+
+/// A nested watch whose view differs from its baseline already, its last run having failed, holds
+/// the outer watch back from its burst's birth, though nothing asked that burst for quiet: it runs
+/// though its read shows nothing new. Both drain for a deeper command, whose end releases the nested
+/// one alone, and the outer waits for the run that follows.
+#[test]
+fn a_burst_that_owes_a_failed_run_holds_the_outer_though_nothing_asked_it_for_quiet() {
+    let (mut harness, end) = draining_unasked();
+    harness.disk_mut().write("/o/f", 1);
+    harness.inject("/o/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.conclude("outer");
+    let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
+        panic!("fixture: the outer drains: {:?}", harness.watch("outer").label())
+    };
+    let holders = ["child", "parent"].map(|name| Holder::Watch(name.into()));
+    assert_eq!(held_by, Sample { count: 2, first: holders.to_vec() });
+
+    harness.step(end);
+    harness.read("child");
+
+    harness.advance(Duration::ZERO);
+    assert_eq!(read_ms(&harness, "parent"), 0, "the child's end releases the parent");
+    assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "which holds the outer");
+    let fired = harness.read("parent");
+    assert_eq!(fired.effects().len(), 1, "{:?}", fired.effects());
+    assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "through its run");
 }
 
 /// `absorb` armed on the parent while the child's command runs: a burst that folds runs nothing, so

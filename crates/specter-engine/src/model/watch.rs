@@ -536,16 +536,18 @@ impl Watch {
 
     /// Whether this watch holds its covering ancestors' fire back: its burst runs a command, or may.
     /// Past its fire it does, whatever fired it, until the burst ends. Before its fire it does where
-    /// something asked it for quiet ([`PreFireBurst::opened`]) and what it concludes can run one:
-    /// it is a watch that runs ([`Reaction::Spawn`]), and no `absorb` takes the burst in
-    /// ([`Self::folds`]).
+    /// what it concludes can run one: it is a watch that runs ([`Reaction::Spawn`]), no `absorb`
+    /// takes the burst in ([`Self::folds`]), and something asked it for quiet
+    /// ([`PreFireBurst::opened`]) or its view differs from its baseline already ([`Self::differs`]),
+    /// as a failed run leaves it: such a burst runs though its read shows nothing new. A cold read,
+    /// a first one or one over the tree the baseline holds, is neither, and holds no one.
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match self.state.burst() {
             Some(ActiveBurst::PostFire(_)) => true,
             Some(ActiveBurst::PreFire(burst)) => {
-                burst.opened.is_some()
-                    && matches!(self.reaction, Reaction::Spawn { .. })
+                matches!(self.reaction, Reaction::Spawn { .. })
+                    && (burst.opened.is_some() || self.differs())
                     && !self.folds()
             }
             None => false,
@@ -1017,12 +1019,20 @@ mod tests {
     }
 
     /// [`Watch::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
-    /// before its fire holds where something asked it for quiet, but for one that folds and a
-    /// pattern's; a watch at rest holds no one.
+    /// before its fire holds where something asked it for quiet, or its view differs from its
+    /// baseline already, but for one that folds and a pattern's; a watch at rest holds no one.
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
         let subtree = || at_rest(resource, ResourceKind::Dir);
+        // Its reads found `a` at each of `sizes` in turn, the first of them its baseline.
+        let read = |sizes: &[u64]| {
+            let mut watch = subtree();
+            for &size in sizes {
+                watch.install_view(TreeSnapshot::Dir(listing([("a", file(size, 10))])));
+            }
+            watch
+        };
         let chain = || {
             let mut watch = Watch::requested(resource, &discovery_request("disc", "/srv/*/log"));
             let _ = watch.hold_anchor(ResourceKind::Dir);
@@ -1045,7 +1055,8 @@ mod tests {
 
         assert!(holds(subtree(), awaiting(run(1, 1))), "a run in flight holds");
         assert!(holds(subtree(), pre_fire(asked())), "a burst asked for quiet holds");
-        assert!(!holds(subtree(), pre_fire(batching_burst())), "a cold one does not");
+        assert!(!holds(read(&[1]), pre_fire(batching_burst())), "a cold one does not");
+        assert!(holds(read(&[1, 2]), pre_fire(batching_burst())), "one that differs already does");
         assert!(!holds(absorbing(), pre_fire(asked())), "a burst that folds runs nothing");
         assert!(!holds(chain(), pre_fire(asked())), "a pattern's burst runs no command");
         assert!(!subtree().holds_ancestors(), "a watch at rest holds no one");
