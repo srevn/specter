@@ -2,8 +2,9 @@
 //! reads, asks the prober, says or marks beside that edge; and the rule a walk's root is chosen by.
 
 use crate::Engine;
-use crate::model::{ClaimKey, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Walk, Watch};
 use crate::step::Step;
+use crate::tree::ClaimKey;
+use crate::watch::{EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Walk, Watch};
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation, WatchId,
@@ -80,7 +81,7 @@ impl Engine {
 
     /// `id`'s walk had cause to read each directory of `unread` and could not: each that is news to
     /// its burst is named ([`Diagnostic::QuiescenceUnreadable`],
-    /// [`crate::model::ViewDebt::note_unread`]).
+    /// [`crate::watch::ViewDebt::note_unread`]).
     pub(crate) fn name_unread(
         &mut self, id: WatchId, unread: Option<&NonEmptyPathSet>, step: &mut Step,
     ) {
@@ -104,8 +105,8 @@ impl Engine {
     /// and asked of the prober ([`Self::emit_owner_probe`]).
     ///
     /// **What it reads.** A look, the listings that moved and those that held what left
-    /// ([`crate::model::ViewDebt::look`]); a closing read, everything said since the last walk, all
-    /// that is owed, and what no watch speaks for ([`crate::model::ViewDebt::closing_read`],
+    /// ([`crate::watch::ViewDebt::look`]); a closing read, everything said since the last walk, all
+    /// that is owed, and what no watch speaks for ([`crate::watch::ViewDebt::closing_read`],
     /// [`Self::unwatched_entries`]): one value, built once, from which the walk's root and its
     /// obligation follow ([`walk`]).
     pub(crate) fn transition_to_verifying(&mut self, id: WatchId, reach: Reach, step: &mut Step) {
@@ -163,7 +164,7 @@ impl Engine {
     }
 
     /// The walk watch `id`'s rebase, sent now, takes: what the run left to read
-    /// ([`crate::model::ViewDebt::rebase`]), rooted as a closing read is ([`walk`]) — at the anchor,
+    /// ([`crate::watch::ViewDebt::rebase`]), rooted as a closing read is ([`walk`]) — at the anchor,
     /// a run that wrote one file at depth would list every level above it at each exit; `None` where
     /// it left nothing. Asked at the run's last completion, where the watch is past its fire: a miss
     /// there is a broken state machine, never a run that left nothing to read.
@@ -192,7 +193,7 @@ impl Engine {
         self.emit_owner_probe(watch, obligation, step);
     }
 
-    /// Rest each draining watch ([`crate::model::Watches::draining`]) that nothing holds
+    /// Rest each draining watch ([`crate::watch::Watches::draining`]) that nothing holds
     /// ([`crate::coverage::is_held`]): it rests for its reconfirm read, taken in this tick or the
     /// next where its window has closed already. The query is the judge, so a call where no hold
     /// dropped rests nothing; but it reads every watch for each that drains, which a step that
@@ -301,8 +302,8 @@ mod tests {
     /// or the whole subtree owed, roots at the anchor and reads it whole; nothing to read is no walk.
     mod walk {
         use crate::burst::walk;
-        use crate::model::{PathScope, TreeSnapshot, Watch};
         use crate::testkit::{anchor_request, path_scope};
+        use crate::watch::{PathScope, TreeSnapshot, Watch};
         use specter_core::testkit::{
             covered, denied, dir_snapshot, dir_snapshot_nested, entry_path,
         };

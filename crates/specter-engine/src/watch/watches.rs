@@ -7,11 +7,9 @@
 //! — [`Watches::insert`], [`Watches::remove`] and [`Watches::note_orphan_completion`] — and
 //! [`Watches::anchored_at`] is its one reader.
 
-use crate::model::anchor::HeldAnchor;
-use crate::model::burst::{AwaitVerdict, Run, RunEnd};
-use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
-use crate::model::tree::Tree;
-use crate::model::watch::Watch;
+use crate::tree::Tree;
+use crate::watch::state::{DISCOVERY_SETTLE, WatchOrigin};
+use crate::watch::{AwaitVerdict, HeldAnchor, Reaction, Run, RunEnd, Watch};
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, ResourceId, ResourceKind, SettleSpec, StateLabel, WatchId,
@@ -81,10 +79,10 @@ pub(crate) struct Watches {
     by_number: SlotMap<WatchId, Watch>,
     by_name: BTreeMap<Arc<str>, WatchId>,
     minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
-    /// The bursts that are due, each at its instant ([`crate::model::WatchState::due`]) and then by
+    /// The bursts that are due, each at its instant ([`crate::watch::WatchState::due`]) and then by
     /// its watch's number: the order [`crate::Engine::on_due`] takes them in.
     due: BTreeSet<(Instant, WatchId)>,
-    /// The watches whose burst drains ([`crate::model::WatchState::is_draining`]), in their numbers'
+    /// The watches whose burst drains ([`crate::watch::WatchState::is_draining`]), in their numbers'
     /// order, as [`Self::iter`] yields them: the sweep rests them in the order a scan of every watch
     /// would.
     draining: BTreeSet<WatchId>,
@@ -190,8 +188,8 @@ impl Watches {
 
     /// Lend what `id` holds of its anchor to `write`, with what its bursts are timed by, and file
     /// the watch by the burst it then holds; hands back what `write` does ([`Self::write_watch`]).
-    /// The one loan of it outside the model, so no edge of a burst leaves its watch filed by the
-    /// burst it was.
+    /// The one loan of it outside [`crate::watch`], so no edge of a burst leaves its watch filed by
+    /// the burst it was.
     ///
     /// A number the registry lacks, or a watch that holds no anchor, lends nothing, and `write` is
     /// dropped: its caller's breach, loud in a debug build at that call, and `None`.
@@ -264,7 +262,7 @@ impl Watches {
 
     /// The number of the watch named `name`, a match among them; `None` where no watch holds it.
     #[must_use]
-    pub(crate) fn find_by_name(&self, name: &str) -> Option<WatchId> {
+    pub(super) fn find_by_name(&self, name: &str) -> Option<WatchId> {
         self.by_name.get(name).copied()
     }
 
@@ -385,7 +383,7 @@ impl Watches {
     /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
     /// request, human latency tolerance).
     #[must_use]
-    pub(crate) fn active_count(&self) -> usize {
+    pub(super) fn active_count(&self) -> usize {
         self.iter()
             .filter(|(_, watch)| {
                 !matches!(watch.state().label(), StateLabel::Idle | StateLabel::Parked)
@@ -398,13 +396,13 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::{OrphanVerdict, Watches};
-    use crate::model::anchor::{DescentFinding, HeldAnchor};
-    use crate::model::burst::{NoteOrigin, Reach, Run, RunEnd, StableReason};
-    use crate::model::debt::EntryNote;
-    use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
-    use crate::model::tree::Tree;
-    use crate::model::watch::Watch;
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request, run, walk};
+    use crate::tree::Tree;
+    use crate::watch::state::{DISCOVERY_SETTLE, WatchOrigin};
+    use crate::watch::{
+        DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd,
+        StableReason, Watch,
+    };
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
         ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,

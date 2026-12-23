@@ -2,7 +2,7 @@
 //! what its runs left and its `absorb` window, and a dynamic watch, which holds a watch a match of
 //! its chain, keeps what it stamps on each and where its enumeration stands.
 
-use crate::model::burst::RunEnd;
+use crate::watch::state::burst::RunEnd;
 use specter_core::{
     AbsorbMode, ClassSet, MintEntry, ScanConfig, SettleSpec, SubtreeScan, WatchId, WatchParameters,
 };
@@ -15,14 +15,14 @@ use std::time::{Duration, Instant};
 /// Never what a match runs, which times its reaction: a `settle = "30s"` must not become thirty
 /// seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass, and 2 s
 /// bounds mint latency under sustained chain churn.
-pub(super) const DISCOVERY_SETTLE: SettleSpec =
+pub(in crate::watch) const DISCOVERY_SETTLE: SettleSpec =
     SettleSpec { settle: Duration::from_millis(150), max_settle: Duration::from_secs(2) };
 
 /// What a watch does when its tree settles, and what that keeps at rest: the one discriminant of a
 /// watch's kind.
 ///
 /// Its variants' fields are as open as the enum, by the language: what keeps a writer out is the
-/// watch's private field that holds it, lent shared ([`crate::model::Watch::reaction`]).
+/// watch's private field that holds it, lent shared ([`crate::watch::Watch::reaction`]).
 #[derive(Debug)]
 pub(crate) enum Reaction {
     /// It runs a command where its view differs from its baseline.
@@ -34,17 +34,17 @@ pub(crate) enum Reaction {
 impl Reaction {
     /// The dynamic watch that minted its watch; `None` for a watch a request declared.
     #[must_use]
-    pub(super) const fn minted_by(&self) -> Option<WatchId> {
+    pub(in crate::watch) const fn minted_by(&self) -> Option<WatchId> {
         match self {
             Self::Spawn { origin: WatchOrigin::Minted { template }, .. } => Some(*template),
             Self::Spawn { origin: WatchOrigin::Declared(_), .. } | Self::Mint { .. } => None,
         }
     }
 
-    /// [`crate::model::Watch::rebind`]'s write: the parameters an edit replaces, a declared watch's
+    /// [`crate::watch::Watch::rebind`]'s write: the parameters an edit replaces, a declared watch's
     /// own or those a dynamic watch stamps, take `parameters` where they differ; returns whether
     /// they moved.
-    pub(super) fn rebind(&mut self, parameters: &WatchParameters) -> bool {
+    pub(in crate::watch) fn rebind(&mut self, parameters: &WatchParameters) -> bool {
         let held = match self {
             Self::Spawn { origin: WatchOrigin::Declared(held), .. } => held,
             Self::Mint { spec, .. } => &mut spec.parameters,
@@ -68,7 +68,7 @@ pub(crate) enum WatchOrigin {
     /// A request declared it: its parameters are its own.
     Declared(WatchParameters),
     /// The dynamic watch numbered `template` minted it: it reads what that watch stamps
-    /// ([`crate::model::Watches::parameters`]). Inside `Spawn`, a match that mints is
+    /// ([`crate::watch::Watches::parameters`]). Inside `Spawn`, a match that mints is
     /// unrepresentable, and a removal's cascade is one deep.
     Minted { template: WatchId },
 }
@@ -80,7 +80,7 @@ pub(crate) struct SpawnState {
     history: FireHistory,
     /// The operator's `absorb` window, `None` where none was armed or a fold spent it. One that
     /// lapsed stays until another replaces it: a burst it takes in may outlast it
-    /// ([`crate::model::Watch::folds`]).
+    /// ([`crate::watch::Watch::folds`]).
     absorb: Option<AbsorbWindow>,
     /// The bursts an `absorb` folded, the mirror of [`FireHistory::fire_count`].
     absorb_count: u64,
@@ -92,50 +92,50 @@ pub(crate) struct SpawnState {
 impl SpawnState {
     /// What its runs left.
     #[must_use]
-    pub(crate) const fn history(&self) -> &FireHistory {
+    pub(in crate::watch) const fn history(&self) -> &FireHistory {
         &self.history
     }
 
     /// Its `absorb` window, where it is live at `at`, now or an instant past (`at < expiry`): the
     /// one home of the liveness test.
     #[must_use]
-    pub(super) fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
+    pub(in crate::watch) fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
         self.absorb.as_ref().filter(|window| at < window.expiry)
     }
 
     /// The bursts an `absorb` folded.
     #[must_use]
-    pub(crate) const fn absorb_count(&self) -> u64 {
+    pub(in crate::watch) const fn absorb_count(&self) -> u64 {
         self.absorb_count
     }
 
     /// The bursts something asked for quiet that owed no run.
     #[must_use]
-    pub(crate) const fn suppressed_count(&self) -> u64 {
+    pub(in crate::watch) const fn suppressed_count(&self) -> u64 {
         self.suppressed_count
     }
 
     /// A fire emitted `count` Effects at `now`: [`FireHistory::fire_count`] bumped by `count`,
     /// saturating, and [`FireHistory::last_fired_at`] stamped. `count` is a subtree run's `1`, or a
     /// per-file run's files.
-    pub(super) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
+    pub(in crate::watch) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
         self.history.fire_count = self.history.fire_count.saturating_add(u64::from(count.get()));
         self.history.last_fired_at = Some(now);
     }
 
     /// A run ended as `end` at `now`: [`FireHistory::last_run`].
-    pub(super) const fn record_ended(&mut self, end: RunEnd, now: Instant) {
+    pub(in crate::watch) const fn record_ended(&mut self, end: RunEnd, now: Instant) {
         self.history.last_run = Some((now, end));
     }
 
     /// Arm the window, or re-arm it: last writer wins, over its mode and its expiry alike.
-    pub(super) const fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
+    pub(in crate::watch) const fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
         self.absorb = Some(AbsorbWindow { expiry, mode });
     }
 
     /// A burst folded: counted, saturating, and a [`AbsorbMode::ConsumeOnFirst`] window, by the mode
     /// it holds now, is spent.
-    pub(super) const fn note_absorb_fold(&mut self) {
+    pub(in crate::watch) const fn note_absorb_fold(&mut self) {
         self.absorb_count = self.absorb_count.saturating_add(1);
         if matches!(self.absorb, Some(AbsorbWindow { mode: AbsorbMode::ConsumeOnFirst, .. })) {
             self.absorb = None;
@@ -143,7 +143,7 @@ impl SpawnState {
     }
 
     /// A burst asked for quiet concluded on the baseline: counted, saturating.
-    pub(super) const fn note_suppressed(&mut self) {
+    pub(in crate::watch) const fn note_suppressed(&mut self) {
         self.suppressed_count = self.suppressed_count.saturating_add(1);
     }
 }
@@ -181,7 +181,7 @@ pub struct AbsorbWindow {
 /// What a dynamic watch stamps on each match: the scan its tree is read under, the mask it hears it
 /// by, and the parameters it runs. A match copies the scan and the mask, which only a replace of
 /// the dynamic watch moves, and reads the parameters, which an edit rebinds
-/// ([`crate::model::Watch::rebind`]), through it ([`crate::model::Watches::parameters`]).
+/// ([`crate::watch::Watch::rebind`]), through it ([`crate::watch::Watches::parameters`]).
 ///
 /// Built once, from a request's knobs ([`Self::new`]): its scan is a subtree's, so no match sits on
 /// a chain.
@@ -196,25 +196,27 @@ pub(crate) struct MintSpec {
 impl MintSpec {
     /// What a dynamic watch stamps from its request's knobs: `scan`, `events` and `parameters`.
     #[must_use]
-    pub(super) fn new(scan: SubtreeScan, events: ClassSet, parameters: WatchParameters) -> Self {
+    pub(in crate::watch) fn new(
+        scan: SubtreeScan, events: ClassSet, parameters: WatchParameters,
+    ) -> Self {
         Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), events, parameters }
     }
 
     /// The scan each match's tree is read under.
     #[must_use]
-    pub(super) const fn scan_config(&self) -> &Arc<ScanConfig> {
+    pub(in crate::watch) const fn scan_config(&self) -> &Arc<ScanConfig> {
         &self.scan_config
     }
 
     /// The mask each match hears its tree by.
     #[must_use]
-    pub(crate) const fn events(&self) -> ClassSet {
+    pub(in crate::watch) const fn events(&self) -> ClassSet {
         self.events
     }
 
     /// What each match runs.
     #[must_use]
-    pub(crate) const fn parameters(&self) -> &WatchParameters {
+    pub(in crate::watch) const fn parameters(&self) -> &WatchParameters {
         &self.parameters
     }
 }
@@ -268,7 +270,7 @@ impl MintState {
 
     /// Whether the dynamic watch makes `what` now: `true` the first time, `false` ever after — the
     /// check and the record are one edge, so a line is made once in its lifetime by construction.
-    pub(super) const fn narrate_once(&mut self, what: MintNarration) -> bool {
+    pub(in crate::watch) const fn narrate_once(&mut self, what: MintNarration) -> bool {
         let first = self.narrated & what.bit() == 0;
         self.narrated |= what.bit();
         first
@@ -278,7 +280,7 @@ impl MintState {
     /// is an appearance ([`Self::miss`]). Idempotent. A set is certified by a pass that walked a
     /// certified snapshot, or by a prefix seen absent — the empty set; a pass that walked nothing
     /// established none.
-    pub(super) const fn close_enumeration(&mut self) {
+    pub(in crate::watch) const fn close_enumeration(&mut self) {
         self.miss = MintEntry::Appeared;
     }
 }

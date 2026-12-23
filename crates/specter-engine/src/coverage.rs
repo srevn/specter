@@ -22,7 +22,8 @@
 //! target's names once and classify every candidate watch against the names below its anchor
 //! ([`classify`]), rather than walking from the target to each candidate's anchor again.
 
-use crate::model::{OrphanRun, Tree, Watch, Watches};
+use crate::tree::Tree;
+use crate::watch::{OrphanRun, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{ResourceId, ResourceKind, ScanConfig, ScanPath, WatchId};
 use std::borrow::BorrowMut;

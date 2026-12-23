@@ -2,80 +2,41 @@
 //! of that tree, and what it is doing about it.
 //!
 //! A watch is founded at its anchor's slot, by one attach or one mint ([`Watch::requested`],
-//! [`Watch::minted`]), and filed under its number by the registry ([`crate::model::Watches`]).
+//! [`Watch::minted`]), and filed under its number by the registry ([`Watches`]). The values it moves
+//! through stand one module deeper ([`state`]), where a burst is written by its own edges alone.
+//!
+//! An item is as wide as its widest reader, or a signature that carries it: `pub(crate)` where
+//! another module of the engine reads it, this module's own where only its files do, and `state`'s,
+//! or its file's, where nothing past that does. What the engine's edge carries is `pub`, and the
+//! crate's root exports it.
 
-use crate::model::anchor::{AnchorView, DescentFinding, DescentState, HeldAnchor, WatchState};
-use crate::model::burst::{
-    ActiveBurst, AwaitVerdict, PostFireBurst, PostFirePhase, PreFireBurst, RunEnd,
+mod account;
+mod state;
+mod watches;
+
+pub use account::{ReactionAccount, WatchAccount};
+pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
+pub(crate) use state::{
+    AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, MintNarration, NoteOrigin,
+    PathScope, PreFireBurst, Reach, Reaction, Run, StableReason, ViewDebt, Walk, WatchState,
+    diff_tree,
 };
-use crate::model::debt::PathScope;
-use crate::model::reaction::{
-    AbsorbWindow, MintNarration, MintSpec, MintState, Reaction, SpawnState, WatchOrigin,
-};
-use crate::model::snapshot::TreeSnapshot;
-use crate::model::watches::OrphanRun;
+pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
+
 use smallvec::smallvec;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, EffectOutcome, EntryPath, EntryRef,
     ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters, WatchRef, WatchRequest,
     WatchTarget, WindowOrigin, WindowTrigger,
 };
+use state::{
+    ActiveBurst, AnchorView, DescentState, MintSpec, MintState, PostFireBurst, PostFirePhase,
+    SpawnState, WatchOrigin,
+};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
-
-/// What a burst's view is measured against.
-///
-/// The tree the last Ok run finished on, its own writes in, or the tree a pin found. The watch's,
-/// not the anchor's: an anchor's loss takes the view and leaves it, so the anchor's return is
-/// measured against what it left.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Baseline {
-    /// Never read: the watch attached over a tree that was there. Its first view is the baseline,
-    /// so a view implies a baseline.
-    Unset,
-    /// The anchor was seen to appear: all its view holds is new.
-    Absent,
-    /// The tree the last Ok run, or pin, left.
-    Snapshot(TreeSnapshot),
-}
-
-impl Baseline {
-    /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the
-    /// whole subtree kept leaves it as it is. A file anchor's leaf is kept or not, whole; a
-    /// directory's paths are put back by [`specter_core::keeping`], over this baseline's listing of
-    /// it.
-    fn rebase(&mut self, view: &TreeSnapshot, kept: &PathScope, base: &Path) {
-        let PathScope::Paths(kept) = kept else {
-            return;
-        };
-        if kept.is_empty() {
-            *self = Self::Snapshot(view.clone());
-            return;
-        }
-        // A path is kept where an Effect was handed it, and none is handed before a first view pins.
-        if matches!(self, Self::Unset) {
-            debug_assert!(false, "a path kept over a baseline never set: {kept:?}");
-            return;
-        }
-        let rebased = match view {
-            TreeSnapshot::File(_) if kept.contains(base) => return,
-            TreeSnapshot::File(leaf) => TreeSnapshot::File(leaf.clone()),
-            TreeSnapshot::Dir(listing) => {
-                let prior = match &*self {
-                    Self::Snapshot(TreeSnapshot::Dir(prior)) => Some(prior),
-                    Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
-                };
-                match specter_core::keeping(listing, prior, kept.iter().map(AsRef::as_ref), base) {
-                    Some(listing) => TreeSnapshot::Dir(listing),
-                    None => return,
-                }
-            }
-        };
-        *self = Self::Snapshot(rebased);
-    }
-}
 
 /// One watch: what the operator asked of a tree, where it stands, what the daemon knows of that tree,
 /// and what it is doing about it.
@@ -99,12 +60,12 @@ pub(crate) struct Watch {
     /// The Tree slot its stability machine anchors at, where it was founded.
     ///
     /// **Write-once**, at its founding: re-assigning this would desynchronise the anchor slot's
-    /// record of the watch ([`crate::model::Tree::anchored`]) and every reader of [`Self::anchor`].
+    /// record of the watch ([`crate::tree::Tree::anchored`]) and every reader of [`Self::anchor`].
     /// The invariant is held by encapsulation — module-private with no setter — matching the
     /// discipline on [`Self::scan_config`], frozen the same way.
     anchor: ResourceId,
     /// The directory of its path its one claim above its anchor stands on
-    /// ([`crate::model::ClaimKey::Prefix`]): where it waits, or, while it holds its anchor, the
+    /// ([`crate::tree::ClaimKey::Prefix`]): where it waits, or, while it holds its anchor, the
     /// nearest directory above it that bound, by an answer, when it last came to stand. `None` where
     /// its anchor is `/`, and where no directory it would stand on has bound. Written with its
     /// claim's edge on the Tree, by [`Self::replace_prefix`] and [`Self::leave_prefix`]; a claim
@@ -281,10 +242,9 @@ impl Watch {
     }
 
     /// The dynamic watch that minted it; `None` for a watch a request declared. Written once, at
-    /// [`Self::minted`]: the registry files it among that watch's matches
-    /// ([`crate::model::Watches::minted`]).
+    /// [`Self::minted`]: the registry files it among that watch's matches ([`Watches::minted`]).
     #[must_use]
-    pub(crate) const fn minted_by(&self) -> Option<WatchId> {
+    const fn minted_by(&self) -> Option<WatchId> {
         self.reaction.minted_by()
     }
 
@@ -349,9 +309,9 @@ impl Watch {
         }
     }
 
-    /// Sort what a commit at its walk's `root` shows ([`crate::model::ViewDebt::sort`]): `diff`,
-    /// between `prior`, the view there before the commit, and `answer`. Its entries are read under
-    /// the watch's path, in the classes its shape's proof holds.
+    /// Sort what a commit at its walk's `root` shows ([`ViewDebt::sort`]): `diff`, between `prior`,
+    /// the view there before the commit, and `answer`. Its entries are read under the watch's path,
+    /// in the classes its shape's proof holds.
     pub(crate) fn sort_diff(
         &mut self, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot, answer: &TreeSnapshot,
     ) -> Option<WindowOrigin> {
@@ -425,11 +385,11 @@ impl Watch {
     /// it as it is, with what it rests on and has seen of its path. The baseline stands, for the
     /// anchor's return to be measured against, and so does the prefix: the watch stands where it
     /// stood. Inverse of [`Self::hold_anchor`], and the registry's to call, which files the watch
-    /// by it ([`crate::model::Watches::lose_anchor`]).
+    /// by it ([`Watches::lose_anchor`]).
     ///
     /// While its run is awaited a watch gives up nothing ([`WatchState::awaits_run`]): asked then,
     /// it is left as it is, a breach, loud in a debug build.
-    pub(super) fn lose_anchor(&mut self) -> Option<HeldAnchor> {
+    fn lose_anchor(&mut self) -> Option<HeldAnchor> {
         if self.state.awaits_run() {
             debug_assert!(false, "lose_anchor: the watch awaits its run");
             return None;
@@ -507,9 +467,9 @@ impl Watch {
         }
     }
 
-    /// The `&mut` mirror of [`Self::held`], for the model alone: outside it what is held is lent by
-    /// the registry, which files the watch by it ([`crate::model::Watches::write_burst`]).
-    pub(super) const fn held_mut(&mut self) -> Option<&mut HeldAnchor> {
+    /// The `&mut` mirror of [`Self::held`], for this module alone: outside it what is held is lent
+    /// by the registry, which files the watch by it ([`Watches::write_burst`]).
+    const fn held_mut(&mut self) -> Option<&mut HeldAnchor> {
         match &mut self.state {
             WatchState::Pending(_) => None,
             WatchState::Held(held) => Some(held),
@@ -556,7 +516,7 @@ impl Watch {
 
     /// The baseline ([`Baseline`]).
     #[must_use]
-    pub(crate) const fn baseline(&self) -> &Baseline {
+    const fn baseline(&self) -> &Baseline {
         &self.baseline
     }
 
@@ -581,16 +541,15 @@ impl Watch {
         })
     }
 
-    /// The view's diff against the baseline: against a tree, [`crate::model::snapshot::diff_tree`]'s;
-    /// against absence, every entry the view holds, created. A watch with no view has nothing to
-    /// diff.
+    /// The view's diff against the baseline: against a tree, [`diff_tree`]'s; against absence, every
+    /// entry the view holds, created. A watch with no view has nothing to diff.
     #[must_use]
     pub(crate) fn net_diff(&self) -> Diff {
         let Some(view) = self.view() else {
             return Diff::default();
         };
         match (&self.baseline, view) {
-            (Baseline::Snapshot(tree), view) => crate::model::snapshot::diff_tree(tree, view),
+            (Baseline::Snapshot(tree), view) => diff_tree(tree, view),
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::Dir(listing)) => {
                 Diff::all_created(listing)
             }
@@ -617,9 +576,8 @@ impl Watch {
     }
 
     /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
-    /// the run the watch awaits, whose [`crate::model::Run`] is the count's one writer:
-    /// [`AwaitVerdict::Unawaited`] where it awaits none. What a failed Effect was handed is read
-    /// under the watch's path.
+    /// the run the watch awaits, whose [`Run`] is the count's one writer: [`AwaitVerdict::Unawaited`]
+    /// where it awaits none. What a failed Effect was handed is read under the watch's path.
     #[must_use]
     pub(crate) fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome,
@@ -678,7 +636,7 @@ impl Watch {
     /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
     /// dynamic watch, which runs nothing, holds none.
     #[must_use]
-    pub(crate) fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
+    fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
         match &self.reaction {
             Reaction::Spawn { state, .. } => state.absorb_window_if_live(at),
             Reaction::Mint { .. } => None,
@@ -732,7 +690,7 @@ impl Watch {
     /// What is kept of the watch as it leaves under its number `id`: the run it awaits, at its anchor
     /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none. Its arms
     /// are [`WatchState::outstanding`]'s, which the removal's line reads before this keeps the run.
-    pub(super) fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
+    fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
         let WatchState::Held(held) = self.state else {
             return None;
         };
@@ -756,15 +714,11 @@ impl Watch {
 mod tests {
     use super::{
         AbsorbMode, AwaitVerdict, Baseline, ClassSet, DescentFinding, HeldAnchor, MintNarration,
-        PathScope, Reaction, SpawnState, Watch, WatchOrigin, WatchState, WindowOrigin,
-        WindowTrigger,
+        Reaction, Run, SpawnState, StableReason, TreeSnapshot, Watch, WatchOrigin, WatchState,
+        WindowOrigin, WindowTrigger,
     };
-    use crate::model::burst::{Run, StableReason};
-    use crate::model::snapshot::TreeSnapshot;
-    use crate::model::tree::Tree;
-    use crate::testkit::{
-        MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request, path_scope, run,
-    };
+    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request, run};
+    use crate::tree::Tree;
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, EntryKind, ProbeFailure,
@@ -772,7 +726,6 @@ mod tests {
         UnwatchableKind, WatchParameters, WatchRequest,
     };
     use std::num::NonZeroU32;
-    use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -892,41 +845,6 @@ mod tests {
         watch.rebase_baseline();
         assert_eq!(watch.baseline(), &Baseline::Snapshot(listing(2)));
         assert!(!watch.differs());
-    }
-
-    /// A rebase moves the baseline to the view, but for what is kept: a file at the state the
-    /// baseline holds there, or out of one that is absence; and the whole of it, where the whole
-    /// subtree is kept, or the anchor itself over absence or a file's leaf.
-    #[test]
-    fn a_rebase_keeps_the_state_of_each_path_kept() {
-        let dir = |files: &[(&str, u64)]| {
-            let files: Vec<_> =
-                files.iter().map(|&(name, inode)| (name, EntryKind::File, inode)).collect();
-            Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&files)))
-        };
-        let leaf =
-            |inode| Baseline::Snapshot(TreeSnapshot::File(file_leaf(EntryKind::File, inode)));
-        // `prior` moved to the tree of `view`, but for `kept`.
-        let rebased = |prior: &Baseline, view: &Baseline, kept: &PathScope| {
-            let Baseline::Snapshot(view) = view else { panic!("a view is a tree") };
-            let mut baseline = prior.clone();
-            baseline.rebase(view, kept, Path::new("/w"));
-            baseline
-        };
-        let (prior, view) = (dir(&[("f", 1), ("g", 1)]), dir(&[("f", 2), ("g", 2)]));
-        let (file, anchor) = (path_scope(&["/w/f"]), path_scope(&["/w"]));
-
-        assert_eq!(rebased(&prior, &view, &PathScope::Whole), prior, "the whole subtree is kept");
-        let moved = dir(&[("f", 1), ("g", 2)]);
-        assert_eq!(rebased(&prior, &view, &file), moved, "`f` keeps its state, `g` moves");
-        let moved = dir(&[("g", 2)]);
-        assert_eq!(rebased(&Baseline::Absent, &view, &file), moved, "`f` alone stays out");
-        let absent = rebased(&Baseline::Absent, &view, &anchor);
-        assert_eq!(absent, Baseline::Absent, "the anchor is kept over absence");
-
-        assert_eq!(rebased(&leaf(1), &leaf(2), &anchor), leaf(1), "a file anchor's own path");
-        let elsewhere = path_scope(&["/elsewhere"]);
-        assert_eq!(rebased(&leaf(1), &leaf(2), &elsewhere), leaf(2), "it keys nothing here");
     }
 
     /// An anchor seen to appear is measured against absence: every entry its view holds is created.

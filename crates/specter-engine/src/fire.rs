@@ -2,8 +2,8 @@
 //! it starts and kept as it ends, and pins where it starts no run.
 
 use crate::Engine;
-use crate::model::{Reaction, Run, RunEnd, StableReason};
 use crate::step::Step;
+use crate::watch::{Reaction, Run, RunEnd, StableReason};
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath, WatchId,
 };
@@ -11,14 +11,14 @@ use std::cell::LazyCell;
 use std::sync::Arc;
 
 impl Engine {
-    /// `id`'s burst concluded by `reason` ([`crate::model::PreFireBurst::verdict`]) over the view
+    /// `id`'s burst concluded by `reason` ([`crate::watch::PreFireBurst::verdict`]) over the view
     /// its closing read was committed to. Its reaction decides what it does. A dynamic watch
     /// reconciles its matches ([`Self::reconcile_matches`]), and pins. A watch that runs, its
     /// baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
-    ///   ([`crate::model::Watch::note_suppressed`]);
-    /// - a burst an `absorb` window takes in ([`crate::model::Watch::folds`]) folds,
+    ///   ([`crate::watch::Watch::note_suppressed`]);
+    /// - a burst an `absorb` window takes in ([`crate::watch::Watch::folds`]) folds,
     ///   [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst that
     ///   would have run;
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
@@ -28,7 +28,7 @@ impl Engine {
     ///   where none started.
     ///
     /// While it is held in `Draining` all it read is owed still. Otherwise it ends here, and what
-    /// its conclusion proved is discharged first ([`crate::model::ViewDebt::discharge`]): the fire
+    /// its conclusion proved is discharged first ([`crate::watch::ViewDebt::discharge`]): the fire
     /// takes its place, or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and it
     /// ends, another born on what is owed still ([`Self::end_burst`]).
     pub(crate) fn conclude(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) {
@@ -78,7 +78,7 @@ impl Engine {
     }
 
     /// Hand `id`, a watch that runs, the view's difference from its baseline
-    /// ([`crate::model::Watch::net_diff`]), by the scope of what it runs: a subtree's one Effect at
+    /// ([`crate::watch::Watch::net_diff`]), by the scope of what it runs: a subtree's one Effect at
     /// the anchor, carrying the diff where its program reads one; a per-file run's one Effect for
     /// each file [`stable_files`] gives, each taking the next number in their order. The diff is
     /// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced
@@ -86,7 +86,7 @@ impl Engine {
     /// window the deadline cut short.
     ///
     /// Returns the [`Run`] of the Effects the step then runs, or `None` where it runs none. A watch
-    /// that ran is counted ([`crate::model::Watch::record_fired`]) and narrated once
+    /// that ran is counted ([`crate::watch::Watch::record_fired`]) and narrated once
     /// ([`Diagnostic::WatchFired`], counting a per-file run's files); its run ends at
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
@@ -151,7 +151,7 @@ impl Engine {
         Some(run)
     }
 
-    /// `id`'s run ended as `end`: the watch keeps it ([`crate::model::Watch::record_ended`]), and a
+    /// `id`'s run ended as `end`: the watch keeps it ([`crate::watch::Watch::record_ended`]), and a
     /// run in which a command failed is a line, [`Diagnostic::RunFailed`]. Its caller counted the
     /// run's last completion on the watch.
     pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, step: &mut Step) {
@@ -169,7 +169,7 @@ impl Engine {
     }
 
     /// Move `id`'s baseline to its view, but for what is kept of it
-    /// ([`crate::model::Watch::rebase_baseline`]).
+    /// ([`crate::watch::Watch::rebase_baseline`]).
     pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
         if let Some(watch) = self.watches.get_mut(id) {
             watch.rebase_baseline();

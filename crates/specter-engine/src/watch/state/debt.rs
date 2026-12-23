@@ -1,8 +1,8 @@
 //! What of a view is owed a read: what was said of its entries, the paths a read takes afresh, what
 //! no read could read, and what a commit shows that nothing said.
 
-use crate::model::burst::{Reach, StableReason};
-use crate::model::snapshot::TreeSnapshot;
+use crate::watch::state::burst::{Reach, StableReason};
+use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
     ChildEntry, ClassSet, Diff, EntryKind, EntryPath, EntryRef, FsEvent, LeafEntry, LossyPath,
     WindowOrigin, WindowTrigger,
@@ -88,7 +88,7 @@ impl PathSet {
 
     /// Nothing named yet.
     #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(in crate::watch) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -106,7 +106,7 @@ impl PathSet {
     }
 
     /// Every path, in component order.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
+    pub(in crate::watch) fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
         self.0.iter()
     }
 }
@@ -202,8 +202,8 @@ impl EntryNotes {
 ///
 /// What a walk is sent to read, and what is owed: a read, by every closing read, each path's chain
 /// read afresh ([`ViewDebt::owed`]); a run, where one failed it, the baseline keeping its state
-/// ([`crate::model::burst::PostFireBurst::failed`]); a fold, where one absorbed it, its rebase
-/// reading it ([`crate::model::burst::PostFireBurst::absorbed`]).
+/// ([`crate::watch::state::burst::PostFireBurst::failed`]); a fold, where one absorbed it, its rebase
+/// reading it ([`crate::watch::state::burst::PostFireBurst::absorbed`]).
 #[derive(Clone, Debug)]
 pub(crate) enum PathScope {
     Paths(PathSet),
@@ -258,7 +258,7 @@ pub(crate) struct ViewDebt {
     /// What was said that the walk in flight was sent for ([`Self::cover`]): its answer is sorted
     /// against it, beside what is named while it runs. A walk displaced by another leaves what it
     /// was sent for here, and the other, which reads the whole subtree, answers for it
-    /// ([`crate::model::HeldAnchor::renew_burst`]).
+    /// ([`crate::watch::HeldAnchor::renew_burst`]).
     covered: EntryNotes,
     /// What every closing read reads beside what was said, until a conclusion proves it
     /// ([`Self::discharge`]): all that walks covered, what a commit showed that no event announced,
@@ -277,7 +277,7 @@ pub(crate) struct ViewDebt {
 impl ViewDebt {
     /// The debt of a view none of which is read: the whole of it. No debt is built otherwise, so
     /// none is empty but by a conclusion.
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             named: EntryNotes::default(),
             covered: EntryNotes::default(),
@@ -288,13 +288,13 @@ impl ViewDebt {
 
     /// What every closing read reads beside what was said — see the field doc.
     #[must_use]
-    pub(crate) const fn owed(&self) -> &PathScope {
+    pub(in crate::watch) const fn owed(&self) -> &PathScope {
         &self.owed
     }
 
     /// The directories no walk could read — see the field doc.
     #[must_use]
-    pub(crate) const fn unread(&self) -> &PathSet {
+    pub(in crate::watch) const fn unread(&self) -> &PathSet {
         &self.unread
     }
 
@@ -452,7 +452,7 @@ impl ViewDebt {
     /// held until it went. A directory renamed in this diff is heard under its old name, the watch
     /// the kernel reports it by until a commit claims the new.
     #[must_use]
-    pub(super) fn sort(
+    pub(in crate::watch) fn sort(
         &mut self, diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot,
         proof: ClassSet,
     ) -> Option<WindowOrigin> {
@@ -703,8 +703,9 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafE
 #[cfg(test)]
 mod tests {
     use super::{EntryNote, PathScope, StableReason, ViewDebt, WindowTrigger};
-    use crate::model::burst::Reach;
-    use crate::testkit::{opened, path_scope, paths};
+    use crate::testkit::path_scope;
+    use crate::watch::state::burst::Reach;
+    use crate::watch::state::tests::{opened, paths};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -820,7 +821,7 @@ mod tests {
     mod sort {
         use super::super::{EntryNote, PathScope, Reach, WindowOrigin, WindowTrigger};
         use super::owing;
-        use crate::model::snapshot::TreeSnapshot;
+        use crate::watch::state::snapshot::TreeSnapshot;
         use compact_str::CompactString;
         use specter_core::{
             ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity,

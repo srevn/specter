@@ -300,12 +300,12 @@ impl Tree {
 
     /// Record `watch`, founded at `id`, after every number listed there. Panics where `id` is no
     /// live slot.
-    pub(super) fn attach_watch(&mut self, id: ResourceId, watch: WatchId) {
+    pub(crate) fn attach_watch(&mut self, id: ResourceId, watch: WatchId) {
         self.resources.get_mut(id).expect("a watch attaches at a live slot").anchored.push(watch);
     }
 
     /// Forget `watch` at `id`; nothing where the slot is gone.
-    pub(super) fn detach_watch(&mut self, id: ResourceId, watch: WatchId) {
+    pub(crate) fn detach_watch(&mut self, id: ResourceId, watch: WatchId) {
         if let Some(resource) = self.resources.get_mut(id) {
             resource.anchored.retain(|&mut anchored| anchored != watch);
         }
@@ -313,7 +313,7 @@ impl Tree {
 
     /// The numbers listed at `id`, in attach order: each watch anchored there, and each run kept
     /// past its watch there until it ends.
-    pub(super) fn anchored(&self, id: ResourceId) -> impl Iterator<Item = WatchId> + '_ {
+    pub(crate) fn anchored(&self, id: ResourceId) -> impl Iterator<Item = WatchId> + '_ {
         self.resources.get(id).into_iter().flat_map(|resource| resource.anchored.iter().copied())
     }
 

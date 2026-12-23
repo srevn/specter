@@ -22,9 +22,10 @@
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::graft::release_view;
-use crate::model::{ClaimKey, DescentFinding, Watch, WatchState};
 use crate::probe::ProbeOp;
 use crate::step::Step;
+use crate::tree::ClaimKey;
+use crate::watch::{DescentFinding, Watch, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure, ResourceId,
@@ -139,7 +140,7 @@ impl Engine {
     }
 
     /// `watch`'s anchor is there: a look found it, or a listing says so of a match. The watch claims
-    /// it, which asks whoever else's watch stands there ([`crate::model::Tree::claim`]), and at the
+    /// it, which asks whoever else's watch stands there ([`crate::tree::Tree::claim`]), and at the
     /// answer holds it, as the kind its stat says, or loses the claim to an absence or a refusal
     /// ([`Self::on_watch_outcome`]).
     pub(crate) fn claim_anchor(&mut self, watch: WatchId, step: &mut Step) {
@@ -185,7 +186,7 @@ impl Engine {
     /// where it has one ([`Self::stand`]), and where it had come to rest
     /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read. While
     /// its run is awaited the finding waits for the read after it, which is then of the whole subtree
-    /// ([`crate::model::HeldAnchor::owe_whole`]), and none of this is done.
+    /// ([`crate::watch::HeldAnchor::owe_whole`]), and none of this is done.
     pub(crate) fn hold_anchor(&mut self, id: WatchId, kind: ResourceKind, step: &mut Step) {
         let Some(watch) = self.watches.get_mut(id) else {
             return;
@@ -221,7 +222,7 @@ impl Engine {
     }
 
     /// `id`'s anchor is not there, or refused it, as `finding` says: the watch gives up all it held
-    /// of it ([`crate::model::Watches::lose_anchor`]). The read in flight is cancelled and the claims
+    /// of it ([`crate::watch::Watches::lose_anchor`]). The read in flight is cancelled and the claims
     /// under its view are let go ([`release_view`]); its burst ends, with the quiet it waited for
     /// and the hold it kept on those above it. Its claim on the anchor goes too, or, where it held
     /// none, the one that awaited the answer. The baseline stands, for the anchor's return to be

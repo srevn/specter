@@ -2,12 +2,12 @@
 //! of it; while it holds it, the tree as last read, what of it is owed a read, and the burst it is
 //! in, with the edges that write the two.
 
-use crate::model::burst::{
+use crate::watch::state::burst::{
     ActiveBurst, Deadline, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
     Reach, Run, StableReason, Walk, WindowOpening,
 };
-use crate::model::debt::{EntryNote, PathScope, ViewDebt};
-use crate::model::snapshot::TreeSnapshot;
+use crate::watch::state::debt::{EntryNote, PathScope, ViewDebt};
+use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
     DescentWitness, ProbeFailure, ResourceId, ResourceKind, SettleSpec, StateLabel,
     UnwatchableKind, WindowOrigin, WindowTrigger,
@@ -30,7 +30,7 @@ impl WatchState {
     /// The word the watch reads, on `list` and `show`: its burst's phase, `idle` where it is in none,
     /// and where it holds no anchor its descent's ([`DescentState::label`]).
     #[must_use]
-    pub(crate) const fn label(&self) -> StateLabel {
+    pub(in crate::watch) const fn label(&self) -> StateLabel {
         match self {
             Self::Pending(descent) => descent.label(),
             Self::Held(held) => match held.burst() {
@@ -66,7 +66,7 @@ impl WatchState {
 
     /// The burst the watch is in; `None` where it rests, or holds no anchor.
     #[must_use]
-    pub(crate) const fn burst(&self) -> Option<&ActiveBurst> {
+    pub(in crate::watch) const fn burst(&self) -> Option<&ActiveBurst> {
         match self {
             Self::Pending(_) => None,
             Self::Held(held) => held.burst(),
@@ -74,7 +74,7 @@ impl WatchState {
     }
 
     /// The `&mut` mirror of [`Self::burst`], for the watch's edges that write inside its burst.
-    pub(super) const fn burst_mut(&mut self) -> Option<&mut ActiveBurst> {
+    pub(in crate::watch) const fn burst_mut(&mut self) -> Option<&mut ActiveBurst> {
         match self {
             Self::Pending(_) => None,
             Self::Held(held) => held.burst.as_mut(),
@@ -90,7 +90,7 @@ impl WatchState {
         }
     }
 
-    /// When the watch's burst before its fire is next due ([`crate::model::PreFireBurst::due`]);
+    /// When the watch's burst before its fire is next due ([`crate::watch::PreFireBurst::due`]);
     /// never past it, nor where it is in none.
     #[must_use]
     pub(crate) fn due(&self) -> Option<Instant> {
@@ -112,9 +112,9 @@ impl WatchState {
     }
 
     /// How many commands of the run the watch awaits have not ended; `None` where it awaits none. A
-    /// removal leaves them running, in the run [`crate::model::Watch::into_orphan_run`] keeps by
+    /// removal leaves them running, in the run [`crate::watch::Watch::into_orphan_run`] keeps by
     /// these arms. An awaited run has one out: its last completion moves its burst on in the step
-    /// that counts it ([`crate::model::burst::Run::outstanding`]).
+    /// that counts it ([`crate::watch::state::burst::Run::outstanding`]).
     #[must_use]
     pub(crate) const fn outstanding(&self) -> Option<NonZeroU32> {
         match self.burst() {
@@ -149,41 +149,41 @@ impl WatchState {
 
 /// What a watch holds of its anchor.
 ///
-/// It is given up whole: the anchor's loss hands it back ([`crate::model::Watches::lose_anchor`]),
+/// It is given up whole: the anchor's loss hands it back ([`crate::watch::Watches::lose_anchor`]),
 /// and another object under the name takes its place, its burst alone standing ([`Self::replace`]).
-/// The baseline is no part of it ([`crate::model::Baseline`]).
+/// The baseline is no part of it ([`crate::watch::Baseline`]).
 ///
 /// The burst says when the tree is read and the debt what is owed a read. An edge that moves the
-/// burst's phase, or an instant it is due at, is one of this, reached outside the model through
-/// [`crate::model::Watches::write_burst`] alone, so a watch is always filed by the burst it holds.
-/// An edge of one side of the fire, or of a burst's end, that finds no such burst is its caller's
-/// breach: loud in a debug build, and it writes nothing, but for what is due, whose taker panics in
-/// every build ([`Self::take_due`]). The watch's own edges write here too, reached as the watch is
-/// ([`crate::model::Watches::get_mut`]), which files nothing, and move neither: they install a view,
-/// sort a commit and count a completion.
+/// burst's phase, or an instant it is due at, is one of this, reached outside [`crate::watch`]
+/// through [`crate::watch::Watches::write_burst`] alone, so a watch is always filed by the burst it
+/// holds. An edge of one side of the fire, or of a burst's end, that finds no such burst is its
+/// caller's breach: loud in a debug build, and it writes nothing, but for what is due, whose taker
+/// panics in every build ([`Self::take_due`]). The watch's own edges write here too, reached as the
+/// watch is ([`crate::watch::Watches::get_mut`]), which files nothing, and move neither: they install
+/// a view, sort a commit and count a completion.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
-    pub(super) view: AnchorView,
+    pub(in crate::watch) view: AnchorView,
     /// What of the view is owed a read, whatever the burst does. Boxed, as a burst's sides are: each
     /// run reads every watch for what holds it back ([`crate::coverage::is_held`]), and passes this
     /// by.
-    pub(super) debt: Box<ViewDebt>,
+    pub(in crate::watch) debt: Box<ViewDebt>,
     /// The burst it is in; `None` where it rests. What holds a `Draining` one back is kept nowhere:
     /// it is asked of the live tree and the registry at each consult ([`crate::coverage::is_held`]).
-    pub(super) burst: Option<ActiveBurst>,
+    pub(in crate::watch) burst: Option<ActiveBurst>,
 }
 
 impl HeldAnchor {
     /// An object of `kind`, as its kernel watch was put on it: nothing of it read, so all of it owed,
     /// and at rest.
-    pub(super) fn new(kind: ResourceKind) -> Self {
+    pub(in crate::watch) fn new(kind: ResourceKind) -> Self {
         Self { view: AnchorView::Unread(kind), debt: Box::new(ViewDebt::new()), burst: None }
     }
 
     /// Hold another object in its place, of `kind`. The burst stands, its instants as they were;
     /// all else that was held of the last object is handed back, what was said and owed of it with
     /// its view.
-    pub(super) fn replace(&mut self, kind: ResourceKind) -> Self {
+    pub(in crate::watch) fn replace(&mut self, kind: ResourceKind) -> Self {
         let burst = self.burst.take();
         std::mem::replace(self, Self { burst, ..Self::new(kind) })
     }
@@ -479,14 +479,14 @@ impl HeldAnchor {
         }
     }
 
-    /// What the baseline keeps where it moves now ([`crate::model::Watch::rebase_baseline`]). At a
+    /// What the baseline keeps where it moves now ([`crate::watch::Watch::rebase_baseline`]). At a
     /// pin, nothing. At the run's last completion, what the run failed, the view being the tree the
     /// fire was decided on. At the answer of the read after it, also every path the view is owed,
     /// and each entry as it was said — a listing, a file, a departure its own: the burst that follows
     /// reads them, and runs where they differ. A forced run's read folds nothing: it may find moved
     /// what no path that was said names.
     #[must_use]
-    pub(super) fn kept(&self) -> Cow<'_, PathScope> {
+    pub(in crate::watch) fn kept(&self) -> Cow<'_, PathScope> {
         let Some(ActiveBurst::PostFire(burst)) = &self.burst else {
             return Cow::Owned(PathScope::default());
         };
@@ -567,7 +567,7 @@ impl HeldAnchor {
 /// The tree at an anchor a watch holds, by whether a read has read it. The anchor's kind is read
 /// off either ([`HeldAnchor::kind`]), so none beside it can disagree.
 #[derive(Debug)]
-pub(super) enum AnchorView {
+pub(in crate::watch) enum AnchorView {
     /// No read has read it: it is of the kind its kernel watch was put on.
     Unread(ResourceKind),
     /// As the last read that read it whole hands it back. A directory's entries are also the
@@ -584,16 +584,16 @@ pub(crate) struct DescentState {
     /// What stopped its path where it last came to rest: none until it has, since the watch was
     /// founded or lost its anchor. A prefix that moves or goes leaves it, so a watch that finds its
     /// anchor after it rested says so wherever it stood since.
-    pub(super) finding: Option<DescentFinding>,
+    pub(in crate::watch) finding: Option<DescentFinding>,
     /// `Appeared` once its path was seen incomplete: an anchor found after that appeared. Never back,
     /// and never by an event: a listing's note names no entry, so it cannot tell the awaited name
     /// from a sibling's.
-    pub(super) witness: DescentWitness,
+    pub(in crate::watch) witness: DescentWitness,
 }
 
 impl DescentState {
     /// The state of a watch that has not come to rest, having seen `witness` of its path.
-    pub(super) const fn new(witness: DescentWitness) -> Self {
+    pub(in crate::watch) const fn new(witness: DescentWitness) -> Self {
         Self { finding: None, witness }
     }
 
@@ -628,7 +628,7 @@ pub(crate) enum DescentFinding {
     Unwatchable(ResourceId, UnwatchableKind),
     /// The lookup of the name failed.
     Failed(ResourceId, ProbeFailure),
-    /// The slot refused its watch, as the Tree holds ([`crate::model::Tree::refusal`]).
+    /// The slot refused its watch, as the Tree holds ([`crate::tree::Tree::refusal`]).
     Refused(ResourceId),
     /// The anchor refused its read.
     Denied(ResourceId),
@@ -664,12 +664,10 @@ mod tests {
         ActiveBurst, DescentState, HeldAnchor, NoteOrigin, PostFireBurst, PostFirePhase,
         PreFireBurst, PreFirePhase, Reach, StableReason, WatchState, WindowOpening,
     };
-    use crate::model::burst::Deadline;
-    use crate::model::debt::{EntryNote, PathScope};
-    use crate::testkit::{
-        MAX_SETTLE, SETTLE, SETTLE_SPEC, batching_burst, opened, path_scope, paths, rebasing, run,
-        walk,
-    };
+    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, path_scope, run, walk};
+    use crate::watch::state::burst::Deadline;
+    use crate::watch::state::debt::{EntryNote, PathScope};
+    use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
     use specter_core::{DescentWitness, ResourceKind, WindowTrigger};
     use std::path::Path;
     use std::sync::Arc;

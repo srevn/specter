@@ -2,8 +2,8 @@
 
 use crate::Engine;
 use crate::discovery::narrate_denied;
-use crate::model::{HeldAnchor, PreFireBurst, TreeSnapshot, Walk, Watch};
 use crate::step::Step;
+use crate::watch::{HeldAnchor, PreFireBurst, TreeSnapshot, Walk, Watch};
 use specter_core::{
     Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead,
     ProbeRequest, ProofAuthority, ProofObligation, ResourceId, ResourceKind, SubtreeWalk, WatchId,
@@ -32,7 +32,7 @@ impl ProbeOp {
 }
 
 impl Engine {
-    /// `owner`'s walk in flight ([`crate::model::HeldAnchor::walk`]) is asked of the prober, to read
+    /// `owner`'s walk in flight ([`crate::watch::HeldAnchor::walk`]) is asked of the prober, to read
     /// `obligation`: a file anchor's `lstat`, or a walk over the view's listing at its root. Every
     /// launch writes its walk to the phase that waits for it, then calls this, which reads it back:
     /// one that found no burst to write to asks for nothing, so no walk is out that no burst waits

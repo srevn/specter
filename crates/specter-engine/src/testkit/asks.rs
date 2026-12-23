@@ -1,7 +1,7 @@
 //! What a step asks the sensor, read as its round puts it, for the crate's unit tests alone.
 
-use crate::model::{Resource, Tree};
 use crate::step::Step;
+use crate::tree::{Resource, Tree};
 use specter_core::{ClassSet, ResourceId};
 
 /// What `step` asks the sensor, in slot order, as the round puts it against `tree`: each slot it

@@ -1,16 +1,16 @@
 //! Discovery — what a stable verdict on a dynamic watch does: the matches it holds are made to match
 //! what the certified snapshot lists.
 //!
-//! A dynamic watch walks its chain and stamps a watch on each match ([`crate::model::Reaction`]'s
+//! A dynamic watch walks its chain and stamps a watch on each match ([`crate::watch::Reaction`]'s
 //! `Mint`). It fires attachments and detachments, never Effects, so nothing here writes burst state
 //! or meets the Draining gate: the burst leaves through the ordinary silent seal. What it mints comes
 //! and goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed
-//! where its anchor appeared ([`crate::model::Watch::hold_anchor`]); its matches leave before it
+//! where its anchor appeared ([`crate::watch::Watch::hold_anchor`]); its matches leave before it
 //! does ([`Engine::detach`]).
 //!
 //! A pass reads the view once, beside the Tree and the baseline, into a [`MatchSet`] — the matches
 //! `T`, each at its slot — and holds it against the matches the dynamic watch holds, `M`
-//! ([`crate::model::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers for
+//! ([`crate::watch::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers for
 //! it, and closes. It reads the whole set, not a commit's diff, which names only what the tree did,
 //! so a cold Seed's first enumeration, an event's burst, an anchor's return and a forced ceiling
 //! are one idempotent reconciliation.
@@ -28,8 +28,9 @@
 //! what took its name, and runs on it.
 
 use crate::Engine;
-use crate::model::{MintNarration, Reaction, Tree};
 use crate::step::Step;
+use crate::tree::Tree;
+use crate::watch::{MintNarration, Reaction};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
@@ -289,7 +290,7 @@ mod tests {
     //! `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
-    use crate::model::Tree;
+    use crate::tree::Tree;
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };

@@ -2,8 +2,9 @@
 //! a later one grafted onto the view, and the view let go.
 
 use crate::claim::{claim_watch, release_watch};
-use crate::model::{ClaimKey, HeldAnchor, Tree, TreeSnapshot, Watch, Watches, diff_tree};
 use crate::step::Step;
+use crate::tree::{ClaimKey, Tree};
+use crate::watch::{HeldAnchor, TreeSnapshot, Watch, Watches, diff_tree};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClassSet, Diff, DirChild, DirSnapshot, EntryPath, ResourceId, ResourceKind,
@@ -262,9 +263,10 @@ pub(crate) fn graft(
 mod tests {
     use super::{Commit, graft, hold_view, release_view};
     use crate::Engine;
-    use crate::model::{ClaimKey, TreeSnapshot, Watch};
     use crate::step::Step;
     use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
+    use crate::tree::ClaimKey;
+    use crate::watch::{TreeSnapshot, Watch};
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{

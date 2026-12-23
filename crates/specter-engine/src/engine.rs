@@ -5,9 +5,10 @@ use crate::claim::release_watch;
 use crate::counter::MonotonicCounter;
 use crate::graft::release_view;
 use crate::input::Input;
-use crate::model::{ClaimKey, Tree, Watch, Watches};
 use crate::probe::ProbeOp;
 use crate::step::{Step, StepOutput};
+use crate::tree::{ClaimKey, Tree};
+use crate::watch::{Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
@@ -23,12 +24,12 @@ pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) watches: Watches,
     /// Monotonic counter for [`ProbeCorrelation`] minting: each walk sent takes the next id
-    /// ([`crate::model::Walk`]), so the answer of one displaced or let go echoes none in flight.
+    /// ([`crate::watch::Walk`]), so the answer of one displaced or let go echoes none in flight.
     /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
     /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
-    /// one fire's Effects take consecutive ones — the [`crate::model::Run`] its burst awaits.
+    /// one fire's Effects take consecutive ones — the [`crate::watch::Run`] its burst awaits.
     /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,

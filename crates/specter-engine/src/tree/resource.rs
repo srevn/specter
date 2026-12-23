@@ -1,4 +1,4 @@
-//! A slot of the [`crate::model::Tree`], and the keys of the claims on its watch.
+//! A slot of the [`crate::tree::Tree`], and the keys of the claims on its watch.
 //!
 //! A slot's fields are the Tree's: each is written only by the route that keeps an index in step
 //! with it, and a write anywhere else corrupts the Tree.
@@ -19,8 +19,8 @@ use std::sync::Arc;
 ///
 /// Each variant carries the owner id so the claim can be removed by key without re-deriving from
 /// owner state — claim attribution is **data**, not a derivation. The Tree's edges
-/// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]) write the map by key; there is
-/// no walk-the-registry recompute.
+/// ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`]) write the map by key; there is no
+/// walk-the-registry recompute.
 ///
 /// The variants' order is the order a slot's news is told to its claims in, an anchor's before a
 /// prefix's ([`crate::Engine::claims`]): swapped, a hold and a stand's move that meet in one answer
@@ -31,7 +31,7 @@ pub(crate) enum ClaimKey {
     /// the answer that holds it — inside a step's round alone. Mask is `Watch.events`.
     Anchor(WatchId),
     /// A directory of the watch's path above its anchor: the one it stands on
-    /// ([`crate::model::Watch::prefix`]), where it waits for the path below or hears its anchor's
+    /// ([`crate::watch::Watch::prefix`]), where it waits for the path below or hears its anchor's
     /// name come and go; or one it would stand on, awaiting the answer that says so — inside a step's
     /// round alone. Mask is `STRUCTURE`.
     Prefix(WatchId),
@@ -63,7 +63,7 @@ pub(crate) struct Resource {
     /// outright and **write-once**: set in `Resource::new`, never reparented (a rename mints a fresh
     /// slot under a new `ResourceId`; the chain is append-only). The parent's `children` map holds
     /// an equal key — the duplication is the intrusive-tree trade-off that buys O(1) self-naming
-    /// ([`crate::model::Tree::name`]) without a reverse parent-map scan, and it is bounded by the
+    /// ([`crate::tree::Tree::name`]) without a reverse parent-map scan, and it is bounded by the
     /// live-slot count: the segment dies with the slot, so there is no second arena to keep in
     /// lockstep.
     pub(super) segment: CompactString,
@@ -73,7 +73,7 @@ pub(crate) struct Resource {
     /// reparented (a rename mints a fresh slot under a new `ResourceId`; the chain is append-only).
     /// So `path` cannot drift from the chain it projects.
     ///
-    /// `Arc<Path>` so every reader ([`crate::model::Tree::path_of`], the engine's probe / watch
+    /// `Arc<Path>` so every reader ([`crate::tree::Tree::path_of`], the engine's probe / watch
     /// emission) is an `Arc::clone` refcount bump — never a parent-walk or re-allocation — and the
     /// same allocation ships read-only across the engine→sensor actor boundary.
     pub(super) path: Arc<Path>,
@@ -83,15 +83,15 @@ pub(crate) struct Resource {
     pub(super) children: BTreeMap<CompactString, ResourceId>,
     /// The watches anchored at this slot, in attach order, and the number of each run kept past its
     /// watch here until it ends. Written by the Tree's edges alone
-    /// ([`crate::model::Tree::attach_watch`], [`crate::model::Tree::detach_watch`]). Inline cap 1
+    /// ([`crate::tree::Tree::attach_watch`], [`crate::tree::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
-    /// Read through [`Resource::kind`], and written by [`crate::model::Tree::bind`] alone.
+    /// Read through [`Resource::kind`], and written by [`crate::tree::Tree::bind`] alone.
     pub(super) kind: Option<ResourceKind>,
     /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
-    /// the slot for. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
-    /// [`crate::model::Tree::release`]).
+    /// the slot for. Written by the Tree's edges alone ([`crate::tree::Tree::claim`],
+    /// [`crate::tree::Tree::release`]).
     ///
     /// **Source of truth.** Coverage and watch state are never walked to recompute the union; the
     /// map is directly read. Each call site that bumps or releases a claim passes the explicit
@@ -113,20 +113,20 @@ impl Resource {
     }
 
     /// Whether anything holds this slot: a child, a watch anchored at it or a run kept past its watch
-    /// there, or a claim on the slot's watch. [`crate::model::Tree::try_reap`] removes a slot below
+    /// there, or a claim on the slot's watch. [`crate::tree::Tree::try_reap`] removes a slot below
     /// `/` iff this is `false`, and nothing else removes one. No step leaves a slot below `/` that
-    /// nothing holds: each maker ([`crate::model::Tree::ensure_child`]) holds what it makes before
+    /// nothing holds: each maker ([`crate::tree::Tree::ensure_child`]) holds what it makes before
     /// its step ends, and each holder that lets go of one reaps it.
     ///
     /// No one of the three stands for the others: a Pending watch's anchor is held by the watch alone
     /// until its path is on disk, and a slot between that anchor and its prefix by its child alone.
     #[must_use]
-    pub(crate) fn is_held(&self) -> bool {
+    pub(super) fn is_held(&self) -> bool {
         !self.children.is_empty() || !self.anchored.is_empty() || !self.claims.is_empty()
     }
 
     /// Whether a claim leans on this slot's watch — not whether the watch is on the object under
-    /// the slot's name, which is the Tree's to say ([`crate::model::Tree::bound`]).
+    /// the slot's name, which is the Tree's to say ([`crate::tree::Tree::bound`]).
     #[must_use]
     pub(crate) fn is_claimed(&self) -> bool {
         !self.claims.is_empty()
@@ -157,7 +157,7 @@ impl Resource {
     }
 
     /// Read-only view of the per-Resource claims map, which the Tree's edges write
-    /// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]).
+    /// ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`]).
     #[must_use]
     pub(crate) const fn claims(&self) -> &BTreeMap<ClaimKey, ClassSet> {
         &self.claims

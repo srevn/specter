@@ -1,7 +1,7 @@
 //! One fire cycle of a watch: its two sides across the fire, the instants each acts at, the walk
 //! either waits for and the run between them, and what a walk's answer concludes.
 
-use crate::model::debt::{PathScope, ViewDebt};
+use crate::watch::state::debt::{PathScope, ViewDebt};
 use specter_core::{
     CorrelationId, EffectOutcome, EntryPath, Failures, ProbeCorrelation, SettleSpec, WindowOrigin,
 };
@@ -20,7 +20,7 @@ const LOOK_REST: u32 = 20;
 ///
 /// A burst is born of a watch that holds its anchor, which rests again as it ends. It says when the
 /// tree is read; what of the tree is owed a read stands beside the view, whatever the burst does
-/// ([`crate::model::ViewDebt`]). So the fire transition (`Verifying → Awaiting`) puts a
+/// ([`crate::watch::ViewDebt`]). So the fire transition (`Verifying → Awaiting`) puts a
 /// [`PostFireBurst`] in a [`PreFireBurst`]'s place and carries nothing across: every field of the
 /// first is an instant or a phase with no reader past it.
 ///
@@ -29,7 +29,7 @@ const LOOK_REST: u32 = 20;
 ///
 /// **Post-fire** (`Awaiting | Rebasing`): the run, which absorbs what is said while its command runs
 /// unless the deadline forced it, then, where it left anything to read, the rebase — one read of
-/// the *post-command* tree ([`crate::model::ViewDebt::rebase`]), a cut that proves nothing and is
+/// the *post-command* tree ([`crate::watch::ViewDebt::rebase`]), a cut that proves nothing and is
 /// not read again.
 ///
 /// Each side is boxed: a burst is the one large state a watch holds, and holds only while it runs,
@@ -50,31 +50,31 @@ pub(crate) enum ActiveBurst {
 #[derive(Debug)]
 pub(crate) struct PreFireBurst {
     /// The burst's bound: armed at its birth, and reached as it is taken
-    /// ([`crate::model::HeldAnchor::take_due`]).
+    /// ([`crate::watch::HeldAnchor::take_due`]).
     pub(super) deadline: Deadline,
     /// Which phase the burst is in: written by the held anchor's edges.
     pub(super) phase: PreFirePhase,
     /// When the window last opened, by what, and at which entry: an event, or a commit that reopened
     /// it. `None` where nothing has asked the burst for quiet: its window is closed.
-    pub(crate) opened: Option<WindowOpening>,
+    pub(in crate::watch) opened: Option<WindowOpening>,
     /// The earliest instant the burst's next read may start: its birth, or the last read of its tree
     /// whole, anew ([`Self::renew`]); a look's rest, counted from the look's answer ([`Self::pace`]);
     /// or a `settle` after a walk that could not read.
     pub(super) next_read: Instant,
     /// When what woke the burst came: its birth, or, past a run, the first change that run left it
     /// ([`PostFireBurst::woken`]). The instant an `absorb` window is asked at, for whether it takes
-    /// the burst in ([`crate::model::Watch::folds`]).
-    pub(super) woken: Instant,
+    /// the burst in ([`crate::watch::Watch::folds`]).
+    pub(in crate::watch) woken: Instant,
 }
 
 /// Pre-fire phase discriminator.
 ///
 /// `Batching` holds the instant the burst rests until, `Verifying` the walk in flight. `Draining`
 /// holds nothing: its exit is a fresh query over the live tree
-/// ([`crate::model::Watch::holds_ancestors`]), asked as a step ends in which a hold may have dropped
+/// ([`crate::watch::Watch::holds_ancestors`]), asked as a step ends in which a hold may have dropped
 /// ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
-pub(crate) enum PreFirePhase {
+pub(in crate::watch) enum PreFirePhase {
     /// No walk in flight: the burst rests until `until`, the instant [`PreFireBurst::rest`] gave as
     /// it began to rest.
     Batching { until: Instant },
@@ -116,7 +116,7 @@ pub(crate) enum Reach {
     Close,
 }
 
-/// Who said what a watch is told ([`crate::model::HeldAnchor::note`]). A burst past its fire parts
+/// Who said what a watch is told ([`crate::watch::HeldAnchor::note`]). A burst past its fire parts
 /// on it: what is said while its commands run may be the commands' own write.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum NoteOrigin {
@@ -130,7 +130,7 @@ pub(crate) enum NoteOrigin {
 
 /// Post-fire lifecycle — the run, then the rebase over the *post-command* tree.
 ///
-/// The rebase, sent where the run left anything to read ([`crate::model::ViewDebt::rebase`]), is
+/// The rebase, sent where the run left anything to read ([`crate::watch::ViewDebt::rebase`]), is
 /// one read: its answer is a cut, not a proof, and it is not read again. What the pre-fire burst
 /// left unproven is owed through it. No window crosses the boundary — a read taken before the command
 /// ran proves nothing of the tree after it — and no deadline: a post-fire burst is due at nothing.
@@ -146,15 +146,15 @@ pub(crate) enum NoteOrigin {
 #[derive(Debug)]
 pub(crate) struct PostFireBurst {
     /// Which phase the burst is in: written at its birth, and as the read after the run is sent
-    /// ([`crate::model::HeldAnchor::send_rebase`]).
-    pub(super) phase: PostFirePhase,
+    /// ([`crate::watch::HeldAnchor::send_rebase`]).
+    pub(in crate::watch) phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
-    /// it ([`crate::model::HeldAnchor::kept`]).
+    /// it ([`crate::watch::HeldAnchor::kept`]).
     pub(super) failed: PathScope,
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
-    /// answered — each as the chain a walk reads for it ([`crate::model::EntryNote`]); the whole
+    /// answered — each as the chain a walk reads for it ([`crate::watch::EntryNote`]); the whole
     /// subtree where an overflow met the run, or its anchor left its name or refused it. Owed a fold:
     /// the rebase reads it, and the baseline moves over it; where the rebase could not read, it is
     /// owed a read. `None` where the deadline forced the run: what was said is owed one at once.
@@ -176,7 +176,7 @@ pub(crate) struct PostFireBurst {
 /// nothing where the deadline forced the run; one that could not commits nothing. Either ends the
 /// burst.
 #[derive(Debug)]
-pub(crate) enum PostFirePhase {
+pub(in crate::watch) enum PostFirePhase {
     Awaiting(Run),
     /// The run's one read, in flight, sent at the run's last completion. `opened` is where the window
     /// of the burst that follows opens: at the last thing an event said since. No window crosses a
@@ -236,7 +236,7 @@ impl Run {
     /// How many of its Effects have not completed: zero once its last completion is counted, its
     /// burst moving on in that step.
     #[must_use]
-    pub(crate) const fn outstanding(&self) -> u32 {
+    pub(in crate::watch) const fn outstanding(&self) -> u32 {
         self.outstanding
     }
 
@@ -256,7 +256,7 @@ impl Run {
     /// Counts the completion of the Effect minted `correlation`, which ended as `outcome` says:
     /// [`AwaitVerdict::Unawaited`] where the run did not mint it or has ended; its end where it was
     /// the last.
-    pub(super) fn note(
+    pub(in crate::watch) fn note(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome,
     ) -> AwaitVerdict {
         let minted = correlation
@@ -295,13 +295,13 @@ pub(crate) enum AwaitVerdict {
 /// When a burst's window last opened, by what, and at which entry. The window closes a `settle` after
 /// `at`.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct WindowOpening {
-    pub(crate) at: Instant,
+pub(in crate::watch) struct WindowOpening {
+    pub(in crate::watch) at: Instant,
     /// At the entry an event or a bind's finding named, the anchor where the watch holds it for the
     /// first time, or anew, or the first a commit showed of the kind that reopened the window; at
     /// none where no one entry opened it: a burst born over what is owed, or told several things at
     /// once.
-    pub(crate) origin: WindowOrigin,
+    pub(in crate::watch) origin: WindowOrigin,
 }
 
 /// A burst's bound: the instant it falls at, its birth `max_settle` on. Reached, the next answer of
@@ -329,7 +329,7 @@ impl PreFireBurst {
     /// rule every later rest takes ([`Self::rest`]); one that reads at its birth sends that read
     /// over its first rest.
     #[must_use]
-    pub(crate) fn new(
+    pub(super) fn new(
         debt: &ViewDebt, opened: Option<WindowOpening>, woken: Option<Instant>, born: Instant,
         spec: SettleSpec,
     ) -> Self {
@@ -345,7 +345,7 @@ impl PreFireBurst {
     }
 
     #[must_use]
-    pub(crate) const fn phase(&self) -> &PreFirePhase {
+    pub(in crate::watch) const fn phase(&self) -> &PreFirePhase {
         &self.phase
     }
 
@@ -357,7 +357,7 @@ impl PreFireBurst {
     /// The instant the burst next acts with nothing said to it: its bound while armed, or the instant
     /// it rests until, whichever falls first; none where its bound is reached and it rests for
     /// nothing. It reads the two fields the burst's own edges write, and nothing else: the registry
-    /// files the burst by it at each of them ([`crate::model::Watches::due`]).
+    /// files the burst by it at each of them ([`crate::watch::Watches::due`]).
     #[must_use]
     pub(super) fn due(&self) -> Option<Instant> {
         let deadline = match self.deadline {
@@ -378,7 +378,7 @@ impl PreFireBurst {
     /// look its pace holds past the close is the closing read's to take, which reads all that was
     /// said.
     #[must_use]
-    pub(crate) fn rest(&self, debt: &ViewDebt, settle: Duration) -> (Reach, Instant) {
+    pub(in crate::watch) fn rest(&self, debt: &ViewDebt, settle: Duration) -> (Reach, Instant) {
         let next_read = self.next_read;
         let close =
             self.opened.as_ref().map_or(next_read, |opened| (opened.at + settle).max(next_read));
@@ -466,7 +466,7 @@ impl PostFireBurst {
     }
 
     #[must_use]
-    pub(crate) const fn phase(&self) -> &PostFirePhase {
+    pub(in crate::watch) const fn phase(&self) -> &PostFirePhase {
         &self.phase
     }
 
@@ -482,7 +482,7 @@ impl PostFireBurst {
     /// joins [`Self::failed`], read under `base`: its file's path, or the whole subtree for a subtree
     /// run's. `Rebasing` awaits none, and a completion no run awaits joins nothing.
     #[must_use]
-    pub(super) fn note_effect_completion(
+    pub(in crate::watch) fn note_effect_completion(
         &mut self, correlation: CorrelationId, outcome: EffectOutcome, base: &Path,
     ) -> AwaitVerdict {
         let PostFirePhase::Awaiting(run) = &mut self.phase else {
@@ -521,10 +521,9 @@ mod tests {
         AwaitVerdict, Deadline, Failures, PathScope, PostFireBurst, PreFireBurst, PreFirePhase,
         Reach, Run, RunEnd, StableReason, ViewDebt,
     };
-    use crate::model::debt::EntryNote;
-    use crate::testkit::{
-        MAX_SETTLE, SETTLE, SETTLE_SPEC, batching_burst, opened, paths, rebasing, run, walk,
-    };
+    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, run, walk};
+    use crate::watch::state::debt::EntryNote;
+    use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
     use specter_core::testkit::entry_path;
     use specter_core::{CorrelationId, EffectOutcome, Termination, WindowTrigger};
     use std::num::NonZeroU32;

@@ -1,8 +1,8 @@
 //! A step: one as it is taken, with what it owes before it ends ([`Step`]), and what it hands on
 //! ([`StepOutput`]).
 
-use crate::model::ClaimKey;
 use crate::probe::ProbeOp;
+use crate::tree::ClaimKey;
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};

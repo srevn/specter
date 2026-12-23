@@ -34,8 +34,9 @@
 //! [`Engine::lose_anchor`]).
 
 use crate::Engine;
-use crate::model::{ClaimKey, DescentFinding, EntryNote, NoteOrigin, Resource, Tree, TreeSnapshot};
 use crate::step::Step;
+use crate::tree::{ClaimKey, Resource, Tree};
+use crate::watch::{DescentFinding, EntryNote, NoteOrigin, TreeSnapshot};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
@@ -573,9 +574,9 @@ mod tests {
     use super::{ViewVerdict, claim_watch, release_watch};
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{ClaimKey, Resource, Tree};
     use crate::step::Step;
     use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
+    use crate::tree::{ClaimKey, Resource, Tree};
     use smallvec::smallvec;
     use specter_core::testkit::file_leaf;
     use specter_core::{

@@ -2,7 +2,7 @@
 
 use crate::Engine;
 use crate::coverage::is_held;
-use crate::model::{ClaimKey, Resource};
+use crate::tree::{ClaimKey, Resource};
 use specter_core::{ChildEntry, DirChild, ResourceId, ScanPath, listing_at};
 use std::collections::BTreeSet;
 use std::iter;
@@ -161,13 +161,14 @@ pub fn assert_invariants(engine: &Engine) {
 
 #[cfg(test)]
 mod tests {
-    //! Each rule trips on a breach forged on the model, as no step leaves one.
+    //! Each rule trips on a breach forged on what the engine keeps, as no step leaves one.
 
     use super::assert_invariants;
     use crate::Engine;
-    use crate::model::{ClaimKey, EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
     use crate::step::Step;
     use crate::testkit::{NO_EVENTS, PRESSURE, SETTLE, anchor_request, walk};
+    use crate::tree::ClaimKey;
+    use crate::watch::{EntryNote, NoteOrigin, Reach, TreeSnapshot, Watch};
     use specter_core::testkit::{covered, dir_snapshot, dir_snapshot_nested};
     use specter_core::{AbsorbMode, ClassSet, EntryKind, ResourceId, ResourceKind, WatchId};
     use std::path::Path;

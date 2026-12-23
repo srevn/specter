@@ -5,12 +5,12 @@ use crate::Engine;
 use crate::claim::reask_watch;
 use crate::coverage::CoverageClass;
 use crate::graft::{Commit, graft, hold_view};
-use crate::model::{
+use crate::probe::{WalkAnswer, certify_answer};
+use crate::step::Step;
+use crate::watch::{
     AwaitVerdict, Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict,
     PreFireBurst, Reach, TreeSnapshot, Watch, WatchState,
 };
-use crate::probe::{WalkAnswer, certify_answer};
-use crate::step::Step;
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Diagnostic, EffectCompletion, EntryPath, FsEvent, ProbeResponse,
@@ -325,13 +325,13 @@ impl Engine {
     ///
     /// The completion names its run's watch: a watch the registry holds counts it in the run its
     /// burst awaits, and a number the registry lacks is a run kept past its watch, where one is
-    /// ([`crate::model::Watches::note_orphan_completion`]).
+    /// ([`crate::watch::Watches::note_orphan_completion`]).
     ///
     /// A watch's run is told how the command ended. Where it failed, what the run handed the Effect
     /// joins what the run failed (`PostFireBurst::failed`), the baseline moving over none of it:
     /// the whole subtree where a subtree Effect failed, and a failed per-file Effect's file. The
     /// awaited run owns its count and its zero-edge
-    /// ([`crate::model::Watch::note_effect_completion`]); this routes the verdict, matched by value:
+    /// ([`crate::watch::Watch::note_effect_completion`]); this routes the verdict, matched by value:
     /// - `Ended` ⇒ the run ended ([`Engine::end_run`]), and the baseline moves over the run's input,
     ///   but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that
     ///   input consumed. Then the run's one read is sent at once ([`Engine::rebase_walk`],
@@ -461,7 +461,7 @@ impl Engine {
     }
 
     /// Arm (or re-arm) the operator `absorb` window on each watch `watch` runs on
-    /// ([`crate::model::Watches::firing`]) — the [`crate::Input::ArmAbsorb`] handler. Deriving a
+    /// ([`crate::watch::Watches::firing`]) — the [`crate::Input::ArmAbsorb`] handler. Deriving a
     /// window's `(expiry, mode)` from the operator's `duration` is the one place this policy lives:
     /// `None` ⇒ a one-shot window one `settle` interval of that watch wide
     /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
@@ -525,10 +525,10 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::DescentFinding;
     use crate::probe::ProbeOp;
     use crate::step::StepOutput;
     use crate::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
+    use crate::watch::DescentFinding;
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
