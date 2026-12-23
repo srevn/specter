@@ -9,7 +9,7 @@ use crate::graft::Commit;
 use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
 use crate::watch::{
-    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach,
+    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach, WatchState,
 };
 use smallvec::SmallVec;
 use specter_core::{
@@ -285,23 +285,18 @@ impl Engine {
         }
     }
 
-    /// Each burst due by the step's instant takes what fell ([`HeldAnchor::take_due`]), in the order
-    /// it fell, and the read it takes now is sent. Bursts due at one instant go in their watches'
-    /// order. Each take moves its burst's due instant later, or away, and writes no other watch, so
-    /// the loop ends; a debug build asserts it of each take.
+    /// Each burst due by the step's instant takes what fell ([`WatchState::on_due`]), in the order
+    /// it fell. Bursts due at one instant go in their watches' order. Each take moves its burst's
+    /// due instant later, or away, and writes no other watch, so the loop ends.
     pub(crate) fn on_due(&mut self, step: &mut Step) {
-        while let Some(due @ (at, id)) =
+        while let Some(due @ (_, watch)) =
             self.watches.due().first().copied().filter(|&(at, _)| at <= step.now)
         {
-            let read = self
-                .write_burst(id, step, |held, _, spec| held.take_due(at, spec))
-                .expect("a watch filed as due holds its anchor");
-            if let Some(reach) = read {
-                self.send_read(id, reach, step);
-            }
-            debug_assert!(
+            self.lend(watch, step, WatchState::on_due);
+            // In every build: a take that moved nothing would be met here again, without end.
+            assert!(
                 self.watches.due().first().is_none_or(|&next| next > due),
-                "a take left its burst due where it fell, or sooner (watch = {id:?})",
+                "what fell is due still, or what falls next fell sooner (watch = {watch:?})",
             );
         }
     }

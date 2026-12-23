@@ -758,7 +758,7 @@ mod tests {
             (vec![(bound, watch)], vec![]),
             "a rest past its bound: its bound"
         );
-        let taken = write_burst(&mut watches, watch, |held, spec| held.take_due(bound, spec));
+        let taken = write_burst(&mut watches, watch, HeldAnchor::take_due);
         assert_eq!(taken, Some(Reach::Close), "the closing read, its bound taken");
         let rest = bound + SETTLE;
         assert_eq!(filed(&watches), (vec![(rest, watch)], vec![]), "its bound reached: its rest");

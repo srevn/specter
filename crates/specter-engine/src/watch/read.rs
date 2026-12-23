@@ -1,9 +1,11 @@
-//! What a watch reads: what it is told for its next read, each read it sends and what that takes,
-//! and the rule a walk's root is chosen by.
+//! What a watch reads: what it is told for its next read, what falls due, each read it sends and
+//! what that takes, and the rule a walk's root is chosen by.
 
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::turn::Turn;
-use crate::watch::{EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat};
+use crate::watch::{
+    AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, WatchState,
+};
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, EntryPath, NonEmptyPathSet, ProofObligation, WatchId,
     WindowOrigin,
@@ -52,6 +54,20 @@ impl Seat {
                 let resource = tree.get(slot)?;
                 resource.claims().contains_key(&key).then_some(resource.path())
             }),
+        }
+    }
+}
+
+impl WatchState {
+    /// What its burst is due at has fallen: it is taken ([`HeldAnchor::take_due`]), and the read
+    /// the burst takes now is sent.
+    pub(crate) fn on_due(&mut self, turn: &mut Turn<'_>) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "on_due: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        if let Some(reach) = held.take_due(turn.spec()) {
+            held.send_read(reach, turn);
         }
     }
 }

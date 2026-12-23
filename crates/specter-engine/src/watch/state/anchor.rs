@@ -62,8 +62,7 @@ impl AnchorState {
 /// ([`crate::Engine::lend`]), so a watch is always filed by the burst it holds. An edge of one side
 /// of the fire, or of a burst's end, that finds no such burst is its caller's breach, and so is one
 /// that would end a run with a command still out, for its last completion alone ends a run
-/// ([`Self::awaits_run`]). Each is loud in a debug build, and writes nothing, but for what is due,
-/// whose taker panics in every build ([`Self::take_due`]).
+/// ([`Self::awaits_run`]). Each is loud in a debug build, and writes nothing.
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(in crate::watch) view: AnchorView,
@@ -350,20 +349,21 @@ impl HeldAnchor {
         }
     }
 
-    /// What fell at `at` is taken: the burst's bound, which is reached, or its rest. Hands back the
-    /// read it takes now, its caller's to send ([`Self::send_read`]).
+    /// What the burst is due at has fallen ([`Self::due`]), and is taken: its bound, which is
+    /// reached, or its rest. Hands back the read it takes now, its caller's to send
+    /// ([`Self::send_read`]).
     ///
     /// - At its bound, its closing read, but over a walk in flight, which is kept: its answer is
     ///   the burst's last ([`PreFireBurst::reads_last`]), or the closing read follows it at once,
     ///   so the bound holds whatever arrives.
     /// - At its rest, the read it rested for ([`PreFireBurst::rest`]); none where a note or a longer
     ///   settle moved that read later: it rests again until then, to be taken where that falls.
-    ///
-    /// Panics, in every build, where the burst is not before its fire: handed no read in silence,
-    /// its caller would meet the same instant due again, without end.
     #[must_use]
-    pub(crate) fn take_due(&mut self, at: Instant, spec: SettleSpec) -> Option<Reach> {
-        let (debt, burst) = self.pre_fire_mut().expect("what is due is a burst's before its fire");
+    pub(in crate::watch) fn take_due(&mut self, spec: SettleSpec) -> Option<Reach> {
+        let (debt, burst) = self.pre_fire_mut()?;
+        // Where it fell, and not the clock: a read moved later is taken in its own turn, though a
+        // late tick is past that instant too.
+        let at = burst.due()?;
         // The bound first where the two fall together: the rest taken first would leave the burst
         // due where it fell.
         if burst.deadline == Deadline::Armed(at) {
