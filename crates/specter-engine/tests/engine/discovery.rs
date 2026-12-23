@@ -801,6 +801,27 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     assert_eq!(minted(&harness, "disc"), ["disc@/srv/a/log"], "nothing minted again");
 }
 
+/// A matched file's bytes are no part of the set: one written as its pattern settles, which no event
+/// says to the dynamic watch, holds back no mint of what appeared beside it.
+#[test]
+fn a_matched_file_written_as_its_pattern_settles_holds_no_mint_back() {
+    let mut harness = Harness::new(["/srv/a.log"]);
+    harness.attach(discovery_request("disc", "/srv/*.log"));
+    harness.read("disc");
+    harness.disk_mut().create("/srv/b.log");
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("disc");
+    let look = harness.read("disc");
+    assert!(mints(&look).is_empty(), "premise: a look, which mints nothing");
+
+    harness.disk_mut().write("/srv/a.log", 1);
+    harness.advance_to_read("disc");
+    let out = harness.read("disc");
+
+    let template = harness.watch("disc").id();
+    assert_eq!(mints(&out), [(template, path("/srv/b.log"), MintEntry::Appeared)]);
+}
+
 /// A match's watch's run, per file, and a completion of its Effect the engine no longer waits for,
 /// each name the dynamic watch that minted it; a completion that comes once the match's anchor is
 /// gone as one that comes while it holds it.

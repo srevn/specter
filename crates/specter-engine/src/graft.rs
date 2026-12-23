@@ -675,7 +675,8 @@ mod tests {
         /// A commit asks again for each slot at or under its root — the root's own included — whose
         /// object departed while its view kept the entry, at an equal hash too, by its claim and at
         /// the mask that claim holds; not for one under another root, one refused, or one only
-        /// another watch's view claims.
+        /// another watch's view claims. One it shares with another watch is left to that one, once
+        /// an answer lists the entry no more.
         #[test]
         fn asks_again_for_the_departed_slots_its_view_still_shows() {
             let entries = [
@@ -707,6 +708,10 @@ mod tests {
             );
             let structure = Some(ClassSet::STRUCTURE);
             assert_eq!(asks(&engine.tree, &step), [(sub, structure), (below, structure)]);
+
+            let _ = engine.tree.claim(below, another, ClassSet::STRUCTURE);
+            let (_, step) = commit(&mut engine, watch, "sub", &listing(2, &entries[1..]));
+            assert_eq!(asks(&engine.tree, &step), [(sub, structure)], "`below` is the other's");
         }
 
         /// An answer the view holds no place for moves nothing: one read below a directory the view
