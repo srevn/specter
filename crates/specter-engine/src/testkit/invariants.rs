@@ -28,8 +28,8 @@ use std::iter;
 ///   for it as it ends;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
 ///   drains, or whose bursts filed as due (`Watches::due`) are not each at the instant its watch's
-///   state says (`HeldAnchor::due`): the edges that write a burst file its watch by it, and a watch
-///   or a burst assigned whole through `Watches::get_mut` files nothing;
+///   state says (`HeldAnchor::due`): a watch is filed by the burst it holds as its loan ends
+///   (`Watches::lend`);
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
 ///   or run kept past one, and no slot below it that one of them holds; a refusal that stands on it
 ///   holds nothing. No reader lists such a slot, so the slots held are counted against the Tree's,

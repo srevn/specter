@@ -63,9 +63,7 @@ impl AnchorState {
 /// of the fire, or of a burst's end, that finds no such burst is its caller's breach, and so is one
 /// that would end a run with a command still out, for its last completion alone ends a run
 /// ([`Self::awaits_run`]). Each is loud in a debug build, and writes nothing, but for what is due,
-/// whose taker panics in every build ([`Self::take_due`]). The watch's own edges write here too,
-/// reached as the watch is ([`crate::watch::Watches::get_mut`]), which files nothing, and move
-/// neither: they install a view and sort a commit.
+/// whose taker panics in every build ([`Self::take_due`]).
 #[derive(Debug)]
 pub(crate) struct HeldAnchor {
     pub(in crate::watch) view: AnchorView,
@@ -412,7 +410,7 @@ impl HeldAnchor {
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it was sent for
     /// is owed every later closing read, and the window opens at `now` where what it shows asks for
-    /// quiet, by `origin` ([`ViewDebt::sort`], [`crate::graft::hold_view`]). A look paces the next
+    /// quiet, by `origin` ([`ViewDebt::sort`], [`crate::Engine::hold_view`]). A look paces the next
     /// read ([`PreFireBurst::pace`]). A closing read was sent for every directory no walk could read
     /// — they are its own chains, which an unread walk named again — so none is unread, and one that
     /// closes again is named again.

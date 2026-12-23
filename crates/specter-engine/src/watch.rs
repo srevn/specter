@@ -79,8 +79,8 @@ enum WatchOrigin {
 
 /// What a step moves of a watch, beside its kind and what that stamps, which its founding wrote.
 ///
-/// Its fields are this module's alone: outside it a watch is moved by what a step tells it in its
-/// turn ([`crate::Engine::lend`]), and by the edges here.
+/// Its fields are this module's alone: outside it a watch is moved in its turn, by what a step tells
+/// it ([`crate::Engine::lend`]).
 #[derive(Debug)]
 pub(crate) struct WatchState {
     /// What it knows of its anchor or holds of it, and what it is doing about it.
@@ -438,22 +438,18 @@ impl WatchState {
     }
 
     /// Sort what a commit at its walk's `root` shows ([`ViewDebt::sort`]): `diff`, between `prior`,
-    /// the view there before the commit, and `answer`. Its entries are read under the path of `seat`,
-    /// the watch's, in the classes its shape's proof holds.
+    /// the view there before the commit, and `answer`. Its entries are read under the watch's path,
+    /// in the classes its shape's proof holds.
     pub(crate) fn sort_diff(
-        &mut self, seat: &Seat, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot,
-        answer: &TreeSnapshot,
+        &mut self, root: &EntryPath, diff: &Diff, prior: &TreeSnapshot, answer: &TreeSnapshot,
+        turn: &Turn<'_>,
     ) -> Option<WindowOrigin> {
         let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "sort_diff: no anchor held");
             return None;
         };
-        held.debt.sort(
-            diff,
-            &root.under(&seat.path),
-            prior,
-            answer,
-            seat.scan_config.proof_classes(),
-        )
+        let Seat { path, scan_config, .. } = turn.seat();
+        held.debt.sort(diff, &root.under(path), prior, answer, scan_config.proof_classes())
     }
 
     /// Its path was seen incomplete ([`DescentState::note_incomplete`]). Nothing where it holds its

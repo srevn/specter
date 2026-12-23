@@ -5,16 +5,16 @@
 use crate::Engine;
 use crate::claim::reask_watch;
 use crate::coverage::CoverageClass;
-use crate::graft::{Commit, graft, hold_view};
+use crate::graft::Commit;
 use crate::probe::{WalkAnswer, certify_answer};
 use crate::step::Step;
 use crate::watch::{
-    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach, TreeSnapshot,
+    Deadline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, OrphanVerdict, Reach,
 };
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, Diagnostic, EffectCompletion, EntryPath, FsEvent, ProbeResponse, ResourceId,
-    ResourceKind, WatchId, WindowOrigin, WindowTrigger,
+    ClassSet, Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, ResourceKind,
+    WatchId, WindowOrigin, WindowTrigger,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -173,13 +173,15 @@ impl Engine {
                 let origin = if root.is_base()
                     && self.watches.get(id).and_then(|watch| watch.state.view()).is_none()
                 {
-                    hold_view(id, tree, &mut self.tree, &mut self.watches, step)
-                } else if let Some(Commit { prior, diff }) = self.commit(id, &root, &tree, step) {
+                    self.hold_view(id, tree, step)
+                } else if let Some(Commit { prior, diff }) = self.graft(id, &root, &tree, step) {
                     // Sorted against what the walk was sent for, which the note then owes.
-                    self.watches.get_mut(id).and_then(|watch| {
-                        watch.state.sort_diff(&watch.seat, &root, &diff, &prior, &tree)
+                    self.lend(id, step, |state, turn| {
+                        state.sort_diff(&root, &diff, &prior, &tree, turn)
                     })
+                    .flatten()
                 } else {
+                    debug_assert!(false, "a view holds no place for an answer: {id:?} at {root:?}");
                     return self.abandon_burst(id, step);
                 };
                 // Judged once noted, since what was read may have opened the window again.
@@ -251,7 +253,8 @@ impl Engine {
             // Never sorted: what the commands wrote unannounced, owed, would restart a burst after
             // each run without end.
             WalkAnswer::Read(root, tree) => {
-                if self.commit(id, &root, &tree, step).is_none() {
+                if self.graft(id, &root, &tree, step).is_none() {
+                    debug_assert!(false, "a view holds no place for an answer: {id:?} at {root:?}");
                     return self.abandon_burst(id, step);
                 }
                 self.lend(id, step, |state, turn| state.rebase_baseline(turn));
@@ -280,26 +283,6 @@ impl Engine {
                 self.lose_anchor(id, DescentFinding::Denied(anchor), step);
             }
         }
-    }
-
-    /// Commit `answer`, a walk's answer at `root` that read all it was sent for, to the view `id`
-    /// holds ([`graft`]), and hand back what it moved.
-    ///
-    /// `None` where the watch holds no view, or its view no place for the answer, which changes
-    /// nothing: a breach, loud in a debug build. A walk over no view is rooted at its anchor, whose
-    /// answer is held whole ([`hold_view`]), and nothing reaps a directory on the way to a walk's
-    /// root while the walk runs, the watch's own claim holding each.
-    #[must_use]
-    fn commit(
-        &mut self, id: WatchId, root: &EntryPath, answer: &TreeSnapshot, step: &mut Step,
-    ) -> Option<Commit> {
-        let commit = graft(id, root, answer, &mut self.tree, &mut self.watches, step);
-        debug_assert!(
-            commit.is_some(),
-            "commit: the view could not take an answer at its walk's root \
-             (watch = {id:?}, root = {root:?})",
-        );
-        commit
     }
 
     /// Each burst due by the step's instant takes what fell ([`HeldAnchor::take_due`]), in the order

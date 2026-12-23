@@ -52,8 +52,7 @@ pub(crate) enum OrphanVerdict {
 /// dynamic watch ([`WatchOrigin::minted_by`]), each keyed on what no edge writes after
 /// [`Self::insert`], so `insert` and [`Self::remove`] are the only writers of each; and the bursts
 /// that are due and the watches whose burst drains, each filed as its watch is lent ([`Self::lend`]),
-/// and taken out by `remove`. A watch assigned whole through [`Self::get_mut`] is the one write no
-/// index follows.
+/// and taken out by `remove`.
 ///
 /// - `by_name` resolves a name to its number, a match's among them: the config validator reserves
 ///   the `@` byte, so a `[[watch]].name` never carries one and a match's `<template_name>@<path>`
@@ -180,10 +179,6 @@ impl Watches {
     #[must_use]
     pub(crate) fn get(&self, id: WatchId) -> Option<&Watch> {
         self.by_number.get(id)
-    }
-
-    pub(crate) fn get_mut(&mut self, id: WatchId) -> Option<&mut Watch> {
-        self.by_number.get_mut(id)
     }
 
     /// Lend `id`'s watch to `write`, with what its bursts are timed by ([`Self::settle_spec`]), and

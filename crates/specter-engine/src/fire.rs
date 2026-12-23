@@ -34,43 +34,45 @@ impl Engine {
     /// ([`crate::watch::WatchState::fire_burst`]), or the pin
     /// ([`crate::watch::WatchState::pin_burst`]).
     pub(crate) fn conclude(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) {
-        let Some(watch) = self.watches.get_mut(id) else {
+        let Some(watch) = self.watches.get(id) else {
             return;
         };
-        let run = match watch.state.reaction() {
+        match watch.state.reaction() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             Reaction::Mint { .. } => {
                 self.reconcile_matches(id, step);
-                None
+                self.lend(id, step, |state, turn| state.pin_burst(reason, turn));
             }
             Reaction::Spawn(_) => {
                 if !watch.state.differs() {
-                    watch.state.note_suppressed();
-                    None
+                    self.lend(id, step, |state, turn| {
+                        state.note_suppressed();
+                        state.pin_burst(reason, turn);
+                    });
                 } else if watch.state.folds() {
                     step.say(Diagnostic::QuiescenceAbsorbed { watch: watch.reference(id) });
-                    watch.state.note_absorb_fold();
-                    None
+                    self.lend(id, step, |state, turn| {
+                        state.note_absorb_fold();
+                        state.pin_burst(reason, turn);
+                    });
                 } else if !self.is_deadline_reached(id)
-                    && let Some(ancestor) = self.watches.get(id)
                     && crate::coverage::is_held(
                         &self.tree,
                         &self.watches,
-                        ancestor,
+                        watch,
                         &mut self.coverage_scratch,
                     )
                 {
                     self.write_burst(id, step, |held, _, _| held.drain_burst());
-                    return;
                 } else {
-                    self.emit(id, reason, step)
+                    let run = self.emit(id, reason, step);
+                    self.lend(id, step, |state, turn| match run {
+                        Some(run) => state.fire_burst(run, reason, turn),
+                        None => state.pin_burst(reason, turn),
+                    });
                 }
             }
-        };
-        self.lend(id, step, |state, turn| match run {
-            Some(run) => state.fire_burst(run, reason, turn),
-            None => state.pin_burst(reason, turn),
-        });
+        }
     }
 
     /// Hand `id`, a watch that runs, the view's difference from its baseline
