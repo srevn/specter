@@ -1,11 +1,12 @@
-//! What a watch's burst comes to once it concludes: a run, held back, or awaited past its fire until
-//! its commands have ended, or a pin; a dynamic watch's pass, as it closes; and the window of an
-//! operator's `absorb`, under which a burst that would run pins.
+//! What a watch's burst comes to once it concludes: a pin, where it starts no run, or a run, held
+//! back, or awaited past its fire until its commands have ended; a dynamic watch's pass, as it
+//! closes; and the window of an operator's `absorb`, under which a burst that would run pins.
 
 use crate::discovery::UnsupportedMatch;
 use crate::watch::turn::Turn;
 use crate::watch::{
-    AnchorState, AwaitVerdict, MintNarration, Reaction, Run, RunEnd, StableReason, WatchState,
+    AnchorState, AnswerVerdict, AwaitVerdict, Baseline, HeldAnchor, MintNarration, Reaction, Run,
+    RunEnd, StableReason, WatchState,
 };
 use specter_core::{AbsorbMode, CorrelationId, Diagnostic, EffectOutcome};
 use std::time::Duration;
@@ -14,6 +15,50 @@ use std::time::Duration;
 /// once in its lifetime: the pattern is matching more targets than typical — likely a too-broad
 /// pattern.
 const FANOUT_WARNING_THRESHOLD: usize = 1000;
+
+impl HeldAnchor {
+    /// Its burst concluded by `reason` ([`crate::watch::PreFireBurst::verdict`]) over the view its
+    /// closing read was taken into. Where it starts no run the watch settles it alone, and pins
+    /// ([`Self::pin_burst`]):
+    ///
+    /// - a dynamic watch runs nothing, and owes a pass over the matches its view lists
+    ///   ([`Turn::resolve_matches`]);
+    /// - a view its baseline holds ([`Self::differs`]) owes no run, counted where something asked
+    ///   the burst for quiet ([`Self::is_asked`]);
+    /// - a burst an `absorb` window takes in folds ([`Self::folds`]),
+    ///   [`Diagnostic::QuiescenceAbsorbed`]: the window is spent by the first burst that would have
+    ///   run.
+    ///
+    /// Any other owes a run, the engine's to hold back or to start ([`crate::Engine::fire`]).
+    pub(super) fn conclude(
+        &mut self, reason: StableReason, baseline: &mut Baseline, reaction: &mut Reaction,
+        turn: &mut Turn<'_>,
+    ) -> AnswerVerdict {
+        let verdict = match reaction {
+            // Read over the baseline the pin then moves to this view, against which no branch would
+            // have opened. A file answers for no match, there or gone, so it owes no pass: one over
+            // an empty set would reap every match the watch holds, and close its enumeration.
+            Reaction::Mint { state, .. } => turn
+                .resolve_matches(self, baseline, state.miss())
+                .map_or(AnswerVerdict::Taken, AnswerVerdict::OwesPass),
+            // Before the `absorb`: a burst that owes no run spends no window.
+            Reaction::Spawn(state) if !self.differs(baseline) => {
+                if self.is_asked() {
+                    state.note_suppressed();
+                }
+                AnswerVerdict::Taken
+            }
+            Reaction::Spawn(state) if self.folds(state) => {
+                turn.say(Diagnostic::QuiescenceAbsorbed { watch: turn.reference() });
+                state.note_absorb_fold();
+                AnswerVerdict::Taken
+            }
+            Reaction::Spawn(_) => return AnswerVerdict::OwesRun(reason),
+        };
+        self.pin_burst(&reason, baseline, turn.now(), turn.spec());
+        verdict
+    }
+}
 
 impl WatchState {
     /// Its burst concluded on a run, which is held back ([`crate::watch::HeldAnchor::drain_burst`]).
@@ -108,7 +153,7 @@ impl WatchState {
     /// (`--for 0s`) takes in the burst in flight and nothing after it.
     ///
     /// The window takes in a burst it finds before its fire, as one woken inside it
-    /// ([`Self::folds`]): the replication's events may open a burst before the operator's word
+    /// ([`HeldAnchor::folds`]): the replication's events may open a burst before the operator's word
     /// arrives. That burst holds nothing back from then on ([`Self::holds_ancestors_as`]), and
     /// nothing holds it back: one that drains rests for its reconfirm read, which folds.
     ///

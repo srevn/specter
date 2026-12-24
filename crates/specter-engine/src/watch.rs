@@ -23,10 +23,7 @@ mod watches;
 pub use account::{ReactionAccount, WatchAccount};
 pub(crate) use answer::AnswerVerdict;
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
-pub(crate) use state::{
-    Deadline, DescentFinding, HeldAnchor, NoteOrigin, PreFireBurst, Reaction, Run, StableReason,
-    Walk,
-};
+pub(crate) use state::{DescentFinding, HeldAnchor, NoteOrigin, Run, StableReason, Walk};
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use path::Prefix;
@@ -36,8 +33,9 @@ use specter_core::{
     WatchParameters, WatchRef, WatchRequest, WatchTarget,
 };
 use state::{
-    ActiveBurst, AnchorState, AwaitVerdict, DescentState, EntryNote, MintNarration, MintSpec,
-    MintState, PathScope, Reach, SpawnState, ViewDebt, ViewVerdict, diff_tree,
+    ActiveBurst, AnchorState, AwaitVerdict, Deadline, DescentState, EntryNote, MintNarration,
+    MintSpec, MintState, PathScope, PreFireBurst, Reach, Reaction, SpawnState, ViewDebt,
+    ViewVerdict, diff_tree,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -314,29 +312,6 @@ impl WatchState {
         self.prefix.dir()
     }
 
-    /// The baseline ([`Baseline`]).
-    #[must_use]
-    pub(crate) const fn baseline(&self) -> &Baseline {
-        &self.baseline
-    }
-
-    /// What the watch does when its tree settles, and what that keeps.
-    #[must_use]
-    pub(crate) const fn reaction(&self) -> &Reaction {
-        &self.reaction
-    }
-
-    /// Whether the view differs from the baseline: from absence always, from a tree by hash. A view
-    /// implies a baseline, a first view pinning it; with no view nothing differs.
-    #[must_use]
-    pub(crate) fn differs(&self) -> bool {
-        self.view().is_some_and(|view| match &self.baseline {
-            Baseline::Absent => true,
-            Baseline::Snapshot(tree) => view.hash() != tree.hash(),
-            Baseline::Unset => false,
-        })
-    }
-
     /// The view's diff against the baseline: against a tree, [`diff_tree`]'s; against absence, every
     /// entry the view holds, created. A watch with no view has nothing to diff.
     #[must_use]
@@ -355,17 +330,6 @@ impl WatchState {
         }
     }
 
-    /// Whether its burst before its fire folds where it would run: its `absorb` window ends past
-    /// what woke that burst ([`PreFireBurst::woken`]), whether the window was live then or was armed
-    /// since, as the burst went on. The burst may outlast the window: what began inside it is taken
-    /// in whole.
-    #[must_use]
-    pub(crate) fn folds(&self) -> bool {
-        self.held()
-            .and_then(HeldAnchor::pre_fire_burst)
-            .is_some_and(|burst| self.absorb_window_if_live(burst.woken).is_some())
-    }
-
     /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
     /// dynamic watch, which runs nothing, holds none.
     #[must_use]
@@ -379,49 +343,23 @@ impl WatchState {
     /// The kind of anchor the watch holds its covering ancestors' fire back as, by which the scans
     /// above read its place; `None` where it holds no one. It holds them where its burst runs a
     /// command, or may. Past its fire it does, whatever fired it, until the burst ends. Before its
-    /// fire it does where what it concludes can run one: it is a watch that runs
-    /// ([`Reaction::Spawn`]), no `absorb` takes the burst in ([`Self::folds`]), and something asked
-    /// it for quiet ([`PreFireBurst::opened`]) or its view differs from its baseline already
-    /// ([`Self::differs`]), as a failed run leaves it: such a burst runs though its read shows
-    /// nothing new. A cold read, a first one or one over the tree the baseline holds, is neither,
-    /// and holds no one.
+    /// fire it does where what it concludes can run one, by what a conclusion asks
+    /// ([`HeldAnchor::conclude`]): it is a watch that runs, no `absorb` takes the burst in
+    /// ([`HeldAnchor::folds`]), and something asked it for quiet ([`HeldAnchor::is_asked`]) or its
+    /// view differs from its baseline already ([`HeldAnchor::differs`]), as a failed run leaves it:
+    /// such a burst runs though its read shows nothing new. A cold read, a first one or one over
+    /// the tree the baseline holds, is neither, and holds no one.
     #[must_use]
     pub(crate) fn holds_ancestors_as(&self) -> Option<ResourceKind> {
         let held = self.held()?;
-        let holds = match held.burst()? {
-            ActiveBurst::PostFire(_) => true,
-            ActiveBurst::PreFire(burst) => {
-                matches!(self.reaction, Reaction::Spawn(_))
-                    && (burst.opened.is_some() || self.differs())
-                    && !self.folds()
+        let holds = match (held.burst()?, &self.reaction) {
+            (ActiveBurst::PostFire(_), _) => true,
+            (ActiveBurst::PreFire(_), Reaction::Spawn(state)) => {
+                (held.is_asked() || held.differs(&self.baseline)) && !held.folds(state)
             }
+            (ActiveBurst::PreFire(_), Reaction::Mint { .. }) => false,
         };
         holds.then(|| held.kind())
-    }
-
-    /// Record one absorbed fold ([`SpawnState::note_absorb_fold`]).
-    pub(crate) fn note_absorb_fold(&mut self) {
-        match &mut self.reaction {
-            Reaction::Spawn(state) => state.note_absorb_fold(),
-            Reaction::Mint { .. } => {
-                debug_assert!(false, "note_absorb_fold: a dynamic watch runs no command");
-            }
-        }
-    }
-
-    /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
-    /// — an event, an appearance, what an earlier burst left owed — count it. A first read's pin
-    /// and a reseed over an unchanged tree asked nothing, and count nothing.
-    pub(crate) fn note_suppressed(&mut self) {
-        let burst = self.held().and_then(HeldAnchor::pre_fire_burst);
-        if burst.is_some_and(|burst| burst.opened.is_some()) {
-            match &mut self.reaction {
-                Reaction::Spawn(state) => state.note_suppressed(),
-                Reaction::Mint { .. } => {
-                    debug_assert!(false, "note_suppressed: a dynamic watch runs no command");
-                }
-            }
-        }
     }
 }
 
@@ -434,7 +372,7 @@ mod tests {
         AnchorState, Baseline, ClassSet, HeldAnchor, PathScope, Reaction, Run, SpawnState,
         StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
     };
-    use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
+    use crate::testkit::{MAX_SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
         AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
@@ -544,7 +482,7 @@ mod tests {
             panic!("a founding holds no anchor");
         };
         assert_eq!((descent.finding(), watch.state.prefix()), (None, None));
-        assert_eq!(watch.state.baseline(), &Baseline::Unset);
+        assert_eq!(watch.state.baseline, Baseline::Unset);
         // It keeps nothing of a run: no window armed, no fold, no fire.
         let state = spawn_state(&watch);
         assert!(state.absorb_window_if_live(Instant::now()).is_none(), "no absorb window");
@@ -606,9 +544,7 @@ mod tests {
         for (view, entries) in
             [(TreeSnapshot::Dir(listing), &["a", "b"][..]), (TreeSnapshot::File(file), &[""])]
         {
-            let watch = read(view, Baseline::Absent);
-            assert!(watch.state.differs());
-            let diff = watch.state.net_diff();
+            let diff = read(view, Baseline::Absent).state.net_diff();
             let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
             assert_eq!(created, entries);
         }
@@ -648,42 +584,6 @@ mod tests {
         let mut fired = at_rest(resource, ResourceKind::File);
         fire(&mut fired, run(1, 1));
         assert_eq!(fired.state.holds_ancestors_as(), file, "a run in flight holds, on a file too");
-    }
-
-    /// A burst before its fire folds by a window that ends past what woke it: one live then, or one
-    /// armed since, were it of no width. One woken as its window ends runs, as one with no window
-    /// does; and a watch at rest, or past its fire, has no burst to fold.
-    #[test]
-    fn a_burst_folds_by_a_window_that_ends_past_what_woke_it() {
-        let before = Instant::now();
-        let armed = before + SETTLE;
-        let ends = armed + SETTLE;
-        let folds = |woken, mut watch: Watch| {
-            start(&mut watch, None, woken);
-            watch.state.folds()
-        };
-
-        assert!(folds(armed, absorbing(ends)), "woken inside it");
-        assert!(folds(before, absorbing(ends)), "met by its arming");
-        assert!(folds(before, absorbing(armed)), "met by one of no width");
-        assert!(!folds(ends, absorbing(ends)), "woken as it ends");
-        assert!(!folds(armed, at_rest(ResourceId::default(), ResourceKind::Dir)), "no window");
-        let mut watch = absorbing(ends);
-        assert!(!watch.state.folds(), "at rest");
-        fire(&mut watch, run(1, 1));
-        assert!(!watch.state.folds(), "past its fire");
-    }
-
-    /// A conclusion that owed no run counts where something asked its burst for quiet, and nowhere
-    /// else: a cold read's pin asked nothing.
-    #[test]
-    fn note_suppressed_counts_only_a_burst_asked_for_quiet() {
-        for (asked, counted) in [(None, 0), (Some(WindowTrigger::Event), 1)] {
-            let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-            start(&mut watch, asked, Instant::now());
-            watch.state.note_suppressed();
-            assert_eq!(spawn_state(&watch).suppressed_count(), counted, "asked by {asked:?}");
-        }
     }
 
     /// A watch sits as the request that founded it, and as no request with one of its axes moved: a

@@ -8,6 +8,7 @@ use crate::watch::state::burst::{
     PreFirePhase, Reach, Run, StableReason, Walk, WindowOpening,
 };
 use crate::watch::state::debt::{EntryNote, PathScope, ViewDebt};
+use crate::watch::state::reaction::SpawnState;
 use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
     ClassSet, CorrelationId, DescentWitness, Diff, DirSnapshot, EffectOutcome, ProbeFailure,
@@ -128,6 +129,18 @@ impl HeldAnchor {
         }
     }
 
+    /// Whether the view differs from `baseline`: from absence always, from a tree by hash. A view
+    /// implies a baseline, a first one setting one never set ([`Baseline::note_first_view`]); with
+    /// no view nothing differs.
+    #[must_use]
+    pub(in crate::watch) fn differs(&self, baseline: &Baseline) -> bool {
+        self.view().is_some_and(|view| match baseline {
+            Baseline::Absent => true,
+            Baseline::Snapshot(tree) => view.hash() != tree.hash(),
+            Baseline::Unset => false,
+        })
+    }
+
     /// The burst the watch is in; `None` where it rests.
     #[must_use]
     pub(in crate::watch) const fn burst(&self) -> Option<&ActiveBurst> {
@@ -136,7 +149,7 @@ impl HeldAnchor {
 
     /// Its burst, where it is in one before its fire.
     #[must_use]
-    pub(crate) const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
+    const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.burst {
             Some(ActiveBurst::PreFire(burst)) => Some(burst),
             Some(ActiveBurst::PostFire(_)) | None => None,
@@ -245,6 +258,30 @@ impl HeldAnchor {
     #[must_use]
     pub(in crate::watch) fn reads_last(&self) -> bool {
         self.pre_fire_burst().is_some_and(PreFireBurst::reads_last)
+    }
+
+    /// Whether its burst before its fire has reached its bound, past which nothing holds its run
+    /// back ([`crate::Engine::fire`]).
+    #[must_use]
+    pub(crate) fn is_deadline_reached(&self) -> bool {
+        self.pre_fire_burst().is_some_and(|burst| burst.deadline == Deadline::Reached)
+    }
+
+    /// Whether something asked its burst before its fire for quiet ([`PreFireBurst::opened`]): an
+    /// event, an appearance, what an earlier burst left owed.
+    #[must_use]
+    pub(in crate::watch) fn is_asked(&self) -> bool {
+        self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some())
+    }
+
+    /// Whether its burst before its fire folds where it would run: the `absorb` window `state` holds
+    /// ends past what woke that burst ([`PreFireBurst::woken`]), whether the window was live then
+    /// or was armed since, as the burst went on. The burst may outlast the window: what began inside
+    /// it is taken in whole.
+    #[must_use]
+    pub(in crate::watch) fn folds(&self, state: &SpawnState) -> bool {
+        self.pre_fire_burst()
+            .is_some_and(|burst| state.absorb_window_if_live(burst.woken).is_some())
     }
 
     /// `note` is said, from `origin`, at `now`.
@@ -778,8 +815,8 @@ mod tests {
     use super::{
         ActiveBurst, AnchorView, AwaitVerdict, Baseline, CorrelationId, DescentFinding,
         DescentState, DescentWitness, EffectOutcome, HeldAnchor, NoteOrigin, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, Reach, ResourceId, StableReason,
-        StateLabel, TreeSnapshot, UnwatchableKind, WindowOpening,
+        PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, Reach, ResourceId, SpawnState,
+        StableReason, StateLabel, TreeSnapshot, UnwatchableKind, WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC};
     use crate::watch::state::burst::Deadline;
@@ -787,7 +824,7 @@ mod tests {
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
     use crate::watch::tests::{path_scope, run, walk};
     use specter_core::testkit::file_leaf;
-    use specter_core::{EntryKind, ResourceKind, Termination, WindowTrigger};
+    use specter_core::{AbsorbMode, EntryKind, ResourceKind, Termination, WindowTrigger};
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
@@ -890,6 +927,35 @@ mod tests {
             panic!("before its fire: {:?}", held.burst())
         };
         burst.opened.clone()
+    }
+
+    /// A burst before its fire folds by a window that ends past what woke it: one live then, or one
+    /// armed since, were it of no width. One woken as its window ends runs, as one with no window
+    /// does; and a watch at rest, or past its fire, has no burst to fold.
+    #[test]
+    fn a_burst_folds_by_a_window_that_ends_past_what_woke_it() {
+        let before = Instant::now();
+        let armed = before + SETTLE;
+        let ends = armed + SETTLE;
+        let window = |expiry| {
+            let mut state = SpawnState::default();
+            state.arm_absorb(expiry, AbsorbMode::ConsumeOnFirst);
+            state
+        };
+        let woken = |at| {
+            let mut held = HeldAnchor::new(ResourceKind::Dir);
+            held.renew_burst(None, at, SETTLE_SPEC);
+            held
+        };
+
+        assert!(woken(armed).folds(&window(ends)), "woken inside it");
+        assert!(woken(before).folds(&window(ends)), "met by its arming");
+        assert!(woken(before).folds(&window(armed)), "met by one of no width");
+        assert!(!woken(ends).folds(&window(ends)), "woken as it ends");
+        assert!(!woken(armed).folds(&SpawnState::default()), "no window");
+        let live = window(Instant::now() + MAX_SETTLE);
+        assert!(!HeldAnchor::new(ResourceKind::Dir).folds(&live), "at rest");
+        assert!(!awaiting(&StableReason::Natural).folds(&live), "past its fire");
     }
 
     /// A completion counts toward the run the watch awaits, and nowhere else: `Unawaited` at rest

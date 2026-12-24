@@ -14,13 +14,13 @@
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_watches`], once per delivered
-//! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`is_held`] of each
-//! conclusion that would run a command, its deadline not reached, where the sweep asks it of the
-//! draining watches alone). Engine callers pass `Engine.coverage_scratch`, but a watch's account,
-//! which holds the engine shared and is not hot, a fresh one ([`crate::WatchAccount::state`]); tests
-//! hold a local. The same economy drives the walk shape: the upward-walking queries collect the
-//! target's names once and classify every candidate watch against the names below its anchor
-//! ([`classify`]), rather than walking from the target to each candidate's anchor again.
+//! `FsEvent`) and the per-fire Draining gate (`Engine::fire` consults [`is_held`] of each run a
+//! conclusion owes, its deadline not reached, where the sweep asks it of the draining watches alone).
+//! Engine callers pass `Engine.coverage_scratch`, but a watch's account, which holds the engine
+//! shared and is not hot, a fresh one ([`crate::WatchAccount::state`]); tests hold a local. The same
+//! economy drives the walk shape: the upward-walking queries collect the target's names once and
+//! classify every candidate watch against the names below its anchor ([`classify`]), rather than
+//! walking from the target to each candidate's anchor again.
 
 use crate::tree::Tree;
 use crate::watch::{OrphanRun, Watch, Watches};

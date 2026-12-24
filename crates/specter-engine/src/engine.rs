@@ -98,9 +98,9 @@ impl Engine {
     }
 
     /// File the match `template` mints at `terminus`, entering its set as `entry` — the one way a
-    /// match comes to be ([`Watch::minted`]). `terminus` is a live slot the pass has resolved, its
-    /// snapshot lists it as `kind`, and `template` holds no match there (the pass's dedup); nothing
-    /// is resolved or parsed here.
+    /// match comes to be ([`Watch::minted`]). `terminus` is a live slot the view of `template` was
+    /// resolved to ([`crate::discovery::MatchSet`]), which lists it as `kind`, and `template` holds
+    /// no match there (the pass's dedup); nothing is resolved or parsed here.
     ///
     /// The match takes its listing's word for its anchor and no look: it claims the terminus
     /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer, having seen of
@@ -219,11 +219,15 @@ mod tests {
         harness.advance_to_read("w");
         let watch = harness.watch("w").id();
         let mut engine = harness.into_engine();
+        let is_reached = |engine: &Engine| {
+            let watch = engine.watches.get(watch).expect("attached");
+            watch.state.held().is_some_and(HeldAnchor::is_deadline_reached)
+        };
 
         let _ = engine.dispatch(Input::Due, ended);
-        assert!(!engine.is_deadline_reached(watch), "the Seed's deadline takes nothing");
+        assert!(!is_reached(&engine), "the Seed's deadline takes nothing");
         assert_eq!(engine.next_due(), Some(held));
         let _ = engine.dispatch(Input::Due, held);
-        assert!(engine.is_deadline_reached(watch), "the write's, a step there");
+        assert!(is_reached(&engine), "the write's, a step there");
     }
 }

@@ -1,11 +1,12 @@
 //! What a walk's answer says of its watch's tree, and what the watch does with that, on either side
 //! of its burst's fire.
 
+use crate::discovery::MatchSet;
 use crate::watch::graft::Commit;
 use crate::watch::turn::Turn;
 use crate::watch::{
-    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Seat, StableReason,
-    TreeSnapshot, WatchState,
+    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reaction, Seat,
+    StableReason, TreeSnapshot, WatchState,
 };
 use specter_core::{
     Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeFailure, ProbeOutcome,
@@ -36,9 +37,14 @@ pub(crate) enum AnswerVerdict {
     Stale,
     /// It is taken in: the burst reads on, or is over.
     Taken,
-    /// It is taken in, and concluded the burst, which stands as it concluded until the engine acts
-    /// on it ([`crate::Engine::conclude`]).
-    Concluded(StableReason),
+    /// It is taken in, and concluded a dynamic watch's burst, which has pinned. The pass it owes is
+    /// the engine's to run, over these, the matches its view lists
+    /// ([`crate::Engine::reconcile_matches`]), and in this step: the slot of a match the watch lacks
+    /// is held by nothing until the pass mints there.
+    OwesPass(MatchSet),
+    /// It is taken in, and concluded the burst on a run, which a watch below may hold back. The burst
+    /// stands as it concluded until the engine says which ([`crate::Engine::fire`]).
+    OwesRun(StableReason),
 }
 
 impl WatchState {
@@ -50,7 +56,7 @@ impl WatchState {
     pub(crate) fn on_answer(
         &mut self, correlation: ProbeCorrelation, outcome: ProbeOutcome, turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
-        let Self { anchor: AnchorState::Held(held), baseline, .. } = self else {
+        let Self { anchor: AnchorState::Held(held), baseline, reaction, .. } = self else {
             return AnswerVerdict::Stale;
         };
         let Some(walk) = held.walk().filter(|walk| walk.correlation == correlation) else {
@@ -67,7 +73,7 @@ impl WatchState {
                 held.on_rebase_answer(answer, baseline, turn);
                 AnswerVerdict::Taken
             }
-            Ok(answer) => held.on_read_answer(answer, baseline, turn),
+            Ok(answer) => held.on_read_answer(answer, baseline, reaction, turn),
         }
     }
 }
@@ -149,10 +155,11 @@ impl HeldAnchor {
     }
 
     /// The walk its burst waits for before its fire answered `answer`: what that says is taken in,
-    /// and the burst moves on. It concludes; it gives up, where its last read could not read
-    /// ([`Self::reads_last`]); or it reads on ([`Self::read_on`]).
+    /// and the burst moves on. It concludes ([`Self::conclude`]); it gives up, where its last read
+    /// could not read ([`Self::reads_last`]); or it reads on ([`Self::read_on`]).
     fn on_read_answer(
-        &mut self, answer: WalkAnswer, baseline: &mut Baseline, turn: &mut Turn<'_>,
+        &mut self, answer: WalkAnswer, baseline: &mut Baseline, reaction: &mut Reaction,
+        turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
         match answer {
             // What was read is taken into the view before it is judged, so the watch set follows
@@ -175,7 +182,7 @@ impl HeldAnchor {
                     return AnswerVerdict::Taken;
                 };
                 if let Some(reason) = self.note_walk_read(origin, turn.now(), turn.spec()) {
-                    return AnswerVerdict::Concluded(reason);
+                    return self.conclude(reason, baseline, reaction, turn);
                 }
             }
             // Read again a `settle` on, but where it was the burst's last: the burst gives up rather

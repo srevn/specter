@@ -15,13 +15,15 @@ pub(super) use anchor::{AnchorState, DescentState};
 pub(crate) use anchor::{DescentFinding, HeldAnchor};
 pub use burst::RunEnd;
 pub(super) use burst::{
-    ActiveBurst, AwaitVerdict, PostFirePhase, PreFirePhase, Reach, WindowOpening,
+    ActiveBurst, AwaitVerdict, Deadline, PostFirePhase, PreFireBurst, PreFirePhase, Reach,
+    WindowOpening,
 };
-pub(crate) use burst::{Deadline, NoteOrigin, PreFireBurst, Run, StableReason, Walk};
+pub(crate) use burst::{NoteOrigin, Run, StableReason, Walk};
 pub(super) use debt::{EntryNote, PathScope, ViewDebt};
-pub(crate) use reaction::Reaction;
 pub use reaction::{AbsorbWindow, FireHistory};
-pub(super) use reaction::{DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, SpawnState};
+pub(super) use reaction::{
+    DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, Reaction, SpawnState,
+};
 pub use snapshot::TreeSnapshot;
 pub(super) use snapshot::{ViewVerdict, diff_tree};
 
@@ -48,7 +50,7 @@ pub enum Baseline {
 impl Baseline {
     /// Its listing, where it is a directory's.
     #[must_use]
-    pub(crate) const fn dir(&self) -> Option<&Arc<DirSnapshot>> {
+    pub(super) const fn dir(&self) -> Option<&Arc<DirSnapshot>> {
         match self {
             Self::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
             Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,

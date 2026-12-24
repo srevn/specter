@@ -3,13 +3,15 @@
 use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::counter::MonotonicCounter;
+use crate::discovery::MatchSet;
 use crate::probe::ProbeOp;
 use crate::step::Step;
 use crate::tree::{ClaimKey, Tree};
-use crate::watch::{HeldAnchor, PathScope, Seat, Walk, Watch, WatchOrigin, WatchState};
+use crate::watch::{Baseline, HeldAnchor, PathScope, Seat, Walk, Watch, WatchOrigin, WatchState};
 use specter_core::{
-    ClassSet, Diagnostic, EntryPath, ProbeCorrelation, ProbeRead, ProbeRequest, ProofObligation,
-    ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
+    ClassSet, Diagnostic, EntryPath, MintEntry, PriorDir, ProbeCorrelation, ProbeRead,
+    ProbeRequest, ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId,
+    WatchRef, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -20,7 +22,7 @@ use std::time::Instant;
 ///
 /// Its parts are this file's own, and each verb that claims, reads or says speaks under the turn's
 /// own number: an act names no claim, no read and no line but its own watch's. A slot is no watch's
-/// own: an act makes one for a claim to stand on, and it goes where nothing holds it.
+/// own: one is made for a claim to stand on, or a match's watch, and goes where nothing holds it.
 #[derive(Debug)]
 pub(crate) struct Turn<'s> {
     id: WatchId,
@@ -165,6 +167,28 @@ impl<'s> Turn<'s> {
     #[must_use]
     pub(super) fn unwatched(&self) -> PathScope {
         self.seat.unwatched_entries(self.id, self.tree).into_scope()
+    }
+
+    /// The matches the view of a dynamic watch lists, `held` being what it holds of its anchor: each
+    /// at its slot, entering by `miss` or by how `prior`, the watch's baseline, holds its branch
+    /// ([`MatchSet::resolve`]). `None` over a file, which lists nothing.
+    #[must_use]
+    pub(super) fn resolve_matches(
+        &mut self, held: &HeldAnchor, prior: &Baseline, miss: MintEntry,
+    ) -> Option<MatchSet> {
+        let listing = held.view_dir()?;
+        let Some(chain) = self.seat.scan_config.match_chain() else {
+            debug_assert!(false, "a dynamic watch walks a chain (watch = {:?})", self.id);
+            return None;
+        };
+        Some(MatchSet::resolve(
+            self.tree,
+            self.seat.anchor,
+            listing,
+            PriorDir::root(prior.dir(), listing.root_metadata().fs_id()),
+            miss,
+            chain.terminus_depth(),
+        ))
     }
 
     /// A walk of what the watch holds of its anchor, `held`, is minted and asked of the prober, to

@@ -4,7 +4,7 @@
 use crate::Engine;
 use crate::claim::reask_watch;
 use crate::step::Step;
-use crate::watch::{AnswerVerdict, Deadline, HeldAnchor, OrphanVerdict, WatchState};
+use crate::watch::{AnswerVerdict, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId};
 use std::sync::Arc;
@@ -62,15 +62,17 @@ impl Engine {
         }
     }
 
-    /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]);
-    /// a burst it concluded does what that comes to ([`Self::conclude`]). One that echoes no walk
-    /// in flight — its owner gone, its walk cancelled or sent again — changes nothing and says
+    /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]),
+    /// and do what of it bears on another watch: a dynamic watch's pass
+    /// ([`Self::reconcile_matches`]), or a run ([`Self::fire`]). One that echoes no walk in flight
+    /// — its owner gone, its walk cancelled or sent again — changes nothing and says
     /// [`Diagnostic::StaleProbeResponse`].
     pub(crate) fn on_probe_response(&mut self, response: ProbeResponse, step: &mut Step) {
         let ProbeResponse { owner: id, correlation, outcome } = response;
         match self.lend(id, step, |state, turn| state.on_answer(correlation, outcome, turn)) {
             Some(AnswerVerdict::Taken) => {}
-            Some(AnswerVerdict::Concluded(reason)) => self.conclude(id, &reason, step),
+            Some(AnswerVerdict::OwesPass(matches)) => self.reconcile_matches(id, &matches, step),
+            Some(AnswerVerdict::OwesRun(reason)) => self.fire(id, &reason, step),
             Some(AnswerVerdict::Stale) | None => {
                 step.say(Diagnostic::StaleProbeResponse { owner: id, correlation });
             }
@@ -166,16 +168,6 @@ impl Engine {
         for id in firing {
             self.lend(id, step, |state, turn| state.on_absorb(duration, turn));
         }
-    }
-
-    /// True iff the watch's pre-fire burst has reached its deadline ([`Deadline::Reached`]): its
-    /// next answer that read is its last, and the outer gate lets it fire past a running descendant.
-    pub(crate) fn is_deadline_reached(&self, watch: WatchId) -> bool {
-        self.watches
-            .get(watch)
-            .and_then(|w| w.state.held())
-            .and_then(HeldAnchor::pre_fire_burst)
-            .is_some_and(|burst| burst.deadline() == Deadline::Reached)
     }
 }
 

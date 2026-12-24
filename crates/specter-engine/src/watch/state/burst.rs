@@ -49,7 +49,7 @@ pub(in crate::watch) enum ActiveBurst {
 /// ([`Self::opened`]). A closing read's answer is judged once what it said is taken in
 /// ([`Self::verdict`]); a look's never is.
 #[derive(Debug)]
-pub(crate) struct PreFireBurst {
+pub(in crate::watch) struct PreFireBurst {
     /// The burst's bound: armed at its birth, and reached as it is taken
     /// ([`crate::watch::HeldAnchor::take_due`]).
     pub(super) deadline: Deadline,
@@ -64,8 +64,8 @@ pub(crate) struct PreFireBurst {
     pub(super) next_read: Instant,
     /// When what woke the burst came: its birth, or, past a run, the first change that run left it
     /// ([`PostFireBurst::woken`]). The instant an `absorb` window is asked at, for whether it takes
-    /// the burst in ([`crate::watch::WatchState::folds`]).
-    pub(in crate::watch) woken: Instant,
+    /// the burst in ([`crate::watch::HeldAnchor::folds`]).
+    pub(super) woken: Instant,
 }
 
 /// Pre-fire phase discriminator.
@@ -308,7 +308,7 @@ pub(in crate::watch) struct WindowOpening {
 /// A burst's bound: the instant it falls at, its birth `max_settle` on. Reached, the next answer of
 /// a closing read that read is the burst's last, whatever arrives.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Deadline {
+pub(in crate::watch) enum Deadline {
     Armed(Instant),
     Reached,
 }
@@ -351,7 +351,7 @@ impl PreFireBurst {
     }
 
     #[must_use]
-    pub(crate) const fn deadline(&self) -> Deadline {
+    pub(in crate::watch) const fn deadline(&self) -> Deadline {
         self.deadline
     }
 

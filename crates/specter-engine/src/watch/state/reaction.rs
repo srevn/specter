@@ -18,12 +18,8 @@ pub(in crate::watch) const DISCOVERY_SETTLE: SettleSpec =
 
 /// What a watch does when its tree settles, and what that keeps at rest: the one discriminant of a
 /// watch's kind.
-///
-/// Its variants' fields are as open as the enum, by the language: what keeps a writer out is the
-/// private field of the watch's state that holds it, lent shared
-/// ([`crate::watch::WatchState::reaction`]).
 #[derive(Debug)]
-pub(crate) enum Reaction {
+pub(in crate::watch) enum Reaction {
     /// It runs a command where its view differs from its baseline.
     Spawn(SpawnState),
     /// A dynamic watch: it holds a watch a match of its chain, and runs nothing.
@@ -45,11 +41,11 @@ impl Reaction {
 /// What a watch that runs keeps at rest: what its runs left, its `absorb` window, and the bursts it
 /// folded or that owed no run.
 #[derive(Debug, Default)]
-pub(crate) struct SpawnState {
+pub(in crate::watch) struct SpawnState {
     history: FireHistory,
     /// The operator's `absorb` window, `None` where none was armed or a fold spent it. One that
     /// lapsed stays until another replaces it: a burst it takes in may outlast it
-    /// ([`crate::watch::WatchState::folds`]).
+    /// ([`crate::watch::HeldAnchor::folds`]).
     absorb: Option<AbsorbWindow>,
     /// The bursts an `absorb` folded, the mirror of [`FireHistory::fire_count`].
     absorb_count: u64,
@@ -156,7 +152,7 @@ pub struct AbsorbWindow {
 /// Built from a request's knobs ([`Self::new`]): its scan is a subtree's, so no match sits on a
 /// chain.
 #[derive(Debug)]
-pub(crate) struct MintSpec {
+pub(in crate::watch) struct MintSpec {
     /// Behind its sharing handle: each match takes it as a refcount bump.
     scan_config: Arc<ScanConfig>,
     events: ClassSet,
@@ -203,7 +199,7 @@ impl MintNarration {
 /// What a dynamic watch keeps beside its [`MintSpec`]: how its next miss enters, and which lines it
 /// has made. It lives as long as the watch, and changes through its own edges alone.
 #[derive(Debug)]
-pub(crate) struct MintState {
+pub(in crate::watch) struct MintState {
     /// How a terminus the dynamic watch has not minted enters its set, in a branch the daemon had
     /// read: `Enumerated` until it holds a certified set — a completed pass's, or the empty one of
     /// a prefix seen absent — and `Appeared` ever after. It never reopens: the matches it is read
@@ -225,7 +221,7 @@ impl MintState {
     /// How a terminus the dynamic watch has not minted enters its set, where the daemon had read
     /// the branch it sits in.
     #[must_use]
-    pub(crate) const fn miss(&self) -> MintEntry {
+    pub(in crate::watch) const fn miss(&self) -> MintEntry {
         self.miss
     }
 

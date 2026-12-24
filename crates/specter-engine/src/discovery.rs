@@ -1,27 +1,28 @@
 //! Discovery — what a stable verdict on a dynamic watch does: the matches it holds are made to match
 //! what the certified snapshot lists.
 //!
-//! A dynamic watch walks its chain and stamps a watch on each match ([`crate::watch::Reaction`]'s
-//! `Mint`). It fires attachments and detachments, never Effects, so nothing here writes burst state
-//! or meets the Draining gate: the burst pins, as any that starts no run. What it mints comes and
-//! goes through [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed where
-//! its anchor appeared ([`crate::watch::WatchState::hold_anchor`]); its matches leave before it does
+//! A dynamic watch walks its chain and stamps a watch on each match. It fires attachments and
+//! detachments, never Effects, so its burst pins, as any that starts no run, and what it owes is a
+//! pass ([`crate::watch::AnswerVerdict::OwesPass`]). What it mints comes and goes through
+//! [`Engine::reconcile_matches`] as the tree moves, and its enumeration is closed where its anchor
+//! appeared ([`crate::watch::WatchState::hold_anchor`]); its matches leave before it does
 //! ([`Engine::detach`]).
 //!
-//! A pass reads the view once, beside the Tree and the baseline, into a [`MatchSet`] — the matches
-//! `T`, each at its slot — and holds it against the matches the dynamic watch holds, `M`
-//! ([`crate::watch::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers for
-//! it, and closes. It reads the whole set, not a commit's diff, which names only what the tree did,
-//! so a cold Seed's first enumeration, an event's burst, an anchor's return and a forced ceiling
+//! The view is read once, beside the Tree and the baseline, into a [`MatchSet`] — the matches `T`,
+//! each at its slot — in the turn that concluded, before its pin moves that baseline
+//! ([`crate::watch::HeldAnchor::conclude`]). The pass holds it against the matches the dynamic watch
+//! holds, `M` ([`crate::watch::Watches::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing
+//! answers for it, and closes. The set is whole, not a commit's diff, which names only what the tree
+//! did, so a cold Seed's first enumeration, an event's burst, an anchor's return and a forced ceiling
 //! are one idempotent reconciliation.
 //!
-//! A miss enters as its dynamic watch's miss (`MintState::miss`) in a [`Branch`] that stood, and as
-//! an enumeration in one that opened. The rule reads the dynamic watch and the baseline, never how
-//! the burst was born, so a reseed after an overflow or a recovery still fires for a match that
-//! appeared in the blind window: `M` outlives anchor loss, overflow and baseline clears. The baseline
-//! outlives an anchor loss, and is the pass's prior where the anchor returns as the same directory:
-//! a branch that opened across a loss enters by the dynamic watch's miss where the anchor was made
-//! again.
+//! A miss enters as its dynamic watch's miss (`MintState::miss`) in a branch that stood, and as an
+//! enumeration in one that opened ([`Match::entry`]). The rule reads the dynamic watch and the
+//! baseline, never how the burst was born, so a reseed after an overflow or a recovery still fires
+//! for a match that appeared in the blind window: `M` outlives anchor loss, overflow and baseline
+//! clears. The baseline outlives an anchor loss, and is the set's prior where the anchor returns as
+//! the same directory: a branch that opened across a loss enters by the dynamic watch's miss where
+//! the anchor was made again.
 //!
 //! Membership is slot identity: `(parent, segment)` survives delete-and-recreate, so a match replaced
 //! in place stays in `M ∩ T` and keeps its watch — number, fire history, dedup identity — which holds
@@ -30,7 +31,6 @@
 use crate::Engine;
 use crate::step::Step;
 use crate::tree::Tree;
-use crate::watch::{HeldAnchor, Reaction};
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
@@ -41,27 +41,22 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-/// How the branch a match sits in stood in the baseline the pass reconciles against.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Branch {
-    /// The baseline read the branch, or held nothing of it: a match it lacks appeared under watch.
-    Standing,
-    /// A chain directory above the match is this same directory, recorded denied in the baseline:
-    /// the match is first seen now that its branch opened, and may predate the watch.
-    Opened,
-}
-
-/// A match a watch can anchor: its slot, the kind its listing gives, how its branch stood.
+/// A match a watch can anchor: its slot, and the kind its listing gives.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Match {
     resource: ResourceId,
     kind: ResourceKind,
-    branch: Branch,
+    /// How it enters where its dynamic watch holds none there: as that watch's miss does, where the
+    /// baseline read its branch, or held nothing of it. Where a chain directory above it is this
+    /// same directory, recorded denied in the baseline, it is an enumeration, whatever the miss: it
+    /// is first seen now that its branch opened, and may predate the watch.
+    entry: MintEntry,
 }
 
 /// A match no watch can anchor ([`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept
 /// as its directory's path and its name: it may have no slot, and the two are joined only for the
 /// line a dynamic watch makes once.
+#[derive(Debug)]
 pub(crate) struct UnsupportedMatch {
     pub(crate) dir: Arc<Path>,
     pub(crate) name: CompactString,
@@ -69,8 +64,8 @@ pub(crate) struct UnsupportedMatch {
 }
 
 /// What a certified snapshot says of a pattern, read beside the Tree and the baseline.
-#[derive(Default)]
-struct MatchSet {
+#[derive(Debug, Default)]
+pub(crate) struct MatchSet {
     /// The matches a watch can anchor, in path order: the order a pass mints in.
     matched: Vec<Match>,
     /// Their slots: the set a match is held against.
@@ -86,21 +81,21 @@ impl MatchSet {
     /// `listing`'s root — in lockstep, down to the terminus `terminus_depth` levels below the anchor
     /// (at least one, by the pattern's parser). Each chain directory resolves to its slot once, the
     /// one its view's claim holds; a match's slot is made where the Tree holds none, for the match
-    /// the pass mints there.
-    fn resolve(
+    /// the pass mints there. `miss` is how one enters in a branch that stood ([`Match::entry`]).
+    pub(crate) fn resolve(
         tree: &mut Tree, anchor: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
-        terminus_depth: u32,
+        miss: MintEntry, terminus_depth: u32,
     ) -> Self {
         let mut set = Self::default();
-        set.resolve_level(tree, anchor, listing, prior, Branch::Standing, terminus_depth);
+        set.resolve_level(tree, anchor, listing, prior, miss, terminus_depth);
         set
     }
 
     /// One level of [`Self::resolve`]: `listing` is listed at `resource`, the baseline holds `prior`
-    /// for it, its branch stood as `branch`, and its entries are matches at `depth` one.
+    /// for it, a match of its branch enters as `entry`, and its entries are matches at `depth` one.
     fn resolve_level(
         &mut self, tree: &mut Tree, resource: ResourceId, listing: &DirSnapshot,
-        prior: PriorDir<'_>, branch: Branch, depth: u32,
+        prior: PriorDir<'_>, entry: MintEntry, depth: u32,
     ) {
         if depth == 1 {
             for (name, child) in listing.entries() {
@@ -108,7 +103,7 @@ impl MatchSet {
                     Ok(kind) => {
                         let resource = listed_slot(tree, resource, name);
                         self.resources.insert(resource);
-                        self.matched.push(Match { resource, kind, branch });
+                        self.matched.push(Match { resource, kind, entry });
                     }
                     Err(kind) => {
                         self.unsupported.get_or_insert_with(|| UnsupportedMatch {
@@ -123,16 +118,16 @@ impl MatchSet {
         }
         for (name, child) in listing.entries() {
             match child {
-                ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
-                    // `Opened` holds down the branch: below a directory the baseline could not read
-                    // it saw nothing, so `prior` turns `Unseen` there while the branch stays opened.
-                    let prior = prior.child(name, entry_listing.root_metadata().fs_id());
-                    let branch = match prior {
-                        PriorDir::Denied => Branch::Opened,
-                        PriorDir::Listed(_) | PriorDir::Unseen => branch,
+                ChildEntry::Dir(DirChild::Covered(below)) => {
+                    // An opened branch is one all the way down: below a directory the baseline could
+                    // not read it saw nothing, so `prior` turns `Unseen` there.
+                    let prior = prior.child(name, below.root_metadata().fs_id());
+                    let entry = match prior {
+                        PriorDir::Denied => MintEntry::Enumerated,
+                        PriorDir::Listed(_) | PriorDir::Unseen => entry,
                     };
                     let resource = listed_slot(tree, resource, name);
-                    self.resolve_level(tree, resource, entry_listing, prior, branch, depth - 1);
+                    self.resolve_level(tree, resource, below, prior, entry, depth - 1);
                 }
                 ChildEntry::Dir(DirChild::Denied(_)) => {
                     self.denied.extend(tree.find(resource, name));
@@ -161,88 +156,43 @@ fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
 }
 
 impl Engine {
-    /// Reconcile the matches the dynamic watch `discovery` holds against its view — what its
-    /// conclusion does ([`Engine::conclude`]): one read of the snapshot ([`MatchSet::resolve`]),
-    /// then [`Self::mint_missing`] at each match and [`Self::reap_vanished`], and the dynamic watch
-    /// is told what they leave it ([`crate::watch::WatchState::close_pass`]).
+    /// The pass the dynamic watch `discovery` owes as it concludes: the matches it holds are brought
+    /// to `matches`, those its view lists. Each it lacks is minted ([`Self::mint`]); each a listing
+    /// certifies absent ([`MatchSet::certifies_absent`]) is detached under
+    /// [`DetachReason::MatchVanished`], which its detach says; and the dynamic watch is told what
+    /// they leave it ([`crate::watch::WatchState::close_pass`]).
     ///
-    /// Matches go in path order, which is the order the step says their lines in, and identically
-    /// driven engines mint identical numbers. Every mint precedes every reap, so no number a reap
-    /// frees is reused by a mint of the same pass; and each miss of the pass enters by the state
-    /// its dynamic watch came in with, read before the first mint.
-    ///
-    /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
-    /// enumeration, so a dynamic watch's first real walk still enumerates.
+    /// Matches are minted in path order, which is the order the step says their lines in, and
+    /// identically driven engines mint identical numbers. Every mint precedes every reap, so no
+    /// number a reap frees is reused by a mint of the same pass.
     ///
     /// No unchanged hash skips a pass: a first walk's view is its baseline, and owes every mint;
     /// and a matched file's size and mtime move the hash where a pass reads names and kinds alone.
-    pub(crate) fn reconcile_matches(&mut self, discovery: WatchId, step: &mut Step) {
-        let Some(watch) = self.watches.get(discovery) else {
-            return;
-        };
-        let (Some(chain), Reaction::Mint { state, .. }) =
-            (watch.seat.scan_config.match_chain(), watch.state.reaction())
-        else {
-            debug_assert!(
-                false,
-                "reconcile_matches: a dynamic watch walks a chain (watch = {discovery:?})",
-            );
-            return;
-        };
-        let Some(root) = watch.state.held().and_then(HeldAnchor::view_dir) else {
-            return;
-        };
-        let miss = state.miss();
-        let matches = MatchSet::resolve(
-            &mut self.tree,
-            watch.seat.anchor,
-            root,
-            // The pin that follows moves the baseline to `root`; until then it is the prior.
-            PriorDir::root(watch.state.baseline().dir(), root.root_metadata().fs_id()),
-            chain.terminus_depth(),
-        );
-        for &matched in &matches.matched {
-            self.mint_missing(discovery, matched, miss, step);
-        }
-        self.reap_vanished(discovery, &matches, step);
-        // Counted once the pass has reaped, or what vanished would count toward the fan-out.
-        let minted_count = self.watches.minted(discovery).len();
-        self.lend(discovery, step, |state, turn| {
-            state.close_pass(minted_count, matches.unsupported.as_ref(), turn);
-        });
-    }
-
-    /// Mint `template`'s match at `matched` unless it holds one there. In a branch that stood the
-    /// miss enters as `miss`, its dynamic watch's as the pass began; in one that opened it is an
-    /// enumeration, whatever `miss` says.
-    fn mint_missing(
-        &mut self, template: WatchId, matched: Match, miss: MintEntry, step: &mut Step,
+    pub(crate) fn reconcile_matches(
+        &mut self, discovery: WatchId, matches: &MatchSet, step: &mut Step,
     ) {
-        // What `template` minted here is held at this slot, whatever it holds of it: a match that
-        // waits for its anchor, or rests on a refusal, is held there still.
-        if self.watches.minted_at(template, matched.resource).is_some() {
-            return;
+        for &Match { resource, kind, entry } in &matches.matched {
+            // What it minted here is held at this slot, whatever its watch holds of it: a match that
+            // waits for its anchor, or rests on a refusal, is held there still.
+            if self.watches.minted_at(discovery, resource).is_none() {
+                self.mint(discovery, resource, kind, entry, step);
+            }
         }
-        let entry = match matched.branch {
-            Branch::Standing => miss,
-            Branch::Opened => MintEntry::Enumerated,
-        };
-        self.mint(template, matched.resource, matched.kind, entry, step);
-    }
-
-    /// Detach each match `template` holds that `matches` certifies absent, in slot order, under
-    /// [`DetachReason::MatchVanished`], which its detach says: the pass says no line of it besides.
-    fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, step: &mut Step) {
         // Collected before the first detach, which writes the set it is read from.
         let vanished: SmallVec<[WatchId; 4]> = self
             .watches
-            .minted(template)
+            .minted(discovery)
             .filter(|&(anchor, _)| matches.certifies_absent(&self.tree, anchor))
             .map(|(_, watch)| watch)
             .collect();
         for watch in vanished {
             self.detach(watch, DetachReason::MatchVanished, step);
         }
+        // Counted once the pass has reaped, or what vanished would count toward the fan-out.
+        let minted_count = self.watches.minted(discovery).len();
+        self.lend(discovery, step, |state, turn| {
+            state.close_pass(minted_count, matches.unsupported.as_ref(), turn);
+        });
     }
 }
 
@@ -251,12 +201,12 @@ mod tests {
     //! Unit pins for the pass's walk ([`MatchSet::resolve`]). The end-to-end lifecycle lives in
     //! `tests/engine/discovery.rs`.
 
-    use super::{Branch, Match, MatchSet};
+    use super::{Match, MatchSet};
     use crate::tree::Tree;
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
-    use specter_core::{EntryKind, PriorDir, ResourceId, ResourceKind, UnwatchableKind};
+    use specter_core::{EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, UnwatchableKind};
     use std::path::Path;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
@@ -281,15 +231,20 @@ mod tests {
             ("e", EntryKind::Dir, 5),
         ]);
 
-        let set = MatchSet::resolve(&mut tree, srv, &snapshot, PriorDir::Unseen, 1);
+        let set =
+            MatchSet::resolve(&mut tree, srv, &snapshot, PriorDir::Unseen, MintEntry::Appeared, 1);
 
         let at = |name| tree.find(srv, name).expect("resolved");
         assert_eq!(
             set.matched,
             [
-                Match { resource: at("a"), kind: ResourceKind::Dir, branch: Branch::Standing },
-                Match { resource: at("b.log"), kind: ResourceKind::File, branch: Branch::Standing },
-                Match { resource: at("e"), kind: ResourceKind::Dir, branch: Branch::Standing },
+                Match { resource: at("a"), kind: ResourceKind::Dir, entry: MintEntry::Appeared },
+                Match {
+                    resource: at("b.log"),
+                    kind: ResourceKind::File,
+                    entry: MintEntry::Appeared
+                },
+                Match { resource: at("e"), kind: ResourceKind::Dir, entry: MintEntry::Appeared },
             ],
         );
         let skipped = set.unsupported.expect("a fifo and a symlink match");
@@ -349,20 +304,21 @@ mod tests {
             srv,
             &snapshot,
             PriorDir::root(Some(&prior), snapshot.root_metadata().fs_id()),
+            MintEntry::Appeared,
             3,
         );
 
         let at = |path: &[&str]| path.iter().try_fold(srv, |dir, name| tree.find(dir, name));
         let slot = |path: &[&str]| at(path).expect("resolved");
-        let matched = |path: &[&str], kind, branch| Match { resource: slot(path), kind, branch };
+        let matched = |path: &[&str], kind, entry| Match { resource: slot(path), kind, entry };
         assert_eq!(
             set.matched,
             [
-                matched(&["o", "p", "m"], ResourceKind::Dir, Branch::Opened),
-                matched(&["r", "s", "m"], ResourceKind::Dir, Branch::Opened),
-                matched(&["x", "y", "log"], ResourceKind::Dir, Branch::Standing),
-                matched(&["x", "y", "w"], ResourceKind::Dir, Branch::Standing),
-                matched(&["x", "y", "z.txt"], ResourceKind::File, Branch::Standing),
+                matched(&["o", "p", "m"], ResourceKind::Dir, MintEntry::Enumerated),
+                matched(&["r", "s", "m"], ResourceKind::Dir, MintEntry::Enumerated),
+                matched(&["x", "y", "log"], ResourceKind::Dir, MintEntry::Appeared),
+                matched(&["x", "y", "w"], ResourceKind::Dir, MintEntry::Appeared),
+                matched(&["x", "y", "z.txt"], ResourceKind::File, MintEntry::Appeared),
             ],
         );
         assert_eq!(
