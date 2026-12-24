@@ -1,7 +1,7 @@
 //! The engine's read door: a watch, found by its name, and what it says of itself when asked.
 
+use crate::Engine;
 use crate::coverage::{holding_descendants, holding_runs};
-use crate::engine::Engine;
 use crate::watch::read::UnwatchedEntries;
 use crate::watch::state::{ActiveBurst, PostFirePhase, PreFirePhase, WindowOpening};
 use crate::watch::{
@@ -107,8 +107,6 @@ impl<'e> WatchAccount<'e> {
             AnchorState::Held(held) => match held.burst() {
                 None => StateAccount::Idle { left_unread: left_unread(held.debt().owed()) },
                 Some(ActiveBurst::PreFire(burst)) => {
-                    // The door finds a watch the registry holds, so its tree's burst opens for its
-                    // settle.
                     let settle = self.settle_spec().settle;
                     let account = burst_account(burst, held.debt(), settle, now);
                     match burst.phase() {
@@ -183,9 +181,10 @@ impl<'e> WatchAccount<'e> {
     /// each of its matches', in their slots' order.
     pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
         let watches = &self.engine.watches;
-        watches
-            .firing(self.id)
-            .filter_map(move |watch| watches.get(watch)?.state.absorb_window_if_live(now))
+        watches.firing(self.id).filter_map(move |watch| match &watches.get(watch)?.state.reaction {
+            Reaction::Spawn(state) => state.absorb_window_if_live(now),
+            Reaction::Mint { .. } => None,
+        })
     }
 
     /// The dynamic watch it is a match of; `None` for a watch a request declared.

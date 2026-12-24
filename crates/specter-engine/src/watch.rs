@@ -38,7 +38,6 @@ use state::{
 };
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// One watch, in three parts by who writes each: its founding, an edit, and the steps that reach it.
 #[derive(Debug)]
@@ -319,16 +318,6 @@ impl WatchState {
     #[must_use]
     pub(crate) fn net_diff(&self) -> Diff {
         self.view().map_or_default(|view| self.baseline.diff(view))
-    }
-
-    /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
-    /// dynamic watch, which runs nothing, holds none.
-    #[must_use]
-    fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
-        match &self.reaction {
-            Reaction::Spawn(state) => state.absorb_window_if_live(at),
-            Reaction::Mint { .. } => None,
-        }
     }
 
     /// The kind of anchor the watch holds its covering ancestors' fire back as, by which the scans
