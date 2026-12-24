@@ -8,9 +8,9 @@
 //!
 //! [`holding_descendants`] is the pure query answering, fresh at each consult point, "which watches
 //! below this one, holding their covering ancestors, have it on their chain?" ([`chain_reaches`],
-//! where any class but `Outside` is a cover), and [`holding_runs`] its sibling over the runs kept
-//! past their watches — whether either has a first ([`is_held`]) is the condition a `Draining` burst
-//! is released on.
+//! where either class is a cover), and [`holding_runs`] its sibling over the runs kept past their
+//! watches — whether either has a first ([`is_held`]) is the condition a `Draining` burst is released
+//! on.
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_watches`], once per delivered
@@ -28,33 +28,28 @@ use smallvec::SmallVec;
 use specter_core::{ResourceId, ResourceKind, ScanConfig, ScanPath, WatchId};
 use std::borrow::BorrowMut;
 
-/// Where a target sits relative to a watch's **proof object** — the `(path, attribute)` cells that
-/// actually fold into `dir_hash` / `leaf_hash` — not merely whether the scope predicate admits it.
-///
-/// - [`Self::Outside`] — a name from the anchor down to the target is refused by
-///   [`specter_core::ScanConfig::accepts`]. The target contributes nothing to this watch.
-/// - [`Self::Boundary`] — every name admitted, but the scan shape does not descend below the target.
-///   **Dir-only by construction**: a covered Dir at depth `d` with `descends_into(d)` false. The
-///   walker records such a Dir as `DirChild::Uncovered(fs_id)`, so the proof object folds only its
-///   *identity* where the parent enumerated it — member churn inside it is invisible to every
-///   verdict. A Dir at the `max_depth` rim and every `MatchChain` terminus Dir land here.
-/// - [`Self::Interior`] — the proof object observes the node's content: the anchor (depth 0, which
-///   every shape descends into), every covered Leaf (`leaf_hash` folds where the parent enumerated
-///   it — a leaf's interior *is* its content), and every covered Dir the shape descends into.
+/// How much of an entry a watch's scan covers is in its **proof object**, the `(path, attribute)`
+/// cells that fold into `dir_hash` / `leaf_hash`. An entry the scan leaves out has no class
+/// ([`classify`]): it contributes nothing to the watch.
 ///
 /// Neither a walk's root nor the watch a commit asks for reads this classification: both read what
 /// the snapshot listed.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum CoverageClass {
-    Outside,
+    /// Its identity alone, where its parent lists it: a directory the scan's shape does not descend
+    /// below, at the `max_depth` rim or a chain's terminus. The walker records it as
+    /// `DirChild::Uncovered(fs_id)`, so no verdict sees what moves inside it.
     Boundary,
+    /// Its content: the anchor, which every shape descends into, a leaf, or a directory the shape
+    /// descends into.
     Interior,
 }
 
-/// The class `scan_config` gives the entry `names` lead to from its anchor, read as `target_kind`.
-/// `names` come target first, the order an upward Tree walk collects them, and the fold reads them
-/// reversed. None is the anchor itself: the fold reads no name, and every shape descends into depth
-/// 0, so it is [`CoverageClass::Interior`].
+/// The class `scan_config` gives the entry `names` lead to from its anchor, read as `target_kind`;
+/// `None` where it refuses a name on the way or the entry's own. `names` come target first, the order
+/// an upward Tree walk collects them, and the fold reads them reversed. No name leads to the anchor
+/// itself: the fold reads none, and every shape descends into depth 0, so it is
+/// [`CoverageClass::Interior`].
 ///
 /// Each name is read through [`ScanConfig::accepts`] at its path from the anchor: those above the
 /// target as [`ResourceKind::Dir`] (a non-Dir parent has no children), the target's own, `names[0]`,
@@ -67,7 +62,7 @@ pub(crate) enum CoverageClass {
 /// recursion root would silently diverge here.
 fn classify(
     scan_config: &ScanConfig, names: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
-) -> CoverageClass {
+) -> Option<CoverageClass> {
     // One incremental build into the caller-owned `scratch` (capacity retained across calls;
     // `clear()` per call so the cross-call residue is never observable). An early `return` mid-walk
     // leaves `scratch` dirty; the next entry's `clear()` is the reset.
@@ -76,7 +71,7 @@ fn classify(
         scratch.push(name);
         let kind = if index == 0 { target_kind } else { ResourceKind::Dir };
         if !scan_config.accepts(scratch, kind) {
-            return CoverageClass::Outside;
+            return None;
         }
     }
 
@@ -89,27 +84,21 @@ fn classify(
     // `Uncovered`. Its own kernel watch registers no class for this watch, but where another claim
     // on the slot registers some, a change at the mount's root wakes this watch too, and its walk —
     // rooted at the directory listing the mount — finds nothing that changed.
-    if !matches!(target_kind, ResourceKind::Dir) || scan_config.descends_into(scratch.depth(), true)
+    if matches!(target_kind, ResourceKind::Dir) && !scan_config.descends_into(scratch.depth(), true)
     {
-        CoverageClass::Interior
-    } else {
-        CoverageClass::Boundary
+        return Some(CoverageClass::Boundary);
     }
+    Some(CoverageClass::Interior)
 }
 
-/// Walk `target`, read as `target_kind`, and its strict ancestors looking for watches whose class
-/// of `target` is not `Outside`, pairing each with its [`CoverageClass`], by which a watch tells a
-/// change its proof object holds from one it does not ([`crate::watch::WatchState::on_event`]): the
-/// same slot can be `Interior` for one watch and `Boundary` for a co-located other. Returns matches
-/// in encounter order.
+/// Each watch whose scan covers `target`, read as `target_kind`, beside the class it gives it, by
+/// which it tells a change its proof object holds from one it does not
+/// ([`crate::watch::WatchState::on_event`]): one slot may be a boundary to one watch and interior
+/// to another. They come as the ascent from `target` meets their anchors.
 ///
-/// **A watch that holds no anchor is filtered at the source — load-bearing routing policy, not
-/// belt-and-braces.** It holds no kernel watch on its anchor of its own, but the anchor *slot* can
-/// stay kernel-watched through another claim — a co-anchored watch's, a view's, the one another watch
-/// stands on — so events at it do pass the head guard and would otherwise dispatch here. An event
-/// at a slot such a watch stands on, or is anchored at, sends it down its path instead
-/// ([`crate::Engine::reobserve`], [`crate::Engine::depart`]). Filtering here makes the routing
-/// contract explicit: covering-watch dispatch only sees watches that hold their anchor.
+/// A watch that holds no anchor is none of them. Its anchor's slot may be kernel-watched by another
+/// claim, so a note there reaches this query: it sends such a watch down its path instead
+/// ([`crate::Engine::reobserve`], [`crate::Engine::depart`]).
 #[must_use]
 pub(crate) fn covering_watches(
     tree: &Tree, watches: &Watches, target: ResourceId, target_kind: ResourceKind,
@@ -129,11 +118,9 @@ pub(crate) fn covering_watches(
     let mut anchor = target;
     loop {
         for (id, watch) in watches.anchored_at(tree, anchor) {
-            if !watch.state.holds_anchor() {
-                continue;
-            }
-            let class = classify(&watch.seat.scan_config, &names, target_kind, scratch);
-            if !matches!(class, CoverageClass::Outside) {
+            if watch.state.holds_anchor()
+                && let Some(class) = classify(&watch.seat.scan_config, &names, target_kind, scratch)
+            {
                 covering.push((id, class));
             }
         }
@@ -217,9 +204,9 @@ pub(crate) fn is_held(
 /// Whether `ancestor` is on the chain of a holder that stands at `anchor`, which it holds as `kind`:
 /// the holder's place. The chain is each watch whose scan covers that place, and, in turn, each whose
 /// scan covers, as a directory, the anchor of a watch on the chain. A scan covers a place below its
-/// anchor that [`classify`] does not class [`CoverageClass::Outside`]: a boundary is a cover, so
-/// the hold passes through a dynamic watch to the matches on its termini, and through a watch that
-/// lists a nested anchor without reading into it.
+/// anchor that [`classify`] gives a class: a boundary is a cover, so the hold passes through a
+/// dynamic watch to the matches on its termini, and through a watch that lists a nested anchor
+/// without reading into it.
 fn chain_reaches(
     tree: &Tree, watches: &Watches, anchor: ResourceId, mut kind: ResourceKind, ancestor: &Watch,
     scratch: &mut ScanPath,
@@ -240,18 +227,12 @@ fn chain_reaches(
         };
         names.push(name);
         if above == ancestor.seat.anchor {
-            return !matches!(
-                classify(&ancestor.seat.scan_config, &names, kind, scratch),
-                CoverageClass::Outside
-            );
+            return classify(&ancestor.seat.scan_config, &names, kind, scratch).is_some();
         }
         // A watch that waits for its anchor makes a hop too: its scan says where its tree would
         // reach.
         if watches.anchored_at(tree, above).any(|(_, anchored)| {
-            !matches!(
-                classify(&anchored.seat.scan_config, &names, kind, scratch),
-                CoverageClass::Outside
-            )
+            classify(&anchored.seat.scan_config, &names, kind, scratch).is_some()
         }) {
             // A hop has a slot below it, so it is a directory, whatever is anchored there.
             names.clear();
@@ -292,9 +273,14 @@ mod tests {
         use super::*;
         use specter_core::PatternSpec;
 
+        const INTERIOR: Option<CoverageClass> = Some(CoverageClass::Interior);
+        const BOUNDARY: Option<CoverageClass> = Some(CoverageClass::Boundary);
+
         /// The class `scan_config` gives the entry of `kind` at `relative` below its anchor (`""`,
         /// the anchor itself), its names handed as an ascent collects them: the target's first.
-        fn class(scan_config: &ScanConfig, relative: &str, kind: ResourceKind) -> CoverageClass {
+        fn class(
+            scan_config: &ScanConfig, relative: &str, kind: ResourceKind,
+        ) -> Option<CoverageClass> {
             let names: SmallVec<[&str; 8]> = relative.rsplit_terminator('/').collect();
             classify(scan_config, &names, kind, &mut ScanPath::default())
         }
@@ -319,7 +305,7 @@ mod tests {
                 for kind in [ResourceKind::Dir, ResourceKind::File] {
                     assert_eq!(
                         class(&scan_config, "", kind),
-                        CoverageClass::Interior,
+                        INTERIOR,
                         "{kind:?} under {scan_config:?}"
                     );
                 }
@@ -331,16 +317,13 @@ mod tests {
         #[test]
         fn a_name_refused_above_the_target_refuses_it() {
             let without_a = subtree(SubtreeScan::builder().exclude(glob("a")));
-            assert_eq!(class(&without_a, "a/b.rs", ResourceKind::File), CoverageClass::Outside);
-            assert_eq!(class(&without_a, "b/a.rs", ResourceKind::File), CoverageClass::Interior);
+            assert_eq!(class(&without_a, "a/b.rs", ResourceKind::File), None);
+            assert_eq!(class(&without_a, "b/a.rs", ResourceKind::File), INTERIOR);
 
             let visible = subtree(SubtreeScan::builder());
-            assert_eq!(
-                class(&visible, ".hidden/leaf.rs", ResourceKind::File),
-                CoverageClass::Outside
-            );
-            assert_eq!(class(&visible, "src/.secret", ResourceKind::Dir), CoverageClass::Outside);
-            assert_eq!(class(&visible, "src/leaf.rs", ResourceKind::File), CoverageClass::Interior);
+            assert_eq!(class(&visible, ".hidden/leaf.rs", ResourceKind::File), None);
+            assert_eq!(class(&visible, "src/.secret", ResourceKind::Dir), None);
+            assert_eq!(class(&visible, "src/leaf.rs", ResourceKind::File), INTERIOR);
         }
 
         /// A name above the target is read as a directory and the target as its own kind: a file
@@ -349,23 +332,23 @@ mod tests {
         #[test]
         fn a_name_above_the_target_is_read_as_a_directory() {
             let sources = subtree(SubtreeScan::builder().pattern(glob("src/**/*.rs")));
-            assert_eq!(class(&sources, "src/lib.rs", ResourceKind::File), CoverageClass::Interior);
+            assert_eq!(class(&sources, "src/lib.rs", ResourceKind::File), INTERIOR);
             assert_eq!(
                 class(&sources, "lib.rs", ResourceKind::File),
-                CoverageClass::Outside,
+                None,
                 "the pattern reads a file's whole path",
             );
 
             let rust = subtree(SubtreeScan::builder().pattern(glob("*.rs")));
             assert_eq!(
                 class(&rust, "src/foo/deeper.rs", ResourceKind::File),
-                CoverageClass::Interior,
+                INTERIOR,
                 "the glob's `*` crosses a `/`",
             );
 
             let logs = chain("/srv/*/*.log");
-            assert_eq!(class(&logs, "app1/x.log", ResourceKind::File), CoverageClass::Interior);
-            assert_eq!(class(&logs, "app1/x.txt", ResourceKind::File), CoverageClass::Outside);
+            assert_eq!(class(&logs, "app1/x.log", ResourceKind::File), INTERIOR);
+            assert_eq!(class(&logs, "app1/x.txt", ResourceKind::File), None);
         }
 
         /// The names are read from the anchor down: each prefix is the path from the anchor, as an
@@ -375,20 +358,14 @@ mod tests {
             let under_target = subtree(SubtreeScan::builder().exclude(glob("target/**")));
             assert_eq!(
                 class(&under_target, "target", ResourceKind::Dir),
-                CoverageClass::Interior,
+                INTERIOR,
                 "`target/**` matches what lies under `target`, not `target` itself",
             );
-            assert_eq!(
-                class(&under_target, "target/foo", ResourceKind::Dir),
-                CoverageClass::Outside
-            );
+            assert_eq!(class(&under_target, "target/foo", ResourceKind::Dir), None);
 
             let logs = chain("/srv/*/data/*/log");
-            assert_eq!(
-                class(&logs, "app1/data/box1/log", ResourceKind::Dir),
-                CoverageClass::Boundary
-            );
-            assert_eq!(class(&logs, "app1/etc", ResourceKind::Dir), CoverageClass::Outside);
+            assert_eq!(class(&logs, "app1/data/box1/log", ResourceKind::Dir), BOUNDARY);
+            assert_eq!(class(&logs, "app1/etc", ResourceKind::Dir), None);
         }
 
         /// An admitted directory is a boundary where its shape stops descending, and what lies under
@@ -396,27 +373,27 @@ mod tests {
         #[test]
         fn a_directory_is_a_boundary_where_its_shape_stops_descending() {
             let unbounded = subtree(SubtreeScan::builder());
-            assert_eq!(class(&unbounded, "a/b/c", ResourceKind::Dir), CoverageClass::Interior);
+            assert_eq!(class(&unbounded, "a/b/c", ResourceKind::Dir), INTERIOR);
 
             let one_deep = subtree(SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
-            assert_eq!(class(&one_deep, "sub", ResourceKind::Dir), CoverageClass::Boundary);
-            assert_eq!(class(&one_deep, "f.rs", ResourceKind::File), CoverageClass::Interior);
-            assert_eq!(class(&one_deep, "sub/deep", ResourceKind::Dir), CoverageClass::Outside);
+            assert_eq!(class(&one_deep, "sub", ResourceKind::Dir), BOUNDARY);
+            assert_eq!(class(&one_deep, "f.rs", ResourceKind::File), INTERIOR);
+            assert_eq!(class(&one_deep, "sub/deep", ResourceKind::Dir), None);
 
             let two_deep = subtree(SubtreeScan::builder().max_depth(NonZeroU32::new(2)));
-            assert_eq!(class(&two_deep, "d1", ResourceKind::Dir), CoverageClass::Interior);
-            assert_eq!(class(&two_deep, "d1/d2", ResourceKind::Dir), CoverageClass::Boundary);
+            assert_eq!(class(&two_deep, "d1", ResourceKind::Dir), INTERIOR);
+            assert_eq!(class(&two_deep, "d1/d2", ResourceKind::Dir), BOUNDARY);
 
             let logs = chain("/srv/*/log");
-            assert_eq!(class(&logs, "app1", ResourceKind::Dir), CoverageClass::Interior);
+            assert_eq!(class(&logs, "app1", ResourceKind::Dir), INTERIOR);
             assert_eq!(
                 class(&logs, "app1/log", ResourceKind::Dir),
-                CoverageClass::Boundary,
+                BOUNDARY,
                 "a matched directory is not explored",
             );
             assert_eq!(
                 class(&logs, "app1/log/below", ResourceKind::Dir),
-                CoverageClass::Outside,
+                None,
                 "nothing below a terminus is the chain's: a minted watch owns it",
             );
         }

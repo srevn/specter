@@ -110,7 +110,9 @@ impl WatchState {
                     event,
                 });
             }
-            _ => held.note(&EntryNote::new(Arc::clone(path), event), NoteOrigin::Event, turn),
+            (FsEvent::Changed(_), CoverageClass::Interior) | (FsEvent::Gone(_), _) => {
+                held.note(&EntryNote::new(Arc::clone(path), event), NoteOrigin::Event, turn);
+            }
         }
         if held.absorbs() {
             turn.say(Diagnostic::EventAbsorbedByRun {

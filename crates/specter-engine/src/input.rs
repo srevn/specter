@@ -4,6 +4,7 @@
 
 use crate::Engine;
 use crate::claim::reask_watch;
+use crate::coverage::covering_watches;
 use crate::step::Step;
 use crate::watch::{AnswerVerdict, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
@@ -76,8 +77,8 @@ impl Engine {
     ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
     ///    of another class reaches it only at a slot a wider claim shares, and has it look as a
     ///    listing's does.
-    /// 3. Each watch whose tree covers the slot ([`crate::coverage::covering_watches`]) is told the
-    ///    event in its turn ([`WatchState::on_event`]).
+    /// 3. Each watch whose tree covers the slot ([`covering_watches`]) is told the event in its turn
+    ///    ([`WatchState::on_event`]).
     fn on_fs_event(&mut self, id: ResourceId, event: FsEvent, step: &mut Step) {
         // A slot with no kind is one no watch was ever placed on, which no kernel notes.
         let Some((path, kind)) = self.tree.get(id).and_then(|resource| {
@@ -92,13 +93,8 @@ impl Engine {
             FsEvent::Gone(_) => self.depart(id, step),
         }
 
-        let covering = crate::coverage::covering_watches(
-            &self.tree,
-            &self.watches,
-            id,
-            kind,
-            &mut self.coverage_scratch,
-        );
+        let covering =
+            covering_watches(&self.tree, &self.watches, id, kind, &mut self.coverage_scratch);
         if covering.is_empty() && step.descents.is_empty() && step.doubts.is_empty() {
             // No consumer: no watch covers the slot, and the note sent no watch down its path, to
             // find its anchor or to say whether it still holds it — a claim that does nothing with
