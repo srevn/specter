@@ -28,8 +28,8 @@ pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use path::Prefix;
 use specter_core::{
-    ClassSet, DescentWitness, Diff, ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters,
-    WatchRef, WatchRequest, WatchTarget,
+    ClassSet, DescentWitness, Diff, MintEntry, ResourceId, ResourceKind, ScanConfig, WatchId,
+    WatchParameters, WatchRef, WatchRequest, WatchTarget,
 };
 use state::{
     ActiveBurst, AnchorState, AwaitVerdict, Deadline, DescentState, EntryNote, MintNarration,
@@ -130,20 +130,24 @@ impl Watch {
     }
 
     /// The match `dynamic`, the dynamic watch numbered `template`, mints at `anchor`, the slot of
-    /// `path`, having seen `witness` of its path: named for `dynamic` and `path`, holding the scan
-    /// and the mask `dynamic` stamps, and running its parameters, through it. `None` where `dynamic`
-    /// mints nothing.
+    /// `path`: named for `dynamic` and `path`, holding the scan and the mask `dynamic` stamps, and
+    /// running its parameters, through it. It has seen of its path what its `entry` into the set
+    /// says: an enumeration pins cold, and an appearance is measured against absence, and runs.
+    /// `None` where `dynamic` mints nothing.
     ///
     /// The one constructor that names a dynamic watch, so a watch's origin is the engine's to write,
     /// never a request's; and what it founds runs, so no match mints, and a removal's cascade is
     /// one deep.
     #[must_use]
     pub(crate) fn minted(
-        template: WatchId, dynamic: &Self, anchor: ResourceId, path: Arc<Path>,
-        witness: DescentWitness,
+        template: WatchId, dynamic: &Self, anchor: ResourceId, path: Arc<Path>, entry: MintEntry,
     ) -> Option<Self> {
         let Reaction::Mint { spec, .. } = &dynamic.state.reaction else {
             return None;
+        };
+        let witness = match entry {
+            MintEntry::Enumerated => DescentWitness::Unobserved,
+            MintEntry::Appeared => DescentWitness::Appeared,
         };
         Some(Self {
             seat: Seat {

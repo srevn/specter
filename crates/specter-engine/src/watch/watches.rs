@@ -430,14 +430,9 @@ mod tests {
     /// of `path`.
     fn minted(watches: &Watches, template: WatchId, resource: ResourceId, path: &str) -> Watch {
         let dynamic = watches.get(template).expect("a filed dynamic watch");
-        Watch::minted(
-            template,
-            dynamic,
-            resource,
-            Arc::from(Path::new(path)),
-            DescentWitness::Unobserved,
-        )
-        .expect("a dynamic watch mints")
+        let path = Arc::from(Path::new(path));
+        Watch::minted(template, dynamic, resource, path, MintEntry::Enumerated)
+            .expect("a dynamic watch mints")
     }
 
     /// What `watch` holds of its anchor, written by `write` as a turn writes it ([`Watches::lend`]).

@@ -8,8 +8,8 @@ use crate::tree::Tree;
 use crate::watch::{HeldAnchor, Watch, Watches};
 use smallvec::SmallVec;
 use specter_core::{
-    CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ResourceId, ResourceKind, ScanPath, WatchId, WatchRequest, Watcher,
+    CorrelationId, DetachReason, Diagnostic, MintEntry, ProbeCorrelation, ResourceId, ResourceKind,
+    ScanPath, WatchId, WatchRequest, Watcher,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -85,24 +85,18 @@ impl Engine {
     /// no match there (the pass's dedup); nothing is resolved or parsed here.
     ///
     /// The match takes its listing's word for its anchor and no look: it claims the terminus
-    /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer, having seen of
-    /// its path what the entry says — an enumeration pins cold, an appearance is measured against
-    /// absence and runs.
+    /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer.
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `WatchAttached`.
     pub(crate) fn mint(
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
         step: &mut Step,
     ) {
-        let witness = match entry {
-            MintEntry::Enumerated => DescentWitness::Unobserved,
-            MintEntry::Appeared => DescentWitness::Appeared,
-        };
         // Taken while the dynamic watch is at hand: the pass's line follows the match's filing, which
         // takes the engine whole.
         let Some((watch, reference)) = self.watches.get(template).and_then(|dynamic| {
             let path = self.tree.path_of(terminus)?;
-            let watch = Watch::minted(template, dynamic, terminus, path, witness)?;
+            let watch = Watch::minted(template, dynamic, terminus, path, entry)?;
             Some((watch, dynamic.reference(template)))
         }) else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
