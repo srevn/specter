@@ -153,11 +153,17 @@ impl HeldAnchor {
 
     /// Its burst, where it is in one past its fire.
     #[must_use]
-    pub(crate) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
+    pub(super) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
         match &self.burst {
             Some(ActiveBurst::PostFire(burst)) => Some(burst),
             Some(ActiveBurst::PreFire(_)) | None => None,
         }
+    }
+
+    /// Whether its burst is past its fire: its run awaited, or the read after it.
+    #[must_use]
+    pub(crate) const fn is_past_fire(&self) -> bool {
+        self.post_fire_burst().is_some()
     }
 
     /// True iff its burst is held in `Draining`.
@@ -180,7 +186,7 @@ impl HeldAnchor {
     /// its fire back, or past its fire.
     #[must_use]
     pub(in crate::watch) const fn has_concluded(&self) -> bool {
-        self.is_draining() || self.post_fire_burst().is_some()
+        self.is_draining() || self.is_past_fire()
     }
 
     /// How many commands of the run the watch awaits have not ended; `None` where it awaits none. A

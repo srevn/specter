@@ -161,7 +161,7 @@ impl WatchState {
             // is on. Past its fire the view is the tree its run was decided on, and the read to come
             // says what the name holds.
             (AnchorState::Held(held), SlotNews::Kept(bound)) => {
-                if held.post_fire_burst().is_none()
+                if !held.is_past_fire()
                     && held.compare(anchor, bound, turn) == Some(ViewVerdict::Other)
                 {
                     self.hold_anchor(bound.kind(), turn);

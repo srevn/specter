@@ -113,9 +113,10 @@ pub fn assert_invariants(engine: &Engine) {
         );
         // A run keeps a hold whose anchor is away or refused, until its read has answered.
         assert!(
-            watch.state.held().is_none_or(|held| {
-                held.post_fire_burst().is_some() || tree.is_bound(watch.seat.anchor)
-            }),
+            watch
+                .state
+                .held()
+                .is_none_or(|held| held.is_past_fire() || tree.is_bound(watch.seat.anchor)),
             "a watch holds its anchor, whose slot is unbound: {id:?} on {}",
             watch.seat.path.display(),
         );

@@ -288,7 +288,7 @@ fn burst_account(
     burst: &PreFireBurst, debt: &ViewDebt, settle: Duration, now: Instant,
 ) -> BurstAccount {
     BurstAccount {
-        opened: burst.opened.as_ref().map(|WindowOpening { at, origin }| WindowAccount {
+        opened: burst.opened().map(|WindowOpening { at, origin }| WindowAccount {
             quiet_ms: millis(now.saturating_duration_since(*at)),
             opened_by: origin.by,
             opened_path: origin.path.clone(),

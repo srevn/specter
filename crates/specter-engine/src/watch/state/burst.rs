@@ -57,7 +57,7 @@ pub(in crate::watch) struct PreFireBurst {
     pub(super) phase: PreFirePhase,
     /// When the window last opened, by what, and at which entry: an event, or a commit that reopened
     /// it. `None` where nothing has asked the burst for quiet: its window is closed.
-    pub(in crate::watch) opened: Option<WindowOpening>,
+    pub(super) opened: Option<WindowOpening>,
     /// The earliest instant the burst's next read may start: its birth, or the last read of its tree
     /// whole, anew ([`Self::renew`]); a look's rest, counted from the look's answer ([`Self::pace`]);
     /// or a `settle` after a walk that could not read.
@@ -145,7 +145,7 @@ pub(crate) enum NoteOrigin {
 /// hold the burst's window open: where a read outlasts `max_settle` its run would be forced in turn,
 /// and each after it, without end, over a tree nothing else writes.
 #[derive(Debug)]
-pub(crate) struct PostFireBurst {
+pub(in crate::watch) struct PostFireBurst {
     /// Which phase the burst is in: written at its birth, and as the read after the run is sent
     /// ([`crate::watch::HeldAnchor::wait_for_rebase`]).
     pub(super) phase: PostFirePhase,
@@ -283,7 +283,7 @@ impl Run {
 /// Verdict of one `EffectComplete` against the run a watch awaits, its route resolved by the call
 /// that counts it.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum AwaitVerdict {
+pub(in crate::watch) enum AwaitVerdict {
     /// Counted; the run has more in flight.
     Decremented,
     /// The run's last completion, and how its commands ended.
@@ -364,6 +364,11 @@ impl PreFireBurst {
     #[must_use]
     pub(in crate::watch) const fn deadline(&self) -> Deadline {
         self.deadline
+    }
+
+    #[must_use]
+    pub(in crate::watch) const fn opened(&self) -> Option<&WindowOpening> {
+        self.opened.as_ref()
     }
 
     /// The instant the burst next acts with nothing said to it: its bound while armed, or the instant
@@ -552,7 +557,7 @@ impl ActiveBurst {
     /// opens ([`PostFirePhase::Rebasing`]).
     pub(super) const fn opened(&self) -> Option<&WindowOpening> {
         match self {
-            Self::PreFire(burst) => burst.opened.as_ref(),
+            Self::PreFire(burst) => burst.opened(),
             Self::PostFire(burst) => match &burst.phase {
                 PostFirePhase::Awaiting(_) => None,
                 PostFirePhase::Rebasing { opened, .. } => opened.as_ref(),

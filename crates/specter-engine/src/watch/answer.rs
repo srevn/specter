@@ -69,7 +69,7 @@ impl WatchState {
                 self.lose_anchor(denial, turn);
                 AnswerVerdict::Taken
             }
-            Ok(answer) if held.post_fire_burst().is_some() => {
+            Ok(answer) if held.is_past_fire() => {
                 held.on_rebase_answer(answer, baseline, turn);
                 AnswerVerdict::Taken
             }
