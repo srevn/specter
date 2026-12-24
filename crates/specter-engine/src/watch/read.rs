@@ -22,7 +22,10 @@ use std::sync::Arc;
 /// unbound.
 #[derive(Debug)]
 pub(super) struct UnwatchedEntries<I> {
-    /// The classes of the shape's proof the mask leaves unannounced ([`Seat::unannounced`]).
+    /// The classes of the shape's proof object ([`specter_core::ScanConfig::proof_classes`]) the
+    /// mask does not announce: none where a watch speaks for each entry it is on. In each it holds,
+    /// no watch speaks for any entry — every leaf, without `content`; every listing, without
+    /// `structure`.
     pub(super) unannounced: ClassSet,
     /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
     /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
@@ -53,7 +56,7 @@ impl Seat {
     ) -> UnwatchedEntries<impl Iterator<Item = &'t Arc<Path>>> {
         let key = ClaimKey::Descendant(id);
         UnwatchedEntries {
-            unannounced: self.unannounced(),
+            unannounced: self.scan_config.proof_classes() - self.events,
             entries: tree.unbound().filter_map(move |slot| {
                 let resource = tree.get(slot)?;
                 resource.claims().contains_key(&key).then_some(resource.path())
@@ -341,6 +344,53 @@ pub(super) fn walk(
 
 #[cfg(test)]
 mod tests {
+    /// The classes a mask leaves unannounced ([`Seat::unwatched_entries`]), by the shape's proof.
+    mod unannounced {
+        use crate::testkit::{anchor_request, discovery_request};
+        use crate::tree::Tree;
+        use crate::watch::Watch;
+        use specter_core::{ClassSet, ResourceId, WatchId, WatchRequest};
+
+        /// What no kernel watch speaks for at any entry of the tree of the watch `request` founds.
+        fn unannounced(request: &WatchRequest) -> ClassSet {
+            let seat = Watch::requested(ResourceId::default(), request).seat;
+            seat.unwatched_entries(WatchId::default(), &Tree::default()).unannounced
+        }
+
+        /// Over a subtree, what [`ClassSet::SUBTREE_CHANGES`] holds beyond the mask: `metadata` is
+        /// no class of the proof.
+        #[test]
+        fn is_what_a_subtrees_proof_holds_beyond_the_mask() {
+            let unannounced =
+                |events| unannounced(&WatchRequest { events, ..anchor_request("w", "/w") });
+
+            assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "none announced");
+            assert_eq!(
+                unannounced(ClassSet::STRUCTURE),
+                ClassSet::CONTENT,
+                "without content, no watch speaks for a leaf",
+            );
+            assert_eq!(
+                unannounced(ClassSet::CONTENT),
+                ClassSet::STRUCTURE,
+                "without structure, no watch speaks for a listing",
+            );
+            assert_eq!(unannounced(ClassSet::CONTENT | ClassSet::METADATA), ClassSet::STRUCTURE);
+            assert_eq!(unannounced(ClassSet::STRUCTURE | ClassSet::METADATA), ClassSet::CONTENT);
+            assert_eq!(unannounced(ClassSet::SUBTREE_CHANGES), ClassSet::EMPTY);
+            let all = ClassSet::SUBTREE_CHANGES | ClassSet::METADATA;
+            assert_eq!(unannounced(all), ClassSet::EMPTY);
+        }
+
+        /// A chain's proof object is its match set, whose changes are all `structure`: so the mask
+        /// that leaves `content` unannounced on a subtree is a chain's whole mask, and every kernel
+        /// watch on it speaks for the set.
+        #[test]
+        fn is_nothing_over_a_chain() {
+            assert_eq!(unannounced(&discovery_request("disc", "/srv/*/log")), ClassSet::EMPTY);
+        }
+    }
+
     /// Where a walk roots over what it is sent to read, and what it reads afresh there, over the
     /// listing of `/root` each test builds: paths root at the deepest directory on the way to their
     /// component-LCA that the listing holds as read, and are read as chains; with no listing, or

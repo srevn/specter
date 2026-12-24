@@ -223,14 +223,6 @@ impl Seat {
     fn reference(&self, id: WatchId, origin: &WatchOrigin) -> WatchRef {
         WatchRef { name: Arc::clone(&self.name), id, minted_by: origin.minted_by() }
     }
-
-    /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
-    /// not announce: none where a watch speaks for each entry it is on. In each it holds, no watch
-    /// speaks for any entry — every leaf, without `content`; every listing, without `structure`.
-    #[must_use]
-    fn unannounced(&self) -> ClassSet {
-        self.scan_config.proof_classes() - self.events
-    }
 }
 
 impl WatchOrigin {
@@ -470,49 +462,6 @@ mod tests {
         let history = state.history();
         assert!(history.last_fired_at.is_none(), "no fire timestamp");
         assert_eq!(history.fire_count, 0, "no cumulative fires");
-    }
-
-    /// For the `Subtree` shape, [`Seat::unannounced`] is what [`ClassSet::SUBTREE_CHANGES`] holds
-    /// beyond the mask: `metadata` is no class of the proof. (The shape dispatch — a `MatchChain`
-    /// watch under the identical masks — is pinned by [`unannounced_dispatches_on_scan_shape`].)
-    #[test]
-    fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
-        let resource = ResourceId::default();
-        let unannounced = |events| {
-            let request = WatchRequest { events, ..anchor_request("w", "/w") };
-            Watch::requested(resource, &request).seat.unannounced()
-        };
-
-        assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "no class announced");
-        assert_eq!(
-            unannounced(ClassSet::STRUCTURE),
-            ClassSet::CONTENT,
-            "without content, no watch speaks for a leaf",
-        );
-        assert_eq!(
-            unannounced(ClassSet::CONTENT),
-            ClassSet::STRUCTURE,
-            "without structure, no watch speaks for a listing",
-        );
-        assert_eq!(unannounced(ClassSet::CONTENT | ClassSet::METADATA), ClassSet::STRUCTURE);
-        assert_eq!(unannounced(ClassSet::STRUCTURE | ClassSet::METADATA), ClassSet::CONTENT);
-        assert_eq!(unannounced(ClassSet::SUBTREE_CHANGES), ClassSet::EMPTY);
-        assert_eq!(unannounced(ClassSet::SUBTREE_CHANGES | ClassSet::METADATA), ClassSet::EMPTY);
-    }
-
-    /// The classes are shape-owned: a `MatchChain` watch's proof object is the match set, whose
-    /// changes are all `structure` — so the STRUCTURE-only mask that leaves `content` unannounced
-    /// on a `Subtree` (the sibling test above) is a chain's whole mask, and every kernel watch on
-    /// it speaks for the set.
-    #[test]
-    fn unannounced_dispatches_on_scan_shape() {
-        let resource = ResourceId::default();
-        let chain = Watch::requested(resource, &discovery_request("disc", "/srv/*/log"));
-        assert_eq!(
-            chain.seat.unannounced(),
-            ClassSet::EMPTY,
-            "STRUCTURE covers MEMBERSHIP_CHANGES — every watch speaks for the match set",
-        );
     }
 
     /// [`WatchState::holds_ancestors_as`], an arm a row: a burst past its fire holds, whatever it
