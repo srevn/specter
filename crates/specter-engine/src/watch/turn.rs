@@ -138,7 +138,7 @@ impl<'s> Turn<'s> {
         self.step.asks.contains_key(&resource)
     }
 
-    /// The path of `resource`, a directory of the watch's path or an entry of its view, which its
+    /// The path of `resource`, a slot of the watch's path or of an entry of its view, which its
     /// anchor's slot or its claim there holds live. `None` where the Tree lost it, the engine's own
     /// fault, loud in a debug build at the reader: what was to be said of it goes unsaid.
     #[track_caller]

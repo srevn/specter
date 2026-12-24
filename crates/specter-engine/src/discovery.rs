@@ -38,8 +38,6 @@ use specter_core::{
     UnwatchableKind, WatchId,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::Arc;
 
 /// A match a watch can anchor: its slot, and the kind its listing gives.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,18 +51,21 @@ struct Match {
     entry: MintEntry,
 }
 
-/// A match no watch can anchor ([`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]), kept
-/// as its directory's path and its name: it may have no slot, and the two are joined only for the
-/// line a dynamic watch makes once.
+/// A match no watch can anchor ([`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]), by
+/// its directory's slot and its name: it takes no slot, and its path is spelled only for the line a
+/// dynamic watch makes once.
 #[derive(Debug)]
 pub(crate) struct UnsupportedMatch {
-    pub(crate) dir: Arc<Path>,
+    pub(crate) dir: ResourceId,
     pub(crate) name: CompactString,
     pub(crate) kind: UnwatchableKind,
 }
 
 /// What a certified snapshot says of a pattern, read beside the Tree and the baseline.
-#[derive(Debug, Default)]
+///
+/// [`Self::resolve`] alone makes one, of a listing: a pass over a set that none answered for would
+/// remove every match its dynamic watch holds.
+#[derive(Debug)]
 pub(crate) struct MatchSet {
     /// The matches a watch can anchor, in path order: the order a pass mints in.
     matched: Vec<Match>,
@@ -86,7 +87,12 @@ impl MatchSet {
         tree: &mut Tree, anchor: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
         miss: MintEntry, terminus_depth: u32,
     ) -> Self {
-        let mut set = Self::default();
+        let mut set = Self {
+            matched: Vec::new(),
+            resources: BTreeSet::new(),
+            denied: SmallVec::new(),
+            unsupported: None,
+        };
         set.resolve_level(tree, anchor, listing, prior, miss, terminus_depth);
         set
     }
@@ -107,7 +113,7 @@ impl MatchSet {
                     }
                     Err(kind) => {
                         self.unsupported.get_or_insert_with(|| UnsupportedMatch {
-                            dir: tree.path_of(resource).expect("the walk stands on live slots"),
+                            dir: resource,
                             name: name.clone(),
                             kind,
                         });
@@ -156,7 +162,7 @@ fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
 }
 
 impl Engine {
-    /// The pass the dynamic watch `discovery` owes as it concludes: the matches it holds are brought
+    /// The pass the dynamic watch `template` owes as it concludes: the matches it holds are brought
     /// to `matches`, those its view lists. Each it lacks is minted ([`Self::mint`]); each a listing
     /// certifies absent ([`MatchSet::certifies_absent`]) is detached under
     /// [`DetachReason::MatchVanished`], which its detach says; and the dynamic watch is told what
@@ -169,19 +175,19 @@ impl Engine {
     /// No unchanged hash skips a pass: a first walk's view is its baseline, and owes every mint;
     /// and a matched file's size and mtime move the hash where a pass reads names and kinds alone.
     pub(crate) fn reconcile_matches(
-        &mut self, discovery: WatchId, matches: &MatchSet, step: &mut Step,
+        &mut self, template: WatchId, matches: MatchSet, step: &mut Step,
     ) {
         for &Match { resource, kind, entry } in &matches.matched {
             // What it minted here is held at this slot, whatever its watch holds of it: a match that
             // waits for its anchor, or rests on a refusal, is held there still.
-            if self.watches.minted_at(discovery, resource).is_none() {
-                self.mint(discovery, resource, kind, entry, step);
+            if self.watches.minted_at(template, resource).is_none() {
+                self.mint(template, resource, kind, entry, step);
             }
         }
         // Collected before the first detach, which writes the set it is read from.
         let vanished: SmallVec<[WatchId; 4]> = self
             .watches
-            .minted(discovery)
+            .minted(template)
             .filter(|&(anchor, _)| matches.certifies_absent(&self.tree, anchor))
             .map(|(_, watch)| watch)
             .collect();
@@ -189,9 +195,9 @@ impl Engine {
             self.detach(watch, DetachReason::MatchVanished, step);
         }
         // Counted once the pass has reaped, or what vanished would count toward the fan-out.
-        let minted_count = self.watches.minted(discovery).len();
-        self.lend(discovery, step, |state, turn| {
-            state.close_pass(minted_count, matches.unsupported.as_ref(), turn);
+        let minted_count = self.watches.minted(template).len();
+        self.lend(template, step, |state, turn| {
+            state.close_pass(minted_count, matches.unsupported, turn);
         });
     }
 }
@@ -207,7 +213,6 @@ mod tests {
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
     use specter_core::{EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, UnwatchableKind};
-    use std::path::Path;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
     fn anchored() -> (Tree, ResourceId) {
@@ -249,8 +254,8 @@ mod tests {
         );
         let skipped = set.unsupported.expect("a fifo and a symlink match");
         assert_eq!(
-            (&*skipped.dir, skipped.name.as_str(), skipped.kind),
-            (Path::new("/srv"), "c", UnwatchableKind::Special),
+            (skipped.dir, skipped.name.as_str(), skipped.kind),
+            (srv, "c", UnwatchableKind::Special),
         );
         assert_eq!(
             (tree.find(srv, "c"), tree.find(srv, "d")),

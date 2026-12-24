@@ -180,7 +180,7 @@ impl WatchState {
     /// and that its matches grew past [`FANOUT_WARNING_THRESHOLD`]; and its enumeration closes, the
     /// set the pass leaves being certified.
     pub(crate) fn close_pass(
-        &mut self, minted_count: usize, unsupported: Option<&UnsupportedMatch>, turn: &mut Turn<'_>,
+        &mut self, minted_count: usize, unsupported: Option<UnsupportedMatch>, turn: &mut Turn<'_>,
     ) {
         let Reaction::Mint { state, .. } = &mut self.reaction else {
             debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
@@ -188,11 +188,12 @@ impl WatchState {
         };
         if let Some(UnsupportedMatch { dir, name, kind }) = unsupported
             && state.narrate_once(MintNarration::UnsupportedAnchorKind)
+            && let Some(dir) = turn.path_of(dir)
         {
             turn.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
                 watch: turn.reference(),
                 path: dir.join(name.as_str()).into(),
-                kind: *kind,
+                kind,
             });
         }
         // The count first: a pass below the threshold leaves its line unmade.

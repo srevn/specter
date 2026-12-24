@@ -121,7 +121,7 @@ impl Engine {
         let ProbeResponse { owner: id, correlation, outcome } = response;
         match self.lend(id, step, |state, turn| state.on_answer(correlation, outcome, turn)) {
             Some(AnswerVerdict::Taken) => {}
-            Some(AnswerVerdict::OwesPass(matches)) => self.reconcile_matches(id, &matches, step),
+            Some(AnswerVerdict::OwesPass(matches)) => self.reconcile_matches(id, matches, step),
             Some(AnswerVerdict::OwesRun(reason)) => self.fire(id, &reason, step),
             Some(AnswerVerdict::Stale) | None => {
                 step.say(Diagnostic::StaleProbeResponse { owner: id, correlation });
