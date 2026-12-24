@@ -61,7 +61,7 @@ impl Baseline {
     /// Whether it holds `view`, by hash, so that a burst over it owes no run. A view implies a
     /// baseline, a first one setting one never set ([`Self::note_first_view`]).
     #[must_use]
-    pub(super) fn holds(&self, view: &TreeSnapshot) -> bool {
+    fn holds(&self, view: &TreeSnapshot) -> bool {
         match self {
             Self::Unset => true,
             Self::Absent => false,
