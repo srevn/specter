@@ -6,11 +6,11 @@ use crate::counter::MonotonicCounter;
 use crate::discovery::MatchSet;
 use crate::step::{ProbeOp, Step};
 use crate::tree::{ClaimKey, Tree};
+use crate::watch::read::walk;
 use crate::watch::{Baseline, HeldAnchor, PathScope, Seat, Walk, Watch, WatchOrigin, WatchState};
 use specter_core::{
-    ClassSet, Diagnostic, EntryPath, MintEntry, PriorDir, ProbeCorrelation, ProbeRead,
-    ProbeRequest, ProofObligation, ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId,
-    WatchRef, listing_at,
+    ClassSet, Diagnostic, MintEntry, PriorDir, ProbeCorrelation, ProbeRead, ProbeRequest,
+    ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -191,12 +191,14 @@ impl<'s> Turn<'s> {
     }
 
     /// A walk of what the watch holds of its anchor, `held`, is minted and asked of the prober, to
-    /// read `obligation` afresh at `root`: a file anchor's `lstat`, or a walk over the view's listing
-    /// at its root. Handed back for the phase that waits for it, by the number its answer echoes.
+    /// read `read`: a file anchor's `lstat`, or a walk over the view's listing at its root
+    /// ([`walk`]). Handed back for the phase that waits for it, by the number its answer echoes;
+    /// `None`, and nothing asked, where `read` holds nothing.
     #[must_use = "a walk no phase waits for is answered for nothing"]
-    pub(super) fn send_walk(
-        &mut self, held: &HeldAnchor, root: EntryPath, obligation: ProofObligation,
-    ) -> Walk {
+    pub(super) fn send_walk(&mut self, held: &HeldAnchor, read: PathScope) -> Option<Walk> {
+        let view = held.view_dir();
+        let (root, obligation) = walk(view, &self.seat.path, read)?;
+        let prior = view.and_then(|view| listing_at(view, root.segments())).cloned();
         let walk = Walk { correlation: self.correlations.next(), root, sent: self.step.now };
         self.step.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest {
@@ -208,16 +210,13 @@ impl<'s> Turn<'s> {
                     ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
                         root: walk.root.clone(),
                         scan_config: Arc::clone(&self.seat.scan_config),
-                        prior: held
-                            .view_dir()
-                            .and_then(|view| listing_at(view, walk.root.segments()))
-                            .cloned(),
+                        prior,
                         obligation,
                     }),
                 },
             },
         });
-        walk
+        Some(walk)
     }
 
     /// The walk the watch has in flight is let go: no answer of it is to come.

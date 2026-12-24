@@ -254,24 +254,17 @@ impl HeldAnchor {
         }
     }
 
-    /// The burst before its fire sends a read of `reach`, in place of any walk in flight, and waits
-    /// for its answer ([`Self::wait_for_read`]). What the read takes is one value
-    /// ([`Self::take_read`]), from which the walk's root and its obligation follow ([`walk`]).
+    /// The burst before its fire sends a read of `reach`, in place of any walk in flight: what it
+    /// takes ([`Self::take_read`]) is asked of the prober ([`Turn::send_walk`]), and its answer
+    /// waited for ([`Self::wait_for_read`]).
     fn send_read(&mut self, reach: Reach, turn: &mut Turn<'_>) {
         // Had of the burst before the prober is asked, which takes a walk in place of its owner's
         // last: one sent past a fire would lose the read that burst waits for.
-        let Some(read) = self.take_read(reach, || turn.unwatched()) else {
-            return;
-        };
-        // A burst is born over something said or owed, and its conclusion alone discharges it: a
-        // read of nothing is a should-never, which degrades to the whole subtree.
-        let (root, obligation) =
-            walk(self.view_dir(), &turn.seat().path, read).unwrap_or_else(|| {
-                debug_assert!(false, "send_read: nothing to read (watch = {:?})", turn.id());
-                (EntryPath::BASE, ProofObligation::WholeSubtree)
-            });
-        let walk = turn.send_walk(self, root, obligation);
-        self.wait_for_read(reach, walk);
+        if let Some(read) = self.take_read(reach, || turn.unwatched())
+            && let Some(walk) = turn.send_walk(self, read)
+        {
+            self.wait_for_read(reach, walk);
+        }
     }
 
     /// The run is over, and its one read is sent at once, with no event to wait a settle on: what
@@ -283,11 +276,9 @@ impl HeldAnchor {
         let Some(read) = self.take_rebase(|| turn.unwatched()) else {
             return;
         };
-        if let Some((root, obligation)) = walk(self.view_dir(), &turn.seat().path, read) {
-            let walk = turn.send_walk(self, root, obligation);
-            self.wait_for_rebase(walk);
-        } else {
-            self.end_burst(turn.now(), turn.spec());
+        match turn.send_walk(self, read) {
+            Some(walk) => self.wait_for_rebase(walk),
+            None => self.end_burst(turn.now(), turn.spec()),
         }
     }
 }
@@ -312,8 +303,8 @@ fn listed_ancestor(listing: &Arc<DirSnapshot>, below: &Path) -> EntryPath {
 }
 
 /// Where a walk sent to read `read` roots, and what it must read afresh there — one value, so the
-/// two cannot diverge — on either side of the fire, over `view`, the listing a watch's view holds
-/// of its anchor, the directory at `base`; `None` where `read` holds nothing:
+/// two cannot diverge — on either side of the fire ([`Turn::send_walk`]), over `view`, the listing
+/// a watch's view holds of its anchor, the directory at `base`; `None` where `read` holds nothing:
 ///
 /// - The whole subtree owed → the anchor, `WholeSubtree`.
 /// - Nothing to read → `None`, before the listing is asked for: a file anchor's empty read is no
@@ -328,7 +319,7 @@ fn listed_ancestor(listing: &Arc<DirSnapshot>, below: &Path) -> EntryPath {
 ///   Graftability is read where it is defined: the response splices into the view at the root, which
 ///   takes a read listing at every hop, and the emission ships the root's own listing as the walk's
 ///   prior. The descent moves the root only up from the LCA, so no chain is clipped.
-fn walk(
+pub(super) fn walk(
     view: Option<&Arc<DirSnapshot>>, base: &Path, read: PathScope,
 ) -> Option<(EntryPath, ProofObligation)> {
     let PathScope::Paths(paths) = read else {

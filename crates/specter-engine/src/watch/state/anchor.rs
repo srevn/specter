@@ -443,6 +443,10 @@ impl HeldAnchor {
     /// what it reads, a look's ([`ViewDebt::look`]) or a closing read's ([`ViewDebt::closing_read`]),
     /// `unwatched` answering what no kernel watch speaks for. `None`, its caller's breach, where no
     /// burst before its fire is there to wait for it.
+    ///
+    /// It holds something: a burst is born over what was said or is owed, and its conclusion alone
+    /// discharges that. One that holds nothing is a breach, loud in a debug build; a release one
+    /// takes the whole subtree, for a burst goes on by the read it sends alone.
     #[must_use]
     pub(in crate::watch) fn take_read(
         &mut self, reach: Reach, unwatched: impl FnOnce() -> PathScope,
@@ -453,6 +457,10 @@ impl HeldAnchor {
             Reach::Close => debt.closing_read(unwatched),
         };
         debt.cover(reach);
+        if read.is_empty() {
+            debug_assert!(false, "take_read: nothing to read: {:?}", self.burst);
+            return Some(PathScope::Whole);
+        }
         Some(read)
     }
 
@@ -996,7 +1004,8 @@ mod tests {
 
             assert_eq!(paths(&take(Reach::Look)), [Path::new(listing)]);
             assert_eq!(paths(&take(Reach::Close)), [Path::new("/w/f")], "what the look left");
-            assert!(take(Reach::Close).is_empty(), "all that was said is covered");
+            let left = held.debt.closing_read(PathScope::default);
+            assert!(left.is_empty(), "all that was said is covered: {left:?}");
         }
     }
 
