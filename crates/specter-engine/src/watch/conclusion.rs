@@ -6,7 +6,7 @@ use crate::discovery::UnsupportedMatch;
 use crate::watch::turn::Turn;
 use crate::watch::{
     AnchorState, AnswerVerdict, AwaitVerdict, Baseline, HeldAnchor, MintNarration, Reaction, Run,
-    RunEnd, StableReason, WatchState,
+    RunEnd, SpawnState, StableReason, WatchState,
 };
 use specter_core::{AbsorbMode, CorrelationId, Diagnostic, EffectOutcome};
 use std::time::Duration;
@@ -17,9 +17,8 @@ use std::time::Duration;
 const FANOUT_WARNING_THRESHOLD: usize = 1000;
 
 impl HeldAnchor {
-    /// Its burst concluded by `reason` ([`crate::watch::PreFireBurst::verdict`]) over the view its
-    /// closing read was taken into. Where it starts no run the watch settles it alone, and pins
-    /// ([`Self::pin_burst`]):
+    /// Its burst concluded by `reason` ([`StableReason`]) over the view its closing read was taken
+    /// into. Where it starts no run the watch settles it alone, and pins ([`Self::pin_burst`]):
     ///
     /// - a dynamic watch runs nothing, and owes a pass over the matches its view lists
     ///   ([`Turn::resolve_matches`]);
@@ -58,77 +57,15 @@ impl HeldAnchor {
         self.pin_burst(&reason, baseline, turn.now(), turn.spec());
         verdict
     }
-}
 
-impl WatchState {
-    /// Its burst concluded on a run, which is held back ([`crate::watch::HeldAnchor::drain_burst`]).
-    pub(crate) fn drain_burst(&mut self, turn: &Turn<'_>) {
-        let AnchorState::Held(held) = &mut self.anchor else {
-            debug_assert!(false, "drain_burst: no anchor held (watch = {:?})", turn.id());
-            return;
-        };
-        held.drain_burst();
-    }
-
-    /// Its burst, concluded by `reason`, crosses its fire and awaits `run`
-    /// ([`crate::watch::HeldAnchor::fire_burst`]), counted, for its Effects are out.
-    pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason, turn: &Turn<'_>) {
-        let Self { anchor: AnchorState::Held(held), reaction: Reaction::Spawn(state), .. } = self
-        else {
-            debug_assert!(false, "fire_burst: a watch that runs nothing (watch = {:?})", turn.id());
-            return;
-        };
-        state.record_fired(run.len(), turn.now());
-        held.fire_burst(run, reason);
-    }
-
-    /// Its burst, concluded by `reason`, starts no run, and pins
-    /// ([`crate::watch::HeldAnchor::pin_burst`]).
-    pub(crate) fn pin_burst(&mut self, reason: &StableReason, turn: &Turn<'_>) {
-        let Self { anchor: AnchorState::Held(held), baseline, .. } = self else {
-            debug_assert!(false, "pin_burst: no anchor held (watch = {:?})", turn.id());
-            return;
-        };
-        held.pin_burst(reason, baseline, turn.now(), turn.spec());
-    }
-
-    /// The command of the Effect minted `correlation` ended as `outcome` says, and counts toward
-    /// the run the watch awaits ([`crate::watch::HeldAnchor::note_effect_completion`]), whose last
-    /// ends it ([`Self::end_run`]). One no run awaits is said
-    /// ([`Diagnostic::EffectCompleteUnawaited`]), whatever the watch is and does.
-    pub(crate) fn on_effect_complete(
-        &mut self, correlation: CorrelationId, outcome: EffectOutcome, turn: &mut Turn<'_>,
+    /// The run the watch awaited is over, and ended as `end`: the watch keeps how, in `state`, and
+    /// says so where a command failed ([`Diagnostic::RunFailed`]); its baseline moves over the run's
+    /// input, but for what failed ([`Baseline::rebase`]); and the run's one read is sent
+    /// ([`Self::read_after_run`]).
+    fn end_run(
+        &mut self, end: RunEnd, baseline: &mut Baseline, state: &mut SpawnState,
+        turn: &mut Turn<'_>,
     ) {
-        let counted = self.held_mut().map_or(AwaitVerdict::Unawaited, |held| {
-            held.note_effect_completion(correlation, outcome, &turn.seat().path)
-        });
-        match counted {
-            AwaitVerdict::Decremented => {}
-            AwaitVerdict::Ended(end) => self.end_run(end, turn),
-            // A fault, as one delivered twice is: a run is awaited until its last completion.
-            AwaitVerdict::Unawaited => turn.say(Diagnostic::EffectCompleteUnawaited {
-                watch: turn.reference(),
-                correlation,
-                outcome,
-            }),
-        }
-    }
-
-    /// The run the watch awaited is over, and ended as `end`: the watch keeps how, and says so where
-    /// a command failed ([`Diagnostic::RunFailed`]); its baseline moves over the run's input, but
-    /// for what failed ([`crate::watch::Baseline::rebase`]); and the run's one read is sent
-    /// ([`crate::watch::HeldAnchor::read_after_run`]).
-    fn end_run(&mut self, end: RunEnd, turn: &mut Turn<'_>) {
-        let Self {
-            anchor: AnchorState::Held(held),
-            baseline,
-            reaction: Reaction::Spawn(state),
-            ..
-        } = self
-        else {
-            debug_assert!(false, "end_run: a watch that awaits no run (watch = {:?})", turn.id());
-            return;
-        };
         if let Some(failures) = end.failures {
             turn.say(Diagnostic::RunFailed {
                 watch: turn.reference(),
@@ -141,8 +78,68 @@ impl WatchState {
         // and the baseline moves to it here, once, before the read is sent: one that cannot read
         // leaves the run's input consumed, and a run that left nothing to read ends on this move,
         // what was said since holding its fire-time state there.
-        baseline.rebase(held, &turn.seat().path);
-        held.read_after_run(turn);
+        baseline.rebase(self, &turn.seat().path);
+        self.read_after_run(turn);
+    }
+}
+
+impl WatchState {
+    /// Its burst concluded on a run, which is held back ([`HeldAnchor::drain_burst`]).
+    pub(crate) fn drain_burst(&mut self, turn: &Turn<'_>) {
+        let AnchorState::Held(held) = &mut self.anchor else {
+            debug_assert!(false, "drain_burst: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        held.drain_burst();
+    }
+
+    /// Its burst, concluded by `reason`, crosses its fire and awaits `run`
+    /// ([`HeldAnchor::fire_burst`]), counted, for its Effects are out.
+    pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason, turn: &Turn<'_>) {
+        let Self { anchor: AnchorState::Held(held), reaction: Reaction::Spawn(state), .. } = self
+        else {
+            debug_assert!(false, "fire_burst: a watch that runs nothing (watch = {:?})", turn.id());
+            return;
+        };
+        state.record_fired(run.len(), turn.now());
+        held.fire_burst(run, reason);
+    }
+
+    /// Its burst, concluded by `reason`, starts no run, and pins ([`HeldAnchor::pin_burst`]).
+    pub(crate) fn pin_burst(&mut self, reason: &StableReason, turn: &Turn<'_>) {
+        let Self { anchor: AnchorState::Held(held), baseline, .. } = self else {
+            debug_assert!(false, "pin_burst: no anchor held (watch = {:?})", turn.id());
+            return;
+        };
+        held.pin_burst(reason, baseline, turn.now(), turn.spec());
+    }
+
+    /// The command of the Effect minted `correlation` ended as `outcome` says, and counts toward
+    /// the run the watch awaits ([`HeldAnchor::note_effect_completion`]), whose last ends it
+    /// ([`HeldAnchor::end_run`]). One no run awaits is said
+    /// ([`Diagnostic::EffectCompleteUnawaited`]), whatever the watch is and does.
+    pub(crate) fn on_effect_complete(
+        &mut self, correlation: CorrelationId, outcome: EffectOutcome, turn: &mut Turn<'_>,
+    ) {
+        if let Self {
+            anchor: AnchorState::Held(held),
+            baseline,
+            reaction: Reaction::Spawn(state),
+            ..
+        } = self
+        {
+            match held.note_effect_completion(correlation, outcome, &turn.seat().path) {
+                AwaitVerdict::Decremented => return,
+                AwaitVerdict::Ended(end) => return held.end_run(end, baseline, state, turn),
+                AwaitVerdict::Unawaited => {}
+            }
+        }
+        // A fault, as one delivered twice is: a run is awaited until its last completion.
+        turn.say(Diagnostic::EffectCompleteUnawaited {
+            watch: turn.reference(),
+            correlation,
+            outcome,
+        });
     }
 
     /// An operator arms the watch's `absorb` window, or arms it again: the last writer wins, over
