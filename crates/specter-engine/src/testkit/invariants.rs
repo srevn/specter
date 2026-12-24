@@ -175,13 +175,13 @@ pub fn assert_invariants(engine: &Engine) {
 #[cfg(test)]
 mod tests {
     //! Each rule trips on a breach forged on an engine as a step leaves it, for no step leaves one;
-    //! but for the two over what the registry files, which it alone writes.
+    //! but for the three over what the registry alone writes: the slot it founds a watch at, and
+    //! the two sets it files one in.
 
     use super::assert_invariants;
     use crate::step::Step;
     use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request};
     use crate::tree::ClaimKey;
-    use crate::watch::Watch;
     use crate::{Engine, Input};
     use specter_core::{ClassSet, FsEvent, ResourceId, WatchId, WatchRequest};
     use std::time::Instant;
@@ -279,16 +279,6 @@ mod tests {
         let (mut engine, watch, _, w) = engine_of(resting());
         let a = engine.tree.find(w, "a").expect("a slot its claim holds");
         let _ = engine.tree.release(a, ClaimKey::Descendant(watch));
-        assert_invariants(&engine);
-    }
-
-    /// A watch founded at the slot of `/d` from a request for `/d/w`.
-    #[test]
-    #[should_panic(expected = "a watch's path is not its anchor's: ")]
-    fn a_watch_whose_path_is_not_its_anchors() {
-        let (mut engine, _, d, _) = engine_of(resting());
-        let founded = Watch::requested(d, &anchor_request("v", "/d/w"));
-        let _ = engine.watches.insert(&mut engine.tree, founded);
         assert_invariants(&engine);
     }
 

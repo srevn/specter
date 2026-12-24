@@ -1,6 +1,7 @@
-//! The registry: every watch under its number, found by its name, a match under its dynamic watch,
-//! a burst by when it is due and a draining one among those that drain; the loan of a watch, which
-//! files it by the burst it then holds; and the runs kept past their watches.
+//! The registry: every watch, founded as it is filed, under its number, found by its name, a match
+//! under its dynamic watch, a burst by when it is due and a draining one among those that drain;
+//! the loan of a watch, which files it by the burst it then holds; and the runs kept past their
+//! watches.
 //!
 //! A watch's slot records it ([`Tree::anchored`]) from its filing, and goes on recording its number
 //! for a run kept past it until that run ends ([`OrphanRun`]). The registry alone writes the record
@@ -12,8 +13,8 @@ use crate::watch::state::{AwaitVerdict, DISCOVERY_SETTLE, HeldAnchor, Reaction, 
 use crate::watch::{Watch, WatchOrigin};
 use slotmap::SlotMap;
 use specter_core::{
-    CorrelationId, EffectOutcome, ResourceId, ResourceKind, SettleSpec, StateLabel, WatchId,
-    WatchParameters, WatchRef,
+    CorrelationId, EffectOutcome, MintEntry, ResourceId, ResourceKind, SettleSpec, StateLabel,
+    WatchId, WatchParameters, WatchRef, WatchRequest,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,13 +91,38 @@ pub(crate) struct Watches {
 }
 
 impl Watches {
+    /// The watch `request` asks for ([`Watch::requested`]) is founded and filed ([`Self::insert`]):
+    /// at the slot of its target's path, a pattern's prefix, each slot on the way made where the
+    /// Tree holds none. Hands back the watch, for its line, beside its number.
+    ///
+    /// No path is refused: the target's is one the Tree holds, by its type
+    /// ([`specter_core::AttachPath`]).
+    pub(crate) fn attach(&mut self, tree: &mut Tree, request: &WatchRequest) -> (WatchId, &Watch) {
+        let anchor = tree.ensure_path(request.target.path());
+        let id = self.insert(tree, Watch::requested(anchor, request));
+        (id, &self.by_number[id])
+    }
+
+    /// The match the dynamic watch `template` mints at `terminus`, entering its set as `entry`
+    /// ([`Watch::minted`]), is founded on that slot's path and filed ([`Self::insert`]). Hands back
+    /// the match, for its line, beside its number; `None`, and nothing founded, where the registry
+    /// holds no dynamic watch under the number, or the Tree no such slot.
+    pub(crate) fn mint(
+        &mut self, tree: &mut Tree, template: WatchId, terminus: ResourceId, entry: MintEntry,
+    ) -> Option<(WatchId, &Watch)> {
+        let path = tree.path_of(terminus)?;
+        let minted = Watch::minted(template, self.get(template)?, terminus, path, entry)?;
+        let id = self.insert(tree, minted);
+        Some((id, &self.by_number[id]))
+    }
+
     /// File `watch` under the number it mints, by its name and, a match, under its dynamic watch,
     /// which the registry holds, and on its anchor's slot ([`Tree::attach_watch`]), beside every
     /// watch already anchored there. It holds no burst, loud in a debug build where it does: a burst
     /// is born through [`Self::lend`], which files the watch by it.
     ///
-    /// Panics if its anchor is stale (no live Tree slot): the engine makes the slot first.
-    pub(crate) fn insert(&mut self, tree: &mut Tree, watch: Watch) -> WatchId {
+    /// Panics where its anchor is no live slot of `tree`.
+    fn insert(&mut self, tree: &mut Tree, watch: Watch) -> WatchId {
         let id = self.by_number.insert(watch);
         let watch = &self.by_number[id];
         debug_assert!(

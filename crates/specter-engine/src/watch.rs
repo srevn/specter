@@ -1,9 +1,9 @@
 //! The unit: one watch — what the operator asked of a tree, and where; whose parameters it runs;
 //! and what the daemon knows of that tree, and is doing about it.
 //!
-//! A watch is founded at its anchor's slot, by one attach or one mint ([`Watch::requested`],
-//! [`Watch::minted`]), and filed under its number by the registry ([`Watches`]). The values it moves
-//! through stand one module deeper ([`state`]), where a burst is written by its own edges alone.
+//! A watch is founded at the slot of its path, and filed under its number, by the registry
+//! ([`Watches::attach`], [`Watches::mint`]). The values it moves through stand one module deeper
+//! ([`state`]), where a burst is written by its own edges alone.
 //!
 //! An item is as wide as its widest reader, or a signature that carries it: `pub(crate)` where
 //! another module of the engine reads it, this module's own where only its files do, and `state`'s,
@@ -36,6 +36,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// One watch, in three parts by who writes each: its founding, an edit, and the steps that reach it.
+///
+/// Outside this module one is only ever borrowed, shared, off the registry that founds it
+/// ([`Watches`]), so what is open of it is read there and never written. Had by value, its state
+/// could be laid whole over a filed watch's, in that one's turn.
 #[derive(Debug)]
 pub(crate) struct Watch {
     pub(crate) seat: Seat,
@@ -96,7 +100,7 @@ impl Watch {
     ///
     /// The request is borrowed, a set keeping it: what the watch keeps of it is cloned.
     #[must_use]
-    pub(crate) fn requested(anchor: ResourceId, request: &WatchRequest) -> Self {
+    fn requested(anchor: ResourceId, request: &WatchRequest) -> Self {
         let WatchRequest { name, target, scan, events, parameters } = request;
         let (scan_config, events, reaction) = match target {
             WatchTarget::Path(_) => {
@@ -134,7 +138,7 @@ impl Watch {
     /// never a request's; and what it founds runs, so no match mints, and a removal's cascade is
     /// one deep.
     #[must_use]
-    pub(crate) fn minted(
+    fn minted(
         template: WatchId, dynamic: &Self, anchor: ResourceId, path: Arc<Path>, entry: MintEntry,
     ) -> Option<Self> {
         let Reaction::Mint { spec, .. } = &dynamic.state.reaction else {

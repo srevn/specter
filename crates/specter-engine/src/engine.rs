@@ -5,7 +5,7 @@ use crate::counter::MonotonicCounter;
 use crate::input::Input;
 use crate::step::{Step, StepOutput};
 use crate::tree::Tree;
-use crate::watch::{HeldAnchor, Watch, Watches};
+use crate::watch::{HeldAnchor, Watches};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DetachReason, Diagnostic, MintEntry, ProbeCorrelation, ResourceId, ResourceKind,
@@ -66,41 +66,35 @@ impl Engine {
         step.into_output()
     }
 
-    /// File the watch `request` asks for ([`Watch::requested`]) where its target says: at the anchor
-    /// its path names, or, a dynamic watch, at the pattern's prefix. It holds no anchor, and looks
-    /// down its path for it in the step's round ([`Self::descend`]). Nothing but intent stands behind
-    /// a request, so an anchor its first look finds may have been there all along, and its Seed pins
-    /// cold.
-    ///
-    /// No path is refused: the target's is one the Tree holds, by its type
-    /// ([`specter_core::AttachPath`]), and each slot on it is made where the Tree holds none. No
-    /// slot's kind starts or shortens the look down it.
+    /// The watch `request` asks for attaches ([`Watches::attach`]), and is said
+    /// ([`Diagnostic::WatchAttached`]). It holds no anchor, and looks down its path for it in the
+    /// step's round ([`Self::descend`]), a look no slot's kind starts or shortens. Nothing but intent
+    /// stands behind a request, so an anchor its first look finds may have been there all along,
+    /// and its Seed pins cold.
     pub(crate) fn attach(&mut self, request: &WatchRequest, step: &mut Step) {
-        let anchor = self.tree.ensure_path(request.target.path());
-        let id = self.register(Watch::requested(anchor, request), step);
+        let (id, watch) = self.watches.attach(&mut self.tree, request);
+        step.say(Diagnostic::WatchAttached { watch: watch.reference(id) });
         step.descents.insert(id);
     }
 
-    /// File the match `template` mints at `terminus`, entering its set as `entry` — the one way a
-    /// match comes to be ([`Watch::minted`]). `terminus` is a live slot the view of `template` was
-    /// resolved to ([`crate::discovery::MatchSet`]), which lists it as `kind`, and `template` holds
-    /// no match there (the pass's dedup); nothing is resolved or parsed here.
+    /// `template` mints a match at `terminus`, entering its set as `entry`: the one way a match comes
+    /// to be ([`Watches::mint`]). `terminus` is a live slot the view of `template` was resolved to
+    /// ([`crate::discovery::MatchSet`]), which lists it as `kind`, and `template` holds no match
+    /// there (the pass's dedup); nothing is resolved or parsed here.
     ///
     /// The match takes its listing's word for its anchor and no look: it claims the terminus
     /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer.
     ///
-    /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the match's own `WatchAttached`.
+    /// It is said as any watch that attaches is, and the pass's line of it last
+    /// ([`Diagnostic::DiscoveryMinted`]).
     pub(crate) fn mint(
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
         step: &mut Step,
     ) {
-        // Taken while the dynamic watch is at hand: the pass's line follows the match's filing, which
-        // takes the engine whole.
-        let Some((watch, reference)) = self.watches.get(template).and_then(|dynamic| {
-            let path = self.tree.path_of(terminus)?;
-            let watch = Watch::minted(template, dynamic, terminus, path, entry)?;
-            Some((watch, dynamic.reference(template)))
-        }) else {
+        let (Some(dynamic), Some((id, minted))) = (
+            self.watches.get(template).map(|dynamic| dynamic.reference(template)),
+            self.watches.mint(&mut self.tree, template, terminus, entry),
+        ) else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
             debug_assert!(
                 false,
@@ -109,19 +103,10 @@ impl Engine {
             );
             return;
         };
-        let path = Arc::clone(&watch.seat.path);
-        let id = self.register(watch, step);
+        let path = Arc::clone(&minted.seat.path);
+        step.say(Diagnostic::WatchAttached { watch: minted.reference(id) });
         self.lend(id, step, |state, turn| state.on_look(None, turn));
-        step.say(Diagnostic::DiscoveryMinted { watch: reference, path: path.into(), kind, entry });
-    }
-
-    /// File `watch` and narrate [`Diagnostic::WatchAttached`] — the one point a watch enters the
-    /// registry, for either entry, and the line's sole emitter.
-    fn register(&mut self, watch: Watch, step: &mut Step) -> WatchId {
-        let id = self.watches.insert(&mut self.tree, watch);
-        let watch = self.watches.get(id).expect("a watch is held from its filing");
-        step.say(Diagnostic::WatchAttached { watch: watch.reference(id) });
-        id
+        step.say(Diagnostic::DiscoveryMinted { watch: dynamic, path: path.into(), kind, entry });
     }
 
     /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. It lets go of

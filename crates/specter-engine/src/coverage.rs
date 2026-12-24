@@ -435,24 +435,19 @@ mod tests {
     /// The climb's rules over a place and the watches filed above it.
     mod chain_reaches {
         use super::*;
-        use std::sync::atomic::{AtomicU32, Ordering};
+        use specter_core::AttachPath;
 
-        /// A watch at `resource` that reads its tree under `scan`, as it is founded: the climb reads
-        /// a watch's place and its scan, and nothing it holds. Each is named anew: the registry holds
-        /// one watch a name.
-        fn watch_at(resource: ResourceId, scan: SubtreeScan) -> Watch {
-            static NAMED: AtomicU32 = AtomicU32::new(0);
-            let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));
-            Watch::requested(resource, &WatchRequest { scan, ..anchor_request(&name, "/w") })
+        /// The number of the watch `name` on `path`, attached to read its tree under `scan`: the
+        /// climb reads a watch's place and its scan, and nothing it holds.
+        fn attach(
+            tree: &mut Tree, watches: &mut Watches, name: &str, path: &str, scan: SubtreeScan,
+        ) -> WatchId {
+            watches.attach(tree, &WatchRequest { scan, ..anchor_request(name, path) }).0
         }
 
-        /// The slot `segment` under `parent`.
-        fn child(tree: &mut Tree, parent: ResourceId, segment: &str) -> ResourceId {
-            tree.ensure_child(parent, segment).expect("test live parent")
-        }
-
-        /// Whether the watch `ancestor` is on the chain of a holder at `anchor`, a directory.
-        fn reaches(tree: &Tree, watches: &Watches, anchor: ResourceId, ancestor: WatchId) -> bool {
+        /// Whether the watch `ancestor` is on the chain of a holder of the directory `path`.
+        fn reaches(tree: &mut Tree, watches: &Watches, path: &str, ancestor: WatchId) -> bool {
+            let anchor = tree.ensure_path(&AttachPath::parse(path).expect("a test path"));
             let ancestor = watches.get(ancestor).expect("an attached watch");
             let mut scratch = ScanPath::default();
             chain_reaches(tree, watches, anchor, ResourceKind::Dir, ancestor, &mut scratch)
@@ -464,16 +459,12 @@ mod tests {
         fn a_watch_not_anchored_above_the_holder_is_not_reached() {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root");
-            let a = child(&mut tree, root, "a");
-            let b = child(&mut tree, root, "b");
-            let [at_root, at_a, at_b] = [root, a, b].map(|resource| {
-                watches.insert(&mut tree, watch_at(resource, SubtreeScan::builder().build()))
+            let [at_root, at_a, at_b] = ["/root", "/root/a", "/root/b"].map(|path| {
+                attach(&mut tree, &mut watches, path, path, SubtreeScan::builder().build())
             });
-            assert!(reaches(&tree, &watches, a, at_root));
-            assert!(!reaches(&tree, &watches, a, at_a), "the holder's own slot");
-            assert!(!reaches(&tree, &watches, a, at_b), "a slot beside its path");
+            assert!(reaches(&mut tree, &watches, "/root/a", at_root));
+            assert!(!reaches(&mut tree, &watches, "/root/a", at_a), "the holder's own slot");
+            assert!(!reaches(&mut tree, &watches, "/root/a", at_b), "a slot beside its path");
         }
 
         /// A slot no watch is anchored at is passed and its name kept, and a watch answers for itself
@@ -483,16 +474,13 @@ mod tests {
         fn a_watch_is_reached_by_the_names_down_to_the_holder() {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root");
-            let a = child(&mut tree, root, "a");
-            let b = child(&mut tree, a, "b");
-            let [unbounded, one_level] = [None, NonZeroU32::new(1)].map(|max_depth| {
-                let scan = SubtreeScan::builder().max_depth(max_depth).build();
-                watches.insert(&mut tree, watch_at(root, scan))
-            });
-            assert!(reaches(&tree, &watches, b, unbounded));
-            assert!(!reaches(&tree, &watches, b, one_level));
+            let [unbounded, one_level] = [("unbounded", None), ("one_level", NonZeroU32::new(1))]
+                .map(|(name, max_depth)| {
+                    let scan = SubtreeScan::builder().max_depth(max_depth).build();
+                    attach(&mut tree, &mut watches, name, "/root", scan)
+                });
+            assert!(reaches(&mut tree, &watches, "/root/a/b", unbounded));
+            assert!(!reaches(&mut tree, &watches, "/root/a/b", one_level));
         }
 
         /// The climb hands the fold its names from the ancestor down: a watch whose scan excludes
@@ -501,18 +489,16 @@ mod tests {
         fn the_names_are_read_from_the_ancestor_down() {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root");
-            let a = child(&mut tree, root, "a");
-            let a_b = child(&mut tree, a, "b");
-            let b = child(&mut tree, root, "b");
-            let b_a = child(&mut tree, b, "a");
-            let without_b = watches.insert(
-                &mut tree,
-                watch_at(root, SubtreeScan::builder().exclude(glob("b")).build()),
+            let scan = SubtreeScan::builder().exclude(glob("b")).build();
+            let without_b = attach(&mut tree, &mut watches, "without_b", "/root", scan);
+            assert!(
+                reaches(&mut tree, &watches, "/root/a/b", without_b),
+                "`a/b` passes an exclude of `b`"
             );
-            assert!(reaches(&tree, &watches, a_b, without_b), "`a/b` passes an exclude of `b`");
-            assert!(!reaches(&tree, &watches, b_a, without_b), "`b/a` lies under the excluded `b`");
+            assert!(
+                !reaches(&mut tree, &watches, "/root/b/a", without_b),
+                "`b/a` lies under the excluded `b`"
+            );
         }
 
         /// Each watch at a slot whose scan covers the holder is reached, whatever its number.
@@ -520,13 +506,11 @@ mod tests {
         fn each_watch_that_covers_at_a_slot_is_reached() {
             let mut tree = Tree::default();
             let mut watches = Watches::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root");
-            let leaf = child(&mut tree, root, "leaf");
-            let first = watches.insert(&mut tree, watch_at(root, SubtreeScan::builder().build()));
-            let second = watches.insert(&mut tree, watch_at(root, SubtreeScan::builder().build()));
-            for watch in [first, second] {
-                assert!(reaches(&tree, &watches, leaf, watch), "{watch:?}");
+            let at_root = ["first", "second"].map(|name| {
+                attach(&mut tree, &mut watches, name, "/root", SubtreeScan::builder().build())
+            });
+            for watch in at_root {
+                assert!(reaches(&mut tree, &watches, "/root/leaf", watch), "{watch:?}");
             }
         }
     }
