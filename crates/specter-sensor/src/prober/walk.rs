@@ -104,14 +104,14 @@ impl WalkContext<'_> {
     fn chain_through(&self, path: &Path) -> bool {
         match self.obligation {
             ProofObligation::Chains(chains) => chains.any_at_or_under(path),
-            ProofObligation::WholeSubtree => false,
+            ProofObligation::Whole => false,
         }
     }
 
     /// True iff the walk has cause to read the directory at `path` afresh over `listing`, its earlier
     /// listing: an obligation runs through it, or its `lstat` (`root_metadata`) moved since.
     fn owes_read(&self, path: &Path, root_metadata: DirMetadata, listing: &DirSnapshot) -> bool {
-        matches!(self.obligation, ProofObligation::WholeSubtree)
+        matches!(self.obligation, ProofObligation::Whole)
             || listing.root_metadata() != root_metadata
             || self.chain_through(path)
     }
@@ -489,7 +489,7 @@ mod tests {
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
             .unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let obligation = ProofObligation::WholeSubtree;
+        let obligation = ProofObligation::Whole;
         let (context, mut frame) = reading(temp_dir.path(), &scan_config, &obligation);
         let Ok(ReachedDir::Listed(level)) = read_level(&context, &mut frame, PriorDir::Unseen)
         else {
@@ -521,7 +521,7 @@ mod tests {
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         let walk = first_walk(scan_config);
         let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
-        let obligation = ProofObligation::WholeSubtree;
+        let obligation = ProofObligation::Whole;
         let (context, mut frame) = reading(temp_dir.path(), &walk.scan_config, &obligation);
         let Ok(ReachedDir::Listed(level)) =
             read_level(&context, &mut frame, PriorDir::Listed(&prior))
@@ -557,7 +557,7 @@ mod tests {
         let sub = temp_dir.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let obligation = ProofObligation::WholeSubtree;
+        let obligation = ProofObligation::Whole;
         let (context, mut frame) = reading(temp_dir.path(), &scan_config, &obligation);
         let Ok(ReachedDir::Listed(level)) = read_level(&context, &mut frame, PriorDir::Unseen)
         else {
@@ -593,7 +593,7 @@ mod tests {
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let obligation = ProofObligation::WholeSubtree;
+        let obligation = ProofObligation::Whole;
         let (context, mut frame) = reading(temp_dir.path(), &scan_config, &obligation);
         let mut read = |name: &str| read_level(&context, &mut frame.child(name), PriorDir::Unseen);
         let missing = read("missing");
@@ -611,7 +611,7 @@ mod tests {
     /// translation is not inverted.
     #[test]
     fn should_recurse_device_gate_is_shape_policy() {
-        let obligation = ProofObligation::WholeSubtree;
+        let obligation = ProofObligation::Whole;
         let chain_scan_config = ScanConfig::MatchChain(
             PatternSpec::parse("/srv/*/data/*/log").expect("test pattern parses").chain,
         );
@@ -1303,7 +1303,7 @@ mod tests {
             temp_dir.path(),
             &SubtreeWalk {
                 prior: Some(Arc::clone(&prior)),
-                obligation: ProofObligation::WholeSubtree,
+                obligation: ProofObligation::Whole,
                 ..walk
             },
         );
@@ -1685,8 +1685,7 @@ mod tests {
         write_non_utf8_file(temp_dir.path());
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let walk =
-            SubtreeWalk { obligation: ProofObligation::WholeSubtree, ..first_walk(scan_config) };
+        let walk = SubtreeWalk { obligation: ProofObligation::Whole, ..first_walk(scan_config) };
         let outcome = probe_subtree(temp_dir.path(), &walk);
         let (snapshot, authority) = proven(outcome);
         assert_eq!(
@@ -1838,7 +1837,7 @@ mod tests {
 
         let (snapshot, authority) = proven(probe_subtree(
             temp_dir.path(),
-            &SubtreeWalk { prior: Some(prior), obligation: ProofObligation::WholeSubtree, ..walk },
+            &SubtreeWalk { prior: Some(prior), obligation: ProofObligation::Whole, ..walk },
         ));
 
         assert!(matches!(snapshot.entries().get("d"), Some(ChildEntry::Dir(DirChild::Denied(_)))));

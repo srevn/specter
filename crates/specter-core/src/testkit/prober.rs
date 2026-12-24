@@ -28,7 +28,7 @@ pub fn subtree_walk() -> SubtreeWalk {
         root: EntryPath::BASE,
         scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
         prior: None,
-        obligation: ProofObligation::WholeSubtree,
+        obligation: ProofObligation::Whole,
     }
 }
 

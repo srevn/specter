@@ -59,7 +59,7 @@ fn chains<'h>(harness: &'h Harness, name: &str) -> Vec<&'h Path> {
 fn reads_whole(harness: &Harness, name: &str) -> bool {
     matches!(
         harness.request(name).read,
-        ProbeRead::Subtree(SubtreeWalk { obligation: ProofObligation::WholeSubtree, .. })
+        ProbeRead::Subtree(SubtreeWalk { obligation: ProofObligation::Whole, .. })
     )
 }
 

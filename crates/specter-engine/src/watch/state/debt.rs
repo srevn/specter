@@ -213,10 +213,12 @@ impl EntryNotes {
 
 /// Some paths of a subtree, or the whole of it.
 ///
-/// What a walk is sent to read, and what is owed: a read, by every closing read, each path's chain
-/// read afresh ([`ViewDebt::owed`]); a run, where one failed it, the baseline keeping its state
-/// ([`crate::watch::state::burst::PostFireBurst::failed`]); a fold, where one absorbed it, its rebase
-/// reading it ([`crate::watch::state::burst::PostFireBurst::absorbed`]).
+/// What a walk is sent to read, which crosses to the walker as a
+/// [`ProofObligation`](specter_core::ProofObligation), never empty; and what is owed: a read, by
+/// every closing read, each path's chain read afresh ([`ViewDebt::owed`]); a run, where one failed
+/// it, the baseline keeping its state ([`crate::watch::state::burst::PostFireBurst::failed`]); a
+/// fold, where one absorbed it, its rebase reading it
+/// ([`crate::watch::state::burst::PostFireBurst::absorbed`]).
 #[derive(Clone, Debug)]
 pub(in crate::watch) enum PathScope {
     Paths(PathSet),

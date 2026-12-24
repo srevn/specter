@@ -860,7 +860,7 @@ impl World {
             ProbeRead::Subtree(walk) => {
                 let obligation = match &walk.obligation {
                     ProofObligation::Chains(chains) => format!("chains×{}", chains.iter().count()),
-                    ProofObligation::WholeSubtree => "whole".to_owned(),
+                    ProofObligation::Whole => "whole".to_owned(),
                 };
                 format!("@{} {obligation}", self.root.show(&walk.root.under(&request.anchor_path)))
             }

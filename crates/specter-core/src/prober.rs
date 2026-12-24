@@ -67,13 +67,13 @@ impl NonEmptyPathSet {
 /// - [`Self::Chains`] — the root→leaf chains of the paths the walk was sent for: what events named,
 ///   what is owed a read, what no watch speaks for; off them, the event stream vouches for what an
 ///   unmoved directory holds.
-/// - [`Self::WholeSubtree`] — every directory, where nothing vouches for an unmoved one: a walk with
-///   no prior to trust or past a loss of events, or one whose events cannot witness an in-place write
+/// - [`Self::Whole`] — every directory, where nothing vouches for an unmoved one: a walk with no
+///   prior to trust or past a loss of events, or one whose events cannot witness an in-place write
 ///   (which need not move any directory's `lstat`).
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ProofObligation {
     Chains(NonEmptyPathSet),
-    WholeSubtree,
+    Whole,
 }
 
 /// What the prober is asked: the read `read`, of the watch `owner`'s tree at `anchor_path`. Its

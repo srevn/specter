@@ -310,11 +310,11 @@ fn listed_ancestor(listing: &Arc<DirSnapshot>, below: &Path) -> EntryPath {
 /// two cannot diverge — on either side of the fire ([`Turn::send_walk`]), over `view`, the listing
 /// a watch's view holds of its anchor, the directory at `base`; `None` where `read` holds nothing:
 ///
-/// - The whole subtree owed → the anchor, `WholeSubtree`.
+/// - The whole subtree owed → the anchor, `Whole`.
 /// - Nothing to read → `None`, before the listing is asked for: a file anchor's empty read is no
 ///   read.
-/// - No listing to stand on → the anchor, `WholeSubtree`. A file anchor's view is a leaf: kqueue
-///   per-file FDs surface events at the file directly, and the walker's
+/// - No listing to stand on → the anchor, `Whole`. A file anchor's view is a leaf: kqueue per-file
+///   FDs surface events at the file directly, and the walker's
 ///   [`specter_core::ProbeRead::AnchorFile`] arm lstat's it, the whole of what the anchor is. A walk
 ///   sent over no view — a Seed's, before its first fully read answer — has nothing to root at or
 ///   to skip against, so it reads the whole subtree, and says so.
@@ -327,7 +327,7 @@ pub(super) fn walk(
     view: Option<&Arc<DirSnapshot>>, base: &Path, read: PathScope,
 ) -> Option<(EntryPath, ProofObligation)> {
     let PathScope::Paths(paths) = read else {
-        return Some((EntryPath::BASE, ProofObligation::WholeSubtree));
+        return Some((EntryPath::BASE, ProofObligation::Whole));
     };
     let chains = NonEmptyPathSet::new(paths.into())?;
     Some(match view {
@@ -338,7 +338,7 @@ pub(super) fn walk(
                 .map_or(EntryPath::BASE, |below| listed_ancestor(listing, below)),
             ProofObligation::Chains(chains),
         ),
-        None => (EntryPath::BASE, ProofObligation::WholeSubtree),
+        None => (EntryPath::BASE, ProofObligation::Whole),
     })
 }
 
@@ -557,7 +557,7 @@ mod tests {
             let whole = |view, read| {
                 matches!(
                     walk_over(view, read),
-                    Some((root, ProofObligation::WholeSubtree)) if root.is_base()
+                    Some((root, ProofObligation::Whole)) if root.is_base()
                 )
             };
             let view = two_dirs();
