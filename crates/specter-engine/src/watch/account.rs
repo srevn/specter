@@ -83,9 +83,14 @@ impl<'e> WatchAccount<'e> {
     /// Its state and what it waits for, each duration counted from `now`.
     #[must_use]
     pub fn state(self, now: Instant) -> StateAccount {
-        // A slot of the watch's path is held by its anchor's; where the Tree holds no path, the empty
-        // path stands in.
         let tree = &self.engine.tree;
+        // Each slot it names is of the watch's path, and goes with the anchor's alone, a live slot's
+        // ancestors being live. The empty path stands in for one the Tree lost.
+        debug_assert!(
+            tree.get(self.watch.seat.anchor).is_some(),
+            "state: the anchor's slot is gone (watch = {:?})",
+            self.id,
+        );
         let path = |slot| LossyPath::from(tree.path_of(slot).unwrap_or_else(empty_path));
         let awaiting = |name: ResourceId, unwatchable| StateAccount::Pending {
             awaits: tree.name(name).unwrap_or_default().into(),
@@ -277,7 +282,8 @@ pub enum ReactionAccount<'e> {
     Mint { parameters: &'e WatchParameters, events: ClassSet, minted_count: usize },
 }
 
-/// What [`WatchAccount::state`] says for a slot the Tree holds no path of: the empty path.
+/// What [`WatchAccount::state`] says where there is no path to say: the directory of `/`, which is
+/// in none, and a slot the Tree lost.
 fn empty_path() -> Arc<Path> {
     Arc::from(Path::new(""))
 }
