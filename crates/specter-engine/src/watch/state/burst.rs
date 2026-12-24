@@ -80,12 +80,9 @@ pub(in crate::watch) enum PreFirePhase {
     Batching { until: Instant },
     /// A walk in flight, the read `reach` says.
     Verifying { reach: Reach, walk: Walk },
-    /// Self-stable, its run held back ([`crate::coverage::is_held`]). The stable snapshot lives on
-    /// `HeldAnchor::view`, where the concluding answer was committed when it arrived, so the
-    /// tree-reconcile / Watch side keeps a faithful baseline. The reconfirm read, taken once nothing
-    /// holds it, or an `absorb` takes it in, is judged by its own answer, so the verdict does not
-    /// depend on the splice-mutated snapshot. Holding a duplicate `TreeSnapshot` on the variant would
-    /// only invite drift between the two references.
+    /// Self-stable, its run held back ([`crate::coverage::is_held`]). It keeps nothing of what
+    /// concluded it: the tree is the view, as after any read, and the reconfirm read, taken once
+    /// nothing holds it or an `absorb` takes it in, is judged by its own answer.
     Draining,
 }
 

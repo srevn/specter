@@ -34,8 +34,9 @@ use std::sync::Arc;
 /// it that bound, by an answer, when it last came to stand. `None` where its anchor is `/`, and where
 /// no directory it would stand on has bound.
 ///
-/// The slot and the claim move together, by these edges alone. A claim under its key on any other
-/// slot awaits an answer, inside a step's round alone.
+/// The slot and the claim move together, by these edges alone, until the watch leaves, and its prefix
+/// with it ([`WatchState::leave`]). A claim under its key on any other slot awaits an answer, inside
+/// a step's round alone.
 #[derive(Debug, Default)]
 pub(super) struct Prefix(Option<ResourceId>);
 

@@ -14,8 +14,10 @@ use specter_core::{
 use std::sync::Arc;
 use std::time::Instant;
 
-/// `pub(crate)` field visibility lets sibling modules read/write engine state directly. External
-/// consumers go through the public methods.
+/// The slots of the watched paths, the watches, and the counters that number their reads and Effects.
+///
+/// Its fields are the crate's, so that a function borrows apart the ones it needs; a slot is written
+/// by the Tree's edges alone, and a watch in its turn (`Engine::lend`).
 #[derive(Debug, Default)]
 pub struct Engine {
     pub(crate) tree: Tree,
