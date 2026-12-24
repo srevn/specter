@@ -418,9 +418,9 @@ impl ViewDebt {
     /// said ([`WindowTrigger::Surprise`]) and the deadline cut its window short: nothing will
     /// announce the next motion there, so it stays owed.
     pub(super) fn discharge(&mut self, reason: &StableReason) {
-        match reason {
-            StableReason::Forced(WindowOrigin { by: WindowTrigger::Surprise, .. }) => {}
-            StableReason::Natural | StableReason::Forced(_) => self.owed = PathScope::default(),
+        match reason.forced() {
+            Some(WindowOrigin { by: WindowTrigger::Surprise, .. }) => {}
+            Some(_) | None => self.owed = PathScope::default(),
         }
     }
 
@@ -715,15 +715,12 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &EntryPath) -> Option<&'v LeafE
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EntryNote, PathScope, ResourceKind, StableReason, ViewDebt, ViewVerdict, WindowTrigger,
-    };
+    use super::{EntryNote, PathScope, ResourceKind, ViewDebt, ViewVerdict, WindowTrigger};
     use crate::watch::state::burst::Reach;
-    use crate::watch::state::tests::{opened, paths};
-    use crate::watch::tests::path_scope;
+    use crate::watch::state::tests::paths;
+    use crate::watch::tests::{path_scope, reason};
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::Instant;
 
     fn at(path: &str) -> Arc<Path> {
         Arc::from(Path::new(path))
@@ -814,16 +811,15 @@ mod tests {
     /// deadline; what was said since its read was sent stays, whatever concluded it.
     #[test]
     fn a_conclusion_discharges_what_is_owed_but_where_a_surprise_forced_it() {
-        let forced = |by| StableReason::Forced(opened(Instant::now(), by).origin);
-        for (reason, still_owed) in [
-            (StableReason::Natural, false),
-            (forced(WindowTrigger::Event), false),
-            (forced(WindowTrigger::Surprise), true),
+        for (open, still_owed) in [
+            (None, false),
+            (Some(WindowTrigger::Event), false),
+            (Some(WindowTrigger::Surprise), true),
         ] {
             let mut debt = owing(path_scope(&["/w/c0"]), &[EntryNote::Listing(at("/w/c1"))]);
-            debt.discharge(&reason);
-            assert_eq!(!debt.owed().is_empty(), still_owed, "{reason:?}");
-            assert!(debt.owes_look(), "{reason:?}");
+            debt.discharge(&reason(open));
+            assert_eq!(!debt.owed().is_empty(), still_owed, "{open:?}");
+            assert!(debt.owes_look(), "{open:?}");
         }
     }
 

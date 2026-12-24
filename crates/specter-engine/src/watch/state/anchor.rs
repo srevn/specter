@@ -822,7 +822,7 @@ mod tests {
     use crate::watch::state::burst::Deadline;
     use crate::watch::state::debt::{EntryNote, PathScope};
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
-    use crate::watch::tests::{path_scope, run, walk};
+    use crate::watch::tests::{path_scope, reason, run, walk};
     use specter_core::testkit::file_leaf;
     use specter_core::{AbsorbMode, EntryKind, ResourceKind, Termination, WindowTrigger};
     use std::path::Path;
@@ -836,7 +836,7 @@ mod tests {
 
     /// A burst past its fire, in `phase`.
     fn post_fire(phase: PostFirePhase) -> ActiveBurst {
-        let mut burst = PostFireBurst::new(run(1, 1), &StableReason::Natural);
+        let mut burst = PostFireBurst::new(run(1, 1), &reason(None));
         burst.phase = phase;
         ActiveBurst::PostFire(Box::new(burst))
     }
@@ -890,7 +890,7 @@ mod tests {
     fn proving() -> HeldAnchor {
         let mut held = HeldAnchor::new(ResourceKind::Dir);
         held.renew_burst(None, Instant::now(), SETTLE_SPEC);
-        held.debt.discharge(&StableReason::Natural);
+        held.debt.discharge(&reason(None));
         held
     }
 
@@ -908,9 +908,9 @@ mod tests {
         assert!(matches!(counted, AwaitVerdict::Ended(_)), "{counted:?}");
     }
 
-    /// What a run the deadline forced as an event held its window open was concluded by.
+    /// Why a burst concluded whose deadline forced its run, an event holding its window open.
     fn forced() -> StableReason {
-        StableReason::Forced(opened(Instant::now(), WindowTrigger::Event).origin)
+        reason(Some(WindowTrigger::Event))
     }
 
     /// The burst `held` is in past its fire.
@@ -955,7 +955,7 @@ mod tests {
         assert!(!woken(armed).folds(&SpawnState::default()), "no window");
         let live = window(Instant::now() + MAX_SETTLE);
         assert!(!HeldAnchor::new(ResourceKind::Dir).folds(&live), "at rest");
-        assert!(!awaiting(&StableReason::Natural).folds(&live), "past its fire");
+        assert!(!awaiting(&reason(None)).folds(&live), "past its fire");
     }
 
     /// A completion counts toward the run the watch awaits, and nowhere else: `Unawaited` at rest
@@ -972,7 +972,7 @@ mod tests {
         held.renew_burst(None, Instant::now(), SETTLE_SPEC);
         assert_eq!(complete(&mut held, 1), AwaitVerdict::Unawaited, "before its fire");
 
-        held.fire_burst(run(1, 2), &StableReason::Natural);
+        held.fire_burst(run(1, 2), &reason(None));
         assert_eq!(complete(&mut held, 1), AwaitVerdict::Decremented);
         assert!(matches!(complete(&mut held, 2), AwaitVerdict::Ended(_)));
     }
@@ -1007,9 +1007,9 @@ mod tests {
     #[test]
     fn what_is_said_under_a_run_is_held_as_the_chain_a_walk_reads_for_it() {
         let now = Instant::now();
-        for reason in [StableReason::Natural, forced()] {
+        for reason in [reason(None), forced()] {
             let mut held = awaiting(&reason);
-            let absorbs = reason == StableReason::Natural;
+            let absorbs = reason.forced().is_none();
             for note in [
                 EntryNote::Listing(at("/w/d")),
                 EntryNote::File(at("/w/f")),
@@ -1040,7 +1040,7 @@ mod tests {
         let now = said_at + SETTLE / 2;
         let file = EntryNote::File(at("/w/c1"));
         let here = Some(WindowOpening { at: said_at, origin: (&file).into() });
-        let mut ran = awaiting(&StableReason::Natural);
+        let mut ran = awaiting(&reason(None));
         end_run(&mut ran, EffectOutcome::Ok);
         let scenes = [(proving(), NoteOrigin::Event, here), (ran, NoteOrigin::Own, None)];
         for (mut held, origin, last) in scenes {
@@ -1115,7 +1115,7 @@ mod tests {
     fn what_a_run_absorbed_and_its_read_could_not_read_is_owed() {
         let now = Instant::now();
         for besides in [None, Some(EntryNote::File(at("/w/c2")))] {
-            let mut held = awaiting(&StableReason::Natural);
+            let mut held = awaiting(&reason(None));
             held.take_note(&EntryNote::File(at("/w/c6")), NoteOrigin::Event, now, SETTLE_SPEC);
             end_run(&mut held, EffectOutcome::Ok);
             held.wait_for_rebase(walk(now));
@@ -1146,7 +1146,7 @@ mod tests {
         held.take_note(&EntryNote::File(at("/w")), NoteOrigin::Event, now, SETTLE_SPEC);
         let mut baseline = Baseline::Absent;
 
-        held.pin_burst(&StableReason::Natural, &mut baseline, now, SETTLE_SPEC);
+        held.pin_burst(&reason(None), &mut baseline, now, SETTLE_SPEC);
 
         assert_eq!(baseline, Baseline::Snapshot(view));
         assert!(matches!(held.burst(), Some(ActiveBurst::PreFire(_))), "{:?}", held.burst());
@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn the_baseline_keeps_what_failed_and_past_the_run_all_the_view_is_owed() {
         let now = Instant::now();
-        let mut held = awaiting(&StableReason::Natural);
+        let mut held = awaiting(&reason(None));
         held.debt.owe(path_scope(&["/w/owed"]));
         for note in [
             EntryNote::Listing(at("/w/d")),

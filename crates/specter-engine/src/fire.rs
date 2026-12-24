@@ -3,12 +3,13 @@
 
 use crate::Engine;
 use crate::counter::MonotonicCounter;
+use crate::coverage::is_held;
 use crate::step::Step;
-use crate::watch::{HeldAnchor, Run, StableReason, Watch, WatchState};
+use crate::watch::{Run, StableReason, Watch, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath,
-    SpawnSpec, WatchId,
+    ResourceKind, SpawnSpec, WatchId,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
@@ -18,28 +19,29 @@ impl Engine {
     /// the watch is told which it comes to:
     ///
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
-    ///   one or past a watch of its name, holds the run back ([`crate::coverage::is_held`]): the
-    ///   burst drains, all it read owed still, until nothing holds it, and rests then for the closing
-    ///   read that concludes it again ([`Self::sweep_draining`]);
+    ///   one or past a watch of its name, holds the run back ([`is_held`]): the burst drains, all
+    ///   it read owed still, until nothing holds it, and rests then for the closing read that
+    ///   concludes it again ([`Self::sweep_draining`]);
     /// - otherwise the run is handed the difference ([`emit`]), and awaited; where that holds no
     ///   file to hand, the burst pins.
+    ///
+    /// The Effects are out before the watch is told of them, so nothing past them could refuse a
+    /// burst that had not concluded: `reason` says that it did ([`StableReason`]).
     pub(crate) fn fire(&mut self, id: WatchId, reason: &StableReason, step: &mut Step) {
-        let Some(watch) = self.watches.get(id) else {
-            debug_assert!(false, "fire: the registry holds no such watch (watch = {id:?})");
+        let Some((watch, held)) =
+            self.watches.get(id).and_then(|watch| Some((watch, watch.state.held()?)))
+        else {
+            debug_assert!(false, "fire: no watch that holds its anchor (watch = {id:?})");
             return;
         };
-        if !watch.state.held().is_some_and(HeldAnchor::is_deadline_reached)
-            && crate::coverage::is_held(
-                &self.tree,
-                &self.watches,
-                watch,
-                &mut self.coverage_scratch,
-            )
+        if !held.is_deadline_reached()
+            && is_held(&self.tree, &self.watches, watch, &mut self.coverage_scratch)
         {
             self.lend(id, step, |state, turn| state.drain_burst(turn));
         } else {
             let spawn = &self.watches.parameters(watch).spawn;
-            let run = emit(id, watch, spawn, reason, &mut self.effect_correlations, step);
+            let correlations = &mut self.effect_correlations;
+            let run = emit(id, watch, held.kind(), spawn, reason, correlations, step);
             self.lend(id, step, |state, turn| match run {
                 Some(run) => state.fire_burst(run, reason, turn),
                 None => state.pin_burst(reason, turn),
@@ -48,10 +50,10 @@ impl Engine {
     }
 
     /// Rest each draining watch ([`crate::watch::Watches::draining`]) that nothing holds
-    /// ([`crate::coverage::is_held`]): it rests for its reconfirm read, taken in this tick or the
-    /// next where its window has closed already. The query is the judge, so a call where no hold
-    /// dropped rests nothing; but it reads every watch for each that drains, which a step that
-    /// dropped none is spared ([`Step::hold_dropped`]).
+    /// ([`is_held`]): it rests for its reconfirm read, taken in this tick or the next where its
+    /// window has closed already. The query is the judge, so a call where no hold dropped rests
+    /// nothing; but it reads every watch for each that drains, which a step that dropped none is
+    /// spared ([`Step::hold_dropped`]).
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
@@ -63,12 +65,7 @@ impl Engine {
             .watches
             .draining()
             .filter(|(_, watch)| {
-                !crate::coverage::is_held(
-                    &self.tree,
-                    &self.watches,
-                    watch,
-                    &mut self.coverage_scratch,
-                )
+                !is_held(&self.tree, &self.watches, watch, &mut self.coverage_scratch)
             })
             .map(|(id, _)| id)
             .collect();
@@ -78,26 +75,23 @@ impl Engine {
     }
 }
 
-/// Hand `watch`, numbered `id`, its view's difference from its baseline
-/// ([`crate::watch::WatchState::net_diff`]), by the scope of `spawn`, what it runs: a subtree's one
-/// Effect at the anchor, carrying the diff where its program reads one; a per-file run's one Effect
-/// for each file [`stable_files`] gives, each taking the next of `correlations` in their order. The
-/// diff is built where an Effect first reads it and shared through one `Arc`. Where the deadline
-/// forced the conclusion (`reason`), every Effect is told so, and its line says what last opened
-/// the window the deadline cut short.
+/// Hand `watch`, numbered `id`, its view's difference from its baseline ([`WatchState::net_diff`]),
+/// by the scope of `spawn`, what it runs: a subtree's one Effect at the anchor, an object of
+/// `anchor_kind`, carrying the diff where its program reads one; a per-file run's one Effect for
+/// each file [`stable_files`] gives, each taking the next of `correlations` in their order. The diff
+/// is built where an Effect first reads it and shared through one `Arc`. Where the deadline forced
+/// the conclusion ([`StableReason::forced`]), every Effect is told so, and its line says what last
+/// opened the window the deadline cut short.
 ///
 /// Returns the [`Run`] of the Effects the step then runs, said in one line
-/// ([`Diagnostic::WatchFired`], counting a per-file run's files), or `None` where it runs none.
+/// ([`Diagnostic::WatchFired`], counting a per-file run's files), or `None` where a per-file run
+/// has no file to hand.
 #[must_use = "a fire that emitted Effects owes the wait for their run"]
 fn emit(
-    id: WatchId, watch: &Watch, spawn: &SpawnSpec, reason: &StableReason,
-    correlations: &mut MonotonicCounter<CorrelationId>, step: &mut Step,
+    id: WatchId, watch: &Watch, anchor_kind: ResourceKind, spawn: &SpawnSpec,
+    reason: &StableReason, correlations: &mut MonotonicCounter<CorrelationId>, step: &mut Step,
 ) -> Option<Run> {
-    let forced = match reason {
-        StableReason::Natural => None,
-        StableReason::Forced(origin) => Some(origin.clone()),
-    };
-    let anchor_kind = watch.state.held()?.kind();
+    let forced = reason.forced().cloned();
     // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
     let exclude =
         watch.seat.scan_config.subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));

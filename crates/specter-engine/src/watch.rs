@@ -365,11 +365,11 @@ impl WatchState {
 
 #[cfg(test)]
 mod tests {
-    //! What a burst carries, built by hand — a run, a walk, and the paths a read or a run holds —
-    //! for the tests of this module's files; then the unit's own.
+    //! What a burst carries, built by hand — a run, a walk, why it concluded, and the paths a read
+    //! or a run holds — for the tests of this module's files; then the unit's own.
 
     use super::{
-        AnchorState, Baseline, ClassSet, HeldAnchor, PathScope, Reaction, Run, SpawnState,
+        AnchorState, Baseline, ClassSet, HeldAnchor, PathScope, Reach, Reaction, Run, SpawnState,
         StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
@@ -414,6 +414,18 @@ mod tests {
     #[must_use]
     pub(super) fn walk(sent: Instant) -> Walk {
         Walk { correlation: ProbeCorrelation::default(), root: EntryPath::BASE, sent }
+    }
+
+    /// Why a burst concluded whose closing read, its bound reached, met its window closed, or held
+    /// open by `open`.
+    #[must_use]
+    pub(super) fn reason(open: Option<WindowTrigger>) -> StableReason {
+        let born = Instant::now();
+        let mut held = HeldAnchor::new(ResourceKind::Dir);
+        held.renew_burst(open.map(|by| WindowOrigin { by, path: None }), born, SETTLE_SPEC);
+        held.wait_for_read(Reach::Close, walk(born));
+        assert_eq!(held.take_due(SETTLE_SPEC), None, "its bound, over the read in flight");
+        held.note_walk_read(None, born, SETTLE_SPEC).expect("an answer at the bound concludes")
     }
 
     /// The fixtures' watch on `/anchor`, at `resource`, as it is founded: holding no anchor.
@@ -461,7 +473,7 @@ mod tests {
     fn fire(watch: &mut Watch, run: Run) {
         start(watch, None, Instant::now());
         let held = watch.state.held_mut().expect("it holds its anchor");
-        held.fire_burst(run, &StableReason::Natural);
+        held.fire_burst(run, &reason(None));
     }
 
     /// The fixtures' watch at rest on a directory, last read as `view` and measured against

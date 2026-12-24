@@ -314,11 +314,22 @@ pub(in crate::watch) enum Deadline {
 }
 
 /// Why a burst concluded: its window closed, or its deadline cut the window short, by what last
-/// opened it ([`PreFireBurst::verdict`]).
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) enum StableReason {
-    Natural,
-    Forced(WindowOrigin),
+/// opened it ([`Self::forced`]).
+///
+/// [`PreFireBurst::verdict`] alone makes one, of the answer that concluded its burst: so what is
+/// handed one, a run's start or a pin, is told of a burst that concluded, and asks no phase. Whose
+/// burst it was is no part of it.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct StableReason {
+    forced: Option<WindowOrigin>,
+}
+
+impl StableReason {
+    /// What last opened the window the deadline cut short; `None` where the window had closed.
+    #[must_use]
+    pub(crate) const fn forced(&self) -> Option<&WindowOrigin> {
+        self.forced.as_ref()
+    }
 }
 
 impl PreFireBurst {
@@ -424,8 +435,10 @@ impl PreFireBurst {
         // took early, or since.
         let open = self.opened.as_ref().filter(|opened| opened.at + settle > walk.sent);
         match (open, self.deadline) {
-            (None, _) => Some(StableReason::Natural),
-            (Some(opened), Deadline::Reached) => Some(StableReason::Forced(opened.origin.clone())),
+            (None, _) => Some(StableReason { forced: None }),
+            (Some(opened), Deadline::Reached) => {
+                Some(StableReason { forced: Some(opened.origin.clone()) })
+            }
             (Some(_), Deadline::Armed(_)) => None,
         }
     }
@@ -474,10 +487,7 @@ impl PostFireBurst {
         Self {
             phase: PostFirePhase::Awaiting(run),
             failed: PathScope::default(),
-            absorbed: match reason {
-                StableReason::Natural => Some(PathScope::default()),
-                StableReason::Forced(_) => None,
-            },
+            absorbed: reason.forced().is_none().then(PathScope::default),
             woken: None,
         }
     }
@@ -560,18 +570,13 @@ mod tests {
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC};
     use crate::watch::state::debt::EntryNote;
     use crate::watch::state::tests::{batching_burst, opened, paths, rebasing};
-    use crate::watch::tests::{run, walk};
+    use crate::watch::tests::{reason, run, walk};
     use specter_core::testkit::entry_path;
     use specter_core::{CorrelationId, EffectOutcome, Termination, WindowTrigger};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Instant;
-
-    /// The reason of a forced conclusion whose window `by` last opened, at no one entry.
-    fn forced(by: WindowTrigger) -> StableReason {
-        StableReason::Forced(opened(Instant::now(), by).origin)
-    }
 
     fn non_zero(count: u32) -> NonZeroU32 {
         NonZeroU32::new(count).expect("a count of commands is never zero")
@@ -590,8 +595,8 @@ mod tests {
             let opened = at.map(|at| opened(at, WindowTrigger::Surprise));
             PreFireBurst { deadline, phase, opened, ..batching_burst() }.verdict(SETTLE)
         };
-        let (natural, forced) =
-            (Some(StableReason::Natural), Some(forced(WindowTrigger::Surprise)));
+        let surprise = opened(sent, WindowTrigger::Surprise).origin;
+        let [natural, forced] = [None, Some(surprise)].map(|forced| Some(StableReason { forced }));
         for (at, armed, reached) in [
             (None, &natural, &natural),
             (Some(a_settle_before), &natural, &natural),
@@ -614,7 +619,7 @@ mod tests {
     fn a_run_counts_to_its_end() {
         let run = run(5, 3);
         assert_eq!((run.len(), run.outstanding()), (non_zero(3), 3));
-        let mut burst = PostFireBurst::new(run, &StableReason::Natural);
+        let mut burst = PostFireBurst::new(run, &reason(None));
         let mut complete = |number, outcome| {
             burst.note_effect_completion(CorrelationId::from(number), outcome, Path::new("/w"))
         };
@@ -640,14 +645,14 @@ mod tests {
         let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
         let files = ["", "a", "d/b"].map(entry_path).into();
         let run = Run::with_files(CorrelationId::from(5), files).expect("three files");
-        let mut per_file = PostFireBurst::new(run, &StableReason::Natural);
+        let mut per_file = PostFireBurst::new(run, &reason(None));
         for (number, outcome) in [(5, failed), (9, failed), (6, EffectOutcome::Ok), (7, failed)] {
             let _ = per_file.note_effect_completion(CorrelationId::from(number), outcome, base);
         }
         assert_eq!(paths(&per_file.failed), [Path::new("/w"), Path::new("/w/d/b")]);
 
         let run = Run::new(CorrelationId::from(1));
-        let mut subtree = PostFireBurst::new(run, &StableReason::Natural);
+        let mut subtree = PostFireBurst::new(run, &reason(None));
         let _ = subtree.note_effect_completion(CorrelationId::from(1), failed, base);
         assert!(matches!(subtree.failed, PathScope::Whole));
     }
@@ -655,7 +660,7 @@ mod tests {
     /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
     fn note_effect_completion_on_rebasing_is_unawaited() {
-        let fired = PostFireBurst::new(run(1, 1), &StableReason::Natural);
+        let fired = PostFireBurst::new(run(1, 1), &reason(None));
         let mut burst = PostFireBurst { phase: rebasing(), ..fired };
         assert_eq!(
             burst.note_effect_completion(

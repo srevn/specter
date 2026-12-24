@@ -388,11 +388,10 @@ mod tests {
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
     use crate::tree::Tree;
     use crate::watch::state::DISCOVERY_SETTLE;
-    use crate::watch::tests::{run, walk};
+    use crate::watch::tests::{reason, run, walk};
     use crate::watch::{
         AnchorState, AwaitVerdict, DescentFinding, DescentState, EntryNote, FireHistory,
-        HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd, StableReason, Watch, WatchOrigin,
-        WatchState,
+        HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd, Watch, WatchOrigin, WatchState,
     };
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
@@ -472,7 +471,7 @@ mod tests {
     /// `watch`, which holds its anchor, awaits `run`, which a quiet tree started.
     fn fire(watches: &mut Watches, watch: WatchId, run: Run) {
         start(watches, watch, Instant::now());
-        write_burst(watches, watch, |held, _| held.fire_burst(run, &StableReason::Natural));
+        write_burst(watches, watch, |held, _| held.fire_burst(run, &reason(None)));
     }
 
     #[test]
@@ -769,9 +768,7 @@ mod tests {
         write_burst(&mut watches, watch, |held, spec| held.end_burst(t0, spec));
         assert_eq!(filed(&watches), (vec![(t0 + SETTLE, watch)], vec![]), "a restart: its rest");
         write_burst(&mut watches, watch, drain);
-        write_burst(&mut watches, watch, |held, _| {
-            held.fire_burst(run(1, 1), &StableReason::Natural);
-        });
+        write_burst(&mut watches, watch, |held, _| held.fire_burst(run(1, 1), &reason(None)));
         assert_eq!(filed(&watches), (vec![], vec![]), "a fire takes it out of both");
         // The run's one command ends, and with it the run.
         let ended = write_burst(&mut watches, watch, |held, _| {
