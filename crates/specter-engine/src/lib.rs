@@ -11,17 +11,14 @@ mod discovery;
 mod engine;
 mod fire;
 mod input;
-mod probe;
 mod step;
-mod transitions;
 mod tree;
 mod wanted;
 mod watch;
 
 pub use engine::Engine;
 pub use input::Input;
-pub use probe::ProbeOp;
-pub use step::StepOutput;
+pub use step::{ProbeOp, StepOutput};
 pub use watch::{
     AbsorbWindow, Baseline, FireHistory, ReactionAccount, RunEnd, TreeSnapshot, WatchAccount,
 };

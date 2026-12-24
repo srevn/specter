@@ -4,8 +4,7 @@ use crate::Engine;
 use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::counter::MonotonicCounter;
 use crate::discovery::MatchSet;
-use crate::probe::ProbeOp;
-use crate::step::Step;
+use crate::step::{ProbeOp, Step};
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::{Baseline, HeldAnchor, PathScope, Seat, Walk, Watch, WatchOrigin, WatchState};
 use specter_core::{

@@ -64,24 +64,6 @@ impl Engine {
         step.into_output()
     }
 
-    /// The pure step: `input` at `now`, deterministic and total, with no call out. What it owes is
-    /// left owed ([`Step`]): its asks and its looks for the round ([`Self::answer_watches`]), and
-    /// whether a hold may have dropped for the step's end ([`Self::step`]).
-    #[must_use]
-    pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> Step {
-        let mut step = Step::new(now);
-        match input {
-            Input::FsEvent { resource, event } => self.on_fs_event(resource, event, &mut step),
-            Input::ProbeResponse(response) => self.on_probe_response(response, &mut step),
-            Input::Due => self.on_due(&mut step),
-            Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
-            Input::SensorOverflow => self.on_sensor_overflow(&mut step),
-            Input::Watches(wanted) => self.on_watches(&wanted, &mut step),
-            Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(watch, duration, &mut step),
-        }
-        step
-    }
-
     /// File the watch `request` asks for ([`Watch::requested`]) where its target says: at the anchor
     /// its path names, or, a dynamic watch, at the pattern's prefix. It holds no anchor, and looks
     /// down its path for it in the step's round ([`Self::descend`]). Nothing but intent stands behind

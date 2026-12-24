@@ -5,8 +5,8 @@
 
 use super::{lifted, path, said};
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome,
-    StateAccount, StateLabel, WatchFailure, WatchRefusal, WatchRequest,
+    ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
+    ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchRefusal, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
@@ -14,6 +14,50 @@ use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anc
 /// The fixtures' watch `name` on `anchor`, hearing its files' content.
 fn request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest { events: ClassSet::CONTENT, ..anchor_request(name, anchor) }
+}
+
+/// `P` on `/w`, a directory, its Seed's read in flight.
+fn seeding() -> Harness {
+    let mut harness = Harness::new(["/w/a"]);
+    harness.attach(request("P", "/w"));
+    harness
+}
+
+/// [`seeding`] at rest, a write to `a` heard, and the closing read it rests for in flight.
+fn reading() -> Harness {
+    let mut harness = seeding();
+    harness.read("P");
+    harness.disk_mut().write("/w/a", 1);
+    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("P");
+    harness
+}
+
+/// [`reading`]'s run ended: the read after it, which a mask hearing no listing takes, in flight.
+fn rebasing() -> Harness {
+    let mut harness = reading();
+    harness.conclude("P");
+    harness.end_run("P", EffectOutcome::Ok);
+    harness
+}
+
+/// A read denied at its anchor, a Seed's, a closing read or the one after a run, rests the watch on
+/// that denial: it says the read failed and that the watch is parked, on no refusal of the anchor's
+/// watch, and nothing besides. The denial is the read's answer, so none is left to cancel.
+#[test]
+fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
+    for mut harness in [seeding(), reading(), rebasing()] {
+        let denied = harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+        assert!(denied.probe_ops.is_empty(), "{:?}", denied.probe_ops);
+        assert!(
+            matches!(
+                denied.diagnostics[..],
+                [Diagnostic::ProbeFailed { .. }, Diagnostic::WatchParked { refusal: None, .. }]
+            ),
+            "{:?}",
+            denied.diagnostics
+        );
+    }
 }
 
 /// A parked watch whose anchor another watch keeps watched hears its anchor's own changes: an entry

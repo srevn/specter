@@ -1,10 +1,9 @@
 //! A step: one as it is taken, with what it owes before it ends ([`Step`]), and what it hands on
-//! ([`StepOutput`]).
+//! ([`StepOutput`]), what it asks of the prober among it ([`ProbeOp`]).
 
-use crate::probe::ProbeOp;
 use crate::tree::ClaimKey;
 use smallvec::SmallVec;
-use specter_core::{Diagnostic, Effect, ResourceId, WatchId};
+use specter_core::{Diagnostic, Effect, ProbeRequest, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -18,6 +17,25 @@ pub struct StepOutput {
     pub effects: SmallVec<[Effect; 2]>,
     /// The lines the step says, in the order said, which no replay is held to.
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
+}
+
+/// What a step asks of the prober: a read of its owner's tree, in place of the owner's last, or that
+/// the one in flight be let go.
+#[derive(Debug, Clone)]
+pub enum ProbeOp {
+    Probe { request: ProbeRequest },
+    Cancel { owner: WatchId },
+}
+
+impl ProbeOp {
+    /// The watch whose read it is, by which [`StepOutput::probe_ops`] holds it.
+    #[must_use]
+    pub const fn owner(&self) -> WatchId {
+        match self {
+            Self::Probe { request } => request.owner,
+            Self::Cancel { owner } => *owner,
+        }
+    }
 }
 
 /// One step as it is taken: the instant it is stepped at, what it owes before it ends, and what it

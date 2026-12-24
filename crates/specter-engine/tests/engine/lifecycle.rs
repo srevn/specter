@@ -2,7 +2,7 @@
 //! and what a read's answer commits before it is judged and names where it could not read.
 
 use super::{chains, path, request, undischarged, unreadable};
-use specter_core::testkit::root_path;
+use specter_core::testkit::{dir_snapshot, proven, root_path};
 use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRead,
     ProofAuthority, StateAccount, StateLabel, SubtreeWalk,
@@ -64,6 +64,24 @@ fn failed_during_seed_diagnoses() {
 
     let line = Diagnostic::ProbeFailed { watch: harness.watch("fmt").reference(), failure: denied };
     assert!(failed.diagnostics.contains(&line), "{:?}", failed.diagnostics);
+}
+
+/// A listing that answers a file anchor's stat is the walker's breach, loud in a debug build: a stat
+/// that finds a directory in the file's place answers it gone, as which a release one takes the
+/// listing rather than graft it onto a file's view.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
+#[should_panic(expected = "walker contract violated")]
+fn a_listing_that_answers_a_file_anchors_stat_is_loud_in_debug() {
+    let mut harness = Harness::new(["/log.txt"]);
+    harness.attach(request("fmt", "/log.txt", ClassSet::METADATA));
+    harness.read("fmt");
+    // A chmod opens a burst, whose closing read stats the file.
+    harness.inject("/log.txt", FsEvent::Changed(ClassSet::METADATA));
+    harness.advance_to_read("fmt");
+    assert!(matches!(harness.request("fmt").read, ProbeRead::AnchorFile), "fixture: a stat");
+
+    harness.answer("fmt", proven(dir_snapshot(&[])));
 }
 
 /// A Seed's first read watches what it lists from its answer: under a mask that hears nothing, each
