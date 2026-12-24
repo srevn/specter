@@ -265,6 +265,30 @@ fn a_file_at_the_prefix_mints_nothing_and_says_nothing() {
     assert!(minted(&harness, "disc").is_empty(), "{:?}", minted(&harness, "disc"));
 }
 
+/// A file that takes the prefix's name answers for no match, there or gone: the pass over it reaps
+/// nothing, and the watch minted under the directory stands, waiting for its path.
+#[test]
+fn a_file_in_the_prefixs_place_reaps_nothing() {
+    let mut harness = Harness::new(["/srv/a/"]);
+    harness.attach(discovery_request("disc", "/srv/*"));
+    harness.read("disc");
+    harness.read("disc@/srv/a");
+    let a = harness.watch("disc@/srv/a").id();
+
+    harness.disk_mut().remove("/srv");
+    harness.disk_mut().create("/srv");
+    for gone in ["/srv/a", "/srv"] {
+        harness.inject(gone, FsEvent::Gone(Departure::Removed));
+    }
+    let pass = harness.conclude("disc");
+
+    let view = harness.watch("disc").view();
+    assert!(matches!(view, Some(TreeSnapshot::File(_))), "fixture: it read the file: {view:?}");
+    assert!(detached(&pass).is_empty(), "{:?}", pass.diagnostics);
+    assert_eq!(harness.watch("disc@/srv/a").id(), a);
+    assert_eq!(harness.watch("disc@/srv/a").label(), StateLabel::Pending);
+}
+
 /// The safe delivery (`mv staging/app /srv/app`, then quiet): a match that appears whole under a
 /// dynamic watch whose walk has read its tree is minted an appearance, and the appearance alone runs
 /// the match's watch, once.
@@ -482,12 +506,13 @@ fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     assert_eq!(minted(&harness, "disc"), ["disc@/srv/a"], "the match beside it keeps its watch");
 }
 
-/// The fan-out counts the watches each dynamic watch's passes minted: a pass that takes it past a
-/// thousand says so once in the dynamic watch's life, and a later pass past it says nothing.
+/// The fan-out counts the watches a pass leaves its dynamic watch, so one that mints a match where
+/// another vanished takes it no further. A pass that takes it past a thousand says so once in the
+/// dynamic watch's life, and a later pass past it says nothing.
 #[test]
 fn fanout_threshold_warns_exactly_once() {
     let mut harness = Harness::new(["/big/"]);
-    for i in 0..=1000 {
+    for i in 0..1000 {
         harness.disk_mut().create(&format!("/big/d{i:04}/"));
     }
     harness.attach(discovery_request("disc", "/big/*"));
@@ -502,14 +527,25 @@ fn fanout_threshold_warns_exactly_once() {
     };
 
     let out = harness.read("disc");
-    assert_eq!(mints(&out).len(), 1001);
-    assert_eq!(warned(&out), [1001], "said once, with the count");
+    assert_eq!(mints(&out).len(), 1000);
+    assert!(warned(&out).is_empty(), "a thousand is the threshold, not past it");
 
-    harness.disk_mut().create("/big/e/");
+    harness.disk_mut().rename("/big/d0000", "/big/e");
+    harness.inject("/big/d0000", FsEvent::Gone(Departure::Renamed));
     harness.inject("/big", FsEvent::Changed(ClassSet::STRUCTURE));
-    let again = harness.conclude("disc");
-    assert_eq!(mints(&again).len(), 1);
-    assert!(warned(&again).is_empty(), "and never again");
+    let swapped = harness.conclude("disc");
+    assert_eq!((mints(&swapped).len(), detached(&swapped).len()), (1, 1));
+    assert!(warned(&swapped).is_empty(), "what vanished counts no more");
+
+    let mut make = |entry| {
+        harness.disk_mut().create(entry);
+        harness.inject("/big", FsEvent::Changed(ClassSet::STRUCTURE));
+        let out = harness.conclude("disc");
+        assert_eq!(mints(&out).len(), 1, "{entry}");
+        warned(&out)
+    };
+    assert_eq!(make("/big/f/"), [1001], "said once, with the count");
+    assert_eq!(make("/big/g/"), [], "and never again");
 }
 
 /// A watch minted beneath a directory its walk cannot read stands, and counts toward the fan-out: a
@@ -995,32 +1031,39 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
 }
 
-/// A match removed is reaped by the pass its parent's listing wakes, never at its own watch's loss,
-/// which leaves that watch waiting for its anchor; the match made again is minted afresh, under the
-/// same name, another watch, and runs: a new drop owes a run.
+/// Matches removed are reaped by the pass their directory's listing wakes, each of them, never at
+/// their own watches' losses, which leave each watch waiting for its anchor; a match made again is
+/// minted afresh, under the same name, another watch, and runs: a new drop owes a run.
 #[test]
 fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
-    let mut harness = Harness::new(["/data/x.log"]);
+    let files = ["/data/x.log", "/data/y.log"];
+    let mut harness = Harness::new(files);
     harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
-    harness.read("disc@/data/x.log");
     let template = harness.watch("disc").id();
-    let old = harness.watch("disc@/data/x.log").reference();
+    let matches = files.map(|file| {
+        let name = format!("disc@{file}");
+        harness.read(&name);
+        harness.watch(&name).reference()
+    });
 
-    harness.disk_mut().remove("/data/x.log");
-    let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
-    assert_eq!(harness.watch("disc@/data/x.log").label(), StateLabel::Pending, "it looks");
-    assert!(detached(&loss).is_empty(), "no reap at the loss: {:?}", loss.diagnostics);
+    for (file, watch) in files.iter().zip(&matches) {
+        harness.disk_mut().remove(file);
+        let loss = harness.inject(file, FsEvent::Gone(Departure::Removed));
+        assert_eq!(harness.watch(&watch.name).label(), StateLabel::Pending, "it looks");
+        assert!(detached(&loss).is_empty(), "no reap at the loss: {:?}", loss.diagnostics);
+    }
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     let gone = harness.conclude("disc");
 
-    let detach = Diagnostic::WatchDetached {
-        watch: old.clone(),
+    let [old, _] = &matches;
+    let detaches = matches.clone().map(|watch| Diagnostic::WatchDetached {
+        watch,
         reason: DetachReason::MatchVanished,
         running: None,
-    };
-    assert_eq!(gone.diagnostics[..], [detach], "the match's removal alone");
-    assert_eq!(harness.watcher().watched("/data/x.log"), None, "no watch is left on the name");
+    });
+    assert_eq!(gone.diagnostics[..], detaches, "the matches' removals alone");
+    assert_eq!(harness.watcher().held(), ["/", "/data"], "no watch is left on either name");
 
     harness.disk_mut().create("/data/x.log");
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));

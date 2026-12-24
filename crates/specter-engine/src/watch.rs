@@ -435,7 +435,7 @@ mod tests {
         StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
-    use specter_core::testkit::dir_snapshot;
+    use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{
         AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
         ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowOrigin, WindowTrigger,
@@ -597,15 +597,21 @@ mod tests {
         );
     }
 
-    /// An anchor that appeared is measured against absence: every entry its view holds is created.
+    /// An anchor that appeared is measured against absence: every entry its view holds is created,
+    /// a file anchor's own at the path that names the anchor.
     #[test]
     fn an_appearance_is_measured_against_absence() {
-        let files = [("a", EntryKind::File, 1), ("b", EntryKind::File, 2)];
-        let watch = read(TreeSnapshot::Dir(dir_snapshot(&files)), Baseline::Absent);
-        assert!(watch.state.differs());
-        let diff = watch.state.net_diff();
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(created, ["a", "b"]);
+        let listing = dir_snapshot(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
+        let file = file_leaf(EntryKind::File, 1);
+        for (view, entries) in
+            [(TreeSnapshot::Dir(listing), &["a", "b"][..]), (TreeSnapshot::File(file), &[""])]
+        {
+            let watch = read(view, Baseline::Absent);
+            assert!(watch.state.differs());
+            let diff = watch.state.net_diff();
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(created, entries);
+        }
     }
 
     /// [`WatchState::holds_ancestors_as`], an arm a row: a burst past its fire holds, whatever it

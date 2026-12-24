@@ -268,8 +268,8 @@ mod tests {
     }
 
     /// At depth one every entry of the anchor is a match. Those a watch can anchor resolve at their
-    /// slots, kinded as listed, in path order; of the others the walk keeps the first by path, and
-    /// makes a slot for none.
+    /// slots, kinded as listed, in path order; of the others the walk keeps the first by path, makes
+    /// a slot for none, and goes on past each.
     #[test]
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
         let (mut tree, srv) = anchored();
@@ -278,6 +278,7 @@ mod tests {
             ("a", EntryKind::Dir, 1),
             ("d", EntryKind::Symlink, 4),
             ("b.log", EntryKind::File, 2),
+            ("e", EntryKind::Dir, 5),
         ]);
 
         let set = MatchSet::resolve(&mut tree, srv, &snapshot, PriorDir::Unseen, 1);
@@ -288,6 +289,7 @@ mod tests {
             [
                 Match { resource: at("a"), kind: ResourceKind::Dir, branch: Branch::Standing },
                 Match { resource: at("b.log"), kind: ResourceKind::File, branch: Branch::Standing },
+                Match { resource: at("e"), kind: ResourceKind::Dir, branch: Branch::Standing },
             ],
         );
         let skipped = set.unsupported.expect("a fifo and a symlink match");
@@ -306,7 +308,7 @@ mod tests {
     /// lacks, and passes by what the walker never lists above a terminus; a `Covered` directory at
     /// the terminus is a match, not a level. A denied chain directory is recorded by its slot, so
     /// nothing beneath it is certified absent, and a match beneath a directory the baseline held
-    /// denied is in a branch that opened.
+    /// denied is in a branch that opened, however many levels beneath.
     #[test]
     fn depth_three_walks_the_chain_beside_the_tree_and_the_baseline() {
         let (mut tree, srv) = anchored();
@@ -314,12 +316,14 @@ mod tests {
         let kept = ["locked", "q", "m"]
             .iter()
             .fold(srv, |dir, name| tree.ensure_child(dir, name).expect("live parent"));
-        let prior = dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
+        let prior =
+            dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))])), ("r", denied(50))]);
         let snapshot = dir_snapshot_nested(&[
             ("early.txt", leaf(EntryKind::File, 1)),
             ("sealed", uncovered(2)),
             ("locked", denied(3)),
             ("o", covered_at(40, &[("p", covered_at(41, &[("m", uncovered(42))]))])),
+            ("r", covered_at(50, &[("s", covered_at(51, &[("m", uncovered(52))]))])),
             (
                 "x",
                 covered_at(
@@ -355,6 +359,7 @@ mod tests {
             set.matched,
             [
                 matched(&["o", "p", "m"], ResourceKind::Dir, Branch::Opened),
+                matched(&["r", "s", "m"], ResourceKind::Dir, Branch::Opened),
                 matched(&["x", "y", "log"], ResourceKind::Dir, Branch::Standing),
                 matched(&["x", "y", "w"], ResourceKind::Dir, Branch::Standing),
                 matched(&["x", "y", "z.txt"], ResourceKind::File, Branch::Standing),

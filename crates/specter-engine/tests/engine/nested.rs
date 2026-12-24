@@ -160,6 +160,28 @@ fn parent_stays_gated_across_child_run_restart() {
     assert_eq!(read_ms(&harness, "parent"), 0, "the restarted burst's end releases the parent");
 }
 
+/// Two watches on one anchor each drain for a watch nested in their tree, neither holding the other:
+/// the nested watch's end releases both.
+#[test]
+fn a_nested_watchs_end_releases_each_watch_that_drains_for_it() {
+    let mut harness = Harness::new(["/src/foo/bar"]);
+    for (name, anchor) in [("a", "/src"), ("b", "/src"), ("child", "/src/foo")] {
+        harness.attach(request(name, anchor, DEFAULT_EVENTS));
+        harness.read(name);
+    }
+    harness.disk_mut().write("/src/foo/bar", 1);
+    harness.inject("/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+    for name in ["child", "a", "b"] {
+        harness.conclude(name);
+    }
+    let labels = |harness: &Harness| ["a", "b"].map(|name| harness.watch(name).label());
+    assert_eq!(labels(&harness), [StateLabel::Draining; 2], "fixture: the child's run holds both");
+
+    harness.end_run("child", EffectOutcome::Ok);
+
+    assert_eq!(labels(&harness), [StateLabel::Batching; 2]);
+}
+
 /// A nested watch whose view differs from its baseline already, its last run having failed, holds
 /// the outer watch back from its burst's birth, though nothing asked that burst for quiet: it runs
 /// though its read shows nothing new. Both drain for a deeper command, whose end releases the nested
