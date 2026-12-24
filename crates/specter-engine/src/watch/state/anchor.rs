@@ -129,16 +129,11 @@ impl HeldAnchor {
         }
     }
 
-    /// Whether the view differs from `baseline`: from absence always, from a tree by hash. A view
-    /// implies a baseline, a first one setting one never set ([`Baseline::note_first_view`]); with
-    /// no view nothing differs.
+    /// Whether the view is one `baseline` does not hold ([`Baseline::holds`]); with no view nothing
+    /// differs.
     #[must_use]
     pub(in crate::watch) fn differs(&self, baseline: &Baseline) -> bool {
-        self.view().is_some_and(|view| match baseline {
-            Baseline::Absent => true,
-            Baseline::Snapshot(tree) => view.hash() != tree.hash(),
-            Baseline::Unset => false,
-        })
+        self.view().is_some_and(|view| !baseline.holds(view))
     }
 
     /// The burst the watch is in; `None` where it rests.

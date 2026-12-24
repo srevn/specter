@@ -27,10 +27,9 @@ pub(crate) use state::{DescentFinding, HeldAnchor, NoteOrigin, Run, StableReason
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use path::Prefix;
-use smallvec::smallvec;
 use specter_core::{
-    ClassSet, DescentWitness, Diff, EntryRef, ResourceId, ResourceKind, ScanConfig, WatchId,
-    WatchParameters, WatchRef, WatchRequest, WatchTarget,
+    ClassSet, DescentWitness, Diff, ResourceId, ResourceKind, ScanConfig, WatchId, WatchParameters,
+    WatchRef, WatchRequest, WatchTarget,
 };
 use state::{
     ActiveBurst, AnchorState, AwaitVerdict, Deadline, DescentState, EntryNote, MintNarration,
@@ -312,22 +311,10 @@ impl WatchState {
         self.prefix.dir()
     }
 
-    /// The view's diff against the baseline: against a tree, [`diff_tree`]'s; against absence, every
-    /// entry the view holds, created. A watch with no view has nothing to diff.
+    /// What the view shows over the baseline ([`Baseline::diff`]); nothing, with no view.
     #[must_use]
     pub(crate) fn net_diff(&self) -> Diff {
-        let Some(view) = self.view() else {
-            return Diff::default();
-        };
-        match (&self.baseline, view) {
-            (Baseline::Snapshot(tree), view) => diff_tree(tree, view),
-            (Baseline::Absent | Baseline::Unset, TreeSnapshot::Dir(listing)) => {
-                Diff::all_created(listing)
-            }
-            (Baseline::Absent | Baseline::Unset, TreeSnapshot::File(leaf)) => {
-                Diff { created: smallvec![EntryRef::at_anchor(leaf)], ..Diff::default() }
-            }
-        }
+        self.view().map_or_default(|view| self.baseline.diff(view))
     }
 
     /// Its `absorb` window, where it is live at `at` ([`SpawnState::absorb_window_if_live`]); a
@@ -373,7 +360,7 @@ mod tests {
         StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
-    use specter_core::testkit::{dir_snapshot, file_leaf};
+    use specter_core::testkit::dir_snapshot;
     use specter_core::{
         AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
         ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowOrigin, WindowTrigger,
@@ -476,15 +463,6 @@ mod tests {
         held.fire_burst(run, &reason(None));
     }
 
-    /// The fixtures' watch at rest on a directory, last read as `view` and measured against
-    /// `baseline`.
-    fn read(view: TreeSnapshot, baseline: Baseline) -> Watch {
-        let mut watch = at_rest(ResourceId::default(), ResourceKind::Dir);
-        watch.state.held_mut().expect("it holds its anchor").install_view(view);
-        watch.state.baseline = baseline;
-        watch
-    }
-
     /// A watch is founded holding no anchor, having come to rest on nothing and standing nowhere.
     #[test]
     fn a_new_watch_holds_no_anchor() {
@@ -547,21 +525,6 @@ mod tests {
         );
     }
 
-    /// An anchor that appeared is measured against absence: every entry its view holds is created,
-    /// a file anchor's own at the path that names the anchor.
-    #[test]
-    fn an_appearance_is_measured_against_absence() {
-        let listing = dir_snapshot(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
-        let file = file_leaf(EntryKind::File, 1);
-        for (view, entries) in
-            [(TreeSnapshot::Dir(listing), &["a", "b"][..]), (TreeSnapshot::File(file), &[""])]
-        {
-            let diff = read(view, Baseline::Absent).state.net_diff();
-            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-            assert_eq!(created, entries);
-        }
-    }
-
     /// [`WatchState::holds_ancestors_as`], an arm a row: a burst past its fire holds, whatever it
     /// is, as the kind of its anchor; one before its fire holds where something asked it for quiet,
     /// or its view differs from its baseline already, but for one that folds and a pattern's; a watch
@@ -573,7 +536,10 @@ mod tests {
         // Its view lists `a` under the first number, its baseline under the second.
         let measured = |view, baseline| {
             let listing = |a| TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, a)]));
-            read(listing(view), Baseline::Snapshot(listing(baseline)))
+            let mut watch = subtree();
+            watch.state.held_mut().expect("it holds its anchor").install_view(listing(view));
+            watch.state.baseline = Baseline::Snapshot(listing(baseline));
+            watch
         };
         let chain = || {
             let request = discovery_request("disc", "/srv/*/log");

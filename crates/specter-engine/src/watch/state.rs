@@ -27,7 +27,8 @@ pub(super) use reaction::{
 pub use snapshot::TreeSnapshot;
 pub(super) use snapshot::{ViewVerdict, diff_tree};
 
-use specter_core::{DirSnapshot, WindowOrigin, WindowTrigger};
+use smallvec::smallvec;
+use specter_core::{Diff, DirSnapshot, EntryRef, WindowOrigin, WindowTrigger};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -54,6 +55,30 @@ impl Baseline {
         match self {
             Self::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
             Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
+        }
+    }
+
+    /// Whether it holds `view`, by hash, so that a burst over it owes no run. A view implies a
+    /// baseline, a first one setting one never set ([`Self::note_first_view`]).
+    #[must_use]
+    pub(super) fn holds(&self, view: &TreeSnapshot) -> bool {
+        match self {
+            Self::Unset => true,
+            Self::Absent => false,
+            Self::Snapshot(tree) => tree.hash() == view.hash(),
+        }
+    }
+
+    /// What `view` shows over it: over a tree, [`diff_tree`]'s; over absence, every entry `view`
+    /// holds, created.
+    #[must_use]
+    pub(super) fn diff(&self, view: &TreeSnapshot) -> Diff {
+        match (self, view) {
+            (Self::Snapshot(tree), view) => diff_tree(tree, view),
+            (Self::Absent | Self::Unset, TreeSnapshot::Dir(listing)) => Diff::all_created(listing),
+            (Self::Absent | Self::Unset, TreeSnapshot::File(leaf)) => {
+                Diff { created: smallvec![EntryRef::at_anchor(leaf)], ..Diff::default() }
+            }
         }
     }
 
@@ -207,6 +232,21 @@ mod tests {
                 assert_eq!(baseline.note_first_view(&view, &path), asks, "{view:?} over {set:?}");
                 assert_eq!(baseline, set, "it stands under {view:?}");
             }
+        }
+    }
+
+    /// An anchor that appeared is measured against absence: every entry its view holds is created,
+    /// a file anchor's own at the path that names the anchor.
+    #[test]
+    fn an_appearance_is_measured_against_absence() {
+        let listing = dir_snapshot(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
+        let file = file_leaf(EntryKind::File, 1);
+        for (view, entries) in
+            [(TreeSnapshot::Dir(listing), &["a", "b"][..]), (TreeSnapshot::File(file), &[""])]
+        {
+            let diff = Baseline::Absent.diff(&view);
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(created, entries);
         }
     }
 
