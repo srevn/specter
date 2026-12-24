@@ -2,11 +2,12 @@
 
 use crate::Engine;
 use crate::coverage::{holding_descendants, holding_runs};
+use crate::watch::Watch;
 use crate::watch::read::UnwatchedEntries;
-use crate::watch::state::{ActiveBurst, PostFirePhase, PreFirePhase, WindowOpening};
-use crate::watch::{
-    AbsorbWindow, AnchorState, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
-    PreFireBurst, Reaction, TreeSnapshot, ViewDebt, Watch,
+use crate::watch::state::{
+    AbsorbWindow, ActiveBurst, AnchorState, Baseline, Deadline, DescentFinding, FireHistory,
+    PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, ViewDebt,
+    WindowOpening,
 };
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,

@@ -56,7 +56,7 @@ impl AnchorState {
 ///
 /// It is given up whole: with the anchor's loss ([`crate::watch::WatchState::lose_anchor`]), or as
 /// another object under the name takes its place, its burst alone standing ([`Self::replace`]). The
-/// baseline is no part of it ([`crate::watch::Baseline`]).
+/// baseline is no part of it ([`Baseline`]).
 ///
 /// The burst says when the tree is read and the debt what is owed a read. An edge that moves the
 /// burst's phase, or an instant it is due at, is one of this, called in its watch's turn alone

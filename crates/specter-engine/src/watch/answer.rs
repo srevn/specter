@@ -3,11 +3,12 @@
 
 use crate::discovery::MatchSet;
 use crate::watch::graft::Commit;
-use crate::watch::turn::Turn;
-use crate::watch::{
-    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reaction, Seat,
-    StableReason, TreeSnapshot, WatchState,
+use crate::watch::state::{
+    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reaction,
+    StableReason, TreeSnapshot,
 };
+use crate::watch::turn::Turn;
+use crate::watch::{Seat, WatchState};
 use specter_core::{
     Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeFailure, ProbeOutcome,
     ProofAuthority,

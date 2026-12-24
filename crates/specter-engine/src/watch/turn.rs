@@ -7,7 +7,8 @@ use crate::discovery::MatchSet;
 use crate::step::{ProbeOp, Step};
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::read::walk;
-use crate::watch::{Baseline, HeldAnchor, PathScope, Seat, Walk, Watch, WatchOrigin, WatchState};
+use crate::watch::state::{Baseline, HeldAnchor, PathScope, Walk};
+use crate::watch::{Seat, Watch, WatchOrigin, WatchState};
 use specter_core::{
     ClassSet, Diagnostic, MintEntry, PriorDir, ProbeCorrelation, ProbeRead, ProbeRequest,
     ResourceId, ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,

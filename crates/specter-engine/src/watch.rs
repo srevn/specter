@@ -23,7 +23,7 @@ mod watches;
 pub use account::{ReactionAccount, WatchAccount};
 pub(crate) use answer::AnswerVerdict;
 pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
-pub(crate) use state::{DescentFinding, HeldAnchor, NoteOrigin, Run, StableReason, Walk};
+pub(crate) use state::{DescentFinding, HeldAnchor, NoteOrigin, Run, StableReason};
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use path::Prefix;
@@ -31,11 +31,7 @@ use specter_core::{
     ClassSet, DescentWitness, Diff, MintEntry, ResourceId, ResourceKind, ScanConfig, WatchId,
     WatchParameters, WatchRef, WatchRequest, WatchTarget,
 };
-use state::{
-    ActiveBurst, AnchorState, AwaitVerdict, Deadline, DescentState, EntryNote, MintNarration,
-    MintSpec, MintState, PathScope, PreFireBurst, Reach, Reaction, SpawnState, ViewDebt,
-    ViewVerdict, diff_tree,
-};
+use state::{ActiveBurst, AnchorState, DescentState, MintSpec, MintState, Reaction, SpawnState};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -348,14 +344,15 @@ mod tests {
     //! What a burst carries, built by hand — a run, a walk, why it concluded, and the paths a read
     //! or a run holds — for the tests of this module's files; then the unit's own.
 
-    use super::{
-        AnchorState, Baseline, ClassSet, HeldAnchor, PathScope, Reach, Reaction, Run, SpawnState,
-        StableReason, TreeSnapshot, Walk, Watch, WatchOrigin, WatchState,
-    };
+    use super::{Watch, WatchOrigin, WatchState};
     use crate::testkit::{MAX_SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
+    use crate::watch::state::{
+        AnchorState, Baseline, HeldAnchor, PathScope, Reach, Reaction, Run, SpawnState,
+        StableReason, TreeSnapshot, Walk,
+    };
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
-        AbsorbMode, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
+        AbsorbMode, ClassSet, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
         ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowOrigin, WindowTrigger,
     };
     use std::path::Path;

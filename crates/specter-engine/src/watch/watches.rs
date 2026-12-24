@@ -8,8 +8,8 @@
 //! [`Watches::anchored_at`] is its one reader.
 
 use crate::tree::Tree;
-use crate::watch::state::DISCOVERY_SETTLE;
-use crate::watch::{AwaitVerdict, HeldAnchor, Reaction, Run, RunEnd, Watch, WatchOrigin};
+use crate::watch::state::{AwaitVerdict, DISCOVERY_SETTLE, HeldAnchor, Reaction, Run, RunEnd};
+use crate::watch::{Watch, WatchOrigin};
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, ResourceId, ResourceKind, SettleSpec, StateLabel, WatchId,
@@ -387,12 +387,12 @@ mod tests {
     use super::{OrphanVerdict, Watches};
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
     use crate::tree::Tree;
-    use crate::watch::state::DISCOVERY_SETTLE;
-    use crate::watch::tests::{reason, run, walk};
-    use crate::watch::{
-        AnchorState, AwaitVerdict, DescentFinding, DescentState, EntryNote, FireHistory,
-        HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd, Watch, WatchOrigin, WatchState,
+    use crate::watch::state::{
+        AnchorState, AwaitVerdict, DISCOVERY_SETTLE, DescentFinding, DescentState, EntryNote,
+        FireHistory, HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd,
     };
+    use crate::watch::tests::{reason, run, walk};
+    use crate::watch::{Watch, WatchOrigin, WatchState};
     use specter_core::{
         CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
         ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,

@@ -15,10 +15,10 @@ pub(super) use anchor::{AnchorState, DescentState};
 pub(crate) use anchor::{DescentFinding, HeldAnchor};
 pub use burst::RunEnd;
 pub(super) use burst::{
-    ActiveBurst, AwaitVerdict, Deadline, PostFirePhase, PreFireBurst, PreFirePhase, Reach,
+    ActiveBurst, AwaitVerdict, Deadline, PostFirePhase, PreFireBurst, PreFirePhase, Reach, Walk,
     WindowOpening,
 };
-pub(crate) use burst::{NoteOrigin, Run, StableReason, Walk};
+pub(crate) use burst::{NoteOrigin, Run, StableReason};
 pub(super) use debt::{EntryNote, PathScope, ViewDebt};
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(super) use reaction::{

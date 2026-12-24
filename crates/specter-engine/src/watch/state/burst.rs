@@ -21,17 +21,16 @@ const LOOK_REST: u32 = 20;
 ///
 /// A burst is born of a watch that holds its anchor, which rests again as it ends. It says when the
 /// tree is read; what of the tree is owed a read stands beside the view, whatever the burst does
-/// ([`crate::watch::ViewDebt`]). So the fire transition (`Verifying → Awaiting`) puts a
-/// [`PostFireBurst`] in a [`PreFireBurst`]'s place and carries nothing across: every field of the
-/// first is an instant or a phase with no reader past it.
+/// ([`ViewDebt`]). So the fire transition (`Verifying → Awaiting`) puts a [`PostFireBurst`] in a
+/// [`PreFireBurst`]'s place and carries nothing across: every field of the first is an instant or a
+/// phase with no reader past it.
 ///
 /// **Pre-fire** (`Batching | Verifying | Draining`): the burst waits out its window, reads, and
 /// judges each closing read's answer ([`PreFireBurst::verdict`]).
 ///
 /// **Post-fire** (`Awaiting | Rebasing`): the run, which absorbs what is said while its command runs
 /// unless the deadline forced it, then, where it left anything to read, the rebase — one read of
-/// the *post-command* tree ([`crate::watch::ViewDebt::rebase`]), a cut that proves nothing and is
-/// not read again.
+/// the *post-command* tree ([`ViewDebt::rebase`]), a cut that proves nothing and is not read again.
 ///
 /// Each side is boxed: a burst is the one large state a watch holds, and holds only while it runs,
 /// so an idle watch is the size of its other states.
@@ -131,10 +130,10 @@ pub(crate) enum NoteOrigin {
 
 /// Post-fire lifecycle — the run, then the rebase over the *post-command* tree.
 ///
-/// The rebase, sent where the run left anything to read ([`crate::watch::ViewDebt::rebase`]), is
-/// one read: its answer is a cut, not a proof, and it is not read again. What the pre-fire burst
-/// left unproven is owed through it. No window crosses the boundary — a read taken before the command
-/// ran proves nothing of the tree after it — and no deadline: a post-fire burst is due at nothing.
+/// The rebase, sent where the run left anything to read ([`ViewDebt::rebase`]), is one read: its
+/// answer is a cut, not a proof, and it is not read again. What the pre-fire burst left unproven is
+/// owed through it. No window crosses the boundary — a read taken before the command ran proves
+/// nothing of the tree after it — and no deadline: a post-fire burst is due at nothing.
 ///
 /// **What is said while its commands run** may be their own write. A run a quiet tree started absorbs
 /// it ([`Self::absorbed`]), and the rebase folds it. One the deadline forced started on a tree still
@@ -155,10 +154,11 @@ pub(in crate::watch) struct PostFireBurst {
     failed: PathScope,
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
-    /// answered — each as the chain a walk reads for it ([`crate::watch::EntryNote`]); the whole
-    /// subtree where an overflow met the run, or its anchor left its name or refused it. Owed a fold:
-    /// the rebase reads it, and the baseline moves over it; where the rebase could not read, it is
-    /// owed a read. `None` where the deadline forced the run: what was said is owed one at once.
+    /// answered — each as the chain a walk reads for it ([`crate::watch::state::EntryNote`]); the
+    /// whole subtree where an overflow met the run, or its anchor left its name or refused it. Owed
+    /// a fold: the rebase reads it, and the baseline moves over it; where the rebase could not read,
+    /// it is owed a read. `None` where the deadline forced the run: what was said is owed one at
+    /// once.
     pub(super) absorbed: Option<PathScope>,
     /// When the first change came that the run does not absorb, one that would have woken a watch
     /// at rest: it wakes the burst that follows ([`PreFireBurst::woken`]), however long the run and

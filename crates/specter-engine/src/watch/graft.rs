@@ -2,8 +2,8 @@
 //! a later one grafted onto the view, and the view let go.
 
 use crate::tree::ClaimKey;
+use crate::watch::state::{Baseline, HeldAnchor, TreeSnapshot, diff_tree};
 use crate::watch::turn::Turn;
-use crate::watch::{Baseline, HeldAnchor, TreeSnapshot, diff_tree};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClassSet, Diff, DirChild, DirSnapshot, EntryPath, ResourceId, ResourceKind,
@@ -248,7 +248,8 @@ mod tests {
     use crate::step::Step;
     use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
     use crate::tree::ClaimKey;
-    use crate::watch::{AnchorState, HeldAnchor, TreeSnapshot, WatchState};
+    use crate::watch::WatchState;
+    use crate::watch::state::{AnchorState, HeldAnchor, TreeSnapshot};
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{

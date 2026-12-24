@@ -5,10 +5,11 @@
 use crate::claim::SlotNews;
 use crate::coverage::CoverageClass;
 use crate::tree::{ClaimKey, Tree};
-use crate::watch::turn::Turn;
-use crate::watch::{
-    AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, Seat, ViewVerdict, WatchState,
+use crate::watch::state::{
+    AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, ViewVerdict,
 };
+use crate::watch::turn::Turn;
+use crate::watch::{Seat, WatchState};
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, EntryPath, EntryStat, FsEvent, NonEmptyPathSet,
     ProofObligation, ResourceId, ResourceKind, WatchId, WindowOrigin, WindowTrigger,
@@ -220,8 +221,8 @@ impl HeldAnchor {
     }
 
     /// How `bound`, a bind's stat of what is at `resource`, the anchor or an entry of the view,
-    /// stands against the view's read of it ([`crate::watch::TreeSnapshot::compare`]). `None` where
-    /// the view holds none, as where nothing at the anchor is read.
+    /// stands against the view's read of it ([`crate::watch::state::TreeSnapshot::compare`]). `None`
+    /// where the view holds none, as where nothing at the anchor is read.
     #[must_use]
     pub(super) fn compare(
         &self, resource: ResourceId, bound: EntryStat, turn: &Turn<'_>,
@@ -346,8 +347,8 @@ mod tests {
     /// the whole subtree owed, a walk roots at the anchor and reads it whole; nothing to read is no
     /// walk.
     mod walk {
-        use crate::watch::PathScope;
         use crate::watch::read::walk;
+        use crate::watch::state::PathScope;
         use crate::watch::tests::path_scope;
         use specter_core::testkit::{
             covered, denied, dir_snapshot, dir_snapshot_nested, entry_path,

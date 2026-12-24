@@ -20,8 +20,8 @@ use std::time::Instant;
 pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) watches: Watches,
-    /// Monotonic counter for [`ProbeCorrelation`] minting: each walk sent takes the next id
-    /// ([`crate::watch::Walk`]), so the answer of one displaced or let go echoes none in flight.
+    /// Monotonic counter for [`ProbeCorrelation`] minting: each walk sent takes the next id, so the
+    /// answer of one displaced or let go echoes none in flight ([`crate::watch::HeldAnchor::walk`]).
     /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,

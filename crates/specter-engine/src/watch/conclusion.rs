@@ -3,11 +3,12 @@
 //! closes; and the window of an operator's `absorb`, under which a burst that would run pins.
 
 use crate::discovery::UnsupportedMatch;
-use crate::watch::turn::Turn;
-use crate::watch::{
-    AnchorState, AnswerVerdict, AwaitVerdict, Baseline, HeldAnchor, MintNarration, Reaction, Run,
-    RunEnd, SpawnState, StableReason, WatchState,
+use crate::watch::state::{
+    AnchorState, AwaitVerdict, Baseline, HeldAnchor, MintNarration, Reaction, Run, RunEnd,
+    SpawnState, StableReason,
 };
+use crate::watch::turn::Turn;
+use crate::watch::{AnswerVerdict, WatchState};
 use specter_core::{AbsorbMode, CorrelationId, Diagnostic, EffectOutcome};
 use std::time::Duration;
 

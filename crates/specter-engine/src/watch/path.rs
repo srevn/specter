@@ -20,10 +20,9 @@
 
 use crate::claim::SlotNews;
 use crate::tree::ClaimKey;
+use crate::watch::WatchState;
+use crate::watch::state::{AnchorState, DescentFinding, DescentState, HeldAnchor, ViewVerdict};
 use crate::watch::turn::Turn;
-use crate::watch::{
-    AnchorState, DescentFinding, DescentState, HeldAnchor, ViewVerdict, WatchState,
-};
 use specter_core::{
     ClaimKind, ClassSet, DescentWitness, Diagnostic, LossyPath, ProbeFailure, ResourceId,
     ResourceKind, WatchRefusal,
@@ -263,7 +262,7 @@ impl WatchState {
     /// The anchor's watch is on an object of `kind` the watch has not read, as a bind found it
     /// ([`Self::on_anchor_news`]): the anchor it waited for, or another under the name of the one
     /// it held. The watch holds it, and reads it whole at once, asked for quiet where it appeared
-    /// ([`HeldAnchor::read_whole_subtree`], [`crate::watch::Baseline::appearance`]).
+    /// ([`HeldAnchor::read_whole_subtree`], [`crate::watch::state::Baseline::appearance`]).
     ///
     /// - Another under the name appeared. What was held of the last goes, the claims under its view
     ///   let go ([`HeldAnchor::replace`]), but for its burst before its fire: that stands, its
