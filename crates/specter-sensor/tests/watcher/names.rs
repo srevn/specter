@@ -111,7 +111,7 @@ fn a_name_is_told_nothing_of_what_came_before_its_ask() {
 
 /// Two names of one file, each a slot's: each is told what its own classes hear, whichever asked
 /// last and whatever the other asks for. The first name's removal is the last its own slot is told
-/// and a link the other lost; and the other hears on.
+/// and a link the other lost; and the other hears on, a writer that opened the first name too.
 #[test]
 fn two_names_of_one_file_are_each_told_what_it_does() {
     let temp_dir = TempDir::new().unwrap();
@@ -120,6 +120,7 @@ fn two_names_of_one_file_are_each_told_what_it_does() {
     let [content, metadata] = [CONTENT, METADATA].map(FsEvent::Changed);
     fs::write(&first, "x").unwrap();
     fs::hard_link(&first, &second).unwrap();
+    let mut writer = OpenOptions::new().append(true).open(&first).unwrap();
     let mut watcher = watcher();
     place(&mut watcher, first_slot, &first, CONTENT);
     place(&mut watcher, second_slot, &second, METADATA);
@@ -136,7 +137,7 @@ fn two_names_of_one_file_are_each_told_what_it_does() {
     fs::remove_file(&first).unwrap();
     let removed = (first_slot, FsEvent::Gone(Departure::Removed));
     assert_eq!(told(&mut watcher), [removed, (second_slot, metadata)]);
-    append(&second);
+    writer.write_all(b"y").unwrap();
     let heard = told(&mut watcher);
     assert!(
         matches!(heard[..], [(slot, event)] if slot == second_slot && changed_in(event, CONTENT))

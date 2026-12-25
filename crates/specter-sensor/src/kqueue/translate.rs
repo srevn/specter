@@ -29,7 +29,7 @@ use specter_core::ClassSet;
 
 /// A watch's own departure — its deletion, its rename, its revoke — registered whatever its slot's
 /// classes: the engine is owed every departure.
-pub(super) const IDENTITY_FLOOR: u32 = NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE;
+const IDENTITY_FLOOR: u32 = NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE;
 
 /// The fflags a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`].
 #[must_use]
@@ -169,27 +169,5 @@ mod tests {
         let fflags = class_set_to_fflags(all, WatchKind::File);
         // File gets CONTENT (W|E|A) + METADATA (A|L); STRUCTURE is no-op.
         assert_eq!(fflags, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
-    }
-
-    /// Re-translation determinism: the function is pure, so the same inputs always yield the same
-    /// fflags. This protects the diff-skip optimization in `KqueueWatcher::watch`: two equal
-    /// `(events, kind)` pairs must produce identical u32s.
-    #[test]
-    fn translate_is_deterministic() {
-        for events in [
-            ClassSet::EMPTY,
-            ClassSet::STRUCTURE,
-            ClassSet::CONTENT,
-            ClassSet::METADATA,
-            ClassSet::DEFAULT_SUBTREE_ROOT,
-            ClassSet::DEFAULT_PER_FILE,
-            ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
-        ] {
-            for kind in [WatchKind::Dir, WatchKind::File] {
-                let first = class_set_to_fflags(events, kind);
-                let second = class_set_to_fflags(events, kind);
-                assert_eq!(first, second, "{events:?} × {kind:?} not deterministic");
-            }
-        }
     }
 }

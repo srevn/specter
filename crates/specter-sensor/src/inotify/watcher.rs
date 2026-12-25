@@ -115,7 +115,7 @@ impl InotifyWatcher {
         // as the next one's.
         self.read_queue().map_err(|e| bind::failed(&e))?;
         let found = found?;
-        let mask = install_mask(events, WatchKind::from_stat(found));
+        let mask = translate::class_set_to_mask(events, WatchKind::from_stat(found));
         if let Some(held) = self.watches.standing(resource, found.fs_id(), mask) {
             held.set_events(events);
             return Ok(WatchOutcome::Kept(found));
@@ -123,7 +123,7 @@ impl InotifyWatcher {
         let file = bind::open(path, libc::O_PATH)?;
         let opened = bind::opened(&file)?;
         let kind = WatchKind::from_stat(opened);
-        let mask = install_mask(events, kind);
+        let mask = translate::class_set_to_mask(events, kind);
         let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, file.as_fd(), mask)
             .map_err(|e| bind::failed(&e))?;
         self.watches.note_add(wd, mask);
@@ -334,23 +334,4 @@ impl AsFd for InotifyWatcher {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.inotify_fd.as_fd()
     }
-}
-
-/// Compute the kernel-side `inotify_add_watch` mask, including the install-time directional flags.
-///
-/// Wraps [`translate::class_set_to_mask`] (the pure event-mask translation: identity floor +
-/// defensive flags + per-class bits) and ORs `IN_ONLYDIR` for Dir watches. `IN_ONLYDIR` is documented
-/// as a directional flag rather than an event bit (per `inotify(7)`); it belongs in the watcher
-/// because it lives outside the [`ClassSet`] vocabulary.
-///
-/// `IN_ONLYDIR` is defense-in-depth under the watcher's `O_PATH | /proc/self/fd/N` install — the fd
-/// already binds to a specific inode and the fstat verification has already confirmed Dir-ness —
-/// but the kernel-side guard catches any race the userspace chain missed and is free at install time.
-#[must_use]
-const fn install_mask(events: ClassSet, kind: WatchKind) -> u32 {
-    let mut mask = translate::class_set_to_mask(events, kind);
-    if matches!(kind, WatchKind::Dir) {
-        mask |= libc::IN_ONLYDIR;
-    }
-    mask
 }

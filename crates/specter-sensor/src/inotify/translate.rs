@@ -9,9 +9,7 @@
 //! Every file watch registers `IN_ATTRIB`, whatever its slot's classes: it is the one record raised
 //! where the watched name is unlinked while another link or an open descriptor keeps the inode, and
 //! the one a `touch` raises; it is a link count's record too, inotify raising no link record. A
-//! directory registers it under no mask: its own attributes are no part of what a read compares. A
-//! directory watch adds `IN_ONLYDIR` at install, a flag of the add and no event
-//! (`super::watcher::install_mask`).
+//! directory registers it under no mask: its own attributes are no part of what a read compares.
 //!
 //! A store through a shared mapping raises no record of its own: the file's stamps move at the
 //! store's write fault (`mm/memory.c fault_dirty_shared_page`, or the file system's own
@@ -19,39 +17,32 @@
 //! goes (`fs/file_table.c __fput`), which the mapping holds: at the close, at the `munmap` where
 //! the descriptor closed first, at the writer's exit, or when a process it left behind lets go.
 //!
-//! ## Why no `IN_DONT_FOLLOW`
+//! ## The flags an add leaves out
 //!
-//! The bind's open follows no symlink at the name ([`crate::bind::open`]), and the add is made
-//! through `/proc/self/fd/N`, a magic symlink the kernel resolves to the inode the descriptor is
-//! on. `IN_DONT_FOLLOW` would have the kernel take that link itself, which it refuses: `EACCES` over
-//! a regular file, `ENOTDIR` where `IN_ONLYDIR` is set beside it.
+//! - `IN_EXCL_UNLINK` drops what is done to a file through a name since removed
+//!   (`fs/notify/fsnotify.c fsnotify_handle_inode_event`): a writer that opened that name goes on,
+//!   and the file's other names would hear nothing of it.
+//! - `IN_DONT_FOLLOW` refuses the add: it is made through `/proc/self/fd/N`, a magic symlink the
+//!   kernel resolves to the inode the descriptor is on, and would be taken itself. The bind's open
+//!   follows no symlink at the name ([`crate::bind::open`]).
+//! - `IN_ONLYDIR` guards an add made by name: the bind reads the kind off the descriptor it adds by.
 
 use crate::bind::WatchKind;
 use libc::{
-    IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_EXCL_UNLINK, IN_MODIFY,
-    IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
+    IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MODIFY, IN_MOVE_SELF,
+    IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
 };
 use specter_core::ClassSet;
 
 /// A watch's own departure — its deletion, its move, its volume's unmount — registered whatever its
 /// slot's classes: the engine is owed every departure.
-pub(super) const IDENTITY_FLOOR: u32 = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT;
+const IDENTITY_FLOOR: u32 = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT;
 
-/// Defensive flags applied on every `inotify_add_watch`:
-///
-/// - `IN_EXCL_UNLINK` — stop firing events on an unlinked-but-still-open inode. kqueue auto-removes
-///   the registration when the fd closes; inotify's path-based registration would otherwise keep
-///   delivering `IN_MODIFY` on a deleted inode held open by a writer. Setting `IN_EXCL_UNLINK` aligns
-///   inotify's semantics with kqueue's "registration ends when the inode is unreachable."
-///
-/// `IN_DONT_FOLLOW` is no part of it (the module's doc says why).
-pub(super) const ADD_WATCH_DEFENCE: u32 = IN_EXCL_UNLINK;
-
-/// The mask a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`] and
-/// [`ADD_WATCH_DEFENCE`], and `IN_ATTRIB` on a file.
+/// The mask a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`], and
+/// `IN_ATTRIB` on a file.
 #[must_use]
 pub(super) const fn class_set_to_mask(events: ClassSet, kind: WatchKind) -> u32 {
-    let mut mask = IDENTITY_FLOOR | ADD_WATCH_DEFENCE;
+    let mut mask = IDENTITY_FLOOR;
     match kind {
         WatchKind::Dir => {
             if events.intersects(ClassSet::STRUCTURE) {
@@ -70,12 +61,11 @@ pub(super) const fn class_set_to_mask(events: ClassSet, kind: WatchKind) -> u32 
 
 #[cfg(test)]
 mod tests {
-    use super::{ADD_WATCH_DEFENCE, IDENTITY_FLOOR, class_set_to_mask};
+    use super::{IDENTITY_FLOOR, class_set_to_mask};
     use crate::bind::WatchKind;
     use libc::{
-        IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_DONT_FOLLOW,
-        IN_EXCL_UNLINK, IN_MODIFY, IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_ONLYDIR,
-        IN_UNMOUNT,
+        IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MODIFY, IN_MOVE_SELF,
+        IN_MOVED_FROM, IN_MOVED_TO, IN_UNMOUNT,
     };
     use specter_core::ClassSet;
 
@@ -92,47 +82,12 @@ mod tests {
         assert_eq!(IDENTITY_FLOOR & IN_ATTRIB, 0, "floor leaks ATTRIB");
     }
 
-    /// `ADD_WATCH_DEFENCE` membership is the kqueue-parity invariant (`IN_EXCL_UNLINK` mirrors
-    /// kqueue's auto-detach on unlink-then-fd-close). Symlink defense lives at the file-open seam
-    /// (the open's `O_NOFOLLOW`), not in the install mask — see module docs.
+    /// EMPTY registers the floor on a directory, and `IN_ATTRIB` beside it on a file: every file
+    /// watch hears its name unlinked while its inode is held.
     #[test]
-    fn add_watch_defence_pins_excl_unlink() {
-        assert_ne!(ADD_WATCH_DEFENCE & IN_EXCL_UNLINK, 0, "EXCL_UNLINK missing");
-    }
-
-    /// `ADD_WATCH_DEFENCE` must not include `IN_DONT_FOLLOW` — it would break the `/proc/self/fd/N`
-    /// race-free install path.
-    #[test]
-    fn add_watch_defence_excludes_dont_follow() {
-        assert_eq!(
-            ADD_WATCH_DEFENCE & IN_DONT_FOLLOW,
-            0,
-            "ADD_WATCH_DEFENCE must not OR IN_DONT_FOLLOW: combined with /proc/self/fd/N \
-             the kernel rejects the install (EACCES on a regular-file inode; ENOTDIR \
-             with IN_ONLYDIR). O_NOFOLLOW at open() is the symlink defense."
-        );
-    }
-
-    /// `ADD_WATCH_DEFENCE` must not include `IN_ONLYDIR` either — that directional flag is applied
-    /// per-install in `super::install_mask` only when the resource is a Dir. Including it
-    /// unconditionally would reject every File watch.
-    #[test]
-    fn add_watch_defence_excludes_onlydir() {
-        assert_eq!(
-            ADD_WATCH_DEFENCE & IN_ONLYDIR,
-            0,
-            "ADD_WATCH_DEFENCE must not OR IN_ONLYDIR: it's a per-install directional \
-             flag the watcher OR-s only on Dir watches via install_mask."
-        );
-    }
-
-    /// EMPTY registers the floor and the defence on a directory, and `IN_ATTRIB` beside them on a
-    /// file: every file watch hears its name unlinked while its inode is held.
-    #[test]
-    fn empty_class_set_yields_floor_and_defence_and_a_files_attrib() {
-        let floor = IDENTITY_FLOOR | ADD_WATCH_DEFENCE;
-        assert_eq!(class_set_to_mask(ClassSet::EMPTY, WatchKind::Dir), floor);
-        assert_eq!(class_set_to_mask(ClassSet::EMPTY, WatchKind::File), floor | IN_ATTRIB);
+    fn empty_class_set_yields_the_floor_and_a_files_attrib() {
+        assert_eq!(class_set_to_mask(ClassSet::EMPTY, WatchKind::Dir), IDENTITY_FLOOR);
+        assert_eq!(class_set_to_mask(ClassSet::EMPTY, WatchKind::File), IDENTITY_FLOOR | IN_ATTRIB);
     }
 
     // ── STRUCTURE ─────────────────────────────────────────────────────
@@ -142,12 +97,7 @@ mod tests {
         let mask = class_set_to_mask(ClassSet::STRUCTURE, WatchKind::Dir);
         assert_eq!(
             mask,
-            IDENTITY_FLOOR
-                | ADD_WATCH_DEFENCE
-                | IN_CREATE
-                | IN_DELETE
-                | IN_MOVED_FROM
-                | IN_MOVED_TO,
+            IDENTITY_FLOOR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO,
             "STRUCTURE × Dir wrong"
         );
     }
@@ -157,7 +107,7 @@ mod tests {
         // STRUCTURE is dir-only; on File it contributes no extra bits.
         assert_eq!(
             class_set_to_mask(ClassSet::STRUCTURE, WatchKind::File),
-            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB,
+            IDENTITY_FLOOR | IN_ATTRIB,
         );
     }
 
@@ -166,19 +116,13 @@ mod tests {
     #[test]
     fn content_on_file_adds_modify_close_write() {
         let mask = class_set_to_mask(ClassSet::CONTENT, WatchKind::File);
-        assert_eq!(
-            mask,
-            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB
-        );
+        assert_eq!(mask, IDENTITY_FLOOR | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 
     #[test]
     fn content_on_dir_is_noop() {
         // CONTENT is file-only; on Dir it contributes no extra bits.
-        assert_eq!(
-            class_set_to_mask(ClassSet::CONTENT, WatchKind::Dir),
-            IDENTITY_FLOOR | ADD_WATCH_DEFENCE,
-        );
+        assert_eq!(class_set_to_mask(ClassSet::CONTENT, WatchKind::Dir), IDENTITY_FLOOR,);
     }
 
     // ── METADATA ──────────────────────────────────────────────────────
@@ -187,14 +131,14 @@ mod tests {
     #[test]
     fn metadata_on_dir_is_noop() {
         let mask = class_set_to_mask(ClassSet::METADATA, WatchKind::Dir);
-        assert_eq!(mask, IDENTITY_FLOOR | ADD_WATCH_DEFENCE);
+        assert_eq!(mask, IDENTITY_FLOOR);
     }
 
     /// A file's metadata is heard by the attribute record every file watch registers.
     #[test]
     fn metadata_on_file_adds_nothing_more() {
         let mask = class_set_to_mask(ClassSet::METADATA, WatchKind::File);
-        assert_eq!(mask, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB);
+        assert_eq!(mask, IDENTITY_FLOOR | IN_ATTRIB);
     }
 
     // ── Combinations ──────────────────────────────────────────────────
@@ -202,25 +146,14 @@ mod tests {
     #[test]
     fn structure_and_content_on_dir_only_structure_applies() {
         let mask = class_set_to_mask(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
-        assert_eq!(
-            mask,
-            IDENTITY_FLOOR
-                | ADD_WATCH_DEFENCE
-                | IN_CREATE
-                | IN_DELETE
-                | IN_MOVED_FROM
-                | IN_MOVED_TO,
-        );
+        assert_eq!(mask, IDENTITY_FLOOR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO,);
     }
 
     #[test]
     fn default_subtree_root_on_file_yields_content_only() {
         // STRUCTURE | CONTENT × File = CONTENT (STRUCTURE no-op on File).
         let mask = class_set_to_mask(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
-        assert_eq!(
-            mask,
-            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB
-        );
+        assert_eq!(mask, IDENTITY_FLOOR | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 
     #[test]
@@ -228,15 +161,7 @@ mod tests {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let mask = class_set_to_mask(all, WatchKind::Dir);
         // Dir gets STRUCTURE (CREATE | DELETE | MOVED_*); CONTENT and METADATA are no-ops on Dir.
-        assert_eq!(
-            mask,
-            IDENTITY_FLOOR
-                | ADD_WATCH_DEFENCE
-                | IN_CREATE
-                | IN_DELETE
-                | IN_MOVED_FROM
-                | IN_MOVED_TO,
-        );
+        assert_eq!(mask, IDENTITY_FLOOR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO,);
     }
 
     #[test]
@@ -244,30 +169,6 @@ mod tests {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
         let mask = class_set_to_mask(all, WatchKind::File);
         // File gets ATTRIB + CONTENT (MODIFY | CLOSE_WRITE); STRUCTURE and METADATA add nothing.
-        assert_eq!(
-            mask,
-            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB
-        );
-    }
-
-    /// Re-translation determinism: pure function ⇒ same input always yields the same mask. Protects
-    /// the diff-skip optimization the watcher's `watch` relies on.
-    #[test]
-    fn translate_is_deterministic() {
-        for events in [
-            ClassSet::EMPTY,
-            ClassSet::STRUCTURE,
-            ClassSet::CONTENT,
-            ClassSet::METADATA,
-            ClassSet::DEFAULT_SUBTREE_ROOT,
-            ClassSet::DEFAULT_PER_FILE,
-            ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
-        ] {
-            for kind in [WatchKind::Dir, WatchKind::File] {
-                let first = class_set_to_mask(events, kind);
-                let second = class_set_to_mask(events, kind);
-                assert_eq!(first, second, "{events:?} × {kind:?} not deterministic");
-            }
-        }
+        assert_eq!(mask, IDENTITY_FLOOR | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     }
 }
