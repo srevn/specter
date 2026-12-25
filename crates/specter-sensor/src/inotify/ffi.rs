@@ -91,9 +91,10 @@ fn format_proc_fd_path(buf: &mut [u8; PROC_FD_PATH_BUF], fd: RawFd) -> &CStr {
 
 /// Remove the watch identified by `wd`.
 ///
-/// Per `inotify(7)`, the kernel queues `IN_IGNORED` for the wd before freeing the descriptor on the
-/// per-instance `idr`. Callers must drop any pre-existing events queued on `wd` until `IN_IGNORED`
-/// is observed: the descriptor can come back at the counter's wrap.
+/// The kernel queues the watch's `IN_IGNORED` and frees its descriptor, which can come back once
+/// the counter that hands descriptors out wraps (`fs/notify/inotify/inotify_user.c
+/// inotify_ignored_and_remove_idr`, `inotify_add_to_idr`): a caller reads the queue to its end before
+/// it adds again.
 ///
 /// `EINVAL` from a stale wd (the inode was already deleted, kernel already reaped) is not an error:
 /// caller treats as "already gone."

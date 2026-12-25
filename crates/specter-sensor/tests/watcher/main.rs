@@ -25,6 +25,7 @@ mod inotify {
     mod edit;
     mod enospc;
     mod ignored;
+    mod kept;
     mod notes;
     mod overflow;
     mod reuse;

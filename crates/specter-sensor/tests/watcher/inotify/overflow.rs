@@ -9,15 +9,20 @@
 //! (root can write `/proc/sys/...`; non-root just needs to be patient).
 //!
 //! The tests take the **non-root patient** path: a large burst of structural events on a Dir watch,
-//! with no drain between, overflows the queue, and [`WatcherEvent::Overflow`] is emitted once, after
+//! with no drain between, overflows the queue. [`WatcherEvent::Overflow`] is emitted once, after
 //! the rest of its drain — whether a drain read the overflow, or an ask inside a run of them, which
-//! leaves it to the next drain. Where the cap is too high for a burst to reach, they skip cleanly.
+//! leaves it to the next drain — and no watch is kept by a look past it until an add has answered.
+//! Where the cap is too high for a burst to reach, they skip cleanly.
 
+use super::kept::{append, made_again};
+use crate::drain_for;
 use specter_core::testkit::key;
-use specter_core::{ClassSet, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchFailure, WatchOutcome};
+use specter_sensor::testkit::ModeGuard;
 use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// The queue cap past which the tests skip: they would make millions of files, and run for minutes.
@@ -44,11 +49,12 @@ fn read_max_queued_events() -> Option<usize> {
     Some(queue_cap)
 }
 
-/// A watcher whose watch at `resource`, on a fresh directory, has overflowed its queue: `queue_cap`
-/// and some more files made there with no drain, each raising an `IN_CREATE`. `None` ⇒ skip.
-fn overflowed(queue_cap: usize, resource: ResourceId) -> Option<(TempDir, InotifyWatcher)> {
+/// Overflow `watcher`'s queue by a watch at `resource`, put on a fresh directory: `queue_cap` and
+/// some more files made there with no drain, each raising an `IN_CREATE`. `None` ⇒ skip.
+fn overflow(
+    watcher: &mut InotifyWatcher, resource: ResourceId, queue_cap: usize,
+) -> Option<TempDir> {
     let temp_dir = TempDir::new().unwrap();
-    let mut watcher = InotifyWatcher::new().unwrap();
     let dir: Arc<Path> = Arc::from(temp_dir.path());
     let outcome = watcher.watch(resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
@@ -66,7 +72,7 @@ fn overflowed(queue_cap: usize, resource: ResourceId) -> Option<(TempDir, Inotif
             return None;
         }
     }
-    Some((temp_dir, watcher))
+    Some(temp_dir)
 }
 
 #[test]
@@ -74,8 +80,8 @@ fn massive_event_burst_emits_overflow() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
-    let dir_resource = key(1);
-    let Some((_temp_dir, mut watcher)) = overflowed(queue_cap, dir_resource) else {
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let Some(_flooded) = overflow(&mut watcher, key(1), queue_cap) else {
         return;
     };
 
@@ -101,13 +107,12 @@ fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
-    let (dir_resource, other_resource) = (key(1), key(2));
-    let Some((_temp_dir, mut watcher)) = overflowed(queue_cap, dir_resource) else {
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let Some(_flooded) = overflow(&mut watcher, key(1), queue_cap) else {
         return;
     };
-    std::thread::sleep(InotifyWatcher::PACE);
     let other = TempDir::new().unwrap();
-    let outcome = watcher.watch(other_resource, &Arc::from(other.path()), ClassSet::STRUCTURE);
+    let outcome = watcher.watch(key(2), &Arc::from(other.path()), ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch other: {outcome:?}");
     assert!(watcher.owes(), "the ask read the queue, its overflow with it");
 
@@ -125,4 +130,54 @@ fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
         !buf.iter().any(|event| matches!(event, WatcherEvent::Overflow)),
         "and by no drain after: {buf:?}"
     );
+}
+
+/// What an overflow lost may be the word that any watch went, so nothing is known to be heard past
+/// it until an add answers. A file made again at its name, the word of the old one's going lost, is
+/// placed anew, whatever number it took, and heard. One that stands is kept by its add, which answers
+/// for each of its names. And one the daemon may no longer read, where the kernel refuses the add,
+/// is refused though its watch stands.
+#[test]
+fn nothing_is_known_to_be_heard_past_an_overflow() {
+    let Some(queue_cap) = read_max_queued_events() else {
+        return;
+    };
+    let temp_dir = TempDir::new().unwrap();
+    let [gone, first, second, closed]: [Arc<Path>; 4] =
+        ["gone", "first", "second", "closed"].map(|name| Arc::from(temp_dir.path().join(name)));
+    for path in [&gone, &first, &closed] {
+        std::fs::write(path, "x").unwrap();
+    }
+    std::fs::hard_link(&first, &second).unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
+    for (slot, path) in (1..).zip([&gone, &first, &second, &closed]) {
+        let placed = watcher.watch(key(slot), path, ClassSet::CONTENT);
+        assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
+    }
+    let _closed = ModeGuard::set(&closed, 0o200);
+    let Some(_flooded) = overflow(&mut watcher, key(5), queue_cap) else {
+        return;
+    };
+    eprintln!("the number was handed on: {}", made_again(&gone));
+    let mut buf: Vec<WatcherEvent> = Vec::new();
+    watcher.drain_ready(&mut buf).expect("drain");
+    let [WatcherEvent::Fs { resource, .. }, WatcherEvent::Overflow] = buf[..] else {
+        panic!("the flooded directory's word, and none of the file that went: {buf:?}");
+    };
+    assert_eq!(resource, key(5));
+
+    let mut ask = |slot, path| watcher.watch(key(slot), path, ClassSet::CONTENT);
+    let again = ask(1, &gone);
+    assert!(matches!(again, WatchOutcome::Placed(_)), "{again:?}");
+    let by_its_add = ask(2, &first);
+    assert!(matches!(by_its_add, WatchOutcome::Kept(_)), "{by_its_add:?}");
+    let _closed_since = ModeGuard::set(&first, 0o200);
+    let by_that_add = ask(3, &second);
+    assert!(matches!(by_that_add, WatchOutcome::Kept(_)), "{by_that_add:?}");
+    let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EACCES });
+    assert_eq!(ask(4, &closed), refused);
+
+    append(&gone);
+    let told = drain_for(&mut watcher, Duration::from_millis(100));
+    assert_eq!(told, [(key(1), FsEvent::Changed(ClassSet::CONTENT))]);
 }

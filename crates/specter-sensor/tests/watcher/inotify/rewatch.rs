@@ -1,5 +1,6 @@
-//! A slot asked again: [`InotifyWatcher::watch`] on a resource that already holds a watch. The add
-//! hands back the slot's own descriptor, its mask widened, and the watch is kept for the new classes.
+//! A slot asked again for other classes: [`InotifyWatcher::watch`] on a resource that already holds
+//! a watch keeps it, and tells the slot what it asks for now. What a look keeps, and what wants an
+//! add, is `inotify::kept`'s.
 
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
@@ -41,8 +42,7 @@ fn rewatch_with_widened_mask_delivers_new_classes() {
         "CONTENT-only mask must not deliver a metadata change; got {early:?}"
     );
 
-    // Re-register with widened mask. Same path, same resource — the add returns the slot's own wd
-    // for the same inode, and the watch is kept for both classes.
+    // Asked again, at the same path, for both classes: the watch is kept for them.
     let widened = watcher.watch(resource, &path, ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(widened, WatchOutcome::Kept(_)), "{widened:?}");
 
@@ -115,7 +115,7 @@ fn a_touch_queued_before_a_reask_is_judged_against_the_stat_before_it() {
 }
 
 /// Re-watch with the same mask keeps the watch: a normal write still fires a `content` change after
-/// it (re-watching did not clear the mask).
+/// it.
 #[test]
 fn rewatch_with_same_mask_preserves_registration() {
     let temp_dir = TempDir::new().unwrap();

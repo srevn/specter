@@ -96,15 +96,21 @@ fn unbound(error: &io::Error) -> WatchOutcome {
     }
 }
 
-/// What a bind answers where its registration failed with `error`, met on a descriptor already open:
-/// so it says nothing of the name, and is never its absence, nor a want of a descriptor. `ENOSPC`
-/// is inotify's `max_user_watches` spent.
+/// What a bind answers where its registration, or its read of the watcher's queue, failed with
+/// `error`, met on a descriptor already open: so it says nothing of the name, and is never its
+/// absence, nor a want of a descriptor. `ENOSPC` is inotify's `max_user_watches` spent.
 pub(crate) fn failed(error: &io::Error) -> WatchOutcome {
     WatchOutcome::Failed(match error.raw_os_error() {
         Some(errno @ (libc::ENOSPC | libc::ENOMEM)) => WatchFailure::Pressure { errno },
         Some(errno @ (libc::EACCES | libc::EPERM)) => WatchFailure::Unwatchable { errno },
         other => WatchFailure::Invariant { errno: other.unwrap_or(libc::EIO) },
     })
+}
+
+/// What a bind's look finds at `path`, where a watch can be on it: the stat of a regular file or a
+/// directory, neither followed nor opened.
+pub(crate) fn found(path: &Path) -> Result<EntryStat, WatchOutcome> {
+    watchable(uninterrupted(|| std::fs::symlink_metadata(path))).map(|(stat, _)| stat)
 }
 
 /// What `path` names, opened by `flags` for a watch to be registered through, a link at the name
@@ -133,9 +139,7 @@ pub(crate) fn placed(path: &Path, id: FsIdentity) -> Result<(EntryStat, Metadata
 
 /// What a stat says a watch can be on, beside the stat itself, or the bind's answer where it says
 /// anything else.
-pub(crate) fn watchable(
-    metadata: io::Result<Metadata>,
-) -> Result<(EntryStat, Metadata), WatchOutcome> {
+fn watchable(metadata: io::Result<Metadata>) -> Result<(EntryStat, Metadata), WatchOutcome> {
     let metadata = metadata.map_err(|e| unbound(&e))?;
     let stat = EntryStat::from_metadata(&metadata).ok_or(UNWATCHABLE_KIND)?;
     Ok((stat, metadata))

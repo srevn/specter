@@ -23,9 +23,11 @@
 //! by that one descriptor: a record is noted under each, and each is told what its own classes hear,
 //! by a look at its own name.
 //!
-//! A bind opens the name's object by `O_PATH` — which opens nothing: no FIFO's reader, no device's
-//! driver — and adds the watch through that descriptor, so the watch descriptor the kernel hands
-//! back tells whose watch the inode's is ([`InotifyWatcher::bind`]).
+//! A bind looks at the name before it opens anything, and the look tells whether the slot's watch
+//! is on the object the name holds ([`InotifyWatcher::bind`]). A watch that stands there is kept as
+//! it is, for it wants neither a descriptor nor leave to read, and an add wants both. Where one is
+//! wanted, the object is opened by `O_PATH` — which opens nothing: no FIFO's reader, no device's
+//! driver — and the watch added through that descriptor.
 
 use crate::bind::{self, PressureWarning, WatchKind};
 use crate::held::{NoteSet, WatchedObject};
@@ -88,22 +90,42 @@ impl InotifyWatcher {
         })
     }
 
-    /// Put `resource`'s watch on what `path` names. The watch descriptor the add hands back says
-    /// whose watch the inode's is: the slot's own is kept for `events`; by any other the slot hears
-    /// from now, beside the slots that do already, and the watch it held on another inode is let
-    /// go. Either answer stands on the name still holding the inode once the add does
-    /// ([`bind::placed`]): where it does not, the bind places no watch, the slot keeps the one it
-    /// held, and a descriptor no slot hears by goes.
+    /// Put `resource`'s watch on what `path` names, looked at first: nothing but a regular file or
+    /// a directory is opened. Where the slot's watch is on the object the look finds, and the kernel
+    /// is known to hear all `events` ask for by it, the look alone keeps it ([`Watches::standing`]).
+    /// Otherwise the object is opened and added, and the slot hears by the descriptor the add hands
+    /// back, beside whatever slots do already: its own still, or another, the watch it held on
+    /// another inode let go. Either stands where the name still holds the object once the add does
+    /// ([`bind::placed`]). Where the bind places no watch, the slot keeps the one it held, and a
+    /// descriptor no slot hears by goes.
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
+        let found = bind::found(path);
+        // After the look, and whatever it found. The look tells an inode by its number, which a file
+        // system hands on once the inode is gone. But the kernel holds a watched inode, and queues
+        // the word that it took the watch down before it lets the inode go (`fs/notify/mark.c
+        // fsnotify_destroy_marks`): so a watch this read leaves in the table stood as the look was
+        // taken, and the number is its inode's still. Read before the look, the queue would say
+        // nothing of the instant between.
+        //
+        // And before the add, with nothing let go of between the two. The kernel hands a descriptor
+        // out again once its counter wraps: no record of the watch it was is left here to be read
+        // as the next one's.
+        self.read_queue().map_err(|e| bind::failed(&e))?;
+        let found = found?;
+        let mask = install_mask(events, WatchKind::from_stat(found));
+        if let Some(held) = self.watches.standing(resource, found.fs_id(), mask) {
+            held.set_events(events);
+            return Ok(WatchOutcome::Kept(found));
+        }
         let file = bind::open(path, libc::O_PATH)?;
         let opened = bind::opened(&file)?;
         let kind = WatchKind::from_stat(opened);
         let mask = install_mask(events, kind);
         let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, file.as_fd(), mask)
             .map_err(|e| bind::failed(&e))?;
-        self.watches.note_add(wd);
+        self.watches.note_add(wd, mask);
         tracing::debug!(
             r = %resource,
             ?path,
@@ -115,6 +137,8 @@ impl InotifyWatcher {
         );
         let (stat, metadata) =
             bind::placed(path, opened.fs_id()).inspect_err(|_| self.release_unheard(wd))?;
+        // By the descriptor, never by the number: the inode the slot watched may have gone since
+        // the read, and handed its number to this one.
         if let Some(held) = self.watches.held_by(resource, wd) {
             held.set_events(events);
             return Ok(WatchOutcome::Kept(stat));
@@ -151,10 +175,10 @@ impl InotifyWatcher {
     }
 
     /// Read the queue where its pace has passed since a read last left it empty, so that a run of
-    /// calls longer than the queue's fill time loses no record: a reseed's thousands of binds, or
-    /// the let-gos of a large watch, which queue an `IN_IGNORED` each. What the read takes waits
-    /// for the next drain. A read that fails leaves the rest of the queue to that drain, which meets
-    /// the failure again and reports it.
+    /// calls longer than the queue's fill time loses no record: the let-gos of a large watch, which
+    /// queue an `IN_IGNORED` each, or the looks of many watches down their paths; a bind reads it
+    /// each time. What the read takes waits for the next drain. A read that fails leaves the rest
+    /// of the queue to that drain, which meets the failure again and reports it.
     fn read_when_due(&mut self) {
         if self.read_at.elapsed() >= Self::PACE
             && let Err(error) = self.read_queue()
@@ -178,6 +202,7 @@ impl InotifyWatcher {
                 self.read += 1;
                 if record.mask & IN_Q_OVERFLOW != 0 {
                     self.overflowed = true;
+                    self.watches.note_overflow();
                 } else {
                     self.watches.gather(record.wd, record.mask);
                 }
@@ -190,7 +215,6 @@ impl InotifyWatcher {
 
 impl Watcher for InotifyWatcher {
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
-        self.read_when_due();
         let outcome = self.bind(resource, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);
         bind::note_vanished(resource, path, &outcome);
@@ -213,9 +237,9 @@ impl FsWatcher for InotifyWatcher {
     /// inotify queues a record a change, merging one only into an equal record just before it
     /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
     /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
-    /// milliseconds, and read once a millisecond, never do. A watch, a let-go or a look reads the
-    /// queue itself where a pace has passed since its last read (`InotifyWatcher::read_when_due`),
-    /// so no run of them leaves it unread for longer.
+    /// milliseconds, and read once a millisecond, never do. An ask reads the queue itself
+    /// (`InotifyWatcher::bind`), and a let-go or a look does where a pace has passed since its last
+    /// read (`InotifyWatcher::read_when_due`), so no run of them leaves it unread for longer.
     const PACE: Duration = Duration::from_millis(1);
 
     /// The records a read inside a call took off the queue wait for a drain, with none left there

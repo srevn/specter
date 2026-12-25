@@ -103,6 +103,21 @@ fn a_name_left_by_an_ancestors_rename_is_told_nothing_of_it() {
     assert_eq!(told(&mut watcher), []);
 }
 
+/// A name asked for once its file was written, the word of that queued on another name's watch: the
+/// asker is told nothing of what came before its ask, whose stat shows it.
+#[test]
+fn a_name_is_told_nothing_of_what_came_before_its_ask() {
+    let temp_dir = TempDir::new().unwrap();
+    let (first, second) = (path(&temp_dir, "first"), path(&temp_dir, "second"));
+    fs::write(&first, "x").unwrap();
+    fs::hard_link(&first, &second).unwrap();
+    let mut watcher = watcher();
+    place(&mut watcher, key(1), &first, CONTENT);
+    append(&first);
+    place(&mut watcher, key(2), &second, CONTENT);
+    assert_eq!(told(&mut watcher), [(key(1), FsEvent::Changed(CONTENT))]);
+}
+
 /// Two names of one file, each a slot's: each is told what its own classes hear, whichever asked
 /// last and whatever the other asks for. The first name's removal is its own slot's departure and a
 /// link the other lost; and that slot let go, the other hears on.

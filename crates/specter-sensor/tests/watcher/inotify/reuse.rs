@@ -3,8 +3,7 @@
 //!
 //! The kernel hands watch descriptors out cyclically, so the new watch takes a descriptor of its
 //! own, and the released watch's records — queued before its `IN_IGNORED`, or raced past it — route
-//! to no slot. A descriptor handed back once the counter wraps is the draining set's to guard, pinned
-//! beside it in the watcher's own tests.
+//! to no slot.
 
 use crate::{drain_for, drain_until};
 use specter_core::testkit::key;
@@ -94,7 +93,7 @@ fn pre_rm_event_on_old_wd_is_dropped_not_misattributed() {
     assert!(matches!(rewatch, WatchOutcome::Placed(_)), "post-rm re-watch: {rewatch:?}");
 
     // Drain pending events. The pre-rm queued event must NOT surface as `new_resource`'s `content`
-    // change. The `IN_IGNORED` for old_resource's wd will also be in the queue, and ends its release.
+    // change.
     let changes = drain_for(&mut watcher, Duration::from_millis(200));
     assert!(
         changes.iter().all(|(resource, _)| *resource != old_resource),

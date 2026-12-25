@@ -2,14 +2,13 @@
 //!
 //! Two paths reach a watch's `IN_IGNORED`:
 //!
-//! 1. **Watcher-initiated** — `unwatch(r)` calls `inotify_rm_watch(wd)`, the kernel queues
-//!    `IN_IGNORED` at once, and the watcher reads it on the next drain: it ends the release (the
-//!    slot let go of the watch at the unwatch).
+//! 1. **Watcher-initiated** — a let-go calls `inotify_rm_watch(wd)`, and the kernel queues
+//!    `IN_IGNORED` at once, for a descriptor that maps to no slot by then: it is dropped.
 //!
 //! 2. **Spontaneous** — the kernel reaps the watch because the watched inode was deleted or the
 //!    filesystem unmounted. The preceding `IN_DELETE_SELF` / `IN_UNMOUNT` already produced
 //!    [`Departure::Removed`] / [`Departure::Revoked`]; this `IN_IGNORED` takes the watch from its
-//!    slot.
+//!    slots.
 //!
 //! These tests pin the spontaneous-reap path observationally: after a file's inode is destroyed and
 //! the watcher drains, a subsequent `watch(r, …)` places a watch anew.
@@ -19,7 +18,7 @@
 //! After either path the kernel can still queue a record for the wd, past its `IN_IGNORED`, when
 //! another task's event on the watched inode races the removal; such a late record is dropped.
 
-use crate::{changed_in, drain_for, drain_until};
+use crate::{changed_in, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
@@ -63,39 +62,6 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
     std::fs::write(&path, "z").unwrap();
     drain_until(&mut watcher, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("post-cleanup watch must deliver a content change");
-
-    drop(watcher);
-}
-
-#[test]
-fn unwatch_then_redrain_clears_draining_flag() {
-    // Watcher-initiated path: `unwatch(resource)` releases the wd, the kernel queues its `IN_IGNORED`
-    // at once, and the next drain reads it, ending the release. After it, the same ResourceId is
-    // watched again at a fresh path, and its records reach it.
-    let temp_dir = TempDir::new().unwrap();
-    let path1: Arc<Path> = Arc::from(temp_dir.path().join("a.txt"));
-    let path2: Arc<Path> = Arc::from(temp_dir.path().join("b.txt"));
-    std::fs::write(&path1, "x").unwrap();
-    std::fs::write(&path2, "x").unwrap();
-
-    let mut watcher = InotifyWatcher::new().unwrap();
-    let resource = key(1);
-
-    let first = watcher.watch(resource, &path1, ClassSet::CONTENT);
-    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-    watcher.unwatch(resource);
-
-    // Allow the drain loop to consume the `IN_IGNORED` for the prior wd. A small deadline is enough;
-    // the kernel queues `IN_IGNORED` synchronously at `rm_watch`.
-    let _ = drain_for(&mut watcher, Duration::from_millis(100));
-
-    // Fresh watch on a different path: its records reach the slot, none dropped as the released
-    // watch's.
-    let fresh = watcher.watch(resource, &path2, ClassSet::CONTENT);
-    assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
-    std::fs::write(&path2, "y").unwrap();
-    drain_until(&mut watcher, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
-        .expect("post-IN_IGNORED-drain re-watch must deliver a content change");
 
     drop(watcher);
 }

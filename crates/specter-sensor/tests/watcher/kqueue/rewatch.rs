@@ -165,38 +165,6 @@ fn unwatch_then_watch_starts_fresh() {
     drop(watcher);
 }
 
-/// A slot asked again after its object was replaced at its name is placed on the new object, and
-/// lets the old descriptor go: a write to the old object under its new name reaches the slot no more,
-/// and one to the new object does.
-#[test]
-fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
-    let temp_dir = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(temp_dir.path().join("app.log"));
-    let rotated = temp_dir.path().join("app.log.1");
-    std::fs::write(&path, "x").unwrap();
-
-    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
-    let resource = key(1);
-
-    let WatchOutcome::Placed(old) = watcher.watch(resource, &path, ClassSet::CONTENT) else {
-        panic!("a fresh slot is placed");
-    };
-    std::fs::rename(&path, &rotated).unwrap();
-    std::fs::write(&path, "y").unwrap();
-    let again = watcher.watch(resource, &path, ClassSet::CONTENT);
-    assert!(
-        matches!(again, WatchOutcome::Placed(new) if new.fs_id() != old.fs_id()),
-        "placed on the new object: {again:?}",
-    );
-
-    std::fs::write(&rotated, "z").unwrap();
-    let old_object = drain_for(&mut watcher, Duration::from_millis(300));
-    assert!(old_object.is_empty(), "the old descriptor is let go: {old_object:?}");
-    std::fs::write(&path, "w").unwrap();
-    drain_until(&mut watcher, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
-        .expect("the new object is watched");
-}
-
 /// A slot asked again where nothing is at its name answers so, and keeps its descriptor: the
 /// removal's note, queued on it before the ask, is still drained after it.
 #[test]

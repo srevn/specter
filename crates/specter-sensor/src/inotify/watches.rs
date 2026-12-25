@@ -4,9 +4,9 @@
 use crate::held::{Notes, WatchedObject};
 use slotmap::SecondaryMap;
 use smallvec::SmallVec;
-use specter_core::ResourceId;
+use specter_core::{FsIdentity, ResourceId};
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// A slot's watch: the descriptor the slot hears by, and what the watch holds of the inode under
 /// the slot's own name.
@@ -16,25 +16,26 @@ pub(super) struct InotifyEntry {
     pub(super) held: WatchedObject,
 }
 
+/// The kernel's one watch of an inode, whatever names the inode has.
+#[derive(Debug, Default)]
+struct KernelWatch {
+    /// What the kernel is known to hear by it: what its adds have asked for since the queue last
+    /// overflowed, whichever slot's. None narrows it, so a class a slot gave up is heard still.
+    heard: u32,
+    /// Each slot that hears by it, its name one of the inode's. None only inside the bind that is
+    /// to place one.
+    slots: SmallVec<[ResourceId; 1]>,
+}
+
 /// Each slot's watch, and each watch descriptor's way back to its slots: a record names its watch
 /// by descriptor alone, carrying no userdata as a kqueue note does. The two maps move together, and
 /// what a slot's records said goes with its watch.
 #[derive(Debug, Default)]
 pub(super) struct Watches {
     by_resource: SecondaryMap<ResourceId, InotifyEntry>,
-    /// Each live descriptor's slots: every one whose name holds the inode, for the kernel keeps one
-    /// watch an inode, whatever names it has. None only inside the bind that is to place one.
-    /// Descriptors are dense small integers, and a lookup here costs nothing beside the `read` that
-    /// brought the record.
-    by_wd: BTreeMap<libc::c_int, SmallVec<[ResourceId; 1]>>,
-    /// Descriptors released whose `IN_IGNORED` has not been read: their records are dropped, and
-    /// the `IN_IGNORED` ends the release rather than reaping a watch. The kernel hands descriptors
-    /// out cyclically, so a released one comes back only once its counter wraps. Then a new watch
-    /// can hold it while the old watch's records are still queued: without the set, they would be
-    /// read as the new watch's, and the old watch's `IN_IGNORED` would take the new watch from its
-    /// slot. Short of the wrap, a released descriptor maps to no slot, and that alone drops its
-    /// records.
-    draining: BTreeSet<libc::c_int>,
+    /// Each live descriptor's watch. Descriptors are dense small integers, and a lookup here costs
+    /// nothing beside the `read` that brought the record.
+    by_wd: BTreeMap<libc::c_int, KernelWatch>,
     /// The highest descriptor an add has handed back. The kernel queues records only for the
     /// descriptors its adds returned, so a record of an unmapped one at or below it belongs to a
     /// watch let go or reaped, and one above it is a routing desync.
@@ -50,6 +51,16 @@ impl Watches {
         self.by_wd.len()
     }
 
+    /// What the watch `id` holds has of its inode, where that is `fs_id` and the kernel is known to
+    /// hear all of `mask` of it: such a watch wants no add.
+    pub(super) fn standing(
+        &mut self, id: ResourceId, fs_id: FsIdentity, mask: u32,
+    ) -> Option<&mut WatchedObject> {
+        let InotifyEntry { wd, held } = self.by_resource.get_mut(id)?;
+        let heard = self.by_wd.get(wd)?.heard;
+        (held.id() == fs_id && mask & !heard == 0).then_some(held)
+    }
+
     /// What the watch `id` holds has of its inode, where `wd` is the descriptor it hears by.
     pub(super) fn held_by(
         &mut self, id: ResourceId, wd: libc::c_int,
@@ -57,16 +68,25 @@ impl Watches {
         self.by_resource.get_mut(id).filter(|entry| entry.wd == wd).map(|entry| &mut entry.held)
     }
 
-    /// Note `wd`, which an add has just handed back.
-    pub(super) fn note_add(&mut self, wd: libc::c_int) {
+    /// An add for `mask` has just handed back `wd`: the kernel hears that much by it from now, beside
+    /// what it did.
+    pub(super) fn note_add(&mut self, wd: libc::c_int, mask: u32) {
         self.highest_wd = self.highest_wd.max(wd);
-        self.by_wd.entry(wd).or_default();
+        self.by_wd.entry(wd).or_default().heard |= mask;
+    }
+
+    /// The queue overflowed, and what it lost may be the word that the kernel took a watch down,
+    /// whichever: nothing is known to be heard by any, until an add answers for it.
+    pub(super) fn note_overflow(&mut self) {
+        for watch in self.by_wd.values_mut() {
+            watch.heard = 0;
+        }
     }
 
     /// `id`, which holds no watch, hears by `wd` from now, beside the slots that do already, and
     /// holds `held` by it.
     pub(super) fn place(&mut self, id: ResourceId, wd: libc::c_int, held: WatchedObject) {
-        self.by_wd.entry(wd).or_default().push(id);
+        self.by_wd.entry(wd).or_default().slots.push(id);
         let displaced = self.by_resource.insert(id, InotifyEntry { wd, held });
         debug_assert!(displaced.is_none(), "{id:?} is placed over the watch it holds");
     }
@@ -78,43 +98,36 @@ impl Watches {
     pub(super) fn remove(&mut self, id: ResourceId) -> Option<libc::c_int> {
         self.notes.forget(id);
         let wd = self.by_resource.remove(id)?.wd;
-        if let Some(slots) = self.by_wd.get_mut(&wd) {
-            slots.retain(|slot| *slot != id);
+        if let Some(watch) = self.by_wd.get_mut(&wd) {
+            watch.slots.retain(|slot| *slot != id);
         }
         Some(wd)
     }
 
-    /// `wd` goes where no slot hears by it, and the records queued for it are dropped until its
-    /// `IN_IGNORED`: whether it went, for the kernel to be told.
+    /// `wd` goes where no slot hears by it: whether it went, for the kernel to be told.
     pub(super) fn drop_unheard(&mut self, wd: libc::c_int) -> bool {
         match self.by_wd.entry(wd) {
-            Entry::Occupied(slots) if slots.get().is_empty() => {
-                slots.remove();
-                self.draining.insert(wd);
+            Entry::Occupied(watch) if watch.get().slots.is_empty() => {
+                watch.remove();
                 true
             }
             _ => false,
         }
     }
 
-    /// A record of `wd`, carrying `mask`, was read: it is noted under each slot that hears by it. A
-    /// record of a watch let go or reaped is for none: one queued before its `IN_IGNORED`; the
-    /// `IN_IGNORED` itself, which ends a release, and reaps the watch where the kernel removed it
-    /// unasked (its inode deleted or unmounted, the departure read before it); and one the kernel
+    /// A record of `wd`, carrying `mask`, was read: it is noted under each slot that hears by it.
+    /// Its `IN_IGNORED` is noted under none: it takes the watch from each where the kernel removed
+    /// it unasked, its inode deleted or unmounted, the departure read before it. A record of a watch
+    /// let go or reaped is for none either: one queued before that `IN_IGNORED`, and one the kernel
     /// queues after it, while another task's event on the inode races the removal.
     pub(super) fn gather(&mut self, wd: libc::c_int, mask: u32) {
         if mask & libc::IN_IGNORED != 0 {
-            if !self.draining.remove(&wd) {
-                for id in self.by_wd.remove(&wd).into_iter().flatten() {
-                    self.by_resource.remove(id);
-                }
+            for id in self.by_wd.remove(&wd).into_iter().flat_map(|watch| watch.slots) {
+                self.by_resource.remove(id);
             }
             return;
         }
-        if self.draining.contains(&wd) {
-            return;
-        }
-        let Some(slots) = self.by_wd.get(&wd) else {
+        let Some(watch) = self.by_wd.get(&wd) else {
             debug_assert!(wd <= self.highest_wd, "inotify record of a wd no add returned ({wd})");
             tracing::trace!(
                 wd,
@@ -123,7 +136,7 @@ impl Watches {
             );
             return;
         };
-        for &id in slots {
+        for &id in &watch.slots {
             self.notes.gather(id, mask);
         }
     }
@@ -149,7 +162,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    /// What a watch on `/` holds: the table reads nothing of it.
+    /// What a watch on `/` holds.
     fn held() -> WatchedObject {
         let metadata = std::fs::symlink_metadata("/").expect("a look at /");
         let stat = EntryStat::from_metadata(&metadata).expect("/ is a directory");
@@ -160,7 +173,7 @@ mod tests {
     fn hearing<const N: usize>(slots: [(ResourceId, libc::c_int); N]) -> Watches {
         let mut watches = Watches::default();
         for (id, wd) in slots {
-            watches.note_add(wd);
+            watches.note_add(wd, 0);
             watches.place(id, wd, held());
         }
         watches
@@ -192,7 +205,7 @@ mod tests {
         assert_eq!(watches.remove(b), Some(1));
         assert!(watches.drop_unheard(1));
 
-        watches.note_add(2);
+        watches.note_add(2, 0);
         assert!(watches.drop_unheard(2), "no slot was placed by it");
         assert_eq!(watches.len(), 0);
     }
@@ -244,23 +257,5 @@ mod tests {
             told(&mut watches),
             [(a, libc::IN_DELETE_SELF, None), (b, libc::IN_DELETE_SELF, None)]
         );
-    }
-
-    /// At the descriptor counter's wrap, a released descriptor can come back to a new watch while
-    /// the old watch's records are still queued: they are dropped, the old watch's `IN_IGNORED` ends
-    /// its release and reaps nothing, and the new watch's records after it reach the new slot.
-    #[test]
-    fn a_wd_handed_back_at_the_wrap_routes_to_its_new_slot_past_the_old_ignored() {
-        let [old, new] = [key(1), key(2)];
-        let mut watches = hearing([(old, 7)]);
-        watches.remove(old);
-        assert!(watches.drop_unheard(7));
-        watches.note_add(7);
-        watches.place(new, 7, held());
-        watches.gather(7, libc::IN_MODIFY);
-        assert_eq!(told(&mut watches), [], "the old watch's record");
-        watches.gather(7, libc::IN_IGNORED);
-        watches.gather(7, libc::IN_MODIFY);
-        assert_eq!(told(&mut watches), [(new, libc::IN_MODIFY, Some(7))], "the new watch's");
     }
 }

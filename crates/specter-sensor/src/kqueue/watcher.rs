@@ -99,7 +99,7 @@ impl KqueueWatcher {
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
-        let (found, _) = bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path)))?;
+        let found = bind::found(path)?;
         if let Some(KqueueEntry { file, held }) = self.by_resource.get_mut(resource)
             && held.id() == found.fs_id()
         {
