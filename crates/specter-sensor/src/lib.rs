@@ -224,17 +224,9 @@ pub trait FsWatcher: Watcher + AsFd {
 /// per-owner expectation are skipped silently at worker-recv time. In-flight probes complete; the
 /// engine discards their responses via stale-correlation discipline.
 ///
-/// # Threading
-///
-/// `Send + Sync` so the bin can hold an `Arc<dyn Prober>` (or `Arc<WorkerProber>`) and share it
-/// across threads. The bin issues every `submit` and `cancel` from its engine driver thread (the
-/// sole `StepOutput` forwarder); signal handlers route through channels and the shared shutdown flag
-/// into the engine step, never directly into the prober. The trait bounds reserve the option of
-/// future cross-thread sharing without breaking ABI; the implementation guarantees only that
-/// single-submitter discipline. The discipline is the correctness floor, not an optimisation —
-/// `submit` and `cancel` for the same owner do not commute (reordering loses the cancel and runs
-/// the stale correlation).
-pub trait Prober: Send + Sync {
+/// One holder makes every call, in the order the steps emitted them: `submit` and `cancel` for the
+/// same owner do not commute (reordering loses the cancel and runs the stale correlation).
+pub trait Prober {
     /// Queue a probe request. Returns immediately. The work item runs on a worker thread; the
     /// resulting [`ProbeResponse`] ships to the [`ProberResponseSender`] wired in at constructor
     /// time.

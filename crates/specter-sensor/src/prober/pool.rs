@@ -3,39 +3,20 @@
 //! # Lifecycle
 //!
 //! 1. [`WorkerProber::new(out, concurrency)`](WorkerProber::new) spawns `concurrency.get()` threads
-//!    named `sp-prober-{i}` — `concurrency: NonZeroUsize` retires the runtime clamp the prior `usize`
-//!    signature carried. The prefix is abbreviated (not the full `specter-prober-`) so the name fits
-//!    Linux's `TASK_COMM_LEN` (15 visible bytes + null) at every legal `--probe-concurrency` value
-//!    — preserving the index in `/proc/<pid>/task/<tid>/comm`. Each worker holds clones of the queue
-//!    receiver, the response sender, and the expectation map, and runs on a 32 MiB stack
+//!    named `sp-prober-{i}`. The prefix is abbreviated (not the full `specter-prober-`) so the name
+//!    fits Linux's `TASK_COMM_LEN` (15 visible bytes + null) at every legal `--probe-concurrency`
+//!    value — preserving the index in `/proc/<pid>/task/<tid>/comm`. Each worker holds clones of
+//!    the queue receiver, the response sender, and the expectation map, and runs on a 32 MiB stack
 //!    ([`PROBER_WORKER_STACK`]) sized for the subtree walker's `PATH_MAX`-deep recursion in an
 //!    unoptimized (debug) build.
 //! 2. The bin maps each `ProbeOp::Probe` from the engine to [`Prober::submit`]; each
 //!    `ProbeOp::Cancel` to [`Prober::cancel`].
 //! 3. Workers loop `recv → check expectation → catch_unwind(run_probe) → cleanup → send`. Panics
 //!    convert to `Failed(EIO)`; the worker survives.
-//! 4. On bin shutdown, [`WorkerProber::shutdown`] drops the queue sender and joins every worker
-//!    thread. The same body runs from [`Drop`] (see "Teardown discipline" below) — the explicit path
-//!    returns each worker's `(index, thread::Result<()>)` so the operator-narration site can log
-//!    per-worker join errors at the right phase of bin teardown, while [`Drop`] is the safety net
-//!    that fires on any drop path the explicit teardown can't reach.
-//!
-//! # Teardown discipline
-//!
-//! [`Drop`] is the primary path: it closes the queue, joins every worker, and warn-logs join
-//! failures. The explicit [`WorkerProber::shutdown`] is the operator-narration wrapper — same body,
-//! returned to the caller as a `Vec` so the bin's teardown site can fan out per-worker logs at the
-//! right phase. The two paths are idempotent against each other: the `Option<Sender>` and
-//! `Vec<JoinHandle<()>>` fields drain on the first call; a second call (explicit-then-Drop or
-//! Drop-only) is a structural no-op.
-//!
-//! # Shutdown logging
-//!
-//! The bin drops the engine driver as part of its shutdown sequence (see `App::run`). The drop
-//! releases the engine-side receiver, so the next [`ProberResponseSender::send`] from a worker
-//! returns [`crate::SendError`]. The worker logs that exit at `debug!` and unwinds its loop — the
-//! bin owns whatever shutdown cause logging the operator needs, at the right severity, on its own
-//! thread.
+//! 4. The pool goes with its [`WorkerProber`]: the queue closes, and each worker returns at its next
+//!    `recv`, or at its next answer where the sink has closed first. Nobody waits for one: a walk
+//!    only reads, and its answer has no taker left, so one in flight as the daemon stops ends with
+//!    the process.
 //!
 //! # Cancellation discipline
 //!
@@ -79,7 +60,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 /// Production default for [`WorkerProber::new`] when the bin's `--probe-concurrency` CLI flag is
 /// unset: a fixed `4`.
@@ -118,21 +99,10 @@ fn lock_expected(
 }
 
 /// Multi-threaded probe pool. See module rustdoc for the cancellation contract and lifecycle.
-///
-/// `queue_tx` is `Option<Sender<…>>` so both the explicit [`Self::shutdown`] path and the [`Drop`]
-/// safety net can drain the pool from a `&mut self` body — [`Option::take`] is the single move-out
-/// point, and a second drain finds `None`. Workers stay alive (kernel-side) until joined, so the
-/// drain-then-join idiom runs at most once even when both paths fire.
+#[derive(Debug)]
 pub struct WorkerProber {
-    queue_tx: Option<Sender<ProbeRequest>>,
-    workers: Vec<JoinHandle<()>>,
+    queue_tx: Sender<ProbeRequest>,
     expected: ExpectedMap,
-}
-
-impl std::fmt::Debug for WorkerProber {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkerProber").field("workers", &self.workers.len()).finish_non_exhaustive()
-    }
 }
 
 /// Stack size for each `sp-prober-{i}` worker thread.
@@ -154,72 +124,22 @@ const PROBER_WORKER_STACK: usize = 32 << 20;
 impl WorkerProber {
     /// Spawn the worker pool: `concurrency` workers, which share `out` to send their answers.
     ///
-    /// On any worker spawn failure (typically `EAGAIN` from the process-wide thread limit), drops
-    /// the queue sender so already-spawned workers exit on `Disconnected`, joins them, and returns
-    /// the underlying `io::Error`.
+    /// # Errors
+    ///
+    /// A worker that cannot be spawned (typically `EAGAIN` from the process-wide thread limit). Those
+    /// spawned before it end with the queue, which closes here.
     pub fn new(out: impl ProberResponseSender, concurrency: NonZeroUsize) -> io::Result<Self> {
-        let concurrency = concurrency.get();
-        let (queue_tx, queue_rx) = crossbeam::channel::unbounded::<ProbeRequest>();
-        let expected: ExpectedMap = Arc::new(Mutex::new(BTreeMap::new()));
-
-        let mut workers = Vec::with_capacity(concurrency);
+        let (queue_tx, queue_rx) = crossbeam::channel::unbounded();
+        let expected = ExpectedMap::default();
         // `repeat_n` hands out clones and the original last: an `Arc` a worker, none left over.
-        for (index, out) in std::iter::repeat_n(Arc::new(out), concurrency).enumerate() {
-            let rx = queue_rx.clone();
-            let expected_clone = Arc::clone(&expected);
-            let spawned = thread::Builder::new()
+        for (index, out) in std::iter::repeat_n(Arc::new(out), concurrency.get()).enumerate() {
+            let (rx, expected) = (queue_rx.clone(), Arc::clone(&expected));
+            thread::Builder::new()
                 .name(format!("sp-prober-{index}"))
                 .stack_size(PROBER_WORKER_STACK)
-                .spawn(move || {
-                    run_worker(&rx, &*out, &expected_clone, run_probe);
-                });
-            match spawned {
-                Ok(h) => workers.push(h),
-                Err(error) => {
-                    // Partial-spawn cleanup: drop the queue Sender so any worker already in `recv`
-                    // exits on `Disconnected`, then join each spawned handle. A panic here means a
-                    // worker died before it ever entered its loop body — log it so the operator sees
-                    // the real failure alongside the spawn error we're about to return. The sink's
-                    // handles not yet handed out drop with the loop's iterator.
-                    drop(queue_tx);
-                    for (worker, handle) in workers.into_iter().enumerate() {
-                        if let Err(panic) = handle.join() {
-                            tracing::error!(
-                                worker,
-                                ?panic,
-                                "prober worker panicked during partial-spawn cleanup; \
-                                 the original spawn error will still be returned",
-                            );
-                        }
-                    }
-                    return Err(error);
-                }
-            }
+                .spawn(move || run_worker(&rx, &*out, &expected, run_probe))?;
         }
-        Ok(Self { queue_tx: Some(queue_tx), workers, expected })
-    }
-
-    /// Drop the queue sender (workers exit on `Disconnected` at next `recv`) and join every worker
-    /// handle. Returns each worker's `(index, thread::Result<()>)` for the bin to log — `Err` here
-    /// means the worker thread itself panicked outside of `run_probe`'s catch-unwind, which is a
-    /// bug to investigate.
-    ///
-    /// The index matches the spawn order (the thread is named `sp-prober-{i}` for the same `i`), so
-    /// post-mortem logs can correlate a panicking handle back to its thread name without reaching
-    /// for thread-local state.
-    ///
-    /// **Idempotent.** A second call (from [`Drop`] after the bin's explicit teardown, or vice versa)
-    /// returns an empty `Vec`: the [`Option::take`] yields `None` on the second go, and `mem::take`
-    /// on the workers `Vec` leaves it empty. The per-worker fan-out is the operator-narration shape;
-    /// [`Drop`] runs the same body and warn-logs any join error itself.
-    #[must_use]
-    pub fn shutdown(&mut self) -> Vec<(usize, thread::Result<()>)> {
-        drop(self.queue_tx.take());
-        std::mem::take(&mut self.workers)
-            .into_iter()
-            .enumerate()
-            .map(|(i, h)| (i, h.join()))
-            .collect()
+        Ok(Self { queue_tx, expected })
     }
 }
 
@@ -231,41 +151,16 @@ impl Prober for WorkerProber {
         // released at the statement's end, before the send; the BTreeMap insert is durable across
         // the lock release.
         lock_expected(&self.expected).insert(owner, correlation);
-        // The queue is closed once the pool is shut down, explicitly or by `Drop` (`queue_tx` is
-        // `None`), or once every worker has exited (the send fails), which only the daemon's teardown
-        // brings about. A submit landing on it means the bin ordered the watches' teardown after
-        // the prober's: a controller bug worth a `debug!`, as a worker's exit on a closed sink is,
-        // rather than a panic.
-        if self.queue_tx.as_ref().is_none_or(|queue_tx| queue_tx.send(request).is_err()) {
+        // The queue closes once every worker has returned, each on a closed sink: whoever submits
+        // here let the sink's receiver go first, a controller bug worth a `debug!`, as a worker's
+        // exit there is, rather than a panic.
+        if self.queue_tx.send(request).is_err() {
             tracing::debug!(%owner, %correlation, "prober queue closed; submit dropped");
         }
     }
 
     fn cancel(&self, owner: WatchId) {
         lock_expected(&self.expected).remove(&owner);
-    }
-}
-
-impl Drop for WorkerProber {
-    /// Safety net for any drop path the bin's explicit [`Self::shutdown`] doesn't reach (boot-fail
-    /// unwind, panic recovery, an `Arc::try_unwrap` Err arm whose leaked clone eventually drops).
-    /// Runs the same body as the explicit path and warn-logs each join failure so the leaked-clone
-    /// case in particular still surfaces per-worker telemetry, instead of "abandoning workers" as
-    /// the prior bin comment claimed.
-    ///
-    /// On the happy path, the bin's explicit [`Self::shutdown`] has already drained the queue and
-    /// joined workers — this Drop's `shutdown()` call finds an empty `Option<Sender>` and empty
-    /// workers `Vec`, the for-loop runs zero iterations, and Drop returns silently.
-    fn drop(&mut self) {
-        for (worker, result) in self.shutdown() {
-            if let Err(panic) = result {
-                tracing::warn!(
-                    worker,
-                    ?panic,
-                    "prober worker join error during drop-fallback teardown",
-                );
-            }
-        }
     }
 }
 
@@ -327,7 +222,7 @@ fn run_worker<F>(
             return;
         }
     }
-    // `Err(Disconnected)`: queue sender dropped (clean shutdown).
+    // `Err(Disconnected)`: the pool was let go.
 }
 
 #[cfg(test)]
@@ -596,7 +491,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         prober.submit(anchor_file_request(watch, &path, 42));
 
@@ -608,39 +503,17 @@ mod tests {
 
         // Cleanup ran.
         assert_eq!(lock_expected(&prober.expected).len(), 0);
-
-        let _ = prober.shutdown();
     }
 
     #[test]
     fn worker_prober_cancel_removes_expectation() {
         let watch = key(1);
         let (out_tx, _out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         // Cancel without submit is a no-op — verify no panic.
         prober.cancel(watch);
         assert_eq!(lock_expected(&prober.expected).len(), 0);
-
-        let _ = prober.shutdown();
-    }
-
-    #[test]
-    fn worker_prober_shutdown_returns_indexed_join_results() {
-        let (out_tx, _out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(4)).expect("spawn 4 workers");
-        let results = prober.shutdown();
-        assert_eq!(results.len(), 4);
-        let indices: Vec<usize> = results.iter().map(|(i, _)| *i).collect();
-        assert_eq!(
-            indices,
-            vec![0, 1, 2, 3],
-            "shutdown must hand back workers in spawn order so each index \
-             lines up with its `sp-prober-N` thread name",
-        );
-        for (index, result) in results {
-            result.unwrap_or_else(|_| panic!("worker {index} panicked during clean shutdown"));
-        }
     }
 
     #[test]
@@ -651,7 +524,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
@@ -672,8 +545,6 @@ mod tests {
             }
         }
         assert!(got_c2, "expected c2's response (got {total} total)");
-
-        let _ = prober.shutdown();
     }
 
     #[test]
@@ -718,8 +589,6 @@ mod tests {
             }
         }
         assert_eq!(received, 15, "all submits delivered");
-        let mut prober = Arc::try_unwrap(prober).expect("only one strong ref");
-        let _ = prober.shutdown();
     }
 
     // ---------------------------------------------------------------- deep-tree worker stack
@@ -759,7 +628,7 @@ mod tests {
         );
 
         let (out_tx, out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
         let watch = key(1);
         prober.submit(ProbeRequest {
             owner: watch,
@@ -769,7 +638,6 @@ mod tests {
         });
 
         let recv_result = out_rx.recv_timeout(Duration::from_secs(20));
-        let _ = prober.shutdown();
         // Tear the deep chain down bottom-up (iteratively) so neither TempDir's drop nor std's
         // recursive remove_dir_all recurses PATH_MAX levels on this modest test-thread stack.
         while path.as_path() != temp_dir.path() {

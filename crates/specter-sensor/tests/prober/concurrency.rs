@@ -17,7 +17,7 @@ fn single_worker_drains_more_than_concurrency_serially() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     for number in 1..=5 {
         prober.submit(anchor_file_request(key(number), &path, number));
@@ -42,8 +42,6 @@ fn single_worker_drains_more_than_concurrency_serially() {
             ProbeCorrelation::from(5),
         ]
     );
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -53,7 +51,7 @@ fn pool_with_four_workers_handles_burst() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(4)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(4)).unwrap();
 
     for number in 1..=20 {
         prober.submit(anchor_file_request(key(number), &path, number));
@@ -67,6 +65,4 @@ fn pool_with_four_workers_handles_burst() {
         }
     }
     assert_eq!(received, 20, "pool drained the burst");
-
-    let _ = prober.shutdown();
 }

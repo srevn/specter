@@ -14,10 +14,10 @@ use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use crate::loader::CONFIG_WATCH;
 use specter_core::{Diagnostic, EffectCompletion, EffectOutcome, Termination};
 use specter_engine::{Input, ProbeOp, StepOutput};
-use specter_sensor::FsWatcher;
+use specter_sensor::{FsWatcher, Prober};
 use std::time::{Instant, SystemTime};
 
-impl<W: FsWatcher> EngineDriver<W> {
+impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Step `input` at `now`, lent the watcher the driver thread owns — no channel between them
     /// ([`specter_engine::Engine::step`]) — and hand on what the step hands back ([`Self::forward`]).
     pub(super) fn step(&mut self, input: Input, now: Instant) {

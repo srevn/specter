@@ -22,12 +22,13 @@ use specter_core::{
     ClassSet, DirMetadata, EntryKind, EntryStat, FsEvent, FsIdentity, LookOutcome, ProbeRequest,
     ProbeResponse, ResourceId, WatchId, WatchOutcome,
 };
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 /// The stat a bind answers with at a path no test served: a directory at the zero identity, stamped
@@ -289,16 +290,16 @@ impl AsFd for PacedMockFsWatcher {
 
 /// Pure-Rust [`Prober`] test fixture.
 ///
-/// Records every `submit` and `cancel` call into `Mutex<Vec<...>>`s for assertion. Does *not*
-/// synthesize `ProbeResponse`s: a test that needs an answer steps its `Input::ProbeResponse`.
+/// Records every `submit` and `cancel` call for assertion. Does *not* synthesize `ProbeResponse`s:
+/// a test that needs an answer steps its `Input::ProbeResponse`.
 ///
 /// `MockProber` is the right fixture for *bin / integration* tests that need to assert "the engine
 /// emitted these probe operations to the prober" without spinning up a real `WorkerProber` against
 /// a `tempfile::TempDir`. Real-fs round-trip tests use `WorkerProber`.
 #[derive(Debug, Default)]
 pub struct MockProber {
-    submitted: Mutex<Vec<ProbeRequest>>,
-    cancelled: Mutex<Vec<WatchId>>,
+    submitted: RefCell<Vec<ProbeRequest>>,
+    cancelled: RefCell<Vec<WatchId>>,
 }
 
 impl MockProber {
@@ -310,23 +311,23 @@ impl MockProber {
     /// Drain the recorded `submit` calls.
     #[must_use]
     pub fn take_submitted(&self) -> Vec<ProbeRequest> {
-        std::mem::take(&mut self.submitted.lock().expect("MockProber poisoned"))
+        self.submitted.take()
     }
 
     /// Drain the recorded `cancel` calls.
     #[must_use]
     pub fn take_cancelled(&self) -> Vec<WatchId> {
-        std::mem::take(&mut self.cancelled.lock().expect("MockProber poisoned"))
+        self.cancelled.take()
     }
 }
 
 impl Prober for MockProber {
     fn submit(&self, request: ProbeRequest) {
-        self.submitted.lock().expect("MockProber poisoned").push(request);
+        self.submitted.borrow_mut().push(request);
     }
 
     fn cancel(&self, owner: WatchId) {
-        self.cancelled.lock().expect("MockProber poisoned").push(owner);
+        self.cancelled.borrow_mut().push(owner);
     }
 }
 

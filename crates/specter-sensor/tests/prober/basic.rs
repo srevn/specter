@@ -34,7 +34,7 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     std::fs::write(&path, b"hello").unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     let watch = key(1);
     prober.submit(anchor_file_request(watch, &path, 1));
@@ -47,8 +47,6 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     };
     assert_eq!(leaf.kind(), EntryKind::File);
     assert_eq!(leaf.stamp().map(Stamp::size), Some(5));
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -59,7 +57,7 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     std::fs::write(temp_dir.path().join("sub/b.c"), b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     let watch = key(1);
     prober.submit(subtree_request(watch, temp_dir.path(), 7));
@@ -75,8 +73,6 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     assert!(names.contains(&"sub"));
     let sub_arc = snapshot.find_covered_dir("sub").expect("recursive subtree present");
     assert!(sub_arc.entries().contains_key("b.c"));
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -85,14 +81,12 @@ fn anchor_file_missing_yields_vanished() {
     let path = temp_dir.path().join("nope");
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(anchor_file_request(watch, &path, 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -101,14 +95,12 @@ fn subtree_missing_yields_vanished() {
     let path = temp_dir.path().join("nope");
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(subtree_request(watch, &path, 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -116,14 +108,12 @@ fn anchor_file_on_directory_yields_vanished() {
     let temp_dir = TempDir::new().unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(anchor_file_request(watch, temp_dir.path(), 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -133,14 +123,12 @@ fn subtree_on_file_yields_vanished() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(subtree_request(watch, &path, 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
-
-    let _ = prober.shutdown();
 }
 
 #[test]
@@ -150,13 +138,11 @@ fn correlation_is_echoed_unchanged() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(anchor_file_request(watch, &path, 99));
 
     let response = recv_response(&rx);
     assert_eq!(response.correlation, ProbeCorrelation::from(99));
     assert_eq!(response.owner, watch);
-
-    let _ = prober.shutdown();
 }

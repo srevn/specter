@@ -35,8 +35,8 @@
 //!    as the last reference dies.
 //! 7. **`prober_response_rx` / `effect_complete_rx`** drop together with the surrounding struct —
 //!    pure crossbeam `Receiver` drops, which signal `Disconnected` to the paired senders (the prober
-//!    pool's worker threads, the actuator's controller thread). Those threads exit their loops on
-//!    the next observed `Disconnected`, so Reactor drop is the structural shutdown signal for both.
+//!    pool's worker threads, the actuator's controller thread). A worker whose walk outlives the
+//!    driver exits its loop at the answer nobody takes.
 //!
 //! The Reactor anchors the canonical `Arc<mio::Waker>` via its `waker` field;
 //! [`Reactor::wake_handle`] emits clones for external senders. Late `wake()` calls against a
@@ -414,8 +414,8 @@ impl<W: FsWatcher> Reactor<W> {
     }
 
     /// Drain the prober response channel. Loops `try_recv` until `Empty`; `Disconnected` is ignored
-    /// here (the channel's sender is the prober pool's sink, which goes only with the pool, shut
-    /// down once the driver is gone).
+    /// here (the channel's sender is the prober's sink, which its workers hold for as long as the
+    /// driver holds the prober).
     ///
     /// Takes `&self` because [`crossbeam::channel::Receiver::try_recv`] only needs a shared borrow
     /// — the receiver's internal state is thread-safe. The `&mut DrainedTick` is the only mutable

@@ -33,7 +33,7 @@ use compact_str::CompactString;
 use mio::Token;
 use specter_core::{DiagnosticTag, WatchId};
 use specter_engine::{Input, WatchAccount};
-use specter_sensor::FsWatcher;
+use specter_sensor::{FsWatcher, Prober};
 use std::time::{Duration, Instant};
 
 /// Upper bound on an operator `absorb --for` window, clamped at the driver before the engine step.
@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 /// `--for` and the engine impose no cap by design; this is the lone overflow guard.
 const MAX_ABSORB_WINDOW: Duration = Duration::from_hours(10 * 365 * 24);
 
-impl<W: FsWatcher> EngineDriver<W> {
+impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Drain the per-conn readiness this tick into IPC verb dispatches.
     ///
     /// Walks every per-conn Token in `read_tokens`, asks the [`super::Hub`] to pull bytes off the

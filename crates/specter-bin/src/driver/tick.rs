@@ -52,9 +52,8 @@
 //!   [`super::Stop::Asked`] where a termination began the stop, [`super::Stop::Unasked`] where none
 //!   did. A clean actuator exit (its `run` returned) and a crash (a panic unwound the closure)
 //!   converge on this one path.
-//! - **`prober_response_rx` Disconnected** is benign — the prober pool's workers disconnect only at
-//!   pool shutdown, which happens during App teardown *after* the driver is gone. The drain absorbs
-//!   the variant silently.
+//! - **`prober_response_rx` Disconnected** is benign — the prober's workers hold the channel's sink
+//!   for as long as the driver holds the prober. The drain absorbs the variant silently.
 //! - **`effects_tx`'s `Disconnected`** in [`super::EngineDriver::forward`] is the same end met by a
 //!   send, once the actuator's run is over and before its sink drops: the step's later Effects go
 //!   unsent, its lines are said, and the tick goes on to the gate above, this one or the next.
@@ -62,11 +61,11 @@
 use super::ipc::hub;
 use super::{EngineDriver, Stop};
 use specter_engine::Input;
-use specter_sensor::{FsWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, Prober, WatcherEvent};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-impl<W: FsWatcher> EngineDriver<W> {
+impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// One pass through the drain order. `Break` where the reactor fails, or where step 4b reads
     /// the actuator's end, with whether the stop was asked: the daemon ends.
     pub(super) fn tick(&mut self) -> ControlFlow<Stop> {

@@ -23,7 +23,7 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
     std::fs::create_dir_all(temp_dir.path().join("a/b")).unwrap();
     std::fs::write(temp_dir.path().join("a/b/f"), b"x").unwrap();
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let owner = key(1);
     let root: Arc<Path> = Arc::from(temp_dir.path());
 
@@ -53,5 +53,4 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
         matches!(failed, ProbeOutcome::Failed(ProbeFailure::Pressure { errno: libc::EMFILE })),
         "no descriptor free: {failed:?}",
     );
-    let _ = prober.shutdown();
 }

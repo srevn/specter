@@ -2,10 +2,9 @@
 //!
 //! [`EngineDriver`] owns the [`Engine`], the [`Loader`], a [`state::DriverState`] (process-level
 //! facts: start instants + reload counters + socket path), the actuator-coordination channels, the
-//! prober [`Arc`] clone, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC
-//! sources) and [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct
-//! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives
-//! next to it:
+//! prober, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC sources) and
+//! [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct and its
+//! lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives next to it:
 //!
 //! - [`tick`] — one pass of the drain order. The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the config read again and taken, whatever asked for it.
@@ -37,10 +36,9 @@ use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
 use specter_engine::{Engine, Input};
-use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
+use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WorkerProber};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
 pub(crate) use ipc::Hub;
@@ -50,11 +48,11 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 
 /// Engine driver — see module rustdoc.
 ///
-/// **Generic over `W: FsWatcher`** so tests can substitute the sensor crate's `MockFsWatcher` (whose
-/// socketpair-backed `AsFd` surface lets reactor-integration tests run against a real `mio::Poll`).
-/// Production uses the platform [`DefaultWatcher`]; the type-parameter default keeps `app.rs` and
-/// call sites free of `<DefaultWatcher>` boilerplate (inference fills the type from the `Reactor<W>`
-/// passed to [`Self::new`]).
+/// **Generic over the sensor's two halves**, its watcher and its prober, so tests can substitute
+/// the sensor crate's `MockFsWatcher` (whose socketpair-backed `AsFd` surface lets
+/// reactor-integration tests run against a real `mio::Poll`) and `MockProber`. Production uses the
+/// platform [`DefaultWatcher`] and [`WorkerProber`]; the type parameters' defaults keep `app.rs`
+/// and call sites free of naming them (inference fills the types from what [`Self::new`] is passed).
 ///
 /// **The fields drop in their order.** [`ipc::Hub`] drops BEFORE [`reactor::Reactor`] so its explicit
 /// `Drop` impl can deregister the listener + every live conn stream against the still-live Poll
@@ -75,7 +73,7 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 /// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
 /// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
 /// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
-pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
+pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = WorkerProber> {
     engine: Engine,
     loader: Loader,
     /// CLI overrides applied to `[log]` at startup. Re-applied on every reload so CLI precedence
@@ -86,7 +84,7 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// via [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge
     /// method guarantees the counter fields move together. Consumed by the IPC `status` surface.
     driver_state: DriverState,
-    prober: Arc<dyn Prober>,
+    prober: P,
     actuator_io: ActuatorIO,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
@@ -118,7 +116,7 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     reactor: Reactor<W>,
 }
 
-impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
+impl<W: FsWatcher, P: Prober> std::fmt::Debug for EngineDriver<W, P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineDriver")
             .field("loader", &self.loader)
@@ -131,7 +129,7 @@ impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
     }
 }
 
-impl<W: FsWatcher> EngineDriver<W> {
+impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Build the driver from preconstructed pieces.
     ///
     /// The [`Reactor`] is constructed first, in `app::try_run`, because it anchors the canonical
@@ -147,8 +145,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     #[must_use]
     pub(crate) fn new(
         engine: Engine, loader: Loader, socket_path: PathBuf, cli_log_overrides: CliLogOverrides,
-        log_handle: LogHandle, prober: Arc<dyn Prober>, actuator_io: ActuatorIO, ipc: Hub,
-        reactor: Reactor<W>,
+        log_handle: LogHandle, prober: P, actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
     ) -> Self {
         Self {
             engine,
@@ -329,14 +326,11 @@ mod tests {
     /// Field order is the drop order — the driver (owning the Hub and Reactor) drops before
     /// `_temp_dir`, so the listener fd closes before the tempdir reaps the socket file.
     struct TestRig<W: FsWatcher = MockFsWatcher> {
-        driver: EngineDriver<W>,
+        driver: EngineDriver<W, MockProber>,
         /// Held so the actuator-thread side of the bundle survives — `ActuatorIO::pair` returns the
         /// consumer halves here; without holding them, the driver's `effects_tx` senders would
         /// observe Disconnected on the first `try_send`.
         actuator_side: RunWiring,
-        /// Shared `Arc<MockProber>` clone the driver received as the `Arc<dyn Prober>`. Tests use
-        /// this clone to drain `take_submitted` / `take_cancelled` recordings.
-        prober: Arc<MockProber>,
         /// The prober's sink, as the pool holds it: a send lands on the channel the reactor drains,
         /// then wakes it.
         prober_sink: WakingSink<ProbeResponse>,
@@ -400,7 +394,6 @@ mod tests {
         let prober_sink = WakingSink::new(prober_response_tx, reactor.wake_handle());
         let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
         let ipc = Hub::new(listener, registry_for_ipc).expect("ipc server init");
-        let prober: Arc<MockProber> = Arc::new(MockProber::new());
         let (actuator_io, actuator_side) = ActuatorIO::pair();
 
         let log_config = config.log.clone();
@@ -417,7 +410,7 @@ mod tests {
             socket_path.clone(),
             CliLogOverrides::default(),
             log_handle,
-            prober.clone(),
+            MockProber::new(),
             actuator_io,
             ipc,
             reactor,
@@ -426,7 +419,6 @@ mod tests {
         TestRig {
             driver,
             actuator_side,
-            prober,
             prober_sink,
             effect_sink: Some(effect_sink),
             socket_path,
@@ -1798,9 +1790,12 @@ actions   = [{{ exec = ["true"] }}]
         wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
-        assert!(rig.prober.take_submitted().is_empty(), "the reseed's walk is never submitted");
+        assert!(
+            rig.driver.prober.take_submitted().is_empty(),
+            "the reseed's walk is never submitted"
+        );
         assert_eq!(
-            rig.prober.take_cancelled(),
+            rig.driver.prober.take_cancelled(),
             [watch],
             "its cancel reaches the prober in its place"
         );
@@ -3003,7 +2998,7 @@ actions = [{ exec = ["true"] }]
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
         assert!(take_effects(&rig).is_empty(), "nothing runs");
-        let reads = rig.prober.take_submitted();
+        let reads = rig.driver.prober.take_submitted();
         assert!(
             matches!(reads.as_slice(), [ProbeRequest { owner, .. }] if *owner == watch),
             "w reads again: {reads:?}",
@@ -3032,7 +3027,7 @@ actions = [{ exec = ["true"] }]
         wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
-        let walks = rig.prober.take_submitted();
+        let walks = rig.driver.prober.take_submitted();
         assert!(
             matches!(
                 walks.as_slice(),

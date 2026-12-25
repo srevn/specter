@@ -6,7 +6,7 @@ use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use specter_config::{Config, ConfigError, LogConfig};
-use specter_sensor::FsWatcher;
+use specter_sensor::{FsWatcher, Prober};
 use std::time::Instant;
 
 /// Why a reload took no file.
@@ -18,7 +18,7 @@ pub(super) enum ReloadRefusal {
     Config(ConfigError),
 }
 
-impl<W: FsWatcher> EngineDriver<W> {
+impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Read the config file again, and step the engine to the watches it wants: `Ok` once the loader
     /// took the file, an unchanged one too, counted under `trigger`; `Err` where the reload takes
     /// nothing, said here, the running config kept.

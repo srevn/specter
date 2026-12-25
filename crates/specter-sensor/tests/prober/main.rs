@@ -5,6 +5,6 @@ mod basic;
 mod cancel;
 mod concurrency;
 mod emfile;
+mod end;
 mod recursive;
 mod seam;
-mod shutdown;

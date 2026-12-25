@@ -27,7 +27,7 @@ use tempfile::TempDir;
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// How long a daemon may take to exit on SIGTERM: the actuator's 5 s grace for its children and the
-/// joins after it, with headroom for a slow host.
+/// join after it, with headroom for a slow host.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
 
 /// How often a wait reads what it waits on.

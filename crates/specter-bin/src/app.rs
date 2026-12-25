@@ -65,7 +65,6 @@ use specter_sensor::{Descriptors, WorkerProber, default_watcher};
 use std::io;
 use std::num::NonZeroUsize;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 /// What the daemon holds beside its watches, the config file's own among them, its walks, its spawn
@@ -258,10 +257,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
 
     // Spawn the prober pool, whose workers share its sink: each probe response wakes the Reactor.
-    let prober = Arc::new(
-        WorkerProber::new(prober_sink, probe_concurrency)
-            .map_err(|error| tracing::error!(?error, "prober init failed"))?,
-    );
+    let prober = WorkerProber::new(prober_sink, probe_concurrency)
+        .map_err(|error| tracing::error!(?error, "prober init failed"))?;
 
     // Spawn the actuator thread, which owns its sink: each completion wakes the Reactor, and so does
     // the sink's drop as the thread ends.
@@ -283,7 +280,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         socket_path,
         cli_log_overrides,
         log_handle,
-        prober.clone(),
+        prober,
         actuator_io,
         ipc,
         reactor,
@@ -294,16 +291,14 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let stop = driver.run();
     tracing::info!("engine driver exited");
 
-    // Shutdown sequence. `drop(driver)` drops the driver's fields in order: `actuator_io` → `ipc`
-    // (Hub's Drop deregisters listener + conns from the still-live Poll selector) → `reactor`
-    // (deregisters watcher / signal pipe; closes the Poll; drops the prober's receiver). Where the
-    // actuator's end stopped the loop, its thread has exited; where the reactor failed, the close
-    // of `effects_tx` starts the actuator's stop, which the join below waits out. The waker drop
-    // decrements the `Arc<Waker>` refcount; the prober's sink still holds its clone, but it's inert
-    // once Poll is gone (mio's `wake()` returns Err on a destroyed Poll, which the sink ignores).
-    //
-    // The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released, leaving only this
-    // scope's `prober` Arc; the `try_unwrap` below succeeds.
+    // Shutdown sequence. `drop(driver)` drops the driver's fields in order: `prober` (its queue
+    // closes, and nobody waits for a walk in flight) → `actuator_io` → `ipc` (Hub's Drop deregisters
+    // listener + conns from the still-live Poll selector) → `reactor` (deregisters watcher / signal
+    // pipe; closes the Poll; drops the prober's receiver). Where the actuator's end stopped the loop,
+    // its thread has exited; where the reactor failed, the close of `effects_tx` starts the
+    // actuator's stop, which the join below waits out. The waker drop decrements the `Arc<Waker>`
+    // refcount; the prober's sink still holds its clone, but it's inert once Poll is gone (mio's
+    // `wake()` returns Err on a destroyed Poll, which the sink ignores).
     drop(driver);
 
     // Unlink the bound socket path. Safe to do now: the listener fd closed when the Hub dropped (as
@@ -311,35 +306,6 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // structurally correct (the daemon is gone). On panic anywhere between bind and here,
     // `unlink_guard`'s Drop runs and cleans up.
     unlink_guard.unlink_now();
-
-    // Prober, stopped after the driver: its receiver gone, each worker ends at its next answer, where
-    // before it the pool would run every walk still queued.
-    //
-    // Now that the driver is dropped, only `App` holds the Arc. `try_unwrap` succeeds → explicit
-    // `shutdown` returns the per-worker join `Vec` so this site fans out the operator-narration log
-    // at the right teardown phase. The `Drop` impl on `WorkerProber` is the safety net (boot-fail
-    // unwind, panic recovery, leaked-Arc late drop); on the happy path here it fires against an
-    // already-drained pool and is a structural no-op.
-    match Arc::try_unwrap(prober) {
-        Ok(mut pool) => {
-            for (worker, result) in pool.shutdown() {
-                if let Err(payload) = result {
-                    tracing::warn!(worker, ?payload, "prober worker join error");
-                }
-            }
-        }
-        Err(prober) => {
-            // Refcount leak: a clone outlives `drop(driver)` above. Drop our clone;
-            // `WorkerProber::drop` runs when the leaked clone eventually drops, joining workers and
-            // warn-logging any join failures from there. The kernel is no longer the workers' only
-            // reaper.
-            tracing::error!(
-                refcount = Arc::strong_count(&prober),
-                "prober Arc leaked; workers join via WorkerProber::drop on leaked clone teardown",
-            );
-            drop(prober);
-        }
-    }
 
     answer_stop(stop, actuator_handle.join())
 }

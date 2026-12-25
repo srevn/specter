@@ -23,7 +23,7 @@ fn whole_subtree_reads_find_an_in_place_write() {
     std::fs::create_dir(root.join("incoming")).unwrap();
 
     let (tx, rx) = unbounded();
-    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let anchor_path: Arc<Path> = Arc::from(root);
     // The walker's answer to a read of the whole subtree over `prior`, the answer before it.
     let read = |correlation: u64, prior: Option<Arc<DirSnapshot>>| {
@@ -70,6 +70,4 @@ fn whole_subtree_reads_find_an_in_place_write() {
     // The writer stopped: the next read answers the tree as it was.
     let snapshot3 = read(4, Some(Arc::clone(&snapshot2)));
     assert_eq!(diff_dir_pair(&snapshot2, &snapshot3), Diff::default());
-
-    let _ = prober.shutdown();
 }
