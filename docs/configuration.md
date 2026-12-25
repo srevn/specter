@@ -56,9 +56,9 @@ and a unit up to hours, and may chain: `500ms`, `30s`, `1m30s`,
 ### `path`
 
 A symlink on the way is followed as the daemon starts and at each reload,
-and `list` and `show` name where the path leads. After changing one,
-reload: the watch then stands at the new place, and starts from the tree it
-finds there.
+whether or not what it names is there, and `list` and `show` name where the
+path leads. After changing one, reload: the watch then stands at the new
+place, and starts from the tree it finds there.
 
 A path that cannot be looked up — a directory on the way may not be
 searched, or a file or a looping symlink stands where a directory should —

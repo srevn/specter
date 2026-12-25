@@ -32,8 +32,9 @@ fn canonicalize(path: &Path) -> io::Result<AttachPath> {
 /// Where `path` leads, a relative one from the directory the process runs in: its deepest ancestor
 /// that resolves ([`canonicalize`]), and each name below it as written.
 ///
-/// A watch follows no link on its path, so each is followed here, to what it names, where that is
-/// there. Two paths that lead to one place, a pattern's prefix among them, so anchor at one slot.
+/// A watch follows no link on its path, so each is followed here, to what it names, there or not:
+/// the watch waits where its tree will be, and what comes and goes there moves no answer. Two paths
+/// that lead to one place, a pattern's prefix among them, so anchor at one slot.
 ///
 /// A name not there is no refusal, for a watch waits for it. Any other answer of the disk is one.
 pub(super) fn resolve(path: &Path) -> Result<AttachPath, PathRefusal> {
@@ -54,6 +55,17 @@ pub(super) fn resolve(path: &Path) -> Result<AttachPath, PathRefusal> {
     let mut below = path.strip_prefix(head).expect("`head` is an ancestor of it").components();
     let (Some(source), Some(name)) = (source, below.next()) else { return Ok(resolved) };
     let at = resolved.as_path().join(name);
+    // A link leads the path on, whatever the disk says of what it names, but in a loop. That is
+    // answered `ELOOP`, as more links than the kernel follows are, so this recursion ends where the
+    // kernel does. std has no stable name for it: the answers a link is followed past are listed.
+    if let ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::NotADirectory =
+        source.kind()
+        && let Ok(target) = fs::read_link(&at)
+    {
+        // Name by name: a `/` at the target's end would have the disk refuse a file named before it.
+        let target = resolved.as_path().join(target);
+        return resolve(&target.components().chain(below).collect::<PathBuf>());
+    }
     let anchor = at.join(below).to_str().and_then(|spelled| AttachPath::parse(spelled).ok());
     match anchor {
         Some(anchor) if source.kind() == ErrorKind::NotFound => Ok(anchor),
@@ -71,14 +83,21 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
 
-    /// A path leads where the kernel resolves it, and each name below what is there stands as
-    /// written.
+    /// A path leads where the kernel resolves it, and past what is there by each name as written
+    /// and each link to what it names.
     #[test]
     fn a_path_leads_to_its_deepest_ancestor_there_and_each_name_below() {
         let temp_dir = TempDir::new().unwrap();
         let root = fs::canonicalize(temp_dir.path()).unwrap();
         fs::create_dir_all(root.join("deep/real")).unwrap();
-        for (target, link) in [("deep/real", "link"), ("gone", "dangling")] {
+        fs::write(root.join("deep/file"), "").unwrap();
+        for (target, link) in [
+            ("deep/real", "link"),
+            ("gone", "dangling"),
+            ("dangling", "chain"),
+            ("../vol", "deep/up"),
+            ("deep/file/", "slashed"),
+        ] {
             symlink(target, root.join(link)).unwrap();
         }
         for (written, leads_to) in [
@@ -88,9 +107,12 @@ mod tests {
             ("link/../x.toml", "deep/x.toml"),
             // Below a name not there nothing is refused, whatever a name is.
             ("missing/a\0b/x", "missing/a\0b/x"),
-            // A link to what is not there is a name not there.
-            ("dangling", "dangling"),
-            ("dangling/x", "dangling/x"),
+            ("dangling/x", "gone/x"),
+            ("chain", "gone"),
+            // A target is read from its link's directory.
+            ("deep/up/x", "vol/x"),
+            // Linux and FreeBSD refuse a file with a `/` after its name, and macOS does not.
+            ("slashed", "deep/file"),
         ] {
             let anchor =
                 resolve(&root.join(written)).unwrap_or_else(|r| panic!("{written}: {r:?}"));
@@ -103,25 +125,33 @@ mod tests {
         assert_eq!(resolve(Path::new("no.toml")).unwrap().as_path(), here.join("no.toml"));
     }
 
-    /// A path the disk refuses is refused at the first name from `/` that does not resolve, and
-    /// stands as far as it was resolved.
+    /// A path the disk refuses is refused at the first name from `/` that does not resolve, past
+    /// each link that can be read, and stands as far as it was resolved.
     #[test]
     fn a_refused_path_stands_as_far_as_it_was_resolved() {
         let temp_dir = TempDir::new().unwrap();
         let root = fs::canonicalize(temp_dir.path()).unwrap();
         fs::create_dir_all(root.join("real/closed/in")).unwrap();
         fs::write(root.join("real/file"), "").unwrap();
-        for (target, link) in [("real", "link"), ("loop", "loop")] {
+        for (target, link) in [
+            ("real", "link"),
+            ("real/closed/in", "into"),
+            ("real/file/x", "through"),
+            ("loop", "loop"),
+            ("missing/../real", "nowhere"),
+        ] {
             symlink(target, root.join(link)).unwrap();
         }
         let _closed = ModeGuard::set(&root.join("real/closed"), 0o000);
         for (written, at, anchor) in [
             ("link/closed/in/x", "real/closed/in", Some("real/closed/in/x")),
+            ("into/x", "real/closed/in", Some("real/closed/in/x")),
             ("link/file/x/y", "real/file/x", Some("real/file/x/y")),
+            ("through/y", "real/file/x", Some("real/file/x/y")),
             ("link/a\0b/x", "real/a\0b", Some("real/a\0b/x")),
             ("loop/x", "loop", Some("loop/x")),
             // Below a name not there a `..` leads nowhere.
-            ("missing/../x", "missing", None),
+            ("nowhere", "missing", None),
         ] {
             let refusal = resolve(&root.join(written)).expect_err(written);
             assert_eq!(refusal.at, root.join(at), "{written}");

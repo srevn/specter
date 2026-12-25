@@ -330,6 +330,29 @@ mod tests {
         assert_eq!(anchors(&loader, &root), ["a at vol/next", "renamed at vol/real"]);
     }
 
+    /// What a link names, gone as a file is taken, moves neither a watch nor the file's own: a disk
+    /// unplugged for a while, a config saved by delete and create.
+    #[test]
+    fn a_path_through_a_link_to_what_is_gone_leads_where_it_did() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = fs::canonicalize(temp_dir.path()).unwrap();
+        fs::create_dir_all(root.join("vol/real")).unwrap();
+        fs::write(root.join("vol/specter.toml"), "").unwrap();
+        let (cur, config_path) = (root.join("cur"), root.join("specter.toml"));
+        symlink("vol/real", &cur).unwrap();
+        symlink("vol/specter.toml", &config_path).unwrap();
+        let config = config_from_watches(&[("a", cur.to_str().unwrap(), true)]);
+        let own = ConfigWatch::resolve(&config_path);
+        let mut loader = Loader::new(config_path, config.clone(), own);
+        let stood = anchors(&loader, &root);
+        assert_eq!(stood, ["@config at vol/specter.toml", "a at vol/real"]);
+
+        fs::remove_dir_all(root.join("vol")).unwrap();
+        loader.take(config);
+
+        assert_eq!(anchors(&loader, &root), stood);
+    }
+
     /// What the disk refuses of a path is said at `warn` as the file is taken, a line a watch, and
     /// a path not there yet is said by nobody. A path and a pattern below it, refused alike, wait
     /// at one place.
