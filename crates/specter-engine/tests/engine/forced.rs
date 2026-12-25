@@ -4,7 +4,7 @@
 //! and on what that read found beside it; where nothing was said, what the read found waits for the
 //! next change.
 
-use super::{chains, reads_whole, request, said, undischarged, unreadable};
+use super::{chains, reads_whole, request, said, unreadable};
 use specter_core::testkit::true_program;
 use specter_core::{
     ClassSet, Departure, Diagnostic, DiagnosticTag, EffectOutcome, EffectScope, EntryPath, FsEvent,
@@ -254,11 +254,11 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
 fn an_unread_read_after_a_forced_run_is_taken_again() {
     let mut harness = forced(DEFAULT_EVENTS, None);
     harness.disk_mut().create("/src/locked/");
+    harness.disk_mut().close("/src/locked");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.end_run("test", EffectOutcome::Ok);
 
-    let unread =
-        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+    let unread = harness.read("test");
 
     assert_eq!(unreadable(&unread), [LossyPath::from(Path::new("/src/locked"))]);
     assert_eq!(harness.watch("test").label(), StateLabel::Batching);

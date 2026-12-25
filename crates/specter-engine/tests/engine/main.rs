@@ -22,18 +22,14 @@ mod refusal;
 mod seed;
 mod wanted;
 
-use specter_core::testkit::root_path;
 use specter_core::{
-    ChildEntry, ClassSet, DescentWitness, DetachReason, Diagnostic, DirChild, DirSnapshot,
-    LossyPath, ProbeOutcome, ProbeRead, ProbeRequest, ProofAuthority, ProofObligation,
+    ClassSet, DescentWitness, DetachReason, Diagnostic, LossyPath, ProbeRead, ProofObligation,
     StateAccount, StateLabel, SubtreeWalk, WatchRef, WatchRequest,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::Arc;
 
 fn path(path: &str) -> LossyPath {
     LossyPath::from(Path::new(path))
@@ -131,37 +127,4 @@ fn unreadable(out: &StepOutput) -> Vec<LossyPath> {
             _ => None,
         })
         .collect()
-}
-
-/// What a walk of `harness`'s disk answers `request` where it cannot read `dirs`, directories of
-/// the listing the request reads that its prior does not hold: the disk's own answer (`Disk::probe`),
-/// each of `dirs` held by its identity alone, denied, and the proof certified short of them. A
-/// directory the prior holds is the walker's to stand its earlier listing in for.
-fn undischarged<const N: usize>(
-    harness: &Harness, request: &ProbeRequest, dirs: [&str; N],
-) -> ProbeOutcome {
-    let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(request) else {
-        panic!("{request:?} reads no listing")
-    };
-    let mut entries = snapshot.entries().clone();
-    let mut denied = BTreeSet::new();
-    for dir in dirs.map(Path::new) {
-        assert_eq!(
-            dir.parent(),
-            Some(&*root_path(request)),
-            "{} is no entry of the read",
-            dir.display()
-        );
-        let name = dir.file_name().and_then(|name| name.to_str()).expect("a UTF-8 name");
-        let fs_id = match entries.get(name) {
-            Some(ChildEntry::Dir(read)) => read.fs_id(),
-            other => panic!("{} is no directory of the listing: {other:?}", dir.display()),
-        };
-        entries.insert(name.into(), ChildEntry::Dir(DirChild::Denied(fs_id)));
-        denied.insert(Arc::from(dir));
-    }
-    ProbeOutcome::SubtreeProven {
-        snapshot: Arc::new(DirSnapshot::new(snapshot.root_metadata(), entries)),
-        authority: ProofAuthority::certify(denied),
-    }
 }

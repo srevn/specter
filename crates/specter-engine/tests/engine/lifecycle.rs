@@ -1,17 +1,15 @@
 //! A watch's attach and its reads, over a stated disk: what the Seed's first read watches and says,
 //! and what a read's answer commits before it is judged and names where it could not read.
 
-use super::{chains, path, request, undischarged, unreadable};
+use super::{chains, path, request, unreadable};
 use specter_core::testkit::{dir_snapshot, proven, root_path};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRead,
-    ProofAuthority, StateAccount, StateLabel, SubtreeWalk,
+    ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRead, StateAccount,
+    StateLabel, SubtreeWalk,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Baseline, TreeSnapshot};
-use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// A file anchor's Seed whose read finds nothing there says the read vanished, and leaves the watch
@@ -122,10 +120,11 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
 
     harness.disk_mut().create("/w/late/");
     harness.disk_mut().create("/w/sealed/");
+    harness.disk_mut().close("/w/sealed");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("w");
     let asked = harness.watcher().asks().len();
-    harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/sealed"]));
+    harness.read("w");
 
     assert_eq!(harness.watcher().asks().len(), asked, "an unread answer asks for no watch");
     assert_eq!(listed(&harness), ["d"], "and is not the view");
@@ -164,38 +163,38 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     harness.read("w");
 
     harness.disk_mut().create("/w/a/");
+    harness.disk_mut().close("/w/a");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("w");
-    let first = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
+    let first = harness.read("w");
     assert_eq!(unreadable(&first), [path("/w/a")], "named at the first answer that meets it");
     harness.advance_to_read("w");
-    let again = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
+    let again = harness.read("w");
     assert!(unreadable(&again).is_empty(), "and not at the next");
     for made in ["/w/b/", "/w/d/"] {
         harness.disk_mut().create(made);
+        harness.disk_mut().close(made);
     }
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("w");
-    let dirs = ["/w/a", "/w/b", "/w/d"];
-    let joined = harness.answer("w", undischarged(&harness, harness.request("w"), dirs));
+    let joined = harness.read("w");
     assert_eq!(unreadable(&joined), [path("/w/b"), path("/w/d")], "those that join it alone");
 
     harness.advance_to_read("w");
+    for closed in ["/w/a", "/w/b", "/w/d"] {
+        harness.disk_mut().open(closed);
+    }
     harness.disk_mut().create("/w/c");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     let full = harness.read("w");
     assert!(full.effects.is_empty(), "the change heard inside the read keeps its window open");
 
-    // `a`, listed by the full read, cannot be read again: the walker stands that listing in for it
-    // and names it.
+    // `a`, listed by the full read, is written into and closed: its stamp moved, the walk has cause
+    // to read it again, and the walker stands that listing in for it and names it.
+    harness.disk_mut().create("/w/a/f");
+    harness.disk_mut().close("/w/a");
     harness.advance_to_read("w");
-    let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(harness.request("w"))
-    else {
-        panic!("a listing")
-    };
-    let denied = BTreeSet::from([Arc::from(Path::new("/w/a"))]);
-    let authority = ProofAuthority::certify(denied);
-    let stood_in = harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
+    let stood_in = harness.read("w");
     assert_eq!(unreadable(&stood_in), [path("/w/a")], "named again after a full read");
 }
 
@@ -208,10 +207,11 @@ fn a_look_leaves_what_its_burst_could_not_read_as_it_is() {
     harness.read("w");
     // `sealed` is made unheard: the closing read of the write alone meets it.
     harness.disk_mut().create("/w/sealed/");
+    harness.disk_mut().close("/w/sealed");
     harness.disk_mut().write("/w/a", 1);
     harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("w");
-    let first = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/sealed"]));
+    let first = harness.read("w");
     assert_eq!(unreadable(&first), [path("/w/sealed")]);
     harness.advance(SETTLE / 2);
     harness.disk_mut().create("/w/d/e");
@@ -222,7 +222,7 @@ fn a_look_leaves_what_its_burst_could_not_read_as_it_is() {
     harness.read("w");
 
     harness.advance_to_read("w");
-    let again = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/sealed"]));
+    let again = harness.read("w");
     assert_eq!(unreadable(&again), []);
 }
 

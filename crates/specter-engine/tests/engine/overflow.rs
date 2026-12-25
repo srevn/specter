@@ -4,7 +4,7 @@
 //! again is asked for at once, and each the reseed's commit asks for is compared, as it binds, with
 //! that read.
 
-use super::{chains, path, reads_whole, undischarged, unreadable};
+use super::{chains, path, reads_whole, unreadable};
 use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, Sample, StateAccount, StateLabel, WatchFailure,
     WatchRequest, WindowAccount, WindowTrigger,
@@ -104,9 +104,10 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
 fn a_directory_a_burst_could_not_read_is_named_once_through_an_overflow() {
     let mut harness = watching(["/w/"]);
     harness.disk_mut().create("/w/a/");
+    harness.disk_mut().close("/w/a");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("w");
-    let first = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
+    let first = harness.read("w");
     assert_eq!(unreadable(&first), [path("/w/a")]);
 
     harness.overflow();
@@ -115,7 +116,7 @@ fn a_directory_a_burst_could_not_read_is_named_once_through_an_overflow() {
         panic!("it reads at once: {:?}", harness.watch("w").state(harness.now()))
     };
     assert_eq!(burst.unread, Sample { count: 1, first: vec![path("/w/a")] });
-    let again = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
+    let again = harness.read("w");
     assert_eq!(unreadable(&again), []);
 }
 

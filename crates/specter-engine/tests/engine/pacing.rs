@@ -3,7 +3,7 @@
 //! not read rests the next read a `settle` on — neither backs off — so a storm's burst converges a
 //! `settle` after the storm stops, unforced. And a look's pace, which ends with the tree it read.
 
-use super::{path, read_ms, reads_in_ms, request, undischarged};
+use super::{path, read_ms, reads_in_ms, request};
 use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger,
@@ -97,12 +97,13 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     let mut harness = watching(["/src/file"]);
     // `opaque` is made, which no watch of the mask hears and the walk may not read.
     harness.disk_mut().create("/src/opaque/");
+    harness.disk_mut().close("/src/opaque");
     harness.disk_mut().write("/src/file", 1);
     harness.inject("/src/file", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("build");
 
     for cycle in 0..3 {
-        harness.answer("build", undischarged(&harness, harness.request("build"), ["/src/opaque"]));
+        harness.read("build");
         harness.advance(SETTLE + Duration::from_millis(10));
         assert_eq!(read_ms(&harness, "build"), 10, "answer {cycle}'s next read, a settle after it");
     }

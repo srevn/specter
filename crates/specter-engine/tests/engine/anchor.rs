@@ -4,7 +4,7 @@
 //! the baseline the watch keeps. A read rooted below the anchor that finds its root gone or denied
 //! loses nothing.
 
-use super::{lifted, path, reads_in_ms, request, said, undischarged, unreadable};
+use super::{lifted, path, reads_in_ms, request, said, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, EntryStat, FsEvent, LossyPath,
@@ -347,9 +347,10 @@ fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
             harness.read(name);
         }
         harness.disk_mut().create("/v/w/a/");
+        harness.disk_mut().close("/v/w/a");
         harness.inject("/v/w", FsEvent::Changed(ClassSet::STRUCTURE));
         harness.advance_to_read("w");
-        harness.answer("w", undischarged(&harness, harness.request("w"), ["/v/w/a"]));
+        harness.read("w");
         if reading {
             harness.advance_to_read("w");
         }
@@ -365,7 +366,8 @@ fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
         };
         assert_eq!(burst.unread.count, 0, "reading {reading}: {:?}", burst.unread);
         harness.read("beside");
-        let read = harness.answer("w", undischarged(&harness, harness.request("w"), ["/v/w/a"]));
+        harness.disk_mut().close("/v/w/a");
+        let read = harness.read("w");
         assert_eq!(unreadable(&read), [path("/v/w/a")], "reading {reading}");
         harness.advance(SETTLE / 5);
         harness.disk_mut().write("/v/w/f", 1);
@@ -595,10 +597,11 @@ fn a_directory_gone_and_made_again_closed_is_named_again() {
     harness.advance_to_read("w");
     harness.read("w");
     harness.disk_mut().create("/w/d/e/");
+    harness.disk_mut().close("/w/d/e");
     harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance_to_read("w");
 
-    let closed = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/d/e"]));
+    let closed = harness.read("w");
 
     assert_eq!(unreadable(&closed), [path("/w/d/e")], "named again, in the same burst");
 }

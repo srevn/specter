@@ -2,7 +2,7 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::{chains, detached, path, reads_whole, said, undischarged, unreadable};
+use super::{chains, detached, path, reads_whole, said, unreadable};
 use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag,
@@ -43,8 +43,8 @@ fn running() -> Harness {
     harness
 }
 
-/// [`running`]'s run, its command having made `locked`, which no walk may read: the read after the
-/// run in flight, reading the listing the command wrote.
+/// [`running`]'s run, its command having made the directory `locked`: the read after the run in
+/// flight, reading the listing the command wrote.
 fn rebasing() -> Harness {
     let mut harness = running();
     harness.disk_mut().create("/src/locked/");
@@ -785,9 +785,9 @@ fn fire_cycle_detach_during_rebasing_reaps_at_once() {
 fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_absorbed() {
     let mut harness = rebasing();
     let (view, baseline) = (harness.watch("test").view(), harness.watch("test").baseline().clone());
+    harness.disk_mut().close("/src/locked");
 
-    let unread =
-        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+    let unread = harness.read("test");
 
     assert_eq!(unreadable(&unread), [path("/src/locked")], "named once");
     let test = harness.watch("test");
@@ -811,9 +811,9 @@ fn an_unread_rebase_told_something_restarts_a_burst_over_what_its_run_absorbed()
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance(Duration::from_millis(3));
+    harness.disk_mut().close("/src/locked");
 
-    let unread =
-        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+    let unread = harness.read("test");
 
     assert_eq!(unreadable(&unread), [path("/src/locked")]);
     let StateAccount::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {

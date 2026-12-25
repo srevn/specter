@@ -3,13 +3,12 @@
 //! appearance where the match came under watch, and reaps each one a listing says is gone. A match's
 //! watch runs as any watch does; it outlives its match's loss, and finds its anchor again itself.
 
-use super::{detached, path, request, said, undischarged};
+use super::{detached, path, request, said};
 use specter_core::testkit::{root_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
-    EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRead,
-    ProofAuthority, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, UnwatchableKind,
-    WatchId, WatchRef, WatchRequest,
+    EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind,
+    Sample, SpawnSpec, StateAccount, StateLabel, UnwatchableKind, WatchId, WatchRef, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -58,28 +57,42 @@ fn unsupported(out: &StepOutput) -> Vec<(WatchId, LossyPath, UnwatchableKind)> {
         .collect()
 }
 
-/// `name`'s burst concluded over a walk that cannot read `dirs` ([`undischarged`]): each read
-/// answered so where it is sent, and read again, until the burst's deadline makes the last its pass
-/// goes on from. Hands back that answer's step. Panics on a watch that holds no burst, and on a read
-/// sent past the deadline.
-fn conclude_denied<const N: usize>(
-    harness: &mut Harness, name: &str, dirs: [&str; N],
-) -> StepOutput {
+/// `name`'s burst driven to its end over directories its walk may not read, which it asks for until
+/// its deadline, where [`Harness::conclude`] allows three reads: each answer's step, the one that
+/// ends the burst last. Panics on a watch that holds no burst, and on a read sent past the deadline.
+fn conclude_by_the_deadline(harness: &mut Harness, name: &str) -> Vec<StepOutput> {
     let deadline = match harness.watch(name).state(harness.now()) {
         StateAccount::Batching { burst, .. } | StateAccount::Verifying { burst, .. } => {
             harness.now() + Duration::from_millis(burst.deadline_in_ms)
         }
         other => panic!("{name} holds no burst: {other:?}"),
     };
+    let mut steps = Vec::new();
     loop {
         harness.advance_to_read(name);
         assert!(harness.now() <= deadline, "{name}'s burst reads past its deadline");
-        let denied = undischarged(harness, harness.request(name), dirs);
-        let out = harness.answer(name, denied);
+        steps.push(harness.read(name));
         if !matches!(harness.watch(name).label(), StateLabel::Batching | StateLabel::Verifying) {
-            return out;
+            return steps;
         }
     }
+}
+
+/// The lines `steps` say of a directory a read could not read, by tag, in the order they say them.
+fn said_of_reads(steps: &[StepOutput]) -> Vec<&'static str> {
+    steps
+        .iter()
+        .flat_map(|out| &out.diagnostics)
+        .filter(|line| {
+            matches!(
+                line,
+                Diagnostic::DiscoveryDenied { .. }
+                    | Diagnostic::QuiescenceUnreadable { .. }
+                    | Diagnostic::QuiescenceCeilingUnreadable { .. }
+            )
+        })
+        .map(|line| line.tag().as_str())
+        .collect()
 }
 
 /// `disc` on `/srv/*/log`, its walk read over an empty `/srv`, then `made` made there and heard:
@@ -408,6 +421,7 @@ fn a_directory_replaced_past_the_walks_ceiling_has_its_match_minted_there() {
 #[test]
 fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
     let mut harness = looking_at_the_deadline(["/srv/x/"]);
+    harness.disk_mut().close("/srv/x");
     let named = |out: &StepOutput| {
         out.diagnostics
             .iter()
@@ -415,9 +429,9 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
             .count()
     };
 
-    let look = harness.answer("disc", undischarged(&harness, harness.request("disc"), ["/srv/x"]));
+    let look = harness.read("disc");
     assert_eq!(named(&look), 0, "a look's answer is not lowered");
-    let close = harness.answer("disc", undischarged(&harness, harness.request("disc"), ["/srv/x"]));
+    let close = harness.read("disc");
     assert_eq!(named(&close), 1, "the closing read's is, once");
 }
 
@@ -572,12 +586,14 @@ fn watches_kept_beneath_a_denied_directory_count_toward_fanout() {
     for entry in ["/big/held/", "/big/fresh/", "/big/fresh/m/"] {
         harness.disk_mut().create(entry);
     }
+    harness.disk_mut().close("/big/held");
     harness.inject("/big/held", FsEvent::Gone(Departure::Renamed));
     harness.inject("/big", FsEvent::Changed(ClassSet::STRUCTURE));
-    let ceiling = conclude_denied(&mut harness, "disc", ["/big/held"]);
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-    assert_eq!(mints(&ceiling).len(), 1, "one new match mints");
-    assert!(warned(&ceiling), "the thousand it keeps and the new one take it past a thousand");
+    assert_eq!(steps.iter().flat_map(mints).count(), 1, "one new match mints");
+    let warnings = steps.iter().filter(|out| warned(out)).count();
+    assert_eq!(warnings, 1, "the thousand it keeps and the new one take it past a thousand, once");
 }
 
 /// Only a listing reaps a match. A directory above the match, made anew where the walk may not read
@@ -595,16 +611,18 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     // `b` moved out of the tree, the match with it, and another made in its place.
     harness.disk_mut().rename("/srv/b", "/attic/b");
     harness.disk_mut().create("/srv/b/");
+    harness.disk_mut().close("/srv/b");
     harness.inject("/srv/b", FsEvent::Gone(Departure::Renamed));
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
-    let ceiling = conclude_denied(&mut harness, "disc", ["/srv/b"]);
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
     assert!(
-        detached(&ceiling).is_empty(),
+        steps.iter().all(|out| detached(out).is_empty()),
         "nothing is certified beneath a directory the walk could not read"
     );
     assert_eq!(harness.watch("disc@/srv/b/log").id(), log.id, "its watch stands");
 
     // The new `b` can be read, and holds no `log`; an entry made beside it wakes the walk.
+    harness.disk_mut().open("/srv/b");
     harness.disk_mut().create("/srv/c/");
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let read = harness.conclude("disc");
@@ -623,10 +641,14 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
 #[test]
 fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/x/", "/srv/y/"]);
+    for closed in ["/srv/x", "/srv/y"] {
+        harness.disk_mut().close(closed);
+    }
     harness.attach(discovery_request("disc", "/srv/*/log"));
 
-    let ceiling = conclude_denied(&mut harness, "disc", ["/srv/x", "/srv/y"]);
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
 
+    let ceiling = steps.last().expect("a burst reads");
     let template = harness.watch("disc").id();
     let named: Vec<(WatchId, LossyPath)> = ceiling
         .diagnostics
@@ -648,7 +670,7 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
         lines.iter().position(|line| matches!(line, Diagnostic::DiscoveryMinted { .. }));
     assert!(last_named < first_minted, "the lines precede the pass");
     assert_eq!(
-        mints(&ceiling),
+        mints(ceiling),
         [(template, path("/srv/a/log"), MintEntry::Enumerated)],
         "it mints what was read, cold",
     );
@@ -672,42 +694,32 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
 #[test]
 fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/x/log/", "/srv/y/"]);
+    for closed in ["/srv/x", "/srv/y"] {
+        harness.disk_mut().close(closed);
+    }
     harness.attach(discovery_request("disc", "/srv/*/log"));
-    conclude_denied(&mut harness, "disc", ["/srv/x", "/srv/y"]);
+    conclude_by_the_deadline(&mut harness, "disc");
     harness.read("disc@/srv/a/log");
     // `x` opens, and `b` is made, holding a match, in an overflow's window, its notes lost.
     for entry in ["/srv/b/", "/srv/b/log/"] {
         harness.disk_mut().create(entry);
     }
+    harness.disk_mut().open("/srv/x");
     harness.overflow();
-    // The walker names no directory its view holds denied.
-    let still_denied = |harness: &Harness| {
-        let ProbeOutcome::SubtreeProven { snapshot, .. } =
-            undischarged(harness, harness.request("disc"), ["/srv/y"])
-        else {
-            unreachable!("undischarged answers a listing")
-        };
-        ProbeOutcome::SubtreeProven { snapshot, authority: ProofAuthority::Authoritative }
-    };
 
-    let reseed = harness.answer("disc", still_denied(&harness));
-    harness.advance_to_read("disc");
-    let close = harness.answer("disc", still_denied(&harness));
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
 
+    let [_, close] = &steps[..] else { panic!("two reads: {}", steps.len()) };
     let template = harness.watch("disc").id();
     assert_eq!(
-        mints(&close),
+        mints(close),
         [
             (template, path("/srv/b/log"), MintEntry::Appeared),
             (template, path("/srv/x/log"), MintEntry::Enumerated),
         ],
         "the opened branch's match cold, the new one an appearance",
     );
-    let named = reseed.diagnostics.iter().chain(&close.diagnostics);
-    assert!(
-        !named.into_iter().any(|line| matches!(line, Diagnostic::DiscoveryDenied { .. })),
-        "a pass over a directory its view holds denied is silent",
-    );
+    assert_eq!(said_of_reads(&steps), [""; 0], "of one its view holds denied nothing is said");
 }
 
 /// A branch that opens mints cold. The walk's ceiling held `b` and `d` denied; a later walk reads
@@ -717,10 +729,14 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
 #[test]
 fn opened_branch_mints_cold_beside_appearances() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/b/log/", "/srv/d/"]);
+    for closed in ["/srv/b", "/srv/d"] {
+        harness.disk_mut().close(closed);
+    }
     harness.attach(discovery_request("disc", "/srv/*/log"));
-    conclude_denied(&mut harness, "disc", ["/srv/b", "/srv/d"]);
+    conclude_by_the_deadline(&mut harness, "disc");
     harness.read("disc@/srv/a/log");
 
+    harness.disk_mut().open("/srv/b");
     harness.disk_mut().remove("/srv/d");
     for entry in ["/srv/c/", "/srv/c/log/", "/srv/d/", "/srv/d/log/"] {
         harness.disk_mut().create(entry);
@@ -748,6 +764,60 @@ fn opened_branch_mints_cold_beside_appearances() {
     for name in ["disc@/srv/c/log", "disc@/srv/d/log"] {
         assert!(opened(name), "an appearance opens {name}'s Seed's window");
     }
+}
+
+/// A directory closed to the walk is asked for again, a settle on, with nothing heard. One that opens
+/// before the ceiling is read then, and the burst ends short of the ceiling and says nothing of it;
+/// what it holds stood there as the watch attached, and enters cold.
+#[test]
+fn a_branch_that_stood_closed_and_opens_before_the_ceiling_enters_cold() {
+    let mut harness = Harness::new(["/srv/b/log/"]);
+    harness.disk_mut().close("/srv/b");
+    let attached = harness.now();
+    harness.attach(discovery_request("disc", "/srv/*/log"));
+    harness.read("disc");
+    let StateAccount::Batching { burst, reads_in_ms } = harness.watch("disc").state(harness.now())
+    else {
+        panic!("it asks again: {:?}", harness.watch("disc").state(harness.now()))
+    };
+    assert_eq!(burst.unread, Sample { count: 1, first: vec![path("/srv/b")] });
+    assert_eq!(reads_in_ms, 150, "a discovery settle on");
+
+    harness.disk_mut().open("/srv/b");
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
+
+    let template = harness.watch("disc").id();
+    let minted: Vec<_> = steps.iter().flat_map(mints).collect();
+    assert_eq!(minted, [(template, path("/srv/b/log"), MintEntry::Enumerated)]);
+    assert!(harness.now() - attached < Duration::from_secs(2), "{:?}", harness.now() - attached);
+    assert_eq!(said_of_reads(&steps), [""; 0]);
+    assert!(harness.read("disc@/srv/b/log").effects.is_empty(), "what stood runs nothing");
+}
+
+/// A closed directory is asked for again though the one that holds it is as new to the view as it
+/// is. The answer that first lists `p` takes its stamp in, and nothing is heard of it since, so
+/// nothing but the closed `p/b` itself sends a walk there. What `p/b` delivers, opened before the
+/// ceiling, is found, and runs.
+#[test]
+fn a_closed_directory_as_new_as_its_parent_is_asked_for_again() {
+    let mut harness = Harness::new(["/srv/"]);
+    harness.attach(discovery_request("disc", "/srv/*/*/log"));
+    harness.read("disc");
+    for made in ["/srv/p/", "/srv/p/b/", "/srv/p/b/log/"] {
+        harness.disk_mut().create(made);
+    }
+    harness.disk_mut().close("/srv/p/b");
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("disc");
+    harness.read("disc");
+
+    harness.disk_mut().open("/srv/p/b");
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
+
+    let template = harness.watch("disc").id();
+    let minted: Vec<_> = steps.iter().flat_map(mints).collect();
+    assert_eq!(minted, [(template, path("/srv/p/b/log"), MintEntry::Appeared)]);
+    assert_eq!(harness.conclude("disc@/srv/p/b/log").effects.len(), 1, "what it delivers runs");
 }
 
 /// Two dynamic watches on one pattern each walk it, and each one's pass mints its own watch at the

@@ -4,19 +4,23 @@
 use crate::testkit::assert_invariants;
 use crate::{Engine, Input, ProbeOp, StepOutput, WatchAccount};
 use compact_str::CompactString;
-use specter_core::testkit::{anchor_ok, proven};
+use specter_core::testkit::anchor_ok;
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EntryKind, EntryStat, FsEvent, FsIdentity, LeafEntry, LookOutcome, PriorDir,
-    ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofObligation,
-    ResourceId, ScanPath, Stamp, StateLabel, SubtreeWalk, WatchFailure, WatchId, WatchOutcome,
-    WatchRequest, WatchSet, Watcher,
+    ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
+    ProofObligation, ResourceId, ScanPath, Stamp, StateLabel, SubtreeWalk, WatchFailure, WatchId,
+    WatchOutcome, WatchRequest, WatchSet, Watcher,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// What a closed directory refuses the daemon with: `EACCES`, 13 on every supported kernel, written
+/// as a number since the engine keeps no `libc`.
+const EACCES: i32 = 13;
 
 /// The engine over one stated disk, driven through its edge and read through its door.
 ///
@@ -332,13 +336,14 @@ pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
 /// an `lstat` does: by the kind the disk holds at the name, or nothing there.
 ///
 /// An ask takes the answer set for its path, once ([`Self::answer_next`]), or the refusal its path
-/// is under ([`Self::refuse`]). Else nothing at the path is [`WatchOutcome::Vanished`], and what is
-/// there is bound with its stat, a directory's or a regular file's: kept where the slot's watch
-/// stands on that identity, placed where the slot holds none or one on another. A kept or placed
-/// watch holds the slot; a vanished or failed one leaves it as it was, and a let-go drops it. A look
-/// takes the answer set for its path, once ([`Self::find_next`]), or the failure its path is under
-/// ([`Self::deny`]), where a test states what no disk holds: a name made between a look and the bind
-/// after it, a path the daemon may not search.
+/// is under ([`Self::refuse`]). Else a directory closed to the daemon refuses it, there or on the
+/// way ([`Disk::close`]); nothing at the path is [`WatchOutcome::Vanished`]; and what is there is
+/// bound with its stat, a directory's or a regular file's: kept where the slot's watch stands on
+/// that identity, placed where the slot holds none or one on another. A kept or placed watch holds
+/// the slot; a vanished or failed one leaves it as it was, and a let-go drops it. A look takes the
+/// answer set for its path, once ([`Self::find_next`]), or the failure its path is under
+/// ([`Self::deny`]), where a test states what no disk holds, a name made between a look and the bind
+/// after it; and is refused below a closed directory.
 ///
 /// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
 /// by the test. No route of the engine asks a watch on a symlink or a special file — a watch whose
@@ -483,10 +488,13 @@ impl DiskWatcher {
 
     /// What the disk answers an ask for `resource`'s watch at `path`.
     fn bind(&self, resource: ResourceId, path: &Path) -> WatchOutcome {
-        let stat = match self.disk.find(path) {
-            None => return WatchOutcome::Vanished,
-            Some(Object::Dir(dir)) => EntryStat::Dir(dir.metadata()),
-            Some(Object::Leaf(leaf)) => match (leaf.kind(), leaf.stamp()) {
+        let stat = match self.disk.look_up(path) {
+            Ok(None) => return WatchOutcome::Vanished,
+            Ok(Some(Object::Dir(dir))) if !dir.closed => EntryStat::Dir(dir.metadata()),
+            Ok(Some(Object::Dir(_))) | Err(_) => {
+                return WatchOutcome::Failed(WatchFailure::Unwatchable { errno: EACCES });
+            }
+            Ok(Some(Object::Leaf(leaf))) => match (leaf.kind(), leaf.stamp()) {
                 (EntryKind::File, Some(stamp)) => EntryStat::File { fs_id: leaf.fs_id(), stamp },
                 (kind, _) => panic!(
                     "a watch asked at {}, a {kind:?}: the disk binds no watch there, so the test \
@@ -522,11 +530,11 @@ impl Watcher for DiskWatcher {
 
     fn look(&mut self, path: &Path) -> LookOutcome {
         self.looks.push(path.into());
-        match (self.found.remove(path), self.denied.get(path), self.disk.find(path)) {
+        match (self.found.remove(path), self.denied.get(path), self.disk.look_up(path)) {
             (Some(outcome), ..) => outcome,
-            (None, Some(&failure), _) => LookOutcome::Failed(failure),
-            (None, None, None) => LookOutcome::Vanished,
-            (None, None, Some(object)) => LookOutcome::Found(object.kind()),
+            (None, Some(&failure), _) | (None, None, Err(failure)) => LookOutcome::Failed(failure),
+            (None, None, Ok(None)) => LookOutcome::Vanished,
+            (None, None, Ok(Some(object))) => LookOutcome::Found(object.kind()),
         }
     }
 }
@@ -553,10 +561,8 @@ impl Drop for DiskWatcher {
 /// panics. An edit that states nothing panics, naming its path, and an edit makes no parent: each
 /// directory made is an edit of its own, as each is a kernel's report of its own.
 ///
-/// A directory a walk cannot read or a look cannot search, a second link and a mount are not
-/// modelled. A walk's answer there is the test's, made from the disk's own ([`Self::probe`]) so that
-/// it agrees with the disk on every identity it does not mean to move; a look's is its watcher's
-/// ([`DiskWatcher::deny`]).
+/// A directory may be closed to the daemon ([`Self::close`]); a test goes on editing what it holds,
+/// as its owner does. A second link and a mount are not modelled.
 #[derive(Debug)]
 pub struct Disk {
     /// `/`, a directory, and through it every object the disk holds.
@@ -575,20 +581,21 @@ enum Object {
     Leaf(LeafEntry),
 }
 
-/// A directory on a disk: its identity, its mtime, and each object it holds by name.
+/// A directory on a disk: its identity, its mtime, each object it holds by name, and whether it is
+/// closed to the daemon.
 #[derive(Debug)]
 struct Dir {
     fs_id: FsIdentity,
     mtime: SystemTime,
     entries: BTreeMap<CompactString, Object>,
+    closed: bool,
 }
 
 impl Disk {
     /// A disk holding `paths` and their ancestors ([`Disk`]).
     fn new<const N: usize>(paths: [&str; N]) -> Self {
-        let root =
-            Dir { fs_id: FsIdentity::synthetic(1, 0), mtime: UNIX_EPOCH, entries: BTreeMap::new() };
-        let mut disk = Self { root: Object::Dir(root), inode: 1, clock: UNIX_EPOCH };
+        let root = Object::Dir(Dir::new(FsIdentity::synthetic(1, 0), UNIX_EPOCH));
+        let mut disk = Self { root, inode: 1, clock: UNIX_EPOCH };
         for path in paths {
             // Each directory on the way, as its path to the `/` that ends it, then a file's own.
             let dirs = path.match_indices('/').skip(1).map(|(end, _)| &path[..=end]);
@@ -610,7 +617,7 @@ impl Disk {
     pub fn create(&mut self, path: &str) {
         let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
         let object = if path.ends_with('/') {
-            Object::Dir(Dir { fs_id, mtime, entries: BTreeMap::new() })
+            Object::Dir(Dir::new(fs_id, mtime))
         } else {
             Object::Leaf(LeafEntry::synthetic(EntryKind::File, 0, mtime, fs_id))
         };
@@ -672,6 +679,18 @@ impl Disk {
         dir.mtime = mtime;
     }
 
+    /// The directory at `path` closed to the daemon, as `chmod 000` closes it to one that is not
+    /// root: no walk lists it, no watch is put on it, and nothing below it is found by its path.
+    /// What it holds and its mtime stand.
+    pub fn close(&mut self, path: &str) {
+        self.dir_mut(path).closed = true;
+    }
+
+    /// The directory at `path`, closed ([`Self::close`]), open again.
+    pub fn open(&mut self, path: &str) {
+        self.dir_mut(path).closed = false;
+    }
+
     /// A symbolic link at `path`, which nothing on the disk follows.
     pub fn symlink(&mut self, path: &str) {
         let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
@@ -700,29 +719,52 @@ impl Disk {
     /// A read whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
     ///
     /// A directory the walk owes no read is its earlier listing, as the walker leaves it, so a test
-    /// of what a read finds is a test of what it asked for. A disk holds no directory a walk cannot
-    /// read, so the answer is authoritative.
+    /// of what a read finds is a test of what it asked for. One closed to it is its earlier listing
+    /// too, or its identity alone, denied, and the certificate names it, but where the earlier
+    /// listing holds it denied already. A root below a closed directory, or closed with no earlier
+    /// listing to stand in for it, is refused.
     #[must_use]
     pub fn probe(&self, request: &ProbeRequest) -> ProbeOutcome {
         match &request.read {
             ProbeRead::Subtree(walk) => {
                 let root = walk.root.under(&request.anchor_path);
-                let Some(Object::Dir(dir)) = self.find(&root) else {
-                    return ProbeOutcome::Vanished;
+                let dir = match self.look_up(&root) {
+                    Ok(Some(Object::Dir(dir))) => dir,
+                    Ok(Some(Object::Leaf(_)) | None) => return ProbeOutcome::Vanished,
+                    Err(failure) => return ProbeOutcome::Failed(failure),
                 };
                 let mut relative = ScanPath::default();
                 for segment in walk.root.segments() {
                     relative.push(segment);
                 }
                 let prior = PriorDir::root(walk.prior.as_ref(), dir.fs_id);
-                proven(dir.answer(walk, &root, &mut relative, prior))
+                let mut denied = BTreeSet::new();
+                match dir.answer(walk, &root, &mut relative, prior, &mut denied) {
+                    Some(snapshot) => ProbeOutcome::SubtreeProven {
+                        snapshot,
+                        authority: ProofAuthority::certify(denied),
+                    },
+                    None => ProbeOutcome::Failed(ProbeFailure::Denied { errno: EACCES }),
+                }
             }
-            ProbeRead::AnchorFile => match self.find(&request.anchor_path) {
-                Some(Object::Leaf(leaf)) if leaf.kind() == EntryKind::File => {
+            ProbeRead::AnchorFile => match self.look_up(&request.anchor_path) {
+                Ok(Some(Object::Leaf(leaf))) if leaf.kind() == EntryKind::File => {
                     anchor_ok(leaf.clone())
                 }
-                Some(Object::Leaf(_) | Object::Dir(_)) | None => ProbeOutcome::Vanished,
+                Ok(Some(Object::Leaf(_) | Object::Dir(_)) | None) => ProbeOutcome::Vanished,
+                Err(failure) => ProbeOutcome::Failed(failure),
             },
+        }
+    }
+
+    /// What the daemon's lookup of `path` finds ([`Self::find`]), refused where the way to it crosses
+    /// a directory closed to it.
+    fn look_up(&self, path: &Path) -> Result<Option<&Object>, ProbeFailure> {
+        let is_closed = |dir: &Path| matches!(self.find(dir), Some(Object::Dir(dir)) if dir.closed);
+        if path.ancestors().skip(1).any(is_closed) {
+            Err(ProbeFailure::Denied { errno: EACCES })
+        } else {
+            Ok(self.find(path))
         }
     }
 
@@ -732,6 +774,15 @@ impl Disk {
             Object::Dir(dir) => dir.entries.get(name),
             Object::Leaf(_) => None,
         })
+    }
+
+    /// The directory at `path`. Panics where `path` names none.
+    fn dir_mut(&mut self, path: &str) -> &mut Dir {
+        let (parent, name) = self.parent_mut(path);
+        match parent.entries.get_mut(name) {
+            Some(Object::Dir(dir)) => dir,
+            Some(Object::Leaf(_)) | None => panic!("{path} names no directory"),
+        }
     }
 
     /// The directory that holds `path`'s name, and the name. Panics where none does: `path` is not
@@ -776,25 +827,41 @@ impl Object {
 }
 
 impl Dir {
+    /// A directory of identity `fs_id` that holds nothing, open to the daemon.
+    const fn new(fs_id: FsIdentity, mtime: SystemTime) -> Self {
+        Self { fs_id, mtime, entries: BTreeMap::new(), closed: false }
+    }
+
     /// What one `lstat` of the directory reads.
     const fn metadata(&self) -> DirMetadata {
         DirMetadata::synthetic(self.mtime, self.fs_id)
     }
 
-    /// What `walk` answers for the directory at `path`, `relative` its place below the anchor and
+    /// What `walk` lists of the directory at `path`, `relative` its place below the anchor and
     /// `prior` its earlier self: its earlier listing, where no chain runs through it and its stamp
     /// stands. Else it is read: an entry the scan leaves out is not listed, and a directory the walk
     /// does not descend below is held by its identity alone. A disk is one device, so no mount stops
     /// a walk.
+    ///
+    /// Closed, it is its earlier listing still, or `None` where it has none, and `denied` takes its
+    /// path, but where `prior` is that very denial: the walker names it to the walk that first meets
+    /// it so, and to none after.
     fn answer(
         &self, walk: &SubtreeWalk, path: &Path, relative: &mut ScanPath, prior: PriorDir<'_>,
-    ) -> Arc<DirSnapshot> {
+        denied: &mut BTreeSet<Arc<Path>>,
+    ) -> Option<Arc<DirSnapshot>> {
         if let ProofObligation::Chains(chains) = &walk.obligation
             && !chains.any_at_or_under(path)
             && let Some(listing) = prior.listing()
             && listing.root_metadata() == self.metadata()
         {
-            return Arc::clone(listing);
+            return Some(Arc::clone(listing));
+        }
+        if self.closed {
+            if !matches!(prior, PriorDir::Denied) {
+                denied.insert(Arc::from(path));
+            }
+            return prior.listing().map(Arc::clone);
         }
         let scan = &walk.scan_config;
         let mut entries = BTreeMap::new();
@@ -807,8 +874,10 @@ impl Dir {
                     Object::Leaf(leaf) => ChildEntry::Leaf(leaf.clone()),
                     Object::Dir(child) if scan.descends_into(relative.depth(), true) => {
                         let prior = prior.child(name, child.fs_id);
-                        let answer = child.answer(walk, &path.join(name), relative, prior);
-                        ChildEntry::Dir(DirChild::Covered(answer))
+                        let listing = child.answer(walk, &path.join(name), relative, prior, denied);
+                        ChildEntry::Dir(
+                            listing.map_or(DirChild::Denied(child.fs_id), DirChild::Covered),
+                        )
                     }
                     Object::Dir(child) => ChildEntry::Dir(DirChild::Uncovered(child.fs_id)),
                 };
@@ -816,7 +885,7 @@ impl Dir {
             }
             relative.pop();
         }
-        Arc::new(DirSnapshot::new(self.metadata(), entries))
+        Some(Arc::new(DirSnapshot::new(self.metadata(), entries)))
     }
 }
 

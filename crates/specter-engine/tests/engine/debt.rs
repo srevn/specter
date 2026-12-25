@@ -2,7 +2,7 @@
 //! region it named cannot stand on a stale baseline once the obstruction heals. It rides the next
 //! burst's read, never a poll: giving up is to stop reading.
 
-use super::{chains, path, reads_whole, request, undischarged, unreadable};
+use super::{chains, path, reads_whole, request, unreadable};
 use specter_core::{
     ClassSet, Diagnostic, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, ScopeAccount,
     StateAccount, StateLabel, WindowAccount, WindowTrigger,
@@ -22,15 +22,15 @@ fn abandoned() -> (Harness, StepOutput) {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.disk_mut().create("/src/locked/");
+    harness.disk_mut().close("/src/locked");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
 
     // Its look meets `locked`; its closing read, sent a settle on, is in flight when its deadline
     // falls, and its answer is the burst's last.
     harness.advance_to_read("test");
-    harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+    harness.read("test");
     harness.advance(MAX_SETTLE);
-    let abandon =
-        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+    let abandon = harness.read("test");
     (harness, abandon)
 }
 
@@ -58,6 +58,7 @@ fn what_an_abandoned_burst_left_owed_rides_the_next_bursts_read_and_runs() {
     assert!(!view.entries().contains_key("locked"), "no directory it could not read is committed");
 
     harness.advance(Duration::from_secs(5));
+    harness.disk_mut().open("/src/locked");
     harness.disk_mut().write("/src/b", 1);
     harness.inject("/src/b", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("test");
@@ -86,8 +87,7 @@ fn a_directory_that_stays_closed_is_named_again_by_the_next_burst() {
     harness.inject("/src/b", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("test");
 
-    let unread =
-        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+    let unread = harness.read("test");
 
     assert_eq!(unreadable(&unread), [path("/src/locked")]);
 }
@@ -102,18 +102,18 @@ fn a_burst_that_gives_up_names_the_first_unread_directory_in_path_order() {
         harness.read("test");
         for dir in ["/src/y/", "/src/x/"] {
             harness.disk_mut().create(dir);
+            harness.disk_mut().close(dir);
         }
         harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
         harness.advance_to_read("test");
-        let sealed = ["/src/y", "/src/x"];
-        harness.answer("test", undischarged(&harness, harness.request("test"), sealed));
+        harness.read("test");
         harness.advance(MAX_SETTLE);
         if written {
             harness.disk_mut().write("/src/a", 1);
             harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
         }
 
-        let last = harness.answer("test", undischarged(&harness, harness.request("test"), sealed));
+        let last = harness.read("test");
 
         let line = Diagnostic::QuiescenceCeilingUnreadable {
             watch: harness.watch("test").reference(),
@@ -133,6 +133,7 @@ fn what_is_left_owed_opens_the_window_of_the_seed_born_over_it() {
     assert_eq!(harness.watch("test").label(), StateLabel::Idle, "abandoned");
 
     harness.advance(Duration::from_secs(1));
+    harness.disk_mut().open("/src/locked");
     harness.overflow();
     let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("a Seed reads at its birth: {:?}", harness.watch("test").state(harness.now()))

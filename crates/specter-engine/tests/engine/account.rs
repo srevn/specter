@@ -4,17 +4,14 @@ use super::{path, reads_in_ms};
 use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectOutcome, FsEvent, Holder, ProbeFailure, ProbeOutcome,
-    ProofAuthority, Sample, ScopeAccount, SettleSpec, StateAccount, UnwatchableKind,
-    UnwatchedAccount, WatchRequest, WindowAccount, WindowTrigger,
+    Sample, ScopeAccount, SettleSpec, StateAccount, UnwatchableKind, UnwatchedAccount,
+    WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, discovery_request, watches,
 };
 use specter_engine::{Input, ReactionAccount};
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// The watch `w` on `/w` as a config lowers it, settling at `settle`: it hears its tree's listings
@@ -61,18 +58,14 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     assert_eq!(state(&harness), StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 });
 
     harness.advance(Duration::from_secs(1));
+    harness.disk_mut().create("/w/locked/");
+    harness.disk_mut().close("/w/locked");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.end_run("w", EffectOutcome::Ok);
     harness.advance(ms(7));
     assert_eq!(state(&harness), StateAccount::Rebasing { read_ms: 7 });
 
-    let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(harness.request("w"))
-    else {
-        panic!("a rebase reads its subtree")
-    };
-    let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
-    let authority = ProofAuthority::certify(BTreeSet::from([locked]));
-    harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
+    harness.read("w");
     assert_eq!(
         state(&harness),
         StateAccount::Idle {
