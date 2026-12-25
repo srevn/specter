@@ -34,7 +34,6 @@ use crate::{FsWatcher, WatchCount, WatchFailure, Watcher, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, LookOutcome, ResourceId, WatchOutcome};
 use std::convert::identity;
-use std::fs::File;
 use std::io;
 use std::mem;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -103,7 +102,7 @@ impl InotifyWatcher {
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
-        let file = File::from(ffi::open_o_path(path).map_err(|e| bind::unbound(&e))?);
+        let file = bind::open(path, libc::O_PATH)?;
         let kind = WatchKind::from_stat(bind::stat(&file)?.0);
         let mask = install_mask(events, kind);
         let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;

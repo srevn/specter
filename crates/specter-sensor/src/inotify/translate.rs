@@ -21,17 +21,10 @@
 //!
 //! ## Why no `IN_DONT_FOLLOW`
 //!
-//! kqueue's `O_NOFOLLOW` symlink defense lives at the file-open seam, and the inotify port preserves
-//! that discipline by passing `O_NOFOLLOW` to the [`crate::inotify::ffi::open_o_path`] step that
-//! fronts every `add_watch`. The follow-up `inotify_add_watch` is then issued on a `/proc/self/fd/N`
-//! magic-symlink path, which the kernel resolves to the exact inode the fd refers to.
-//!
-//! Including `IN_DONT_FOLLOW` would tell the kernel to *not* follow the `/proc/self/fd/N` magic
-//! symlink — i.e., to install on the symlink itself rather than the inode it points at. The kernel
-//! rejects such installs (`EACCES` on a regular-file underlying inode; `ENOTDIR` when `IN_ONLYDIR`
-//! is also set) because magic symlinks aren't watchable inodes. The user-path symlink defense is
-//! satisfied entirely by `O_NOFOLLOW`; adding `IN_DONT_FOLLOW` would actively break the race-free
-//! install.
+//! The bind's open follows no symlink at the name ([`crate::bind::open`]), and the add is made
+//! through `/proc/self/fd/N`, a magic symlink the kernel resolves to the inode the descriptor is
+//! on. `IN_DONT_FOLLOW` would have the kernel take that link itself, which it refuses: `EACCES` over
+//! a regular file, `ENOTDIR` where `IN_ONLYDIR` is set beside it.
 
 use crate::bind::WatchKind;
 use libc::{
@@ -51,10 +44,7 @@ pub(super) const IDENTITY_FLOOR: u32 = IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUN
 ///   delivering `IN_MODIFY` on a deleted inode held open by a writer. Setting `IN_EXCL_UNLINK` aligns
 ///   inotify's semantics with kqueue's "registration ends when the inode is unreachable."
 ///
-/// Symlink defense lives at the file-open seam (`O_NOFOLLOW` on
-/// [`crate::inotify::ffi::open_o_path`]), not in the install mask — see the module docs above.
-/// `IN_DONT_FOLLOW` is incompatible with the `/proc/self/fd/N` race-free install path and is
-/// therefore not included here.
+/// `IN_DONT_FOLLOW` is no part of it (the module's doc says why).
 pub(super) const ADD_WATCH_DEFENCE: u32 = IN_EXCL_UNLINK;
 
 /// The mask a watch on an object of `kind` registers for `events`: always [`IDENTITY_FLOOR`] and
@@ -104,7 +94,7 @@ mod tests {
 
     /// `ADD_WATCH_DEFENCE` membership is the kqueue-parity invariant (`IN_EXCL_UNLINK` mirrors
     /// kqueue's auto-detach on unlink-then-fd-close). Symlink defense lives at the file-open seam
-    /// (`open_o_path`'s `O_NOFOLLOW`), not in the install mask — see module docs.
+    /// (the open's `O_NOFOLLOW`), not in the install mask — see module docs.
     #[test]
     fn add_watch_defence_pins_excl_unlink() {
         assert_ne!(ADD_WATCH_DEFENCE & IN_EXCL_UNLINK, 0, "EXCL_UNLINK missing");

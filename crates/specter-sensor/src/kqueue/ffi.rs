@@ -2,16 +2,12 @@
 //! the module's expectation of `unsafe_code` covers whole, so code that makes no call lives
 //! elsewhere. Mirror of `crate::inotify::ffi`'s discipline.
 //!
-//! The surface is three-flavoured:
+//! The surface is two-flavoured:
 //!
 //! - **kqueue primitives** ([`kqueue_new`], [`register_vnode`], [`kevent_drain`]). The `Kevent`
 //!   newtype is `#[repr(transparent)]` so we can hand a `&mut [Kevent]` to `kevent(2)` as a `*mut
 //!   libc::kevent`. Accessors return raw `fflags` / `udata`; the `udata` token is opaque at this
 //!   layer — consumers encode/decode at their own boundary.
-//!
-//! - **The open** ([`open_for_watch`]): a path, opened with the platform's "event-only" flag. The
-//!   inotify backend's twin is `crate::inotify::ffi::open_o_path`; each keeps its backend's `unsafe`
-//!   surface in one file.
 //!
 //! - **The open-file limit** ([`open_file_limit`], [`set_open_file_limit`],
 //!   [`max_files_per_process`]): what the process may hold, which a watch spends one of.
@@ -27,12 +23,9 @@
 
 use crate::uninterrupted;
 use libc::{c_int, kevent, kqueue, timespec};
-use std::ffi::CString;
 use std::io::{self, Error};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 
 /// One `libc::kevent` slot, zeroed for a drain's output and for [`register_vnode`]'s change. Copy
 /// because `libc::kevent` is plain POD on macOS / FreeBSD.
@@ -138,38 +131,6 @@ pub(super) fn kevent_drain(kqueue: &OwnedFd, out: &mut [Kevent]) -> io::Result<u
     })
 }
 
-/// The flags a watch opens what it watches with, for the current target. macOS uses `O_EVTONLY`
-/// (Darwin-private flag for "open for event monitoring only" — won't pin the file against `unlink`);
-/// FreeBSD falls back to `O_RDONLY`. Both unconditionally apply `O_NOFOLLOW` — a symlink fails the
-/// open rather than being followed; no setting follows one. Both close on exec: every command the
-/// daemon spawns would otherwise inherit one descriptor per watched entry. Both open non-blocking:
-/// a bind opens no FIFO it has looked at, but one made at the name in the instant between would
-/// otherwise make the `open` wait for a writer on the thread every watch is asked on; the descriptor
-/// is only registered and `fstat`ed, so nothing else reads the flag.
-#[cfg(target_os = "macos")]
-const OPEN_FLAGS: c_int = libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
-#[cfg(target_os = "freebsd")]
-const OPEN_FLAGS: c_int = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
-
-/// Open `path` with [`OPEN_FLAGS`], made again where interrupted.
-///
-/// Errors propagate verbatim: `EMFILE` / `ENFILE` want of a descriptor, `ENOENT` nothing at the name,
-/// `EACCES` an entry the daemon may not open, `ELOOP` a symlink (`EMLINK` on FreeBSD).
-pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
-    let cstr = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::other("path contains NUL byte"))?;
-    uninterrupted(|| {
-        // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call. `open`
-        // returns a non-negative fd or -1 on error.
-        let raw = unsafe { libc::open(cstr.as_ptr(), OPEN_FLAGS) };
-        if raw < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
-        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-    })
-}
-
 /// `getrlimit(RLIMIT_NOFILE)`: the process's open-file limit.
 pub(super) fn open_file_limit() -> io::Result<libc::rlimit> {
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -212,32 +173,8 @@ pub(super) fn max_files_per_process() -> io::Result<c_int> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kevent, kevent_drain, kqueue_new, open_for_watch};
-    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use super::{Kevent, kevent_drain, kqueue_new};
     use std::time::{Duration, Instant};
-
-    /// A FIFO with no writer opens at once: the open is non-blocking, so a FIFO made at a name in
-    /// the instant after a bind looked at it cannot hold the thread every watch is asked on.
-    #[test]
-    fn open_for_watch_of_a_fifo_with_no_writer_returns_at_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let fifo = dir.path().join("fifo");
-        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(open_for_watch(&fifo).map(drop));
-        });
-        let opened = rx.recv_timeout(Duration::from_secs(5)).expect("the open returns at once");
-        assert!(opened.is_ok(), "{opened:?}");
-    }
-
-    #[test]
-    fn open_for_watch_closes_on_exec() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let fd = open_for_watch(dir.path()).expect("open the watched directory");
-        let flags = FdFlag::from_bits_truncate(fcntl(&fd, FcntlArg::F_GETFD).expect("F_GETFD"));
-        assert!(flags.contains(FdFlag::FD_CLOEXEC), "a command would inherit it");
-    }
 
     #[test]
     fn kevent_zeroed_is_default_state() {

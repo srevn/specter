@@ -21,21 +21,9 @@
 
 use crate::uninterrupted;
 use libc::{self, IN_CLOEXEC, IN_NONBLOCK, c_int, c_void};
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::io::{self, Error, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
-
-/// Convert a `Path` into a NUL-terminated C string for syscalls. Embedded NULs (impossible from a
-/// real Linux path component but defensible from fuzzed input) surface as a typed `io::Error::other`.
-/// The watcher's trait wrapper classifies that as [`crate::WatchFailure::Invariant`] (errno = 0 hits
-/// the `_` arm in `WatchFailureExt::from_io`), which is the correct routing — a NUL-bearing path is
-/// a programmer / config error, not a kernel-pressure or path-fatal signal.
-fn path_to_cstring(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| Error::other("path contains an interior NUL byte"))
-}
 
 /// Create an inotify instance with `IN_NONBLOCK | IN_CLOEXEC`.
 ///
@@ -56,9 +44,9 @@ pub(super) fn inotify_init() -> io::Result<OwnedFd> {
 /// Add or replace a watch on the inode referred to by `fd`, via the kernel's `/proc/self/fd/N`
 /// magic-symlink resolution.
 ///
-/// It closes the TOCTOU window between [`open_o_path`] and the watch install: the caller's `O_PATH`
-/// fd binds to a specific inode at open time, and `inotify_add_watch` on the procfs path resolves
-/// to that exact inode regardless of intervening renames at the original pathname.
+/// It closes the TOCTOU window between the open and the watch install: the caller's `O_PATH` fd binds
+/// to a specific inode at open time, and `inotify_add_watch` on the procfs path resolves to that
+/// exact inode regardless of intervening renames at the original pathname.
 ///
 /// Stack-formats the procfs path into a fixed-size buffer — no heap allocation on the hot path. The
 /// magic-symlink resolution is an FFI concern (mirror of `crate::kqueue::ffi::register_vnode`'s
@@ -143,31 +131,6 @@ pub(super) fn read_inotify(inotify_fd: &OwnedFd, buf: &mut [u8]) -> io::Result<u
     }
 }
 
-/// Open `path` with `O_PATH | O_NOFOLLOW | O_CLOEXEC`, made again where interrupted. The fd binds
-/// to a specific inode regardless of subsequent path-level renames; used by the watcher's race-free
-/// install.
-///
-/// `O_PATH` permits `fstat` even without read permission and does not pin the inode against `unlink`
-/// — exactly the discipline kqueue's `O_EVTONLY` provides on Darwin. `O_CLOEXEC` covers the `open →
-/// fstat → add_watch → drop(fd)` window: the actuator's fork+exec can race against any of those
-/// steps, and a leaked `O_PATH` fd in the child would prolong the inode's reference count for the
-/// child's lifetime. Plugging the leak at `open()` time is uniform with the watcher's three
-/// persistent fds.
-pub(super) fn open_o_path(path: &Path) -> io::Result<OwnedFd> {
-    let cstr = path_to_cstring(path)?;
-    uninterrupted(|| {
-        // SAFETY: `cstr` is a valid NUL-terminated C string; `flags` is a valid `O_*` bit set. `open`
-        // returns a non-negative fd or -1.
-        let raw =
-            unsafe { libc::open(cstr.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-        if raw < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh owned fd.
-        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{PROC_FD_PATH_BUF, format_proc_fd_path, inotify_init, read_inotify};
@@ -185,14 +148,13 @@ mod tests {
         assert_eq!(cstr.to_bytes_with_nul().len(), 25);
     }
 
-    /// Live syscall: open an inotify instance and an `O_PATH` fd on the temp dir, then verify the
-    /// fused helper round-trips against the real kernel. Exercises the full allocation-free path
-    /// that the watcher's hot paths now depend on.
+    /// Live syscall: open an inotify instance and the temp dir, then verify the fused helper
+    /// round-trips against the real kernel.
     #[test]
     fn inotify_add_watch_fd_round_trip() {
         let dir = tempfile::tempdir().expect("tempdir");
         let inotify_fd = super::inotify_init().expect("inotify_init");
-        let target_fd = super::open_o_path(dir.path()).expect("open_o_path");
+        let target_fd = std::fs::File::open(dir.path()).expect("open the directory");
         let wd = super::inotify_add_watch_fd(&inotify_fd, target_fd.as_fd(), libc::IN_CREATE)
             .expect("inotify_add_watch_fd");
         assert!(wd >= 0, "wd must be non-negative");

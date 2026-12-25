@@ -7,6 +7,7 @@ use crate::{ProbeFailure, ProbeFailureExt, WatchFailure, WatchFailureExt, uninte
 use specter_core::{EntryKind, EntryStat, FsIdentity, LookOutcome, ResourceId, WatchOutcome};
 use std::fs::{File, Metadata};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Once;
 
@@ -99,6 +100,17 @@ fn means_absent(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
+/// What `path` names, opened by `flags` for a watch to be registered through, a link at the name
+/// not followed. std closes the descriptor on exec, so a command inherits none, and makes an
+/// interrupted open again.
+pub(crate) fn open(path: &Path, flags: libc::c_int) -> Result<File, WatchOutcome> {
+    File::options()
+        .read(true)
+        .custom_flags(flags | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| unbound(&e))
+}
+
 /// What `file` is on, beside the whole stat that says it.
 pub(crate) fn stat(file: &File) -> Result<(EntryStat, Metadata), WatchOutcome> {
     watchable(uninterrupted(|| file.metadata()))
@@ -144,8 +156,9 @@ pub(crate) fn named(path: &Path, id: FsIdentity) -> io::Result<Option<Metadata>>
 
 #[cfg(test)]
 mod tests {
-    use super::{WatchKind, failed, look, placed, unbound};
+    use super::{WatchKind, failed, look, open, placed, unbound};
     use crate::testkit::kernel::make_fifo;
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use specter_core::{
         EntryKind, EntryStat, LookOutcome, ProbeFailure, WatchFailure, WatchOutcome,
     };
@@ -187,6 +200,16 @@ mod tests {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(looked, outcome, "under a directory of mode {mode:o}");
         }
+    }
+
+    /// What a bind opens closes on exec: a command would otherwise inherit a descriptor for each
+    /// watched entry.
+    #[test]
+    fn what_a_bind_opens_closes_on_exec() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file = open(temp_dir.path(), 0).unwrap();
+        let flags = FdFlag::from_bits_truncate(fcntl(&file, FcntlArg::F_GETFD).unwrap());
+        assert!(flags.contains(FdFlag::FD_CLOEXEC));
     }
 
     /// A read of the bind's name that finds nothing there answers so, and one the name refused fails

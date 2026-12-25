@@ -36,6 +36,15 @@ use std::time::Duration;
 /// the per-iteration burst the engine produces.
 const EVENT_BATCH: usize = 64;
 
+/// The flags a bind opens what it watches by. macOS's `O_EVTONLY` asks for event notifications alone,
+/// and holds up no unmount of the volume (xnu `bsd/vfs/vfs_subr.c vflush`); FreeBSD has none, and
+/// opens to read. `O_NONBLOCK`, for a FIFO made at the name in the instant after the look: the open
+/// would otherwise wait for a writer, on the thread every watch is asked on.
+#[cfg(target_os = "macos")]
+const OPEN_FLAGS: libc::c_int = libc::O_EVTONLY | libc::O_NONBLOCK;
+#[cfg(target_os = "freebsd")]
+const OPEN_FLAGS: libc::c_int = libc::O_NONBLOCK;
+
 /// What a bind answers where it would open a descriptor past its watcher's share: no call failed,
 /// so the `errno` is the one the kernel gives at its own limit.
 const PAST_ITS_SHARE: WatchOutcome =
@@ -105,7 +114,7 @@ impl KqueueWatcher {
         if !self.by_resource.contains_key(resource) && self.by_resource.len() >= self.share {
             return Err(PAST_ITS_SHARE);
         }
-        let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
+        let file = bind::open(path, OPEN_FLAGS)?;
         register(&self.kqueue, file.as_fd(), resource, fflags)?;
         let (stat, metadata) = bind::placed(&file, path, kind)?;
         tracing::debug!(
@@ -246,5 +255,28 @@ impl FsWatcher for KqueueWatcher {
 impl AsFd for KqueueWatcher {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.kqueue.as_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OPEN_FLAGS;
+    use crate::bind;
+    use crate::testkit::kernel::make_fifo;
+    use std::time::Duration;
+
+    /// A FIFO with no writer opens at once: one made at a name in the instant after a bind looked
+    /// at it cannot hold the thread every watch is asked on.
+    #[test]
+    fn a_fifo_with_no_writer_opens_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("fifo");
+        make_fifo(&fifo).expect("mkfifo");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(bind::open(&fifo, OPEN_FLAGS).map(drop));
+        });
+        let opened = rx.recv_timeout(Duration::from_secs(5)).expect("the open returns at once");
+        assert!(opened.is_ok(), "{opened:?}");
     }
 }
