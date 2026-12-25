@@ -300,13 +300,15 @@ mod tests {
         [before, &line[end..]].concat()
     }
 
-    /// A log file's lines carry no colour, whatever stderr is.
+    /// A log file's lines carry no colour, whatever stderr is; and the guard holds the file's writer,
+    /// which the exit waits for.
     #[test]
     fn a_log_files_lines_carry_no_colour() {
         let temp_dir = TempDir::new().expect("tempdir");
         let path = temp_dir.path().join("specter.log");
         let config = LogConfig { path: Some(path.clone()), ..LogConfig::default() };
-        let (log, _, _guard) = build(LogArgs::default(), &config).expect("the log file opens");
+        let (log, _, guard) = build(LogArgs::default(), &config).expect("the log file opens");
+        assert!(guard.writer.is_some(), "the exit waits for the file's writer");
         tracing::dispatcher::with_default(&log, || tracing::warn!(count = 1, "a warning"));
         // Read again until the writer, on a thread of its own, has written the line.
         let deadline = Instant::now() + Duration::from_secs(10);

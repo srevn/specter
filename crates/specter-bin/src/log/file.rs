@@ -162,7 +162,7 @@ fn open_log(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use crate::ipc::render::style::Styler;
-    use crate::log::{AtomicLevel, Log};
+    use crate::log::{AtomicLevel, Log, LogGuard};
     use specter_config::LogLevel;
     use std::fs;
     use tempfile::TempDir;
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_waits_for_its_writer_up_to_exit_wait() {
+    fn a_dropped_guard_waits_for_its_writer_up_to_exit_wait() {
         // Writers that never answer: one with room for the stop, one whose queue is full.
         let (room, _room_orders) = channel::bounded(1);
         let (full, _full_orders) = channel::bounded(1);
@@ -245,16 +245,18 @@ mod tests {
         let (returned, returns) = channel::unbounded();
         let deadline = Instant::now() + 2 * EXIT_WAIT;
         for writer in [room, full] {
+            let guard =
+                LogGuard { writer: Some(LogWriter { path: Path::new("/").into(), writer }) };
             let returned = returned.clone();
             thread::spawn(move || {
                 let stopping = Instant::now();
-                LogWriter { path: Path::new("/").into(), writer }.stop();
+                drop(guard);
                 let _ = returned.send(stopping.elapsed());
             });
         }
         for _ in 0..2 {
-            let waited = returns.recv_deadline(deadline).expect("a stop returns");
-            assert!(waited >= EXIT_WAIT, "a stop waits for its writer's answer: {waited:?}");
+            let waited = returns.recv_deadline(deadline).expect("the drop returns");
+            assert!(waited >= EXIT_WAIT, "the drop waits for its writer's answer: {waited:?}");
         }
     }
 }

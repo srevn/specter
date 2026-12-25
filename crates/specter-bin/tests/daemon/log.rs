@@ -1,6 +1,6 @@
 //! The daemon's log, read off its stderr, a pipe, and out of the file its config names.
 
-use super::{Daemon, PATIENCE, Sandbox, terminate, wait_for_socket};
+use super::{Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, terminate, wait_for_socket};
 use std::fs;
 use std::io::Read as _;
 use std::process::{Command, Stdio};
@@ -59,4 +59,22 @@ fn the_log_goes_to_the_file_the_config_names() {
         start.contains(&format!("specter starting level=debug path={path} watches=0 ")),
         "{start}",
     );
+}
+
+/// A log file a rotation moved away keeps what it held, and the next reload opens the path again:
+/// its lines go to a new file there.
+#[test]
+fn a_rotated_log_is_opened_again_at_the_next_reload() {
+    let sb = Sandbox::new();
+    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon never bound its socket");
+    let rotated = sb.log.with_extension("log.1");
+    fs::rename(&sb.log, &rotated).expect("rotate the log");
+    one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
+    assert!(terminate(daemon).success(), "the daemon exits cleanly");
+
+    let [before, after] = [&rotated, &sb.log].map(|path| fs::read_to_string(path).expect("a log"));
+    assert!(before.contains("specter starting"), "the start's line stays: {before:?}");
+    assert!(!before.contains("config reload applied"), "and the reload's is not in it: {before:?}");
+    assert!(after.contains("config reload applied"), "it is in the new file: {after:?}");
 }
