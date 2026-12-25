@@ -36,20 +36,6 @@ use specter_engine::{Input, WatchAccount};
 use specter_sensor::{FsWatcher, Prober};
 use std::time::{Duration, Instant};
 
-/// Upper bound on an operator `absorb --for` window, clamped at the driver before the engine step.
-///
-/// The driver is the sole [`Input::ArmAbsorb`] producer, and the engine derives the window expiry
-/// as `now + duration` (`specter_engine`'s `on_arm_absorb`). `Instant + Duration` panics on overflow
-/// — on a u64-nanosecond `Instant` (macOS) a multi-century `Duration` overflows — so the duration
-/// is clamped here, where every client is covered, rather than guarded with defensive arithmetic in
-/// the (rightly-trusting, as it trusts config) engine.
-///
-/// **Not a policy cap.** An `absorb` window covers a replication transfer — seconds to hours — so
-/// ten years is unreachable by operator intent, yet leaves >50× headroom below the tightest `Instant`
-/// representation (a u64-nanosecond monotonic counter overflows ~584 years past its epoch). The CLI's
-/// `--for` and the engine impose no cap by design; this is the lone overflow guard.
-const MAX_ABSORB_WINDOW: Duration = Duration::from_hours(10 * 365 * 24);
-
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Drain the per-conn readiness this tick into IPC verb dispatches.
     ///
@@ -420,18 +406,16 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// when it is asked, and refusing would stop an `absorb && rsync` exactly where the rsync is
     /// what creates them.
     ///
-    /// On the apply path the operator's `duration_ms` is rebuilt into a [`Duration`] **and clamped**
-    /// to [`MAX_ABSORB_WINDOW`] before the engine step — the lone overflow guard for the feature
-    /// (see that constant). A `None` duration threads through as the engine's consume-on-first
-    /// default (one `settle` interval).
+    /// The operator's `duration_ms` is rebuilt into a [`Duration`] as it stands: the most a `u64`
+    /// of milliseconds says, an instant still holds added. A `None` duration threads through as the
+    /// engine's consume-on-first default (one `settle` interval).
     ///
     /// The reply is acked after the work, as [`Self::on_disable`]'s is.
     fn on_absorb(&mut self, token: Token, name: &str, duration_millis: Option<u64>, now: Instant) {
         let Some(watch) = self.admit_watch(token, name) else {
             return;
         };
-        let duration =
-            duration_millis.map(|millis| Duration::from_millis(millis).min(MAX_ABSORB_WINDOW));
+        let duration = duration_millis.map(Duration::from_millis);
         self.step(Input::ArmAbsorb { watch, duration }, now);
         self.respond(token, &ResponsePayload::Ok);
     }

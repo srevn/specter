@@ -2699,31 +2699,31 @@ actions = [{ exec = ["true"] }]
         }
     }
 
-    /// `absorb` against a live static watch acks `Ok` and arms a window on it — the engine step lands
-    /// an `AbsorbWindow` the `show` projection can later surface.
+    /// `absorb` against a live static watch acks `Ok` and arms a window on it of the length asked
+    /// for, the longest the wire says uncut — the engine step lands an `AbsorbWindow` the `show`
+    /// projection can later surface.
     #[test]
     fn ipc_absorb_static_watch_acks_ok_and_arms_window() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        let absorbing = |rig: &TestRig| {
+        let expiry = |rig: &TestRig| {
             let build = rig.driver.engine.watch("build").expect("build attached");
-            build.absorb_windows(Instant::now()).next().is_some()
+            build.absorb_windows(Instant::now()).next().map(|window| window.expiry)
         };
-        assert!(!absorbing(&rig), "no window armed before the absorb verb");
+        assert_eq!(expiry(&rig), None, "no window armed before the absorb verb");
 
         let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Absorb {
-                name: CompactString::const_new("build"),
-                duration_ms: Some(30_000),
-            },
-        );
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(absorbing(&rig), "absorb verb armed a window on the watch");
+        for millis in [30_000, u64::MAX] {
+            let asked = Instant::now();
+            let name = CompactString::const_new("build");
+            let request = WireRequest::Absorb { name, duration_ms: Some(millis) };
+            let reply = ipc_round_trip(&mut rig, &mut client, &request);
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+            let expiry = expiry(&rig).expect("absorb verb armed a window on the watch");
+            assert!(expiry >= asked + Duration::from_millis(millis), "{millis} ms, cut");
+        }
     }
 
     /// `absorb` is shutdown-gated: after a SIGINT arms `first_termination`, the verb refuses with

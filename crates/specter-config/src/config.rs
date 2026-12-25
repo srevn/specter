@@ -664,9 +664,8 @@ fn validate_exec_argv(
 ///   [`IssueKind::SettleTooSmall`] when zero.
 /// - `max_settle` is rejected with [`IssueKind::MaxSettleTooSmall`] when written below `4 × settle`,
 ///   and omitted it is [`DEFAULT_MAX_SETTLE`] or `4 × settle`, whichever is longer: every watch that
-///   loads meets the floor. There is no upper bound — Instant arithmetic at the engine layer handles
-///   values up to many years; the unit-suffixed duration grammar makes magnitude typos obvious at
-///   the source.
+///   loads meets the floor. It has no ceiling but the grammar's ([`crate::duration::parse`]): one
+///   no change outlasts, as `999999h`, is how a config says never.
 fn validate_settle(
     watch_index: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
 ) -> Result<SettleSpec, Vec<ValidationIssue>> {
@@ -1408,9 +1407,9 @@ mod tests {
 
     #[test]
     fn max_settle_above_one_hour_accepted() {
-        // No upper bound — operator may opt into multi-hour windows.
-        let request = lowered(&minimal_toml("settle = \"200ms\"\nmax_settle = \"6h\"\n"));
-        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(6));
+        // No ceiling: an operator who means never writes a `max_settle` no change outlasts.
+        let request = lowered(&minimal_toml("settle = \"200ms\"\nmax_settle = \"999999h\"\n"));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(999_999));
     }
 
     #[test]

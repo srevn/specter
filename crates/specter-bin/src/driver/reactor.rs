@@ -84,6 +84,11 @@ pub(super) const TOKEN_WAKER: Token = Token(2);
 /// grep-able to one file; consumed by [`super::Hub::new`] for the listener registration.
 pub(super) const TOKEN_LISTENER: Token = Token(3);
 
+/// The longest one poll waits: the most `kevent(2)` takes for a timeout, past which macOS refuses
+/// the call (xnu `bsd/kern/kern_time.c` `timespec_is_valid`) and FreeBSD waits for good
+/// (`sys/kern/kern_event.c` `kqueue_scan`). A wait cut to it is a tick that finds nothing due.
+const MAX_POLL_WAIT: Duration = Duration::from_secs(i32::MAX as u64);
+
 /// Owner of the mio reactor surface for kernel-driven, non-IPC sources. See module rustdoc for the
 /// drop-order discipline the field order + explicit [`Drop`] impl encode.
 ///
@@ -267,9 +272,9 @@ impl<W: FsWatcher> Reactor<W> {
     /// watcher whether or not it was ready, and return the partitioned drained state.
     ///
     /// `timeout` follows mio's convention: `None` blocks forever; `Some(Duration::ZERO)` polls once
-    /// non-blockingly; any positive duration is the upper wait bound. While the watcher is busy its
-    /// descriptor is out of the poll ([`WatcherWake`]), and `timeout` must not pass
-    /// [`Self::watcher_due`].
+    /// non-blockingly; any positive duration is the upper wait bound, however long: the poll returns
+    /// at [`MAX_POLL_WAIT`] where nothing ended it sooner. While the watcher is busy its descriptor
+    /// is out of the poll ([`WatcherWake`]), and `timeout` must not pass [`Self::watcher_due`].
     ///
     /// Every static-source drain helper is internally drain-to-empty. The mio reactor's
     /// edge-triggered convention REQUIRES drain-to-empty on every ready fd: a partial drain leaves
@@ -288,7 +293,7 @@ impl<W: FsWatcher> Reactor<W> {
     /// here are programmer-error / kernel-pressure).
     pub(super) fn poll_and_drain(&mut self, timeout: Option<Duration>) -> io::Result<DrainedTick> {
         let mut out = DrainedTick::default();
-        match self.poll.poll(&mut self.events, timeout) {
+        match self.poll.poll(&mut self.events, timeout.map(|wait| wait.min(MAX_POLL_WAIT))) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 // EINTR — a signal arrived mid-poll. The signal is queued on the signal-hook pipe
@@ -656,6 +661,21 @@ mod tests {
             "wake should unblock immediately, took {elapsed:?}",
         );
         assert_eq!(drained.probe_responses.len(), 1);
+    }
+
+    /// A poll takes a timeout past what the kernel takes for one, and waits: the wake queued before
+    /// it ends it at once.
+    #[test]
+    fn a_poll_takes_a_timeout_however_long() {
+        let watcher = MockFsWatcher::new();
+        let signals = register_signal_handlers().expect("signal pipe init");
+        let (_prober_tx, prober_rx) = unbounded();
+        let (_effect_tx, effect_rx) = unbounded();
+        let mut reactor =
+            Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
+        reactor.wake_handle().wake().expect("wake");
+
+        reactor.poll_and_drain(Some(Duration::MAX)).expect("the poll waits");
     }
 
     /// A watcher that notes, at each read, whether the reactor had already emptied its two channels:

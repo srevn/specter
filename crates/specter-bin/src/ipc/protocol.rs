@@ -75,8 +75,7 @@ pub(crate) enum WireRequest {
     /// `duration_ms` is the window length: `None` ⇒ the engine's default (one `settle` interval,
     /// consume-on-first); `Some(ms)` ⇒ a time-boxed window. The wire has no `Duration` type, so the
     /// duration rides as a scalar millisecond count (matching [`WireTime`]'s hand-rolled-scalar
-    /// discipline); the driver rebuilds the `Duration` — and clamps it — before lifting
-    /// `Input::ArmAbsorb`.
+    /// discipline); the driver rebuilds the `Duration` before lifting `Input::ArmAbsorb`.
     Absorb {
         name: CompactString,
         #[serde(default)]

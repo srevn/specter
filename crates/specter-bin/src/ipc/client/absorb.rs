@@ -9,6 +9,7 @@
 
 use compact_str::CompactString;
 use specter_config::AbsorbArgs;
+use specter_core::millis;
 use std::process::ExitCode;
 
 use crate::ipc::client::connect::Verb;
@@ -17,10 +18,7 @@ use crate::ipc::protocol::WireRequest;
 pub(crate) fn run(args: &AbsorbArgs) -> ExitCode {
     let request = WireRequest::Absorb {
         name: CompactString::from(args.name.as_str()),
-        // Saturate the u128 → u64 millisecond projection rather than truncate with `as`: an absurd
-        // `--for` (centuries) pins to `u64::MAX` ms, which the driver then clamps to its window
-        // ceiling. The wire stays a scalar; no silent wrap reaches it.
-        duration_ms: args.for_.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        duration_ms: args.for_.map(millis),
     };
     Verb::new(&args.client, "absorb").one_shot_unit(&request)
 }
