@@ -1,13 +1,17 @@
 //! `Loader` — the config file the operator named, read here, and what the daemon last took of it:
-//! the file's config and the file's own watch, with the names `specter disable` holds off.
+//! the file's config, where the disk said each of its paths leads, and the file's own watch, with
+//! the names `specter disable` holds off.
+
+mod path;
 
 use compact_str::CompactString;
-use specter_config::{Config, ConfigError, PathError, canonicalize_lenient};
+use path::PathRefusal;
+use specter_config::{Config, ConfigError};
 use specter_core::{
-    ClassSet, EffectScope, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest,
-    WatchSet, WatchTarget,
+    AttachPath, ClassSet, EffectScope, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters,
+    WatchRequest, WatchSet, WatchTarget,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _, Seek as _};
 use std::num::NonZeroU32;
@@ -30,7 +34,11 @@ const CONFIG_SETTLE: SettleSpec =
 pub(crate) struct Loader {
     /// The config file's path as the operator gave it: every read follows it as written.
     path: PathBuf,
+    /// What the file last taken says, each path as it writes it.
     current_config: Config,
+    /// Where each path `current_config`'s watches write leads, as the start or the last take asked
+    /// the disk ([`resolve_paths`]).
+    anchors: BTreeMap<AttachPath, AttachPath>,
     /// The file's own watch, as the start or the last take resolved its path.
     config_watch: ConfigWatch,
     /// The names `specter disable` holds off, each a `[[watch]]` of `current_config`:
@@ -44,10 +52,11 @@ pub(crate) struct Loader {
 pub(crate) enum ConfigWatch {
     /// `--no-config-watch`: no take asks for one.
     Off,
-    /// One of the set's own, at the path the file last resolved to.
+    /// One of the set's own, where the file's path last led.
     Wanted(Arc<WatchRequest>),
-    /// The file's path has no resolution a watch can stand at, and why, in words; the next take
-    /// resolves it again.
+    /// The disk refused the file's path, and why, in words; the next take looks it up again. No watch
+    /// is left where the path last led, as a `[[watch]]`'s is: `status` would call the file watched,
+    /// and it may be another by now.
     Unresolved(String),
 }
 
@@ -60,13 +69,12 @@ impl Loader {
         Config::from_toml(&text, Some(path))
     }
 
-    /// The loader of the file the daemon starts on, at `path`: its config, and the file's own watch;
-    /// no name held off.
+    /// The loader of the file the daemon starts on, at `path`: its config, whose paths are looked
+    /// up now, and the file's own watch; no name held off.
     #[must_use]
-    pub(crate) const fn new(
-        path: PathBuf, current_config: Config, config_watch: ConfigWatch,
-    ) -> Self {
-        Self { path, current_config, config_watch, disabled_runtime: BTreeSet::new() }
+    pub(crate) fn new(path: PathBuf, current_config: Config, config_watch: ConfigWatch) -> Self {
+        let anchors = resolve_paths(current_config.watches(), &BTreeMap::new());
+        Self { path, current_config, anchors, config_watch, disabled_runtime: BTreeSet::new() }
     }
 
     /// The config file's path, as the operator gave it.
@@ -89,8 +97,8 @@ impl Loader {
         &self.disabled_runtime
     }
 
-    /// The watches the daemon wants: each block the file enables, less those `disable` holds off,
-    /// and the file's own watch where one is wanted.
+    /// The watches the daemon wants: each block the file enables, where its path leads, less those
+    /// `disable` holds off, and the file's own watch where one is wanted.
     #[must_use]
     pub(crate) fn wanted(&self) -> WatchSet {
         let config_watch = match &self.config_watch {
@@ -101,8 +109,13 @@ impl Loader {
             .watches()
             .iter()
             .filter(|request| !self.disabled_runtime.contains(&*request.name))
-            .chain(config_watch)
-            .cloned()
+            .map(|request| {
+                let mut request = WatchRequest::clone(request);
+                let path = request.target.path_mut();
+                *path = self.anchors[path].clone();
+                Arc::new(request)
+            })
+            .chain(config_watch.cloned())
             .collect()
     }
 
@@ -110,10 +123,11 @@ impl Loader {
     /// the name the file declares later is declared anew, not revived. One whose block the file holds
     /// off (`enabled = false`) stays, held off twice.
     ///
-    /// The file's own path is resolved again, as a `[[watch]]`'s is at each load: a link retargeted
-    /// on the way is followed here, and nowhere else.
+    /// Each path is looked up again, the watches' and the file's own: a link retargeted on the way
+    /// is followed here, and nowhere else.
     pub(crate) fn take(&mut self, config: Config) {
         self.disabled_runtime.retain(|name| config.holds(name));
+        self.anchors = resolve_paths(config.watches(), &self.anchors);
         self.current_config = config;
         match self.config_watch {
             ConfigWatch::Off => {}
@@ -135,18 +149,47 @@ impl Loader {
     }
 }
 
+/// Where the path each of `watches` writes leads, asked of the disk now ([`path::resolve`]). One
+/// the disk refuses leads where it did in `last`, or, new to it, as far as it was resolved; and why
+/// is said at `warn`, a line a watch.
+fn resolve_paths(
+    watches: &WatchSet, last: &BTreeMap<AttachPath, AttachPath>,
+) -> BTreeMap<AttachPath, AttachPath> {
+    watches
+        .iter()
+        .map(|request| {
+            let written = request.target.path();
+            let anchor = path::resolve(written.as_path()).unwrap_or_else(|refusal| {
+                // The disk said nothing of where the path leads now, and a refusal met for a moment
+                // takes no watch down. `last` is by the path as written, and not by the watch's name:
+                // one renamed in the file stays where it stood, and one whose path was edited moves.
+                let PathRefusal { at, source, anchor } = refusal;
+                let anchor = last.get(written).or(anchor.as_ref()).unwrap_or(written).clone();
+                tracing::warn!(
+                    watch = %request.name,
+                    path = %at.display(),
+                    error = %source,
+                    anchor = %anchor.as_str(),
+                    "watched path could not be looked up",
+                );
+                anchor
+            });
+            (written.clone(), anchor)
+        })
+        .collect()
+}
+
 impl ConfigWatch {
-    /// The watch on the config file at `path`, resolved now as a `[[watch]]`'s path is
-    /// ([`canonicalize_lenient`]). Where the path has no resolution a watch can stand at, why is
-    /// said at `warn`.
+    /// The watch on the config file at `path`, looked up now as a `[[watch]]`'s path is
+    /// ([`path::resolve`]). Where the disk refuses it, why is said at `warn`.
     ///
     /// A watch starts from the file it finds, which the daemon read a moment before: an edit made
     /// between the two waits for the file's next change, a SIGHUP or `specter reload`.
     pub(crate) fn resolve(path: &Path) -> Self {
-        match canonicalize_lenient(path) {
-            Ok(resolved) => Self::Wanted(Arc::new(WatchRequest {
+        match path::resolve(path) {
+            Ok(anchor) => Self::Wanted(Arc::new(WatchRequest {
                 name: Arc::from(CONFIG_WATCH),
-                target: WatchTarget::Path(resolved),
+                target: WatchTarget::Path(anchor),
                 // One level deep: a directory put at the file's name is listed, and not walked.
                 scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),
                 // Its metadata too: a `chmod` that lets a locked-out file back in is heard, and reads
@@ -159,15 +202,8 @@ impl ConfigWatch {
                     spawn: SpawnSpec::new(Arc::default(), EffectScope::SubtreeRoot),
                 },
             })),
-            Err(refusal) => {
-                let why = match refusal {
-                    PathError::Inaccessible { at, source } => {
-                        format!("inaccessible at {}: {source}", at.display())
-                    }
-                    PathError::NonUtf8 { resolved } => {
-                        format!("resolves to {}, which is not UTF-8", resolved.display())
-                    }
-                };
+            Err(PathRefusal { at, source, .. }) => {
+                let why = format!("{}: {source}", at.display());
                 tracing::warn!(
                     path = %path.display(),
                     %why,
@@ -208,15 +244,17 @@ fn regular(metadata: Metadata) -> io::Result<Metadata> {
 #[cfg(test)]
 mod tests {
     use super::{CONFIG_WATCH, ConfigWatch, Loader};
-    use crate::testkit::{config_from_watches, fresh_loader};
-    use specter_config::{ConfigError, canonicalize_lenient};
+    use crate::testkit::{MockLog, config_from_watches, fresh_loader};
+    use specter_config::ConfigError;
+    use specter_core::{PatternSpec, WatchTarget};
+    use specter_sensor::testkit::ModeGuard;
     use std::fs::{self, File};
     use std::io::{self, Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::symlink;
     use std::path::Path;
-    use std::sync::Arc;
     use tempfile::TempDir;
+    use tracing::Level;
 
     /// A config of one watch, `x`.
     const ONE_WATCH: &str =
@@ -237,11 +275,113 @@ mod tests {
             wanted.iter().map(|request| &*request.name).eq(["a", "logs"]),
             "the file holds `off` off, and `disable` holds off `held`: {wanted:?}",
         );
-        let held = loader.current_config().watches().get("a").expect("the file enables `a`");
-        assert!(
-            wanted.get("a").is_some_and(|handed| Arc::ptr_eq(handed, held)),
-            "a step hands the config's own request",
+        assert_eq!(
+            wanted.get("a"),
+            loader.current_config().watches().get("a"),
+            "a step hands the request the file makes, its path here leading to itself",
         );
+    }
+
+    /// Each watch the loader wants, and where it stands below `root`.
+    fn anchors(loader: &Loader, root: &Path) -> Vec<String> {
+        loader
+            .wanted()
+            .iter()
+            .map(|request| {
+                let anchor = request.target.path().as_path();
+                let below = anchor.strip_prefix(root).expect("below the root");
+                format!("{} at {}", request.name, below.display())
+            })
+            .collect()
+    }
+
+    /// What the disk refuses moves no watch. One that runs through a link in a directory closed for
+    /// a while stays where its path last led, at each take, and under another name in the file; its
+    /// path edited, it waits as far on as that one was resolved. The directory opened, the next take
+    /// has each path lead where it does.
+    #[test]
+    fn a_path_the_disk_refuses_leads_where_it_last_did() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = fs::canonicalize(temp_dir.path()).unwrap();
+        for dir in ["vol/real", "vol/next", "lib"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (target, link) in [("../vol/real", "lib/cur"), ("../vol/next", "lib/other")] {
+            symlink(target, root.join(link)).unwrap();
+        }
+        let config = |a: (&str, &str), b: (&str, &str)| {
+            let at = |path: &str| root.join(path).to_str().expect("UTF-8").to_owned();
+            config_from_watches(&[(a.0, &at(a.1), true), (b.0, &at(b.1), true)])
+        };
+        let written = config(("a", "lib/cur"), ("b", "lib/cur/*"));
+        let edited = config(("a", "lib/other"), ("renamed", "lib/cur/*"));
+
+        let mut loader = fresh_loader(written.clone());
+        assert_eq!(anchors(&loader, &root), ["a at vol/real", "b at vol/real"]);
+
+        let closed = ModeGuard::set(&root.join("lib"), 0o000);
+        loader.take(written);
+        assert_eq!(anchors(&loader, &root), ["a at vol/real", "b at vol/real"]);
+        loader.take(edited.clone());
+        assert_eq!(anchors(&loader, &root), ["a at lib/other", "renamed at vol/real"]);
+
+        drop(closed);
+        loader.take(edited);
+        assert_eq!(anchors(&loader, &root), ["a at vol/next", "renamed at vol/real"]);
+    }
+
+    /// What the disk refuses of a path is said at `warn` as the file is taken, a line a watch, and
+    /// a path not there yet is said by nobody. A path and a pattern below it, refused alike, wait
+    /// at one place.
+    #[test]
+    fn a_path_the_disk_refuses_is_said_and_an_absent_one_is_not() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("file"), "").unwrap();
+        let at = |path: &str| temp_dir.path().join(path).to_str().unwrap().to_owned();
+        let config = config_from_watches(&[
+            ("a", &at("file/x"), true),
+            ("b", &at("file/x/*"), true),
+            ("c", &at("missing/x"), true),
+        ]);
+
+        let log = MockLog::default();
+        let loader = tracing::subscriber::with_default(log.clone(), || {
+            let mut loader = fresh_loader(config.clone());
+            loader.take(config);
+            loader
+        });
+
+        let refused = (Level::WARN, "watched path could not be looked up".to_owned());
+        assert_eq!(log.take_lines(), vec![refused; 4], "`a` and `b`, at the start and at the take");
+        let wanted = loader.wanted();
+        let place = |name| wanted.get(name).expect("the file enables each").target.path();
+        assert_eq!(place("a"), place("b"));
+    }
+
+    /// A pattern's prefix leads where a static path does, so the two over one tree through a link
+    /// anchor at one slot. It is a path, never read as a pattern: a directory it leads to that is
+    /// named `weird[x]` cuts nothing off the anchor, and the chain is the one written.
+    #[test]
+    fn a_pattern_and_a_path_through_one_link_anchor_at_one_slot() {
+        let temp_dir = TempDir::new().unwrap();
+        let weird = fs::canonicalize(temp_dir.path()).unwrap().join("weird[x]");
+        fs::create_dir(&weird).unwrap();
+        let link = temp_dir.path().join("link");
+        symlink(&weird, &link).unwrap();
+        let link = link.to_str().unwrap();
+        let loader = fresh_loader(config_from_watches(&[
+            ("dynamic", &format!("{link}/*.log"), true),
+            ("static", link, true),
+        ]));
+
+        let wanted = loader.wanted();
+        let target = |name| &wanted.get(name).expect("the file enables both").target;
+        assert_eq!(target("static").path().as_path(), weird);
+        assert_eq!(target("dynamic").path(), target("static").path());
+        let WatchTarget::Pattern(pattern) = target("dynamic") else {
+            panic!("a glob path is a dynamic target");
+        };
+        assert_eq!(pattern.chain, PatternSpec::parse("/*.log").expect("a pattern").chain);
     }
 
     /// A loader that wants its file's own watch hands it beside the file's blocks, at the path the
@@ -264,35 +404,49 @@ mod tests {
                 wanted.iter().map(|request| &*request.name).eq([CONFIG_WATCH, "x"]),
                 "{wanted:?}"
             );
-            wanted.get(CONFIG_WATCH).expect("the file's own watch").target.path().clone()
+            let own = wanted.get(CONFIG_WATCH).expect("the file's own watch");
+            own.target.path().as_path().to_owned()
         };
-        assert_eq!(watched(&loader), canonicalize_lenient(&one).unwrap(), "at the start's target");
+        assert_eq!(watched(&loader), fs::canonicalize(&one).unwrap(), "at the start's target");
 
         fs::remove_file(&config_path).unwrap();
         symlink(&two, &config_path).unwrap();
         loader.take(config);
 
-        assert_eq!(watched(&loader), canonicalize_lenient(&two).unwrap(), "at the take's");
+        assert_eq!(watched(&loader), fs::canonicalize(&two).unwrap(), "at the take's");
     }
 
-    /// A path no watch can stand at is said why and wanted nowhere, and a take resolves it again:
-    /// here a file where the path needs a directory, a directory by the take.
+    /// The file's own path refused, here by a file where its directory stood, ends the file's watch,
+    /// and why is said at each take; the first take the disk answers has one again.
     #[test]
-    fn an_unresolved_path_is_said_why_and_a_take_resolves_it_again() {
+    fn the_files_own_path_refused_ends_its_watch_until_a_take_resolves_it() {
         let temp_dir = TempDir::new().unwrap();
-        let dir = temp_dir.path().join("etc");
-        fs::write(&dir, "").unwrap();
-        let config_path = dir.join("specter.toml");
-        let refusal = fs::canonicalize(&config_path).unwrap_err();
+        let root = fs::canonicalize(temp_dir.path()).unwrap();
+        let (dir, config_path) = (root.join("etc"), root.join("etc/specter.toml"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(&config_path, "").unwrap();
         let config = config_from_watches(&[]);
         let mut loader =
             Loader::new(config_path.clone(), config.clone(), ConfigWatch::resolve(&config_path));
+        assert!(loader.wanted().get(CONFIG_WATCH).is_some(), "{:?}", loader.config_watch());
+
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, "").unwrap();
+        let refusal = fs::canonicalize(&config_path).unwrap_err();
+        let log = MockLog::default();
+        tracing::subscriber::with_default(log.clone(), || {
+            for _ in 0..2 {
+                loader.take(config.clone());
+            }
+        });
 
         let ConfigWatch::Unresolved(why) = loader.config_watch() else {
             panic!("a file stands where the path needs a directory: {:?}", loader.config_watch());
         };
-        assert_eq!(*why, format!("inaccessible at {}: {refusal}", config_path.display()));
+        assert_eq!(*why, format!("{}: {refusal}", config_path.display()));
         assert!(loader.wanted().get(CONFIG_WATCH).is_none(), "no watch is wanted");
+        let line = "config file not watched; reload it with SIGHUP or specter reload".to_owned();
+        assert_eq!(log.take_lines(), vec![(Level::WARN, line); 2], "said at each take");
 
         fs::remove_file(&dir).unwrap();
         fs::create_dir(&dir).unwrap();
@@ -300,7 +454,7 @@ mod tests {
 
         let wanted = loader.wanted();
         let file = wanted.get(CONFIG_WATCH).expect("the take resolves the path");
-        assert_eq!(*file.target.path(), canonicalize_lenient(&config_path).unwrap());
+        assert_eq!(file.target.path().as_path(), config_path);
     }
 
     #[test]

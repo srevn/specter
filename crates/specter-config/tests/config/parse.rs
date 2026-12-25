@@ -3,9 +3,7 @@
 use super::{load, lowered, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind, LogConfig, LogLevel};
 use specter_core::program::{BranchTarget, SpawnBody};
-use specter_core::{
-    ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan, WatchTarget,
-};
+use specter_core::{ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
@@ -74,22 +72,6 @@ fn three_watches_are_held_in_the_names_order() {
 fn unicode_name_preserved_byte_equal() {
     let config = load("unicode-name.toml").unwrap();
     assert!(config.watches().iter().map(|request| &*request.name).eq(["build-🚀"]));
-}
-
-#[test]
-fn pending_path_round_trips_via_lenient_canonicalization() {
-    let temp_dir = tempfile::tempdir().unwrap();
-    let pending = temp_dir.path().join("missing").join("leaf.txt");
-    let toml = format!(
-        "[[watch]]\nname = \"p\"\npath = \"{}\"\nactions = [{{ exec = [\"echo\"] }}]",
-        pending.display(),
-    );
-    let request = lowered(&toml);
-    let canonical_temp_dir = temp_dir.path().canonicalize().unwrap();
-    let WatchTarget::Path(path) = &request.target else {
-        panic!("a literal path is a static target");
-    };
-    assert_eq!(path.as_path(), canonical_temp_dir.join("missing").join("leaf.txt"));
 }
 
 #[test]

@@ -61,8 +61,8 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
     Config::from_str(&text).expect("test config parses")
 }
 
-/// The engine over a disk that holds `/` alone, handed the watches `config` enables as the daemon's
-/// start hands them: each waits under `/` for its path's first name.
+/// The engine over a disk that holds `/` alone, handed the watches `config` enables, each path taken
+/// to lead to itself: each waits under `/` for its path's first name.
 #[must_use]
 pub fn attached(config: &Config) -> Harness {
     let mut harness = Harness::new([]);
@@ -70,8 +70,8 @@ pub fn attached(config: &Config) -> Harness {
     harness
 }
 
-/// The engine over a disk holding `paths`, handed the watches `config` enables as the daemon's start
-/// hands them.
+/// The engine over a disk holding `paths`, handed the watches `config` enables, each path taken to
+/// lead to itself.
 ///
 /// Each read is answered from the disk until no watch of `config` has one in flight. A watch whose
 /// anchor the disk holds is idle on its tree; a dynamic watch holds what its walk matched, each

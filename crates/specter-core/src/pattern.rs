@@ -13,8 +13,7 @@ const GLOB_CHARACTERS: [char; 4] = ['*', '?', '[', '{'];
 
 /// A dynamic watch's path: where its template attaches, and what it matches below.
 ///
-/// Any prefix beside any chain is a pattern: [`Self::parse`] parts one written whole, and the config
-/// puts the prefix the filesystem resolves in place of the one written.
+/// Any prefix beside any chain is a pattern: [`Self::parse`] parts one written whole.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PatternSpec {
     /// Where a template of this pattern attaches: the segments before the first glob, read as a

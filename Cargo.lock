@@ -785,7 +785,6 @@ dependencies = [
  "serde",
  "smallvec",
  "specter-core",
- "tempfile",
  "toml",
 ]
 

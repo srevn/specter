@@ -12,7 +12,7 @@ use std::path::Path;
 ///
 /// [`Self::parse`] is its one door, so a reader takes each segment as a slot's name without checking
 /// it again: not empty, holding no `/`, never `.` or `..`. `/` itself holds none.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct AttachPath(Box<str>);
 
 /// Why [`AttachPath::parse`] refuses a path.

@@ -4,19 +4,21 @@
 //! - **Stimulus** — what is done to the config and beside it: an edit in place via `fs::write`, a
 //!   save by rename, a rename away, its directory removed and made again, entries made and removed
 //!   beside it, a link retargeted, a mode changed via `fs::set_permissions`, one that locks the file
-//!   out among them, a FIFO made at its name; SIGHUP via `nix::sys::signal::kill`.
+//!   out among them, a FIFO made at its name; a directory on a watch's path closed; SIGHUP via
+//!   `nix::sys::signal::kill`.
 //! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
 //!   took and says what asked for the last, and `attached_count` and `list` what it holds. A reload
 //!   the daemon refuses is said by its log alone, where a test waits for it or counts it, and so is
 //!   the config the start and a reload each took, read once the daemon has exited.
 
 use super::{
-    PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox, StatusResponseSnapshot,
-    one_shot, one_watch_config, poll_status_until, spawn_specter, status, terminate,
-    wait_for_socket, watched_anchor,
+    ListResponseSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
+    StatusResponseSnapshot, one_shot, one_watch_config, poll_status_until, spawn_specter, status,
+    terminate, wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
+use specter_sensor::testkit::ModeGuard;
 use specter_sensor::testkit::kernel::make_fifo;
 use std::env;
 use std::fs;
@@ -598,6 +600,65 @@ fn a_config_handed_by_a_relative_path_through_a_dot_dot_is_watched() {
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
+}
+
+/// A directory the daemon may not search on `a`'s path, a link in it, and `b` elsewhere. The daemon
+/// starts, `a` parked. The directory opened, a reload has `a` read its tree; closed again, the next
+/// is taken too and leaves `a` where it stood. The log says, at the start and at that reload, where
+/// the disk refused `a`'s path and where `a` stands.
+#[test]
+fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
+    let sb = Sandbox::new();
+    let anchor = watched_anchor(&sb);
+    let links = sb.dir.join("links");
+    fs::create_dir(&links).expect("mkdir the link's directory");
+    let link = links.join("a");
+    symlink(&anchor, &link).expect("link the watched anchor");
+    let blocks = [one_watch_config("a", &link, 50), one_watch_config("b", &anchor, 50)];
+    fs::write(&sb.config, blocks.concat()).expect("write config");
+    let states = || {
+        let reply = one_shot(&sb.socket, r#"{"op":"list"}"#).expect("list request");
+        match serde_json::from_str(reply.trim_end()).expect("parse list") {
+            ResponseSnapshot::List(ListResponseSnapshot { rows }) => {
+                rows.into_iter().map(|row| row.state.expect("a watch")).collect::<Vec<_>>()
+            }
+            other => panic!("expected List, got {other:?}"),
+        }
+    };
+
+    let closed = ModeGuard::set(&links, 0o000);
+    let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    wait_for_start(&sb.socket);
+    assert_eq!(states(), ["parked", "idle"]);
+
+    drop(closed);
+    send_sighup(daemon.child_mut());
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 2, 0));
+    assert_eq!(states(), ["idle", "idle"]);
+
+    let closed = ModeGuard::set(&links, 0o000);
+    send_sighup(daemon.child_mut());
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 2, 0));
+    assert_eq!(states(), ["idle", "idle"]);
+    drop(closed);
+
+    let exit = terminate(daemon);
+    assert!(exit.success(), "clean exit; got {exit:?}");
+    let root = fs::canonicalize(&sb.dir).expect("the sandbox resolves");
+    let said: Vec<String> = sb
+        .log_contents()
+        .lines()
+        .filter_map(|line| line.split_once("watched path could not be looked up "))
+        .map(|(_, fields)| fields.to_owned())
+        .collect();
+    let refused = |stands: &str| {
+        format!(
+            "watch=a path={} error=Permission denied (os error 13) anchor={}",
+            root.join("links/a").display(),
+            root.join(stands).display(),
+        )
+    };
+    assert_eq!(said, [refused("links/a"), refused("watched")]);
 }
 
 /// A FIFO made at the config's name, then a SIGHUP: the read refuses it, and the daemon answers.

@@ -450,8 +450,7 @@ settle    = "50ms"
         Config::from_str(&toml).expect("test config parses")
     }
 
-    /// Dynamic single-watch config. Brace expansion makes `is_dynamic` auto-detect; the lowering
-    /// anchors at the literal prefix, `path`, canonicalised leniently as a static path is.
+    /// Dynamic single-watch config, its literal prefix `path`: the brace expansion makes it one.
     fn config_with_one_discovery(path: &std::path::Path) -> Config {
         let toml = format!(
             r#"
@@ -1383,24 +1382,32 @@ actions = [{{ exec = ["{exec}"] }}]
         }
 
         /// A reload hands the log the file's `[log]` before it says anything of the file, so the
-        /// level the file asks for governs all of it.
+        /// level the file asks for governs all of it: what the disk refuses of a watch's path, here
+        /// one below a file, among the rest.
         #[test]
         fn a_reload_applies_the_files_log_level_before_it_says_more() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
+            let refused = block("w", &format!("{}/w", config_path.display()), &[]);
             let mut rig = rig_over([], "", config_path);
             assert_eq!(rig.driver.log_handle.level(), LevelFilter::INFO, "the rig's log");
 
             let log = MockLog::default();
             tracing::subscriber::with_default(log.clone(), || {
-                reload_to(&mut rig, "[log]\nlevel = \"debug\"\n");
+                reload_to(&mut rig, &format!("[log]\nlevel = \"debug\"\n{refused}"));
             });
 
             assert_eq!(rig.driver.log_handle.level(), LevelFilter::DEBUG);
+            let said = log.take_lines();
             assert_eq!(
-                log.take_lines(),
-                ["log level updated", "config reload applied"]
-                    .map(|line| (tracing::Level::INFO, line.to_owned())),
+                said[..3],
+                [
+                    (tracing::Level::INFO, "log level updated"),
+                    (tracing::Level::WARN, "watched path could not be looked up"),
+                    (tracing::Level::INFO, "config reload applied"),
+                ]
+                .map(|(level, line)| (level, line.to_owned())),
+                "{said:?}",
             );
         }
 

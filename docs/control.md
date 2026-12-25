@@ -265,6 +265,10 @@ specter reload: reload_refused: /etc/specter.toml: 1 validation error(s):
   watch[0].max_settle: max_settle (1s) must be ≥ 4 × settle (500ms) (max-settle-too-small)
 ```
 
+A watched path that cannot be looked up refuses no file: the log says which
+and why, and the rest of the file applies
+([configuration.md](configuration.md#path)).
+
 A `SIGHUP` or an edit the daemon refuses is said in its log, and an
 edit's refusal on `tail` too, as a `run_failed` of `@config`
 ([Lines](#lines)). Like the other mutating verbs, `reload` is refused

@@ -1,6 +1,10 @@
+//! A config's refusal: its file unreadable, its text no TOML, or each thing wrong with what the text
+//! says, gathered, of its own kind and in words.
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Why a config is refused. This crate opens no file: [`Self::Io`] is said by who reads one.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum ConfigError {
@@ -27,14 +31,6 @@ pub enum IssueKind {
     /// absolute path without parent-dir traversal — `..` segments would silently change filesystem
     /// semantics by collapsing one symlink boundary.
     PathContainsParentDir,
-    /// `[[watch]] path` canonicalisation hit a non-`NotFound` `io::Error` — `PermissionDenied`
-    /// (EACCES), symlink loop (ELOOP), non-directory in path (ENOTDIR), EIO, etc. The detail line
-    /// names the ancestor at fault, where it is not the path itself, and the underlying error so
-    /// operators can distinguish the failure class without reaching for `strace` / `dtruss`.
-    PathInaccessible,
-    /// `[[watch]] path` resolves through a link onto a name that is not UTF-8, which no watched path
-    /// holds.
-    NonUtf8Path,
     /// `actions = []` — at least one entry required.
     EmptyActions,
     /// `actions[i]` carries no variant (e.g., `actions = [{}]`) — none of `exec`, `pipe`, or the
@@ -184,8 +180,6 @@ const fn kind_label(kind: IssueKind) -> &'static str {
         IssueKind::EmptyName => "empty-name",
         IssueKind::EmptyPath => "empty-path",
         IssueKind::PathContainsParentDir => "path-contains-parent-dir",
-        IssueKind::PathInaccessible => "path-inaccessible",
-        IssueKind::NonUtf8Path => "non-utf8-path",
         IssueKind::EmptyActions => "empty-actions",
         IssueKind::ActionMissingVariant => "action-missing-variant",
         IssueKind::ActionAmbiguousVariant => "action-ambiguous-variant",

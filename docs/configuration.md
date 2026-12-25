@@ -53,6 +53,20 @@ A duration — `settle`, `max_settle`, an exec's `timeout` — is a number
 and a unit up to hours, and may chain: `500ms`, `30s`, `1m30s`,
 `1m 30s`, `1.5s`, `2h`, `2 hours 30 minutes`.
 
+### `path`
+
+A symlink on the way is followed as the daemon starts and at each reload,
+and `list` and `show` name where the path leads. After changing one,
+reload: the watch then stands at the new place, and starts from the tree it
+finds there.
+
+A path that cannot be looked up — a directory on the way may not be
+searched, or a file or a looping symlink stands where a directory should —
+refuses no config: the other watches run, and the log says which watch,
+where and why. A watch that was running stays where its path last led. Any
+other waits ([States](control.md#states)): once the path is mended, reload,
+and `disable` and `enable` a watch that still reads `parked`.
+
 ### `max_settle`
 
 Default `1h`, or four `settle` where that is longer. A command that sets

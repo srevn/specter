@@ -2,7 +2,6 @@
 
 use super::validation_errors;
 use specter_config::{Config, IssueKind};
-use specter_core::WatchTarget;
 use std::str::FromStr;
 
 const ROOT: &str = "/";
@@ -52,24 +51,6 @@ fn issue_kind_empty_path() {
 fn issue_kind_path_contains_parent_dir() {
     let toml = "[[watch]]\nname = \"a\"\npath = \"/srv/..\"\nactions = [{ exec = [\"echo\"] }]";
     assert_kinds(toml, &[IssueKind::PathContainsParentDir]);
-}
-
-/// `/<regular-file>/missing` surfaces ENOTDIR from the kernel — a non-`NotFound` `io::Error` — which
-/// routes through [`PathError::Inaccessible`] to [`IssueKind::PathInaccessible`]. Exercises the same
-/// arm `chmod 0` (EACCES) hits, without the root-skip gymnastics; the EACCES surface is verified
-/// manually (we can't drop privileges inside a test process).
-#[test]
-fn issue_kind_path_inaccessible() {
-    let temp_dir = tempfile::tempdir().unwrap();
-    let canonical = temp_dir.path().canonicalize().unwrap();
-    let file = canonical.join("regular-file");
-    std::fs::write(&file, b"hi").unwrap();
-    let bad = file.join("missing-child");
-    let toml = format!(
-        "[[watch]]\nname = \"a\"\npath = \"{}\"\nactions = [{{ exec = [\"echo\"] }}]",
-        bad.display(),
-    );
-    assert_kinds(&toml, &[IssueKind::PathInaccessible]);
 }
 
 #[test]
@@ -194,64 +175,6 @@ fn duplicate_name_across_enabled_and_disabled_rejected() {
          [[watch]]\nname = \"build\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"v2\"] }}]",
     );
     assert_kinds(&toml, &[IssueKind::DuplicateName]);
-}
-
-/// Dynamic-prefix canonicalisation, the composition payoff: a dynamic pattern's literal prefix is
-/// symlink-resolved at lowering exactly like a static path, so a dynamic watch and a static watch
-/// over the *same* symlinked tree anchor the same Tree branch (they compose).
-#[test]
-fn dynamic_prefix_canonicalises_and_composes_with_static() {
-    let temp_dir = tempfile::tempdir().unwrap();
-    let canonical_root = temp_dir.path().canonicalize().unwrap();
-    let target = canonical_root.join("target");
-    std::fs::create_dir(&target).unwrap();
-    let link = canonical_root.join("link");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-
-    let toml = format!(
-        "[[watch]]\nname = \"dynamic\"\npath = \"{link}/*/log\"\nactions = [{{ exec = [\"echo\"] }}]\n\
-         [[watch]]\nname = \"static\"\npath = \"{link}\"\nactions = [{{ exec = [\"echo\"] }}]",
-        link = link.display(),
-    );
-    let config = Config::from_str(&toml).unwrap();
-    let request = |name: &str| config.watches().get(name).expect("the file enables both");
-
-    // Both anchors resolved through the symlink onto the same canonical branch.
-    let WatchTarget::Pattern(pattern) = &request("dynamic").target else {
-        panic!("a glob path is a dynamic target");
-    };
-    assert_eq!(
-        pattern.prefix.as_path(),
-        target,
-        "the dynamic pattern's literal prefix resolves to the link target",
-    );
-    let WatchTarget::Path(path) = &request("static").target else {
-        panic!("a literal path is a static target");
-    };
-    assert_eq!(
-        path, &pattern.prefix,
-        "the static sibling resolves to the same target — they compose"
-    );
-}
-
-/// A dynamic pattern whose literal prefix genuinely faults — here ENOTDIR, the prefix traversing a
-/// regular file — fails to load with the same fatal [`IssueKind::PathInaccessible`] a static path
-/// produces. Canonicalisation is symmetric across the static/dynamic split: a prefix that cannot
-/// resolve is a load error, not a silent runtime park.
-#[test]
-fn dynamic_prefix_inaccessible_is_fatal() {
-    let temp_dir = tempfile::tempdir().unwrap();
-    let file = temp_dir.path().join("not-a-dir");
-    std::fs::write(&file, b"x").unwrap();
-    // Literal prefix `<file>/sub` descends through a regular file → ENOTDIR (non-`NotFound`).
-    let toml = format!(
-        "[[watch]]\nname = \"d\"\npath = \"{}/sub/*.log\"\nactions = [{{ exec = [\"echo\"] }}]",
-        file.display(),
-    );
-    let errors = validation_errors(Config::from_str(&toml).unwrap_err());
-    assert_eq!(errors.len(), 1, "got {errors:?}");
-    assert_eq!(errors[0].kind, IssueKind::PathInaccessible);
-    assert_eq!(errors[0].field, "path");
 }
 
 #[test]

@@ -111,6 +111,15 @@ impl WatchTarget {
             Self::Pattern(pattern) => &pattern.prefix,
         }
     }
+
+    /// [`Self::path`], to move where the request attaches: a pattern keeps its chain.
+    #[must_use]
+    pub const fn path_mut(&mut self) -> &mut AttachPath {
+        match self {
+            Self::Path(path) => path,
+            Self::Pattern(pattern) => &mut pattern.prefix,
+        }
+    }
 }
 
 /// One watch an operator wants, by its name: its target, and its knobs said once.
