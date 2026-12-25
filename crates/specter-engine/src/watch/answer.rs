@@ -11,7 +11,7 @@ use crate::watch::turn::Turn;
 use crate::watch::{Seat, WatchState};
 use specter_core::{
     Denial, Diagnostic, EntryPath, NonEmptyPathSet, ProbeCorrelation, ProbeFailure, ProbeOutcome,
-    ProofAuthority,
+    ProofAuthority, listing_at,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -112,11 +112,16 @@ impl HeldAnchor {
                 return Ok(WalkAnswer::Gone(Arc::from(root.under(&turn.seat().path))));
             }
             // The root is a directory the walk had cause to read and could not, as one its
-            // certificate names is. Taken for the anchor's, a refusal there would give up a healthy
-            // view.
+            // certificate names is, and what the view holds of it stands in for it, as the walker
+            // has the earlier listing of any other. Taken for the anchor's, a refusal there would
+            // give up a healthy view.
             ProbeOutcome::Failed(ProbeFailure::Denied { .. }) if !root.is_base() => {
-                let unread = BTreeSet::from([Arc::from(root.under(&turn.seat().path))]);
-                return Ok(WalkAnswer::Unread(NonEmptyPathSet::new(unread)));
+                let denied = BTreeSet::from([Arc::from(root.under(&turn.seat().path))]);
+                let held = self.view_dir().and_then(|view| listing_at(view, root.segments()));
+                let Some(listing) = held else {
+                    return Ok(WalkAnswer::Unread(NonEmptyPathSet::new(denied)));
+                };
+                (TreeSnapshot::Dir(Arc::clone(listing)), ProofAuthority::certify(denied))
             }
             ProbeOutcome::Failed(failure) => {
                 turn.say(Diagnostic::ProbeFailed { watch: turn.reference(), failure });

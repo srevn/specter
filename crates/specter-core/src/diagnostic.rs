@@ -245,7 +245,7 @@ pub enum Diagnostic {
     },
     /// A read failed at the watch's anchor, or for want of a resource; `failure` says which. A walk
     /// denied its root below the anchor is an unread directory instead
-    /// ([`Self::QuiescenceUnreadable`]).
+    /// ([`Self::QuiescenceUnreadable`], [`Self::DiscoveryDenied`]).
     ProbeFailed {
         #[serde(flatten)]
         watch: WatchRef,
@@ -396,12 +396,13 @@ pub enum Diagnostic {
         watch: WatchRef,
         first_unread: LossyPath,
     },
-    /// A walk could not read `unread`, a directory it had cause to read, named once a burst. Before
-    /// a fire it is named at the first answer that meets it, and again where it joins anew after a
-    /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
-    /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
-    /// not read again: it commits nothing, and what its run absorbed, or a forced run left owed, is
-    /// the next burst's to read, whose reads name it again.
+    /// A walk of a watch that runs could not read `unread`, a directory it had cause to read, named
+    /// once a burst: a dynamic watch goes on without one ([`Self::DiscoveryDenied`]). Before a fire
+    /// it is named at the first answer that meets it, and again where it joins anew after a read
+    /// that read all it was sent for; the burst reads again a `settle` later, to its deadline, where
+    /// [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is not
+    /// read again: it commits nothing, and what its run absorbed, or a forced run left owed, is the
+    /// next burst's to read, whose reads name it again.
     QuiescenceUnreadable {
         #[serde(flatten)]
         watch: WatchRef,

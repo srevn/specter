@@ -1024,6 +1024,46 @@ fn an_entry_in_doubt_below_a_closed_directory_is_watched_again_once_it_opens() {
     assert_eq!(harness.watch("disc").unwatched().entries.count, 0, "each holds its watch");
 }
 
+/// A walk rooted at a directory it cannot even look up, one above it closed, is short of that one
+/// as of any it meets on its way: asked for again, it is found where it opens in time, and at the
+/// ceiling it is named once, by its own path, and gone on without.
+#[test]
+fn a_walk_whose_root_may_not_be_read_goes_on_without_it() {
+    for opens in [true, false] {
+        let mut harness = Harness::new(["/srv/x/y/"]);
+        harness.attach(discovery_request("disc", "/srv/*/*/log"));
+        harness.read("disc");
+        // Made by a process that holds `y` open.
+        harness.disk_mut().create("/srv/x/y/log/");
+        harness.disk_mut().close("/srv/x");
+        harness.inject("/srv/x/y", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.advance_to_read("disc");
+        assert_eq!(root_path(harness.request("disc")), Path::new("/srv/x/y"));
+
+        let look = harness.read("disc");
+        if opens {
+            harness.disk_mut().open("/srv/x");
+        }
+        let steps = conclude_by_the_deadline(&mut harness, "disc");
+
+        assert_eq!(said_of_reads(&[look]), [""; 0], "opens: {opens}");
+        let template = harness.watch("disc").id();
+        let minted: Vec<_> = steps.iter().flat_map(mints).collect();
+        let named = Diagnostic::DiscoveryDenied {
+            watch: harness.watch("disc").reference(),
+            path: path("/srv/x/y"),
+        };
+        if opens {
+            assert_eq!(minted, [(template, path("/srv/x/y/log"), MintEntry::Appeared)]);
+            assert_eq!(said_of_reads(&steps), [""; 0]);
+        } else {
+            assert!(minted.is_empty(), "{minted:?}");
+            assert_eq!(said_of_reads(&steps), ["discovery_denied"]);
+            assert!(steps.iter().any(|out| out.diagnostics.contains(&named)));
+        }
+    }
+}
+
 /// Two dynamic watches on one pattern each walk it, and each one's pass mints its own watch at the
 /// match, on a tree of its own; a match made later is minted once by each one's next pass.
 #[test]
