@@ -67,9 +67,9 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 /// the reactor fails. A second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] exits the
 /// process ([`resolve_signal`]). The first SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms
 /// `first_termination`, and the driver keeps ticking: a mutating verb is refused with
-/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`] and a reload takes nothing, while effect
-/// completions and probe responses arriving during the actuator's SIGTERM → grace → SIGKILL →
-/// reap-drain pipeline continue to flow through [`EngineDriver::forward`].
+/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`], a reload takes nothing and no walk's answer
+/// is stepped, so no run starts, while effect completions arriving during the actuator's SIGTERM →
+/// grace → SIGKILL → reap-drain pipeline continue to flow through [`EngineDriver::forward`].
 /// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
 /// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
 /// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
@@ -615,6 +615,53 @@ settle    = "50ms"
             ControlFlow::Continue(()),
             "post-SIGINT tick continues — the actuator-gone signal has not landed",
         );
+    }
+
+    /// Once a stop has begun a walk's answer starts no run, which the actuator would drop: none is
+    /// handed over, and none is said. What falls due is taken still, here the deadline of the burst
+    /// that waits: left, it would have every poll of the grace wait for nothing. With no stop begun
+    /// the answer runs.
+    #[test]
+    fn a_walks_answer_runs_nothing_once_a_stop_has_begun() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        for (stopping, runs) in [(false, 1), (true, 0)] {
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            let request = request("w", "/w");
+            let ms = Duration::from_millis;
+            let settle = SettleSpec { settle: ms(1), max_settle: ms(5) };
+            let mut harness = Harness::new(["/w/a"]);
+            harness.attach(WatchRequest {
+                parameters: WatchParameters { settle, ..request.parameters },
+                ..request
+            });
+            harness.read("w");
+            harness.disk_mut().write("/w/a", 1);
+            harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+            harness.advance_to_read("w");
+            let read = harness.request("w");
+            let (owner, correlation) = (read.owner, read.correlation);
+            let outcome = harness.disk().probe(read);
+            rig.driver.engine = harness.into_engine();
+            if stopping {
+                rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+            }
+            rig.prober_sink
+                .send(ProbeResponse { owner, correlation, outcome })
+                .expect("send into wake'd channel");
+            // The harness's clock starts at the wall's: the deadline falls inside the sleep.
+            std::thread::sleep(ms(10));
+
+            let log = MockLog::default();
+            let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
+
+            assert_eq!(flow, ControlFlow::Continue(()), "stopping = {stopping}");
+            let said =
+                log.take_lines().iter().filter(|(_, l)| l.starts_with("watch_fired")).count();
+            assert_eq!((take_effects(&rig).len(), said), (runs, runs), "stopping = {stopping}");
+            let timeout = rig.driver.block_timeout(Instant::now());
+            assert_eq!(timeout, None, "nothing is left due, stopping = {stopping}");
+        }
     }
 
     /// After the driver observes a SIGINT, the `Reload` verb is refused with

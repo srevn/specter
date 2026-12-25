@@ -101,7 +101,13 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             self.ipc.drain_accept(now);
         }
 
-        // 1. Sensor inputs — fs events + overflows + probe responses.
+        // 1. Sensor inputs — fs events + overflows + probe responses. Once a stop has begun the
+        //    walks' answers are let go: a run starts on one alone, and the actuator starts none.
+        //    The rest is stepped still: what falls due (2), left due, would have each poll wait for
+        //    nothing.
+        if self.first_termination.is_some() {
+            drained.probe_responses.clear();
+        }
         self.drain_sensor_inputs(&mut drained, now);
 
         // 2. What is due — one step takes every burst due at `now`, in the order it fell.
