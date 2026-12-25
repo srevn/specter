@@ -3,6 +3,7 @@
 //! ([`watcher`]); a backend's module asks what its kernel alone does.
 
 mod asks;
+mod departures;
 mod names;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
