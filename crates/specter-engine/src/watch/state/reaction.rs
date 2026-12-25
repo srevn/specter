@@ -1,9 +1,9 @@
 //! What a watch does when its tree settles, and what that keeps: a watch that runs a command keeps
 //! what its runs left and its `absorb` window, and a dynamic watch, which holds a watch a match of
-//! its chain, keeps what it stamps on each and where its enumeration stands.
+//! its chain, keeps what it stamps on each and which lines it has made.
 
 use crate::watch::state::burst::RunEnd;
-use specter_core::{AbsorbMode, ClassSet, MintEntry, ScanConfig, SettleSpec, SubtreeScan};
+use specter_core::{AbsorbMode, ClassSet, ScanConfig, SettleSpec, SubtreeScan};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,18 +24,6 @@ pub(in crate::watch) enum Reaction {
     Spawn(SpawnState),
     /// A dynamic watch: it holds a watch a match of its chain, and runs nothing.
     Mint { spec: MintSpec, state: MintState },
-}
-
-impl Reaction {
-    /// The anchor appeared: a dynamic watch holds a certified set, the empty one, so a match its
-    /// pass finds in a branch that stood appeared ([`MintState::close_enumeration`]).
-    pub(in crate::watch) const fn note_appeared(&mut self) {
-        // Its pass could not read this off its Seed: a cold Seed an event interrupts has its window
-        // opened too.
-        if let Self::Mint { state, .. } = self {
-            state.close_enumeration();
-        }
-    }
 }
 
 /// What a watch that runs keeps at rest: what its runs left, its `absorb` window, and the bursts it
@@ -196,35 +184,15 @@ impl MintNarration {
     }
 }
 
-/// What a dynamic watch keeps beside its [`MintSpec`]: how its next miss enters, and which lines it
-/// has made. It lives as long as the watch, and changes through its own edges alone.
-#[derive(Debug)]
+/// What a dynamic watch keeps beside its [`MintSpec`]: which lines it has made, none at its founding.
+/// It lives as long as the watch, and changes through its own edge alone.
+#[derive(Debug, Default)]
 pub(in crate::watch) struct MintState {
-    /// How a terminus the dynamic watch has not minted enters its set, in a branch the daemon had
-    /// read: `Enumerated` until it holds a certified set — a completed pass's, or the empty one of
-    /// a prefix seen absent — and `Appeared` ever after. It never reopens: the matches it is read
-    /// against outlive anchor loss, overflow and baseline clears, so a miss after a blind window
-    /// did appear in it.
-    miss: MintEntry,
     /// The [`MintNarration`]s made, one bit each.
     narrated: u8,
 }
 
-/// A dynamic watch's state at its founding: its enumeration open, no line made.
-impl Default for MintState {
-    fn default() -> Self {
-        Self { miss: MintEntry::Enumerated, narrated: 0 }
-    }
-}
-
 impl MintState {
-    /// How a terminus the dynamic watch has not minted enters its set, where the daemon had read
-    /// the branch it sits in.
-    #[must_use]
-    pub(in crate::watch) const fn miss(&self) -> MintEntry {
-        self.miss
-    }
-
     /// Whether the dynamic watch makes `what` now: `true` the first time, `false` ever after — the
     /// check and the record are one edge, so a line is made once in its lifetime by construction.
     pub(in crate::watch) const fn narrate_once(&mut self, what: MintNarration) -> bool {
@@ -232,19 +200,11 @@ impl MintState {
         self.narrated |= what.bit();
         first
     }
-
-    /// The dynamic watch holds a certified set: from now on a miss in a branch the daemon had read
-    /// is an appearance ([`Self::miss`]). Idempotent. A set is certified by a pass that walked a
-    /// certified snapshot, or by a prefix seen absent — the empty set; a pass that walked nothing
-    /// established none.
-    pub(in crate::watch) const fn close_enumeration(&mut self) {
-        self.miss = MintEntry::Appeared;
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AbsorbMode, MintEntry, MintNarration, MintState, SpawnState};
+    use super::{AbsorbMode, MintNarration, MintState, SpawnState};
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
 
@@ -296,17 +256,5 @@ mod tests {
         assert!(!state.narrate_once(MintNarration::FanoutThreshold));
         assert!(state.narrate_once(MintNarration::UnsupportedAnchorKind));
         assert!(!state.narrate_once(MintNarration::UnsupportedAnchorKind));
-    }
-
-    /// A fresh dynamic watch's miss is an enumeration; closing its enumeration makes every later
-    /// miss an appearance, for good.
-    #[test]
-    fn close_enumeration_makes_a_miss_an_appearance_for_good() {
-        let mut state = MintState::default();
-        assert_eq!(state.miss(), MintEntry::Enumerated);
-        state.close_enumeration();
-        assert_eq!(state.miss(), MintEntry::Appeared);
-        state.close_enumeration();
-        assert_eq!(state.miss(), MintEntry::Appeared);
     }
 }

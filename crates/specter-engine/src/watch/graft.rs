@@ -2,7 +2,7 @@
 //! a later one grafted onto the view, and the view let go.
 
 use crate::tree::ClaimKey;
-use crate::watch::state::{HeldAnchor, TreeSnapshot, diff_tree};
+use crate::watch::state::{HeldAnchor, PathSet, TreeSnapshot, diff_tree};
 use crate::watch::turn::Turn;
 use smallvec::SmallVec;
 use specter_core::{
@@ -32,8 +32,8 @@ impl HeldAnchor {
     /// in, whatever its hash ([`TreeSnapshot::splice`]), the claims under the root's slot brought
     /// to it. The entries it dropped let theirs go ([`release_deleted`]), those it added claim theirs
     /// as it lists them ([`claim_created`]), and those it still shows that the Tree holds departed
-    /// ask again ([`claim_departed`]). A file anchor's view lists no entry, and has no claim to
-    /// bring.
+    /// ask again, but at or under `unread`, the directories the walk could not read
+    /// ([`claim_departed`]). A file anchor's view lists no entry, and has no claim to bring.
     ///
     /// Hands back what it moved; `None` where the watch holds no view, the view no place for the
     /// answer, or the Tree no slot, which changes nothing and says nothing: its caller's breach. A
@@ -42,7 +42,7 @@ impl HeldAnchor {
     /// own claim holding each.
     #[must_use]
     pub(super) fn graft(
-        &mut self, root: &EntryPath, answer: &TreeSnapshot, turn: &mut Turn<'_>,
+        &mut self, root: &EntryPath, answer: &TreeSnapshot, unread: &PathSet, turn: &mut Turn<'_>,
     ) -> Option<Commit> {
         // Before any release or claim, so an answer the view holds no place for leaves the Tree as
         // it is. The root's slot is found, never made: the root is the anchor, or a directory the
@@ -59,7 +59,7 @@ impl HeldAnchor {
             // they are the entries the view still shows.
             release_deleted(&diff, base, turn);
             claim_created(&diff, base, listing, turn);
-            claim_departed(base, turn);
+            claim_departed(base, unread, turn);
         }
         self.install_view(view);
         Some(Commit { prior, diff })
@@ -220,13 +220,21 @@ fn claim_created(diff: &Diff, base: ResourceId, answer: &DirSnapshot, turn: &mut
 /// file system hands a freed inode number back, so an entry made again diffs as modified, or not at
 /// all, and no claim of it leaves or arrives. The anchor is no entry of the view: a hold in doubt
 /// asks for its watch ([`crate::Engine::descend`]).
-fn claim_departed(base: ResourceId, turn: &mut Turn<'_>) {
+///
+/// A directory of `unread` the commit shows as it was last read, so of what lies at or under it it
+/// shows nothing: that is left departed for the answer that reads it. Asked for now it would be
+/// refused, and a refused slot is asked for by no commit after.
+fn claim_departed(base: ResourceId, unread: &PathSet, turn: &mut Turn<'_>) {
     let key = ClaimKey::Descendant(turn.id());
     let tree = turn.tree();
     let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
         .departed()
         .filter(|&resource| resource == base || tree.ancestors(resource).any(|above| above == base))
-        .filter_map(|resource| Some((resource, *tree.get(resource)?.claims().get(&key)?)))
+        .filter_map(|resource| {
+            let slot = tree.get(resource)?;
+            let mask = *slot.claims().get(&key)?;
+            (!unread.any_at_or_above(slot.path())).then_some((resource, mask))
+        })
         .collect();
     for (resource, mask) in departed {
         turn.claim(resource, ClaimKey::Descendant, mask);
@@ -240,7 +248,7 @@ mod tests {
     use crate::step::Step;
     use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
     use crate::tree::ClaimKey;
-    use crate::watch::state::{HeldAnchor, TreeSnapshot};
+    use crate::watch::state::{HeldAnchor, PathSet, TreeSnapshot};
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{
@@ -277,7 +285,7 @@ mod tests {
         let commit = engine
             .lend(watch, &mut step, |state, turn| {
                 let held = state.held_mut().expect("it holds its anchor");
-                held.graft(&entry_path(root), answer, turn)
+                held.graft(&entry_path(root), answer, &PathSet::default(), turn)
             })
             .expect("attached");
         (commit, step)

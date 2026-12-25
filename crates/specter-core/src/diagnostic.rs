@@ -81,15 +81,16 @@ pub enum AbsorbMode {
 
 crate::words!(AbsorbMode { ConsumeOnFirst: "consume_on_first", PersistUntil: "persist_until" });
 
-/// How a terminus entered a template's match set — what a mint's Seed owes, and what
+/// How a match entered its dynamic watch's set — what its own watch's first read owes, and what
 /// [`Diagnostic::DiscoveryMinted`] says of it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MintEntry {
-    /// Found by an enumeration — before the template holds a certified set, or in a branch the daemon
-    /// could not read until now. It may predate the watch, so its Seed pins cold.
+    /// It stood there as the dynamic watch attached: that one's first read listed it, or it lies in
+    /// a directory that stood closed to the daemon then and has opened since. It may predate the
+    /// watch, so its Seed pins cold.
     Enumerated,
-    /// Missing from a set the template held certified, in a branch the daemon had read: it appeared
-    /// under watch, and its Seed owes the first fire.
+    /// It appeared since, alone or with a directory that did, one that came closed among them: its
+    /// Seed owes the first fire.
     Appeared,
 }
 
@@ -485,9 +486,9 @@ pub enum Diagnostic {
         #[serde(flatten)]
         watch: WatchRef,
     },
-    /// A pass of the dynamic watch matched `path` and minted a watch for it. `kind` is the kind the
-    /// Tree stamped on the match's slot; `entry` is how the match entered the dynamic watch's set —
-    /// an enumeration pins cold, an appearance owes its first fire — so the line answers "why did /
+    /// The dynamic watch matched `path` and minted a watch for it. `kind` is the kind the Tree
+    /// stamped on the match's slot; `entry` is how the match entered the dynamic watch's set — an
+    /// enumeration pins cold, an appearance owes its first fire — so the line answers "why did /
     /// didn't this mint react".
     DiscoveryMinted {
         #[serde(flatten)]
@@ -514,10 +515,10 @@ pub enum Diagnostic {
         watch: WatchRef,
         count: usize,
     },
-    /// A discovery pass went on without the directory at `path`, which its walk had cause to read
-    /// and could not: the dynamic watch's matches there are unknown until the directory can be read,
-    /// and the matches it minted beneath it stand as they are. One a dynamic watch and directory,
-    /// at the discovery burst's ceiling.
+    /// A burst of the dynamic watch ended without the directory at `path`, which its walks had cause
+    /// to read and could not, though it asked until its ceiling: its matches there are unknown until
+    /// the directory can be read, and those it minted beneath it stand as they are. One a burst and
+    /// directory.
     DiscoveryDenied {
         #[serde(flatten)]
         watch: WatchRef,

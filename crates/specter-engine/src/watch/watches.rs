@@ -342,7 +342,7 @@ impl Watches {
     ///
     /// Nothing else of it moves: neither its seat, so each match a dynamic watch holds reads its
     /// tree as it did, nor its state, so what its runs left stands through a swap of its program,
-    /// and so does a dynamic watch's enumeration: a match that appears after the edit is still an
+    /// and so does what a dynamic watch has read: a match that appears after the edit is still an
     /// appearance.
     #[must_use]
     pub(crate) fn rebind(&mut self, id: WatchId, parameters: &WatchParameters) -> Option<&Watch> {
@@ -415,7 +415,7 @@ mod tests {
     use crate::tree::Tree;
     use crate::watch::state::{
         AnchorState, AwaitVerdict, DISCOVERY_SETTLE, DescentFinding, DescentState, EntryNote,
-        FireHistory, HeldAnchor, NoteOrigin, Reach, Reaction, Run, RunEnd,
+        FireHistory, HeldAnchor, MintNarration, NoteOrigin, Reach, Reaction, Run, RunEnd,
     };
     use crate::watch::tests::{reason, run, walk};
     use crate::watch::{Watch, WatchOrigin, WatchState};
@@ -878,8 +878,8 @@ mod tests {
 
     /// A dynamic watch's rebind writes the parameters each of its matches runs, through it, and moves
     /// no other watch — an operator's, or another dynamic watch's match at one of its paths; what
-    /// the dynamic watch reads its tree under, what its own walk is timed by and its enumeration
-    /// stand, as does each match's history.
+    /// the dynamic watch reads its tree under, what its own walk is timed by and the lines it has
+    /// made stand, as does each match's history.
     #[test]
     fn a_dynamic_watchs_rebind_reaches_its_matches_and_nothing_beside() {
         let (mut tree, resource) = tree_with("srv");
@@ -894,10 +894,14 @@ mod tests {
         let op = watches.insert(&mut tree, declared("op", resource));
         let beside = [other_a, op];
         record_fired(&mut watches, a, NonZeroU32::MIN, Instant::now());
-        watches.lend(disc, |watch, _| match &mut watch.state.reaction {
-            Reaction::Mint { state, .. } => state.close_enumeration(),
-            Reaction::Spawn(_) => panic!("a dynamic watch mints"),
-        });
+        // Whether `disc` makes a line it makes once: now, where it has not.
+        let makes_its_line = |watches: &mut Watches| {
+            watches.lend(disc, |watch, _| match &mut watch.state.reaction {
+                Reaction::Mint { state, .. } => state.narrate_once(MintNarration::FanoutThreshold),
+                Reaction::Spawn(_) => panic!("a dynamic watch mints"),
+            })
+        };
+        assert_eq!(makes_its_line(&mut watches), Some(true));
 
         let program = anchor_request("w", "/w").parameters.spawn.program().clone();
         let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
@@ -925,12 +929,9 @@ mod tests {
         );
         let request = discovery_request("disc", "/srv/*");
         assert!(dynamic.sits_as(&request), "what it reads its tree under and stamps stands");
-        let Reaction::Mint { state, .. } = &dynamic.state.reaction else {
-            panic!("a dynamic watch mints");
-        };
-        assert_eq!(state.miss(), MintEntry::Appeared, "its enumeration stands");
         let filed = watches.get(a).expect("filed");
         assert_eq!(filed.origin.minted_by(), Some(disc), "a match runs through it still");
         assert_eq!(history(filed).fire_count, 1, "a match's history stands");
+        assert_eq!(makes_its_line(&mut watches), Some(false), "a line it has made is made");
     }
 }

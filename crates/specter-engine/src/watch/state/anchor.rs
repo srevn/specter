@@ -7,7 +7,7 @@ use crate::watch::state::burst::{
     ActiveBurst, AwaitVerdict, Deadline, NoteOrigin, PostFireBurst, PostFirePhase, PreFireBurst,
     PreFirePhase, Reach, Run, StableReason, Walk, WindowOpening,
 };
-use crate::watch::state::debt::{EntryNote, PathScope, ViewDebt};
+use crate::watch::state::debt::{EntryNote, PathScope, PathSet, ViewDebt};
 use crate::watch::state::reaction::SpawnState;
 use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
@@ -484,17 +484,19 @@ impl HeldAnchor {
         self.debt.sort(diff, base, prior, answer, proof)
     }
 
-    /// The walk in flight read, and its answer is in the view: it is finished
-    /// ([`PreFireBurst::finish_walk`]), and the window opens at `now` where what it shows asks for
-    /// quiet, by `origin` ([`Self::sort_diff`], [`Baseline::appearance`]). Hands back why that
-    /// concludes the burst, where it does ([`PreFireBurst::verdict`]), judged once noted: what was
-    /// read may have opened the window again.
+    /// The walk in flight read, but for `unread`, and its answer is in the view: it is finished
+    /// ([`PreFireBurst::finish_walk`]), each of `unread` is unread from now on, or still, and the
+    /// window opens at `now` where what the answer shows asks for quiet, by `origin`
+    /// ([`Self::sort_diff`], [`Baseline::appearance`]). Hands back why that concludes the burst,
+    /// where it does ([`PreFireBurst::verdict`]), judged once noted: what was read may have opened
+    /// the window again.
     #[must_use]
     pub(in crate::watch) fn note_walk_read(
-        &mut self, origin: Option<WindowOrigin>, now: Instant, spec: SettleSpec,
+        &mut self, unread: PathSet, origin: Option<WindowOrigin>, now: Instant, spec: SettleSpec,
     ) -> Option<StableReason> {
         let (debt, burst) = self.pre_fire_mut()?;
         burst.finish_walk(debt, now);
+        debt.join_unread(unread);
         if let Some(origin) = origin {
             burst.opened = Some(WindowOpening { at: now, origin });
         }
@@ -514,9 +516,10 @@ impl HeldAnchor {
         }
     }
 
-    /// The walk in flight could not read what it was sent for, as said at `now`: that is named again,
-    /// and the next read waits a `settle`. A read that could not be taken asks for a read, not for
-    /// quiet: the window stays as it was.
+    /// The walk in flight could not read all it was sent for, as said at `now`: what no answer took
+    /// in is named again, and the next read waits a `settle`, for the window may have closed, and
+    /// would hold it back no more. A read that could not be taken asks for a read, not for quiet:
+    /// the window stays as it was.
     pub(in crate::watch) fn note_walk_unread(&mut self, now: Instant, spec: SettleSpec) {
         if let Some((debt, burst)) = self.pre_fire_mut() {
             debt.name_covered();
@@ -546,15 +549,14 @@ impl HeldAnchor {
         }
     }
 
-    /// The burst, concluded by `reason`, starts no run: what the conclusion proved is owed no more
-    /// ([`ViewDebt::discharge`]), `baseline` is the view from now on, whatever was said of it since,
-    /// and the burst ends ([`Self::end_burst`]). One over no view, a first read's in flight, has
-    /// concluded on nothing: its caller's breach, as one past its fire is.
+    /// The burst, concluded by `reason`, starts no run: `baseline` is the view from now on, whatever
+    /// was said of it since, and the burst is over ([`Self::discharge_burst`]). One over no view, a
+    /// first read's in flight, has concluded on nothing: its caller's breach, as one past its fire
+    /// is.
     pub(in crate::watch) fn pin_burst(
         &mut self, reason: &StableReason, baseline: &mut Baseline, now: Instant, spec: SettleSpec,
     ) {
-        let Self { view: AnchorView::Read(view), debt, burst: Some(ActiveBurst::PreFire(_)) } =
-            self
+        let Self { view: AnchorView::Read(view), burst: Some(ActiveBurst::PreFire(_)), .. } = self
         else {
             debug_assert!(
                 false,
@@ -563,8 +565,16 @@ impl HeldAnchor {
             );
             return;
         };
-        debt.discharge(reason);
         *baseline = Baseline::Snapshot(view.clone());
+        self.discharge_burst(reason, now, spec);
+    }
+
+    /// The burst, concluded by `reason`, is over with nothing run: what the conclusion proved is
+    /// owed no more ([`ViewDebt::discharge`]), and the burst ends ([`Self::end_burst`]).
+    pub(in crate::watch) fn discharge_burst(
+        &mut self, reason: &StableReason, now: Instant, spec: SettleSpec,
+    ) {
+        self.debt.discharge(reason);
         self.end_burst(now, spec);
     }
 

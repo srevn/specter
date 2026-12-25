@@ -78,14 +78,14 @@ impl Engine {
     }
 
     /// `template` mints a match at `terminus`, entering its set as `entry`: the one way a match comes
-    /// to be ([`Watches::mint`]). `terminus` is a live slot the view of `template` was resolved to
-    /// ([`crate::discovery::MatchSet`]), which lists it as `kind`, and `template` holds no match
-    /// there (the pass's dedup); nothing is resolved or parsed here.
+    /// to be ([`Watches::mint`]). `terminus` is the slot of a match the view of `template` lists as
+    /// `kind` ([`crate::discovery::MatchSet`]), and `template` holds none there
+    /// ([`Self::mint_matches`]); nothing is resolved or parsed here.
     ///
     /// The match takes its listing's word for its anchor and no look: it claims the terminus
     /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer.
     ///
-    /// It is said as any watch that attaches is, and the pass's line of it last
+    /// It is said as any watch that attaches is, and its dynamic watch's line of it last
     /// ([`Diagnostic::DiscoveryMinted`]).
     pub(crate) fn mint(
         &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
@@ -95,10 +95,10 @@ impl Engine {
             self.watches.get(template).map(|dynamic| dynamic.reference(template)),
             self.watches.mint(&mut self.tree, template, terminus, entry),
         ) else {
-            // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
+            // The next pass lists it still and mints it, though as one that appeared.
             debug_assert!(
                 false,
-                "mint: the pass hands over a live dynamic watch and terminus \
+                "mint: its caller hands over a live dynamic watch and terminus \
                  (template = {template:?}, terminus = {terminus:?})",
             );
             return;

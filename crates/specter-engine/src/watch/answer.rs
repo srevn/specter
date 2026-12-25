@@ -4,7 +4,7 @@
 use crate::discovery::MatchSet;
 use crate::watch::graft::Commit;
 use crate::watch::state::{
-    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, Reaction,
+    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathSet, Reaction,
     StableReason, TreeSnapshot,
 };
 use crate::watch::turn::Turn;
@@ -20,8 +20,10 @@ use std::sync::Arc;
 /// What a walk's answer says of its watch's tree, whatever the walk was sent for.
 #[derive(Debug)]
 enum WalkAnswer {
-    /// The walk read all it was sent for: the tree at its root.
-    Read(EntryPath, TreeSnapshot),
+    /// The walk read all it was sent for: the tree at its root. Or all but `unread`, directories
+    /// that bound the proof and make no hole in it ([`Denial::Bound`]), which the tree holds denied,
+    /// or as they were last read.
+    Read { root: EntryPath, tree: TreeSnapshot, unread: PathSet },
     /// The walk had cause to read these directories and could not; none, where it lacked a resource.
     /// Nothing of its answer is the view: a region no read saw must never become the baseline.
     Unread(Option<NonEmptyPathSet>),
@@ -38,10 +40,15 @@ pub(crate) enum AnswerVerdict {
     Stale,
     /// It is taken in: the burst reads on, or is over.
     Taken,
-    /// It is taken in, and concluded a dynamic watch's burst, which has pinned. The pass it owes is
-    /// the engine's to run, over these, the matches its view lists
-    /// ([`crate::Engine::reconcile_matches`]), and in this step: the slot of a match the watch lacks
-    /// is held by nothing until the pass mints there.
+    /// It is taken in, into the view of a dynamic watch over a tree that moves still. These, of the
+    /// matches that lists, are those that stood there as the watch attached: the engine's to mint
+    /// ([`crate::Engine::mint_matches`]), and in this step, for the baseline holds the directory of
+    /// each as read from now on, and one left to a later answer would be taken for one that appeared.
+    OwesMints(MatchSet),
+    /// It is taken in, and concluded a dynamic watch's burst, which is over, or asks on for a
+    /// directory it could not read. The pass over these, all the matches its view lists, is the
+    /// engine's to run ([`crate::Engine::reconcile_matches`]), and in this step, as
+    /// [`Self::OwesMints`] is.
     OwesPass(MatchSet),
     /// It is taken in, and concluded the burst on a run, which a watch below may hold back. The burst
     /// stands as it concluded until the engine says which ([`crate::Engine::fire`]).
@@ -136,28 +143,24 @@ impl HeldAnchor {
             });
             return self.certify_answer(root, ProbeOutcome::Vanished, turn);
         }
-        match authority {
-            ProofAuthority::Authoritative => Ok(WalkAnswer::Read(root.clone(), tree)),
-            // At its ceiling a bounded proof goes on over what was read, naming what it went on
-            // without, in path order, before the pass that follows.
-            ProofAuthority::Undischarged { denied }
-                if turn.seat().scan_config.denial() == Denial::Bound && self.reads_last() =>
-            {
-                for dir in denied.iter() {
-                    turn.say(Diagnostic::DiscoveryDenied {
-                        watch: turn.reference(),
-                        path: Arc::clone(dir).into(),
-                    });
-                }
-                Ok(WalkAnswer::Read(root.clone(), tree))
+        Ok(match (authority, turn.seat().scan_config.denial()) {
+            (ProofAuthority::Undischarged { denied }, Denial::Hole) => {
+                WalkAnswer::Unread(Some(denied))
             }
-            ProofAuthority::Undischarged { denied } => Ok(WalkAnswer::Unread(Some(denied))),
-        }
+            (ProofAuthority::Undischarged { denied }, Denial::Bound) => {
+                let unread = denied.iter().map(Arc::clone).collect();
+                WalkAnswer::Read { root: root.clone(), tree, unread }
+            }
+            (ProofAuthority::Authoritative, _) => {
+                WalkAnswer::Read { root: root.clone(), tree, unread: PathSet::default() }
+            }
+        })
     }
 
     /// The walk its burst waits for before its fire answered `answer`: what that says is taken in,
-    /// and the burst moves on. It concludes ([`Self::conclude`]); it gives up, where its last read
-    /// could not read ([`Self::reads_last`]); or it reads on ([`Self::read_on`]).
+    /// and the burst moves on. It concludes ([`Self::conclude`], [`Self::match_view`]); it gives
+    /// up, where its last read could not read ([`Self::reads_last`]); or it reads on
+    /// ([`Self::read_on`]).
     fn on_read_answer(
         &mut self, answer: WalkAnswer, baseline: &mut Baseline, reaction: &mut Reaction,
         turn: &mut Turn<'_>,
@@ -166,7 +169,7 @@ impl HeldAnchor {
             // What was read is taken into the view before it is judged, so the watch set follows
             // the tree at the pace of reads: a first answer, the anchor's over no view, is the view
             // whole, and any other is grafted onto it.
-            WalkAnswer::Read(root, tree) => {
+            WalkAnswer::Read { root, tree, unread } => {
                 let Seat { path, scan_config, .. } = turn.seat();
                 let origin = if root.is_base() && self.view().is_none() {
                     // Each entry it shows is seen for the first time, and none could have been
@@ -175,7 +178,8 @@ impl HeldAnchor {
                     let origin = baseline.appearance(path).filter(|_| !tree.is_empty());
                     self.hold_view(tree, turn);
                     origin
-                } else if let Some(Commit { prior, diff }) = self.graft(&root, &tree, turn) {
+                } else if let Some(Commit { prior, diff }) = self.graft(&root, &tree, &unread, turn)
+                {
                     let proof = scan_config.proof_classes();
                     self.sort_diff(&diff, &root.under(path), &prior, &tree, proof)
                 } else {
@@ -187,9 +191,15 @@ impl HeldAnchor {
                     self.abandon_burst(turn.now(), turn.spec());
                     return AnswerVerdict::Taken;
                 };
+                let state = match reaction {
+                    Reaction::Spawn(state) => state,
+                    Reaction::Mint { .. } => {
+                        return self.match_view(origin, &unread, baseline, turn);
+                    }
+                };
                 baseline.note_first_view(self);
-                if let Some(reason) = self.note_walk_read(origin, turn.now(), turn.spec()) {
-                    return self.conclude(reason, baseline, reaction, turn);
+                if let Some(reason) = self.note_walk_read(unread, origin, turn.now(), turn.spec()) {
+                    return self.conclude(reason, baseline, state, turn);
                 }
             }
             // Read again a `settle` on, but where it was the burst's last: the burst gives up rather
@@ -235,8 +245,8 @@ impl HeldAnchor {
         match answer {
             // Never sorted: what the commands wrote unannounced, owed, would restart a burst after
             // each run without end.
-            WalkAnswer::Read(root, tree) => {
-                if self.graft(&root, &tree, turn).is_none() {
+            WalkAnswer::Read { root, tree, unread } => {
+                if self.graft(&root, &tree, &unread, turn).is_none() {
                     debug_assert!(
                         false,
                         "a view holds no place for an answer: {root:?} (watch = {:?})",

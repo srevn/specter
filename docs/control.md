@@ -437,7 +437,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `bound_not_as_read` | debug | A watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
 | `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
 | `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
-| `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one found by a listing (`enumerated`) starts from what it finds, one that appeared under watch (`appeared`) runs. |
+| `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |
 | `discovery_unsupported_anchor_kind` | warn | A dynamic watch's match at `path` is what no watch is put on (`kind`), and holds none. Said once a dynamic watch. |
 | `effect_complete_for_unknown_watch` | warn | A command's end (`outcome`) that no run awaits, for a watch the daemon no longer holds: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |

@@ -407,8 +407,7 @@ impl ScanPath {
     }
 }
 
-/// What a directory the walk could not read means to a shape's proof object, and so what a proof
-/// that still cannot read it does at its ceiling.
+/// What a directory the walk could not read means to a shape's proof object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Denial {
     /// The proof object is content, and a denied directory is a hole in it: the proof refuses.

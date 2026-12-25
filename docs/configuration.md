@@ -231,19 +231,24 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   entries come and go (`structure`) and debounces at a fixed 150ms, with a
   2s ceiling.
 - **What runs.** Matches present when the watch attaches — at start, at the
-  reload that adds or replaces it, at `enable` — do not run its actions. A
-  match that appears later runs them once it settles. A prefix the daemon
-  saw absent delivers what it holds, when it appears, as matches that
-  appeared: they run.
+  reload that adds or replaces it, at `enable` — do not run its actions, and
+  are watched from the walk's first read on. A match that appears later runs
+  them once it settles. A prefix the daemon saw absent delivers what it
+  holds, when it appears, as matches that appeared: they run.
 - **What is skipped.** A match that is a symlink or a special file anchors
   nothing; the first one is named (`discovery_unsupported_anchor_kind`).
-- **A directory the daemon may not read** on the way to the matches is
-  retried until the walk's 2s ceiling, then named (`discovery_denied`) and
-  gone on without: its matches stay unknown until it can be read, and those
-  already matched beneath it are kept. A directory never read is named
-  once; one that was readable before is named again at each walk that has
-  cause to read it — an event naming it, its parent listed after its own
-  listing moved, or a walk of the whole pattern.
+- **A directory the daemon may not read** on the way to the matches holds up
+  no match beside it. It is retried until the walk's 2s ceiling, then named
+  (`discovery_denied`) and gone on without: its matches stay unknown until
+  it can be read, and those already matched beneath it are kept. One never
+  read is named once, and read again at the next change in the directory
+  above it; what it then holds runs only where the directory came after the
+  watch attached, as `cp -a` makes one on Linux, closed to other users until
+  it is full. One that was readable before is named again at each walk that
+  has cause to read it — an event naming it, its parent listed after its own
+  listing moved, or a walk of the whole pattern — and a match made below it
+  while it was closed past the ceiling may stay unknown once it opens, until
+  something changes there again.
 - **Matches come and go.** A match that vanishes leaves with its watch
   (`watch_detached`, `reason=match_vanished`); one replaced at its path keeps
   its watch, as a static watch keeps its own across a replace. Commands a

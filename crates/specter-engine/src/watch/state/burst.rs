@@ -459,8 +459,8 @@ impl PreFireBurst {
     /// The walk in flight is done with what it was sent for, by its answer at `now`: that was read,
     /// or went with the walk's root. It is owed every later closing read ([`ViewDebt::owe_covered`]).
     /// A look paces the next read ([`Self::pace`]). A closing read was sent for every directory no
-    /// walk could read — they are its own chains, which an unread walk named again — so none is
-    /// unread, and one that closes again is named again.
+    /// walk could read ([`ViewDebt::closing_read`]), so none is unread but what its answer says is,
+    /// and one that closes again is named again.
     pub(super) fn finish_walk(&mut self, debt: &mut ViewDebt, now: Instant) {
         debt.owe_covered();
         match self.phase {

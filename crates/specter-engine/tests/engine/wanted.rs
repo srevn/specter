@@ -245,7 +245,7 @@ fn a_removed_dynamic_watch_cascades() {
 
 /// An edit of a dynamic watch's parameters rebinds it and each watch it minted in place: one line,
 /// no watch asked for again or let go, each match keeping its number, and a match's next run runs
-/// the new program. Its enumeration stands closed: a match made after the edit is an appearance.
+/// the new program. What it has read stands: a match made after the edit is an appearance.
 #[test]
 fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let mut harness = Harness::new(["/data/a/", "/data/b/"]);

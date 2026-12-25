@@ -1,28 +1,21 @@
-//! What a watch's burst comes to once it concludes: a pin, where it starts no run, or a run, held
-//! back, or awaited past its fire until its commands have ended; a dynamic watch's pass, as it
-//! closes; and the window of an operator's `absorb`, under which a burst that would run pins.
+//! What the burst of a watch that runs comes to once it concludes: a pin, where it starts no run,
+//! or a run, held back, or awaited past its fire until its commands have ended; and the window of
+//! an operator's `absorb`, under which a burst that would run pins.
 
-use crate::discovery::UnsupportedMatch;
 use crate::watch::state::{
-    AnchorState, AwaitVerdict, Baseline, HeldAnchor, MintNarration, Reaction, Run, RunEnd,
-    SpawnState, StableReason,
+    AnchorState, AwaitVerdict, Baseline, HeldAnchor, Reaction, Run, RunEnd, SpawnState,
+    StableReason,
 };
 use crate::watch::turn::Turn;
 use crate::watch::{AnswerVerdict, WatchState};
 use specter_core::{AbsorbMode, CorrelationId, Diagnostic, EffectOutcome};
 use std::time::Duration;
 
-/// A dynamic watch that holds more matches than this makes [`Diagnostic::DiscoveryFanoutThreshold`],
-/// once in its lifetime: the pattern is matching more targets than typical — likely a too-broad
-/// pattern.
-const FANOUT_WARNING_THRESHOLD: usize = 1000;
-
 impl HeldAnchor {
-    /// Its burst concluded by `reason` ([`StableReason`]) over the view its closing read was taken
-    /// into. Where it starts no run the watch settles it alone, and pins ([`Self::pin_burst`]):
+    /// The burst of a watch that runs concluded by `reason` ([`StableReason`]) over the view its
+    /// closing read was taken into. Where it starts no run the watch settles it alone, and pins
+    /// ([`Self::pin_burst`]):
     ///
-    /// - a dynamic watch runs nothing, and owes a pass over the matches its view lists
-    ///   ([`Turn::resolve_matches`]);
     /// - a view its baseline holds ([`Self::differs`]) owes no run, counted where something asked
     ///   the burst for quiet ([`Self::is_asked`]);
     /// - a burst an `absorb` window takes in folds ([`Self::folds`]),
@@ -31,32 +24,22 @@ impl HeldAnchor {
     ///
     /// Any other owes a run, the engine's to hold back or to start ([`crate::Engine::fire`]).
     pub(super) fn conclude(
-        &mut self, reason: StableReason, baseline: &mut Baseline, reaction: &mut Reaction,
+        &mut self, reason: StableReason, baseline: &mut Baseline, state: &mut SpawnState,
         turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
-        let verdict = match reaction {
-            // Read over the baseline the pin then moves to this view, against which no branch would
-            // have opened. A file answers for no match, there or gone, so it owes no pass: one over
-            // an empty set would reap every match the watch holds, and close its enumeration.
-            Reaction::Mint { state, .. } => turn
-                .resolve_matches(self, baseline, state.miss())
-                .map_or(AnswerVerdict::Taken, AnswerVerdict::OwesPass),
-            // Before the `absorb`: a burst that owes no run spends no window.
-            Reaction::Spawn(state) if !self.differs(baseline) => {
-                if self.is_asked() {
-                    state.note_suppressed();
-                }
-                AnswerVerdict::Taken
+        // Before the `absorb`: a burst that owes no run spends no window.
+        if !self.differs(baseline) {
+            if self.is_asked() {
+                state.note_suppressed();
             }
-            Reaction::Spawn(state) if self.folds(state) => {
-                turn.say(Diagnostic::QuiescenceAbsorbed { watch: turn.reference() });
-                state.note_absorb_fold();
-                AnswerVerdict::Taken
-            }
-            Reaction::Spawn(_) => return AnswerVerdict::OwesRun(reason),
-        };
+        } else if self.folds(state) {
+            turn.say(Diagnostic::QuiescenceAbsorbed { watch: turn.reference() });
+            state.note_absorb_fold();
+        } else {
+            return AnswerVerdict::OwesRun(reason);
+        }
         self.pin_burst(&reason, baseline, turn.now(), turn.spec());
-        verdict
+        AnswerVerdict::Taken
     }
 
     /// The run the watch awaited is over, and ended as `end`: the watch keeps how, in `state`, and
@@ -173,39 +156,5 @@ impl WatchState {
         if let Some(held) = self.held_mut().filter(|held| held.is_draining()) {
             held.read_on(turn);
         }
-    }
-
-    /// A dynamic watch's pass is over, and leaves it `minted_count` matches, one kept beneath a
-    /// denied directory among them. It says, each once in its lifetime, that the pass went on without
-    /// a match no watch can anchor, `unsupported` ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]),
-    /// and that its matches grew past [`FANOUT_WARNING_THRESHOLD`]; and its enumeration closes, the
-    /// set the pass leaves being certified.
-    pub(crate) fn close_pass(
-        &mut self, minted_count: usize, unsupported: Option<UnsupportedMatch>, turn: &mut Turn<'_>,
-    ) {
-        let Reaction::Mint { state, .. } = &mut self.reaction else {
-            debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
-            return;
-        };
-        if let Some(UnsupportedMatch { dir, name, kind }) = unsupported
-            && state.narrate_once(MintNarration::UnsupportedAnchorKind)
-            && let Some(dir) = turn.path_of(dir)
-        {
-            turn.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
-                watch: turn.reference(),
-                path: dir.join(name.as_str()).into(),
-                kind,
-            });
-        }
-        // The count first: a pass below the threshold leaves its line unmade.
-        if minted_count > FANOUT_WARNING_THRESHOLD
-            && state.narrate_once(MintNarration::FanoutThreshold)
-        {
-            turn.say(Diagnostic::DiscoveryFanoutThreshold {
-                watch: turn.reference(),
-                count: minted_count,
-            });
-        }
-        state.close_enumeration();
     }
 }

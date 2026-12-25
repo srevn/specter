@@ -111,6 +111,12 @@ impl PathSet {
         self.0.contains(path)
     }
 
+    /// Whether some path of it is `path` or a directory `path` lies under.
+    #[must_use]
+    pub(in crate::watch) fn any_at_or_above(&self, path: &Path) -> bool {
+        path.ancestors().any(|dir| self.contains(dir))
+    }
+
     /// Add every path `other` holds, the two merged in order ([`BTreeSet::append`]): a path added
     /// alone is a search by its components, and ten thousand of them hold an engine step for
     /// milliseconds where a merge walks the two once.
@@ -284,8 +290,9 @@ pub(in crate::watch) struct ViewDebt {
     /// watches and on the read of what no watch speaks for ([`Self::closing_read`]).
     owed: PathScope,
     /// The directories walks had cause to read and could not, since a closing read last read all it
-    /// was sent for: each is named once a burst, as it joins. A look leaves them: it is not sent
-    /// for them.
+    /// was sent for: every closing read of the burst reads each again. Each is named once a burst:
+    /// as it joins, by a watch that runs, and by a dynamic watch as its burst ends over it. A look
+    /// leaves them: it is not sent for them.
     unread: PathSet,
 }
 
@@ -332,8 +339,10 @@ impl ViewDebt {
         PathScope::Paths(self.named.look_chains().collect())
     }
 
-    /// What a closing read reads: every chain named, all that is owed, and what the view holds that
-    /// no watch speaks for — asked of `unwatched` only where less than the whole subtree is owed.
+    /// What a closing read reads: every chain named, all that is owed, each directory no walk could
+    /// read, and what the view holds that no watch speaks for — asked of `unwatched` only where less
+    /// than the whole subtree is owed. A directory the view holds denied no other chain runs through:
+    /// the answer that listed it took in the stamps of those above it.
     #[must_use]
     pub(super) fn closing_read(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
         let PathScope::Paths(owed) = &self.owed else {
@@ -346,6 +355,7 @@ impl ViewDebt {
         };
         read.union(owed.clone());
         read.union(self.named.chains());
+        read.union(self.unread.clone());
         PathScope::Paths(read)
     }
 
@@ -409,6 +419,11 @@ impl ViewDebt {
     /// A walk had cause to read `dir` and could not; returns whether that is news.
     pub(super) fn note_unread(&mut self, dir: &Arc<Path>) -> bool {
         self.unread.insert(Arc::clone(dir))
+    }
+
+    /// The walk in flight had cause to read each of `dirs` and could not.
+    pub(super) fn join_unread(&mut self, dirs: PathSet) {
+        self.unread.union(dirs);
     }
 
     /// Each directory no walk can read is to be named anew.

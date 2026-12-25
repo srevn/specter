@@ -275,19 +275,17 @@ impl WatchState {
     /// While its run is awaited the finding waits for the read after it, which is then of the whole
     /// subtree ([`HeldAnchor::owe_whole`]), and none of this is done.
     fn hold_anchor(&mut self, kind: ResourceKind, turn: &mut Turn<'_>) {
-        let Self { anchor, prefix, baseline, reaction } = self;
+        let Self { anchor, prefix, baseline, .. } = self;
         match anchor {
             AnchorState::Held(held) if held.awaits_run() => held.owe_whole(Some(turn.now())),
             AnchorState::Held(held) => {
                 held.replace(kind).release_view(turn);
                 baseline.note_appeared();
-                reaction.note_appeared();
                 held.read_whole_subtree(baseline.appearance(&turn.seat().path), turn);
             }
             AnchorState::Pending(descent) => {
                 if descent.witness() == DescentWitness::Appeared {
                     baseline.note_appeared();
-                    reaction.note_appeared();
                 }
                 if descent.finding().is_some() {
                     turn.say(Diagnostic::PendingPathMaterialized {

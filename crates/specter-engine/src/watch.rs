@@ -15,6 +15,7 @@ mod answer;
 mod conclusion;
 mod graft;
 mod path;
+mod pattern;
 mod read;
 mod state;
 mod turn;
@@ -343,7 +344,7 @@ mod tests {
     use super::{Watch, WatchOrigin, WatchState};
     use crate::testkit::{MAX_SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
     use crate::watch::state::{
-        AnchorState, Baseline, HeldAnchor, PathScope, Reach, Reaction, Run, SpawnState,
+        AnchorState, Baseline, HeldAnchor, PathScope, PathSet, Reach, Reaction, Run, SpawnState,
         StableReason, TreeSnapshot, Walk,
     };
     use specter_core::testkit::dir_snapshot;
@@ -398,7 +399,8 @@ mod tests {
         held.renew_burst(open.map(|by| WindowOrigin { by, path: None }), born, SETTLE_SPEC);
         held.wait_for_read(Reach::Close, walk(born));
         assert_eq!(held.take_due(SETTLE_SPEC), None, "its bound, over the read in flight");
-        held.note_walk_read(None, born, SETTLE_SPEC).expect("an answer at the bound concludes")
+        held.note_walk_read(PathSet::default(), None, born, SETTLE_SPEC)
+            .expect("an answer at the bound concludes")
     }
 
     /// The fixtures' watch on `/anchor`, at `resource`, as it is founded: holding no anchor.

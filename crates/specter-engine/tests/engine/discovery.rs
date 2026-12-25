@@ -1,7 +1,8 @@
-//! A dynamic watch over a stated disk: its walk reads its pattern's chain, and each pass its burst
-//! ends on mints a watch for each match it lacks, cold where its walk first reads the match and an
-//! appearance where the match came under watch, and reaps each one a listing says is gone. A match's
-//! watch runs as any watch does; it outlives its match's loss, and finds its anchor again itself.
+//! A dynamic watch over a stated disk: its walk reads its pattern's chain, and it mints a watch for
+//! each match, cold at the read that first lists one that stood there as it attached, and an
+//! appearance once nothing moves where the match came since; and it reaps each one a listing says
+//! is gone. A match's watch runs as any watch does; it outlives its match's loss, and finds its
+//! anchor again itself.
 
 use super::{detached, path, request, said};
 use specter_core::testkit::{root_path, true_program};
@@ -11,7 +12,7 @@ use specter_core::{
     Sample, SpawnSpec, StateAccount, StateLabel, UnwatchableKind, WatchId, WatchRef, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
-use specter_engine::{Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
+use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -273,13 +274,20 @@ fn a_file_at_the_prefix_mints_nothing_and_says_nothing() {
 
     let pass = harness.read("disc");
 
-    assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
+    let disc = harness.watch("disc");
+    assert_eq!(disc.label(), StateLabel::Idle);
     assert_eq!(pass.diagnostics[..], []);
     assert!(minted(&harness, "disc").is_empty(), "{:?}", minted(&harness, "disc"));
+    let attached_over = disc.baseline();
+    assert!(
+        matches!(attached_over, Baseline::Snapshot(TreeSnapshot::File(_))),
+        "{attached_over:?}"
+    );
 }
 
 /// A file that takes the prefix's name answers for no match, there or gone: the pass over it reaps
-/// nothing, and the watch minted under the directory stands, waiting for its path.
+/// nothing, and the watch minted under the directory stands, waiting for its path; and what was read
+/// of the directory stands, for its return.
 #[test]
 fn a_file_in_the_prefixs_place_reaps_nothing() {
     let mut harness = Harness::new(["/srv/a/"]);
@@ -287,6 +295,7 @@ fn a_file_in_the_prefixs_place_reaps_nothing() {
     harness.read("disc");
     harness.read("disc@/srv/a");
     let a = harness.watch("disc@/srv/a").id();
+    let read = harness.watch("disc").baseline().clone();
 
     harness.disk_mut().remove("/srv");
     harness.disk_mut().create("/srv");
@@ -298,6 +307,7 @@ fn a_file_in_the_prefixs_place_reaps_nothing() {
     let view = harness.watch("disc").view();
     assert!(matches!(view, Some(TreeSnapshot::File(_))), "fixture: it read the file: {view:?}");
     assert!(detached(&pass).is_empty(), "{:?}", pass.diagnostics);
+    assert_eq!(harness.watch("disc").baseline(), &read);
     assert_eq!(harness.watch("disc@/srv/a").id(), a);
     assert_eq!(harness.watch("disc@/srv/a").label(), StateLabel::Pending);
 }
@@ -634,22 +644,28 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     assert!(harness.engine().watch("disc@/srv/b/log").is_none());
 }
 
-/// A pattern goes on without the directories its walk may not read. Each read before its ceiling
-/// names them and is read again; at the ceiling the dynamic watch names each directory, in path
-/// order, before its pass, which mints what was read, cold, and holds the directories as the walk
-/// found them, denied.
+/// The directories its walk may not read hold nobody else up: what a pattern's first answer lists
+/// beside them is minted there, cold. They are held as the walk found them, denied, and asked for
+/// again until the ceiling, where the dynamic watch names each, in path order, and goes on without
+/// it.
 #[test]
-fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
+fn a_pattern_names_what_it_was_denied_at_its_ceiling_and_goes_on() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/x/", "/srv/y/"]);
-    for closed in ["/srv/x", "/srv/y"] {
-        harness.disk_mut().close(closed);
+    let closed = ["/srv/x", "/srv/y"];
+    for dir in closed {
+        harness.disk_mut().close(dir);
     }
+    let attached = harness.now();
     harness.attach(discovery_request("disc", "/srv/*/log"));
 
+    let first = harness.read("disc");
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-    let ceiling = steps.last().expect("a burst reads");
     let template = harness.watch("disc").id();
+    assert_eq!(mints(&first), [(template, path("/srv/a/log"), MintEntry::Enumerated)]);
+    assert!(steps.iter().all(|out| mints(out).is_empty()), "minted once");
+    assert_eq!(harness.now() - attached, Duration::from_secs(2), "the walk's ceiling");
+    let ceiling = steps.last().expect("a burst reads");
     let named: Vec<(WatchId, LossyPath)> = ceiling
         .diagnostics
         .iter()
@@ -658,26 +674,9 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        named,
-        [(template, path("/srv/x")), (template, path("/srv/y"))],
-        "once, at the ceiling, in path order",
-    );
-    let lines = &ceiling.diagnostics;
-    let last_named =
-        lines.iter().rposition(|line| matches!(line, Diagnostic::DiscoveryDenied { .. }));
-    let first_minted =
-        lines.iter().position(|line| matches!(line, Diagnostic::DiscoveryMinted { .. }));
-    assert!(last_named < first_minted, "the lines precede the pass");
-    assert_eq!(
-        mints(ceiling),
-        [(template, path("/srv/a/log"), MintEntry::Enumerated)],
-        "it mints what was read, cold",
-    );
-    assert!(
-        !lines.iter().any(|line| matches!(line, Diagnostic::QuiescenceCeilingUnreadable { .. })),
-        "a pattern does not refuse at its ceiling",
-    );
+    assert_eq!(named, closed.map(|dir| (template, path(dir))), "in path order");
+    assert_eq!(said_of_reads(&[first]), [""; 0], "nothing is said of them before");
+    assert_eq!(said_of_reads(&steps), ["discovery_denied"; 2], "and nothing else is");
     let Some(TreeSnapshot::Dir(view)) = harness.watch("disc").view() else {
         panic!("a walk's view: {:?}", harness.watch("disc").view())
     };
@@ -687,10 +686,10 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
     }
 }
 
-/// An overflow's reseed keeps the view the ceiling committed, the directories it held denied among
-/// it. Where the reseed's walk reads one of them, the same directory, opened, its matches are minted
-/// cold, and a match new beside it an appearance; one it still cannot read, which its view holds
-/// denied, is named no more.
+/// An overflow's reseed keeps the view the ceiling left, the directories it held denied among it.
+/// Where the reseed's walk reads one of them, the same directory, opened, its match is minted at
+/// that answer, cold, and a match new beside it once nothing moves, an appearance. One it still
+/// cannot read, which its view holds denied already, holds the burst no longer and is named no more.
 #[test]
 fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/x/log/", "/srv/y/"]);
@@ -709,23 +708,18 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
 
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-    let [_, close] = &steps[..] else { panic!("two reads: {}", steps.len()) };
+    let [reseed, close] = &steps[..] else { panic!("two reads: {}", steps.len()) };
     let template = harness.watch("disc").id();
-    assert_eq!(
-        mints(close),
-        [
-            (template, path("/srv/b/log"), MintEntry::Appeared),
-            (template, path("/srv/x/log"), MintEntry::Enumerated),
-        ],
-        "the opened branch's match cold, the new one an appearance",
-    );
-    assert_eq!(said_of_reads(&steps), [""; 0], "of one its view holds denied nothing is said");
+    assert_eq!(mints(reseed), [(template, path("/srv/x/log"), MintEntry::Enumerated)]);
+    assert_eq!(mints(close), [(template, path("/srv/b/log"), MintEntry::Appeared)]);
+    assert_eq!(said_of_reads(&steps), [""; 0]);
 }
 
-/// A branch that opens mints cold. The walk's ceiling held `b` and `d` denied; a later walk reads
-/// `b`, the same directory, and `d`, another directory now, beside `c`, new under `/srv`. `b/log`
-/// was first seen when its branch opened, so it is minted an enumeration, its Seed cold; `c/log`
-/// and `d/log` appeared under watch, each minted an appearance, its Seed's window open.
+/// A branch that opens mints cold. The walk's ceiling held `b` and `d` denied; a later walk, a look,
+/// reads `b`, the same directory, and `d`, another directory now, beside `c`, new under `/srv`.
+/// `b/log` was first seen when its branch opened, so it is minted at that look, an enumeration, its
+/// Seed cold; `c/log` and `d/log` appeared under watch, each minted by the pass an appearance, its
+/// Seed's window open.
 #[test]
 fn opened_branch_mints_cold_beside_appearances() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/b/log/", "/srv/d/"]);
@@ -742,17 +736,19 @@ fn opened_branch_mints_cold_beside_appearances() {
         harness.disk_mut().create(entry);
     }
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
-    let out = harness.conclude("disc");
+    harness.advance_to_read("disc");
+    let look = harness.read("disc");
+    let pass = harness.conclude("disc");
 
     let template = harness.watch("disc").id();
+    assert_eq!(mints(&look), [(template, path("/srv/b/log"), MintEntry::Enumerated)]);
     assert_eq!(
-        mints(&out),
+        mints(&pass),
         [
-            (template, path("/srv/b/log"), MintEntry::Enumerated),
             (template, path("/srv/c/log"), MintEntry::Appeared),
             (template, path("/srv/d/log"), MintEntry::Appeared),
         ],
-        "the opened branch an enumeration; a new and a replaced branch appearances",
+        "a new and a replaced branch",
     );
     let opened = |name| match harness.watch(name).state(harness.now()) {
         StateAccount::Batching { burst, .. } | StateAccount::Verifying { burst, .. } => {
@@ -764,6 +760,162 @@ fn opened_branch_mints_cold_beside_appearances() {
     for name in ["disc@/srv/c/log", "disc@/srv/d/log"] {
         assert!(opened(name), "an appearance opens {name}'s Seed's window");
     }
+}
+
+/// What stood there as a pattern's watch attached is what its first walk lists, and a match made
+/// while that walk is out appeared. `a`, which the walk lists, is minted at its answer, cold, though
+/// the change heard meanwhile holds the window open; `b`, which it does not, is minted once nothing
+/// moves, and runs, as what comes while a static watch's first read is out runs it.
+#[test]
+fn a_match_made_while_the_first_walk_is_out_appeared() {
+    let mut harness = Harness::new(["/srv/a/"]);
+    harness.attach(discovery_request("disc", "/srv/*"));
+    let listed = harness.disk().probe(harness.request("disc"));
+    harness.disk_mut().create("/srv/b/");
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    let first = harness.answer("disc", listed);
+    let pass = harness.conclude("disc");
+
+    let template = harness.watch("disc").id();
+    assert_eq!(mints(&first), [(template, path("/srv/a"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&pass), [(template, path("/srv/b"), MintEntry::Appeared)]);
+    assert_eq!(harness.conclude("disc@/srv/b").effects.len(), 1, "the appearance runs its watch");
+}
+
+/// What stood in a closed branch is what its first listing shows, whichever read that is. `b`, closed
+/// as the watch attached, opens holding `old`, and a look lists it: `old` is minted there, cold,
+/// and `new`, made in `b` after that look, appeared, though the burst that listed `b` goes on.
+#[test]
+fn a_match_made_in_a_branch_read_since_it_opened_appeared() {
+    let mut harness = Harness::new(["/srv/b/old"]);
+    harness.disk_mut().close("/srv/b");
+    harness.attach(discovery_request("disc", "/srv/*/*"));
+    conclude_by_the_deadline(&mut harness, "disc");
+    harness.disk_mut().open("/srv/b");
+    harness.disk_mut().create("/srv/c/");
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("disc");
+    let look = harness.read("disc");
+
+    harness.disk_mut().create("/srv/b/new");
+    harness.inject("/srv/b", FsEvent::Changed(ClassSet::STRUCTURE));
+    let pass = harness.conclude("disc");
+
+    let template = harness.watch("disc").id();
+    assert_eq!(mints(&look), [(template, path("/srv/b/old"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&pass), [(template, path("/srv/b/new"), MintEntry::Appeared)]);
+}
+
+/// A closed directory enters as a match does, whenever it opens: past the ceiling, and past a burst
+/// that met it closed still. Where it stood as the watch attached, what it holds is cold, and so is
+/// what a directory closed inside it holds, which no read saw until it was open itself. Where it
+/// came closed, as `cp -a` makes one and keeps it until it is full, both appeared, and run.
+#[test]
+fn a_directory_that_opens_enters_by_whether_it_stood_or_came() {
+    for (stood, entry) in [(true, MintEntry::Enumerated), (false, MintEntry::Appeared)] {
+        let mut harness = Harness::new(["/srv/"]);
+        // `e`, delivered with `o` and before it in path order, stays closed.
+        let deliver = |harness: &mut Harness| {
+            for made in ["/srv/e/", "/srv/o/", "/srv/o/i/", "/srv/o/i/log/"] {
+                harness.disk_mut().create(made);
+            }
+            for closed in ["/srv/e", "/srv/o/i", "/srv/o"] {
+                harness.disk_mut().close(closed);
+            }
+        };
+        // An entry made in `dir` has a burst read what is beside it.
+        let wake = |harness: &mut Harness, dir: &str, made: &str| {
+            harness.disk_mut().create(made);
+            harness.inject(dir, FsEvent::Changed(ClassSet::STRUCTURE));
+            conclude_by_the_deadline(harness, "disc")
+        };
+        if stood {
+            deliver(&mut harness);
+        }
+        harness.attach(discovery_request("disc", "/srv/*/*/log"));
+        conclude_by_the_deadline(&mut harness, "disc");
+        if !stood {
+            deliver(&mut harness);
+            harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+            conclude_by_the_deadline(&mut harness, "disc");
+        }
+        let between = wake(&mut harness, "/srv", "/srv/y/");
+        assert_eq!(said_of_reads(&between), [""; 0], "premise: a burst that names it no more");
+
+        harness.disk_mut().open("/srv/o");
+        wake(&mut harness, "/srv", "/srv/z/");
+        harness.disk_mut().open("/srv/o/i");
+        let opened = wake(&mut harness, "/srv/o", "/srv/o/z/");
+
+        let template = harness.watch("disc").id();
+        let minted: Vec<_> = opened.iter().flat_map(mints).collect();
+        assert_eq!(minted, [(template, path("/srv/o/i/log"), entry)], "stood: {stood}");
+        let ran = harness.conclude("disc@/srv/o/i/log").effects.len();
+        assert_eq!(ran, usize::from(!stood), "stood: {stood}");
+    }
+}
+
+/// A directory asked for again is no motion. Beside one, a match that appears is minted, and one
+/// that is gone reaped, once nothing moves: a discovery settle from the last change, and not at the
+/// ceiling the directory is asked for until. Nor does it hold a look back: `c`, made beside it, is
+/// watched from the look that lists it, and what is made in `c` is looked at as it is heard.
+#[test]
+fn a_closed_directory_holds_up_neither_what_came_nor_what_went() {
+    let mut harness = Harness::new(["/srv/a/log/"]);
+    harness.attach(discovery_request("disc", "/srv/*/log"));
+    harness.read("disc");
+    harness.read("disc@/srv/a/log");
+    let gone = harness.watch("disc@/srv/a/log").reference();
+    for made in ["/srv/b/", "/srv/c/"] {
+        harness.disk_mut().create(made);
+    }
+    harness.disk_mut().close("/srv/b");
+    harness.disk_mut().remove("/srv/a");
+    harness.inject("/srv/a", FsEvent::Gone(Departure::Removed));
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("disc");
+    let mut looks = vec![harness.read("disc")];
+
+    harness.advance(Duration::from_millis(10));
+    harness.disk_mut().create("/srv/c/log/");
+    let changed = harness.now();
+    harness.inject("/srv/c", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("disc");
+    assert_eq!(harness.now(), changed, "it is looked at as it is heard");
+    looks.push(harness.read("disc"));
+    harness.advance_to_read("disc");
+    let close = harness.read("disc");
+
+    assert!(looks.iter().all(|out| mints(out).is_empty() && detached(out).is_empty()), "{looks:?}");
+    let template = harness.watch("disc").id();
+    assert_eq!(mints(&close), [(template, path("/srv/c/log"), MintEntry::Appeared)]);
+    assert_eq!(detached(&close), [(gone, DetachReason::MatchVanished, None)]);
+    assert_eq!(harness.now() - changed, Duration::from_millis(150));
+    assert_eq!(harness.watch("disc").label(), StateLabel::Batching, "`b` is asked for still");
+}
+
+/// A match no event announced, first listed by an answer short of a closed directory beside it, opens
+/// the window as one listed by an answer that read all: the read a settle on mints it.
+#[test]
+fn an_unannounced_match_beside_a_closed_directory_waits_for_quiet() {
+    let mut harness = Harness::new(["/srv/a/"]);
+    harness.attach(discovery_request("disc", "/srv/*/log"));
+    harness.read("disc");
+    // Made in an overflow's window, their notes lost.
+    for made in ["/srv/b/", "/srv/c/", "/srv/c/log/"] {
+        harness.disk_mut().create(made);
+    }
+    harness.disk_mut().close("/srv/b");
+    harness.overflow();
+
+    let reseed = harness.read("disc");
+    harness.advance_to_read("disc");
+    let close = harness.read("disc");
+
+    assert!(mints(&reseed).is_empty(), "{:?}", mints(&reseed));
+    let template = harness.watch("disc").id();
+    assert_eq!(mints(&close), [(template, path("/srv/c/log"), MintEntry::Appeared)]);
 }
 
 /// A directory closed to the walk is asked for again, a settle on, with nothing heard. One that opens
@@ -818,6 +970,58 @@ fn a_closed_directory_as_new_as_its_parent_is_asked_for_again() {
     let minted: Vec<_> = steps.iter().flat_map(mints).collect();
     assert_eq!(minted, [(template, path("/srv/p/b/log"), MintEntry::Appeared)]);
     assert_eq!(harness.conclude("disc@/srv/p/b/log").effects.len(), 1, "what it delivers runs");
+}
+
+/// What was heard below a directory read before and closed since is read once that one opens, as
+/// long as it is asked for. The entry made at the top has each read take `x` too, whose earlier
+/// listing stands in: it names `x` alone, and no stamp on the way to `z` moved. So nothing but the
+/// change heard there sends a walk past `x` and `y`.
+#[test]
+fn a_match_heard_below_a_directory_that_closed_is_found_once_it_opens() {
+    let mut harness = Harness::new(["/srv/x/y/z/"]);
+    harness.attach(discovery_request("disc", "/srv/*/*/*/log"));
+    harness.read("disc");
+    for made in ["/srv/x/y/z/log/", "/srv/w/"] {
+        harness.disk_mut().create(made);
+    }
+    harness.disk_mut().close("/srv/x");
+    for heard in ["/srv/x/y/z", "/srv"] {
+        harness.inject(heard, FsEvent::Changed(ClassSet::STRUCTURE));
+    }
+    for read in ["the look", "the closing read", "one that asks again"] {
+        harness.advance_to_read("disc");
+        assert!(mints(&harness.read("disc")).is_empty(), "{read}");
+    }
+
+    harness.disk_mut().open("/srv/x");
+    let steps = conclude_by_the_deadline(&mut harness, "disc");
+
+    let template = harness.watch("disc").id();
+    let minted: Vec<_> = steps.iter().flat_map(mints).collect();
+    assert_eq!(minted, [(template, path("/srv/x/y/z/log"), MintEntry::Appeared)]);
+}
+
+/// What an overflow puts in doubt at or below a directory that closed is asked for by the answer
+/// that reads it, and by none before: refused on a way that is closed, no commit would ask for it
+/// again. What lies beside it is asked for at once.
+#[test]
+fn an_entry_in_doubt_below_a_closed_directory_is_watched_again_once_it_opens() {
+    let mut harness = Harness::new(["/srv/a/b/", "/srv/x/y/"]);
+    harness.attach(discovery_request("disc", "/srv/*/*/log"));
+    harness.read("disc");
+    harness.disk_mut().close("/srv/x");
+    harness.overflow();
+    let settled = harness.watcher().asks().len();
+
+    harness.read("disc");
+    let first = harness.watcher().asks().len();
+    harness.disk_mut().open("/srv/x");
+    conclude_by_the_deadline(&mut harness, "disc");
+
+    let asks = harness.watcher().asks();
+    assert_eq!(asks[settled..first], ["/srv/a", "/srv/a/b"].map(Path::new));
+    assert_eq!(asks[first..], ["/srv/x", "/srv/x/y"].map(Path::new));
+    assert_eq!(harness.watch("disc").unwatched().entries.count, 0, "each holds its watch");
 }
 
 /// Two dynamic watches on one pattern each walk it, and each one's pass mints its own watch at the

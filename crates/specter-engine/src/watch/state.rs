@@ -19,7 +19,7 @@ pub(super) use burst::{
     WindowOpening,
 };
 pub(crate) use burst::{NoteOrigin, Run, StableReason};
-pub(super) use debt::{EntryNote, PathScope, ViewDebt};
+pub(super) use debt::{EntryNote, PathScope, PathSet, ViewDebt};
 pub use reaction::{AbsorbWindow, FireHistory};
 pub(super) use reaction::{
     DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, Reaction, SpawnState,
@@ -28,15 +28,16 @@ pub use snapshot::TreeSnapshot;
 pub(super) use snapshot::{ViewVerdict, diff_tree};
 
 use smallvec::smallvec;
-use specter_core::{Diff, DirSnapshot, EntryRef, WindowOrigin, WindowTrigger};
+use specter_core::{Diff, DirSnapshot, EntryRef, MintEntry, WindowOrigin, WindowTrigger};
 use std::path::Path;
 use std::sync::Arc;
 
 /// What a burst's view is measured against.
 ///
-/// The tree the last Ok run finished on, its own writes in, or the tree a pin found. The watch's,
-/// not the anchor's: an anchor's loss takes the view and leaves it, so the anchor's return is
-/// measured against what it left.
+/// The tree the last Ok run finished on, its own writes in, or the tree a pin found; a dynamic
+/// watch's, which runs nothing, the tree as last read, by which a match is told to have stood or
+/// appeared (`note_view`). The watch's, not the anchor's: an anchor's loss takes the view and leaves
+/// it, so the anchor's return is measured against what it left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Baseline {
     /// Never read: the watch attached over a tree that was there. Its first view is the baseline,
@@ -44,7 +45,7 @@ pub enum Baseline {
     Unset,
     /// The anchor was seen to appear: all its view holds is new.
     Absent,
-    /// The tree the last Ok run, or pin, left.
+    /// The tree the last Ok run, or pin, left, or a dynamic watch's last read.
     Snapshot(TreeSnapshot),
 }
 
@@ -115,6 +116,27 @@ impl Baseline {
         }
     }
 
+    /// How a match enters its dynamic watch's set where this holds nothing of the way to it: with
+    /// what the watch attached over, where no read has set it, and as one that appeared otherwise.
+    #[must_use]
+    pub(super) const fn mint_entry(&self) -> MintEntry {
+        match self {
+            Self::Unset => MintEntry::Enumerated,
+            Self::Absent | Self::Snapshot(_) => MintEntry::Appeared,
+        }
+    }
+
+    /// A dynamic watch's read is in the view `held` holds: this is that view from now on, but for
+    /// `came`, each path the view holds no listing at that appeared since the watch attached
+    /// ([`Self::move_to`]). So what this holds denied stood there, unread, and what is read in it
+    /// one day stood too; and of a directory that came closed it holds nothing, however long it stays
+    /// so. A file that took the anchor's name is such a path, and leaves this as it is.
+    pub(super) fn note_view(&mut self, held: &HeldAnchor, came: PathSet, base: &Path) {
+        if let Some(view) = held.view() {
+            self.move_to(view, &PathScope::Paths(came), base);
+        }
+    }
+
     /// Past its fire, move to the view `held` holds, but for what is kept of this one as it moves
     /// ([`burst::PostFireBurst::kept`]), each path read under `base`, the watch's
     /// ([`Self::move_to`]): before it a pin takes the view whole ([`HeldAnchor::pin_burst`]). Asked
@@ -140,7 +162,8 @@ impl Baseline {
             *self = Self::Snapshot(view.clone());
             return;
         }
-        // A path is kept where an Effect was handed it, and none is handed before a first view pins.
+        // A path is kept where an Effect was handed it, or where it appeared closed: neither is
+        // before a first view sets one.
         if matches!(self, Self::Unset) {
             debug_assert!(false, "a path kept over a baseline never set: {kept:?}");
             return;
