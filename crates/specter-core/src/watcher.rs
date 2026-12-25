@@ -68,7 +68,7 @@ pub enum WatchFailure {
     /// at `max_user_watches`, `ENOMEM` on both. Nothing is said of the path.
     Pressure { errno: i32 },
     /// The name holds what a watch cannot be put on: a symlink, a special file, an entry the daemon
-    /// may not open; on inotify, a second link to an inode another slot watches.
+    /// may not open.
     Unwatchable { errno: i32 },
     /// The watcher's own invariant broke: a path with an embedded NUL, `EBADF` against its own
     /// descriptor.

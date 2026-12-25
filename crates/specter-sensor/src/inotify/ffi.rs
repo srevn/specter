@@ -20,7 +20,7 @@
 #![expect(unsafe_code, reason = "the inotify backend makes its syscalls here, behind safe fns")]
 
 use crate::uninterrupted;
-use libc::{self, IN_CLOEXEC, IN_NONBLOCK, c_int, c_void};
+use libc::{self, IN_CLOEXEC, IN_MASK_ADD, IN_NONBLOCK, c_int, c_void};
 use std::ffi::CStr;
 use std::io::{self, Error, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -41,21 +41,20 @@ pub(super) fn inotify_init() -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-/// Add or replace a watch on the inode referred to by `fd`, via the kernel's `/proc/self/fd/N`
-/// magic-symlink resolution.
+/// Have the kernel hear `mask` of the inode `fd` is on, beside whatever it hears of it already, and
+/// hand back the inode's watch descriptor: a fresh one where it has no watch, or the one it has,
+/// whatever name that was reached by.
 ///
-/// It closes the TOCTOU window between the open and the watch install: the caller's `O_PATH` fd binds
-/// to a specific inode at open time, and `inotify_add_watch` on the procfs path resolves to that
-/// exact inode regardless of intervening renames at the original pathname.
+/// `IN_MASK_ADD`, for a mask is never replaced. Another slot may hear by the same descriptor; and
+/// the kernel replaces a mask by writing none and then the new one, which its event path reads with
+/// no lock (`fs/notify/inotify/inotify_user.c inotify_update_existing_watch`, `fs/notify/fsnotify.c
+/// send_to_group`), so what is done in between raises nothing, and nothing says so.
 ///
-/// Stack-formats the procfs path into a fixed-size buffer — no heap allocation on the hot path. The
-/// magic-symlink resolution is an FFI concern (mirror of `crate::kqueue::ffi::register_vnode`'s
-/// fd-bound registration), not a watcher concern; callers hand over the `O_PATH` fd plus mask and
-/// read back the watch descriptor.
+/// The add is made on `/proc/self/fd/N`, a magic symlink the kernel resolves to the very inode `fd`
+/// is on, whatever its name came to hold since the open.
 ///
-/// Returns the inode's watch descriptor, the call made again where interrupted: a fresh one where
-/// the inode has no watch, or the one it has, whose mask `mask` replaces (`inotify(7)`). The
-/// realistic error set is `EACCES` (no `inotify(7)` permission on the inode), `ENOSPC`
+/// The call is made again where interrupted. The realistic error set is `EACCES` (the daemon may
+/// not read the inode, which the kernel asks at every add), `ENOSPC`
 /// (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`; and `ENOENT` where `/proc` is not
 /// mounted, which says nothing of the watched name.
 pub(super) fn inotify_add_watch_fd(
@@ -63,6 +62,7 @@ pub(super) fn inotify_add_watch_fd(
 ) -> io::Result<c_int> {
     let mut buf = [0u8; PROC_FD_PATH_BUF];
     let cstr = format_proc_fd_path(&mut buf, fd.as_raw_fd());
+    let mask = mask | IN_MASK_ADD;
     uninterrupted(|| {
         // SAFETY: `cstr.as_ptr()` is a valid `*const c_char` for the duration of the syscall (`buf`
         // lives on the stack across this call); `mask` is a valid `IN_*` bit set; `inotify_fd` is a

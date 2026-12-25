@@ -347,9 +347,7 @@ pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
 ///
 /// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
 /// by the test. No route of the engine asks a watch on a symlink or a special file — a watch whose
-/// look finds one at its anchor's name waits without asking, and a listing's is never asked. Nor is
-/// a kernel's one watch an object: a slot asked at an object another slot's watch holds is bound
-/// beside it, where inotify refuses the ask, which is the sensor's to test.
+/// look finds one at its anchor's name waits without asking, and a listing's is never asked.
 #[derive(Debug)]
 pub struct DiskWatcher {
     disk: Disk,

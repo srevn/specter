@@ -1,5 +1,8 @@
-//! The watchers end to end, on a real file system: each backend's module watches real files and
-//! directories and reads what the kernel tells its watcher.
+//! The watchers end to end, on a real file system: real files and directories are watched, and what
+//! the kernel tells the watcher is read. What both backends promise is asked of the platform's own
+//! ([`watcher`]); a backend's module asks what its kernel alone does.
+
+mod names;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod kqueue {
@@ -27,14 +30,13 @@ mod inotify {
     mod rewatch;
     mod save;
     mod swap;
-    mod takeover;
     mod wake;
 }
 
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use specter_core::{ClassSet, FsEvent, ResourceId};
-use specter_sensor::{FsWatcher, WatcherEvent};
+use specter_sensor::{DefaultWatcher, FsWatcher, WatcherEvent, default_watcher};
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::{Duration, Instant};
 
@@ -47,6 +49,11 @@ const SLICE: Duration = Duration::from_millis(50);
 
 /// What a drain hands back: each change the watcher told, and the slot it told it of, in order.
 type Changes = Vec<(ResourceId, FsEvent)>;
+
+/// The platform's watcher, its slots kept to no share but what the process may hold.
+fn watcher() -> DefaultWatcher {
+    default_watcher(0).expect("a watcher").0
+}
 
 /// The changes `watcher` drains until one answers `wanted`, within [`PATIENCE`]: `Ok` once one does,
 /// `Err` holding every change drained if none does.

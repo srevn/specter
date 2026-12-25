@@ -1,7 +1,6 @@
 //! What a quiet window may be read as.
 
 use super::{DEFAULT, STRUCTURE, on, per_volume, primed, watch};
-use specter_bin::testkit::per_watcher;
 use specter_bin::testkit::world::{At, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
@@ -438,26 +437,25 @@ fn a_write_through_a_mapping_of_a_watched_file_under_content() {
     ));
 }
 
-/// A second name made for a watched file at 6000, and removed at 8000. inotify refuses the second
-/// name its watch, so the run it starts leaves an entry no watch speaks for, and its exit takes a
-/// read where kqueue's takes none.
+/// A second name made for a watched file at 6000, and removed at 8000.
 #[test]
 fn a_second_link_made_and_removed() {
-    let answer = after_a_run(Mask::Content, Op::link("w/f.txt", "w/f2"))
+    after_a_run(Mask::Content, Op::link("w/f.txt", "w/f2"))
         .at(8000, Op::remove("w/f2"))
         .until(12_000)
-        .run();
-    let pin = [
-        "2 idle",
-        "2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]",
-        "2304 idle",
-        "7004 #2 held {f.txt=4 f2=4 prime.txt=1} diff c:[f2]",
-        per_watcher("7304 idle", "7306 idle"),
-        "9002 #3 held {f.txt=4 prime.txt=1} diff d:[f2]",
-        "9302 idle",
-        "end: idle; view = disk; reference = disk",
-    ];
-    answer.pins(&pin.join("\n"));
+        .run()
+        .pins(
+            "
+            2 idle
+            2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+            2304 idle
+            7004 #2 held {f.txt=4 f2=4 prime.txt=1} diff c:[f2]
+            7304 idle
+            9002 #3 held {f.txt=4 prime.txt=1} diff d:[f2]
+            9302 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
 }
 
 /// A watch named at `f.txt`, which runs once at its append at 1000 and has fired; a second name made
@@ -478,6 +476,37 @@ fn a_second_link_of_a_watched_file_made_and_removed() {
             2002 #1 held file=5 diff m:[.]
             2302 idle
             end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// Two watches, each named at one name of one file, which is appended through the first name at 1000
+/// and through the second at 4000.
+#[test]
+fn two_watches_each_at_a_name_of_one_file() {
+    Scenario::new()
+        .with(Op::write("f.txt", 4))
+        .with(Op::link("f.txt", "f2"))
+        .watch(Watch::at("f.txt"))
+        .watch(Watch::at("f2"))
+        .at(1000, Op::append("f.txt", 1))
+        .at(4000, Op::append("f2", 1))
+        .until(7000)
+        .run()
+        .pins(
+            "
+            2 f.txt idle
+            2 f2 idle
+            2002 f.txt #1 held file=5 diff m:[.]
+            2002 f2 #1 held file=5 diff m:[.]
+            2302 f.txt idle
+            2302 f2 idle
+            5002 f.txt #2 held file=6 diff m:[.]
+            5002 f2 #2 held file=6 diff m:[.]
+            5302 f.txt idle
+            5302 f2 idle
+            end f.txt: idle; view = disk; reference = disk
+            end f2: idle; view = disk; reference = disk
             ",
         );
 }

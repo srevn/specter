@@ -3099,8 +3099,8 @@ actions = [{ exec = ["true"] }]
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 
-    /// A watcher that owes an event of its own making, which no record announces, is due at once:
-    /// the driver's poll does not wait, and the tick's drain hands the event over.
+    /// A watcher that owes an event no queued record announces is due at once: the driver's poll
+    /// does not wait, and the tick's drain hands the event over.
     #[test]
     fn a_watcher_that_owes_an_event_bounds_the_drivers_poll_at_once() {
         let temp_dir = tempfile::TempDir::new().unwrap();

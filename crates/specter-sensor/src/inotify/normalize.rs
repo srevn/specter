@@ -1,9 +1,9 @@
 //! inotify's record masks, read: a drain gathers each watch's records into one mask, so one mask
 //! can say several things.
 //!
-//! `IN_IGNORED` is the watcher's ([`super::watches::Watches::route`] consumes it before a record is
-//! gathered), and a move-self says the watched inode left its name only where a look at the name
-//! does not find it there (the watcher's).
+//! `IN_IGNORED` is the table's ([`super::watches::Watches::gather`] notes it under no slot), and a
+//! move-self says the watched inode left its name only where a look at the name does not find it
+//! there (the watcher's).
 
 use crate::held::NoteSet;
 use libc::{

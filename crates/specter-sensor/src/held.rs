@@ -58,6 +58,9 @@ impl WatchedObject {
         }
     }
 
+    /// Asked by kqueue's bind alone: an inotify add widens its descriptor's mask, whatever the slot
+    /// is registered for.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     pub(crate) const fn events(&self) -> ClassSet {
         self.events
     }

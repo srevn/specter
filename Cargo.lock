@@ -824,6 +824,7 @@ dependencies = [
  "mio",
  "nix",
  "slotmap",
+ "smallvec",
  "specter-core",
  "specter-sensor",
  "tempfile",

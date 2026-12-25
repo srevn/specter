@@ -140,9 +140,8 @@ pub enum WatcherEvent {
 /// - **Readability ⇒ events queued.** The kernel must mark the fd readable iff at least one record
 ///   is queued for delivery via [`drain_ready`](FsWatcher::drain_ready). A spurious wake (readable,
 ///   drain returns no events) is permitted but should be rare; a missed wake (events queued, fd stays
-///   non-readable) silently strands the records. An event the watcher makes itself, inside
-///   [`watch`](Watcher::watch), raises no record, and a record it reads off its queue inside a call
-///   leaves none: [`owes`](FsWatcher::owes) says one is held.
+///   non-readable) silently strands the records. A record the watcher reads off its queue inside a
+///   call leaves none there: [`owes`](FsWatcher::owes) says one is held.
 /// - **Edge-triggered support.** Reactors register with edge semantics (`Interest::READABLE`); the
 ///   fd must transition from "drained" to "non-drained" via the kernel's internal queue state on
 ///   every fresh event arrival. [`drain_ready`](FsWatcher::drain_ready)'s drain-to-empty discipline
@@ -182,8 +181,7 @@ pub trait FsWatcher: Watcher + AsFd {
     const PACE: Duration;
 
     /// Whether the watcher holds what no queued record announces, for the next
-    /// [`drain_ready`](Self::drain_ready) to hand over: an event of its own making — what a
-    /// [`watch`](Watcher::watch) found of another slot — or records a call read off its queue.
+    /// [`drain_ready`](Self::drain_ready) to hand over: records a call read off its queue.
     fn owes(&self) -> bool;
 
     /// How many kernel watches it holds, and of what share ([`WatchCount`]).

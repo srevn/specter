@@ -122,13 +122,12 @@ holds a file descriptor: the daemon raises its open-file limit at start
 and keeps a share of it for watches, which `status`'s `kernel` line
 counts; where the limit leaves no share, it says so at start and every
 watch parks. On Linux each is an inotify watch, bounded by the kernel's
-`fs.inotify.max_user_watches`, and a second name of a file another
-watched name holds is refused. A watch the kernel refuses at an entry of
-a tree is not asked again while the entry stays; one refused at a watch's
-own path, or at a directory on the way to it, is asked again at each
-change beside it. The watcher warns at its first refusal for want of a
-resource, once, and `show`'s `unwatched` counts the entries of each watch
-that hold none.
+`fs.inotify.max_user_watches`; a file's names share one. A watch the
+kernel refuses at an entry of a tree is not asked again while the entry
+stays; one refused at a watch's own path, or at a directory on the way to
+it, is asked again at each change beside it. The watcher warns at its
+first refusal for want of a resource, once, and `show`'s `unwatched`
+counts the entries of each watch that hold none.
 
 **A change nothing hears is found later.** Without `structure`, a file
 or a directory made, a directory renamed, or an empty one removed wakes

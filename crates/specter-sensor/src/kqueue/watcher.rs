@@ -189,7 +189,7 @@ impl FsWatcher for KqueueWatcher {
     /// pace is what a run may be late by, an eighth of the default `settle`.
     const PACE: Duration = Duration::from_millis(25);
 
-    /// A bind touches no descriptor but its own slot's: every event comes from a note.
+    /// No call but the drain reads the queue: every note there announces itself.
     fn owes(&self) -> bool {
         false
     }

@@ -90,8 +90,8 @@ pub struct MockFsWatcher {
     /// Whether the queue overflowed since the last `drain_ready` call ([`Self::inject_overflow`]),
     /// as the inotify watcher holds it: the drain tells it once, after the per-resource events.
     overflowed: bool,
-    /// Events the mock owes, as a backend owes what a `watch` found of another slot: handed over
-    /// first at the next `drain_ready`, announced by no readiness byte ([`Self::owe`]).
+    /// Events the mock owes, as a backend owes those of the records a call read off its queue: handed
+    /// over first at the next `drain_ready`, announced by no readiness byte ([`Self::owe`]).
     owed: Vec<(ResourceId, FsEvent)>,
     /// Set by [`Self::answer_next_watch`]: what the next `watch()` calls answer, in turn, each
     /// consumed by the call it answers.

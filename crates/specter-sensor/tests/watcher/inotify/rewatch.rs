@@ -1,7 +1,5 @@
 //! A slot asked again: [`InotifyWatcher::watch`] on a resource that already holds a watch. The add
-//! hands back the slot's own descriptor, the kernel replacing the watch's mask (per `inotify(7)`:
-//! "If the pathname referred to by pathname is already being watched, then the existing watch is
-//! updated"), and the watch is kept for the new classes.
+//! hands back the slot's own descriptor, its mask widened, and the watch is kept for the new classes.
 
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;

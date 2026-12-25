@@ -165,10 +165,9 @@ it is, and bounds the next wait.
 each wakes the watch for, and what a mask without `structure` or `content`
 reads, is in [configuration.md](configuration.md#events). `unwatched`
 counts the entries that hold no kernel watch — refused at the daemon's
-limit of descriptors or watches, on an entry it may not read, or, on
-Linux, on a second name of a file another name holds — and names the first
-three: a change in one alone wakes nothing, and is found the next time
-something else wakes the watch.
+limit of descriptors or watches, or on an entry it may not read — and
+names the first three: a change in one alone wakes nothing, and is found
+the next time something else wakes the watch.
 
 ### `disable <name>`
 

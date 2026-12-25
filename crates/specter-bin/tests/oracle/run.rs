@@ -473,8 +473,7 @@ fn a_command_writing_a_file_through_its_name_outside_the_tree() {
     );
 }
 
-/// `a/f` has a second name, `b/g`, which inotify refuses a watch of its own; the command appends
-/// through it 100 ms in.
+/// `a/f` has a second name, `b/g`; the command appends through it 100 ms in.
 #[test]
 fn a_command_writing_a_file_through_its_name_in_another_directory() {
     running_for_two_seconds(

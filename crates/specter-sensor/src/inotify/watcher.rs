@@ -19,18 +19,19 @@
 //! # A slot's watch
 //!
 //! inotify watches an inode: one kernel watch an inode on this instance, whatever names it has, its
-//! descriptor the same for every add of that inode. A bind opens the name's object by `O_PATH` —
-//! which opens nothing: no FIFO's reader, no device's driver — and adds the watch through that
-//! descriptor, so the watch descriptor the kernel hands back is the bind's test
-//! ([`InotifyWatcher::bind`]). One slot's add can so reach the watch of another: a second link to
-//! that slot's inode, or the inode moved from that slot's name to its own, which the watch then
-//! follows, the slot it leaves told so at the next drain.
+//! descriptor the same for every add of that inode. So each slot whose name holds the inode hears
+//! by that one descriptor: a record is noted under each, and each is told what its own classes hear,
+//! by a look at its own name.
+//!
+//! A bind opens the name's object by `O_PATH` — which opens nothing: no FIFO's reader, no device's
+//! driver — and adds the watch through that descriptor, so the watch descriptor the kernel hands
+//! back tells whose watch the inode's is ([`InotifyWatcher::bind`]).
 
 use crate::bind::{self, PressureWarning, WatchKind};
 use crate::held::{NoteSet, WatchedObject};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, WatchCount, WatchFailure, Watcher, WatcherEvent};
+use crate::{FsWatcher, WatchCount, Watcher, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, LookOutcome, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -46,11 +47,6 @@ use std::time::{Duration, Instant};
 /// syscall and is well above the floor (the kernel returns `EINVAL` on a buffer too small for the
 /// next record).
 const READ_BUF_BYTES: usize = 16 * 1024;
-
-/// What a bind answers where its name is a second link to an inode another slot watches: the kernel
-/// keeps one watch an inode, so the name cannot hold one of its own.
-const SECOND_LINK: WatchOutcome =
-    WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST });
 
 #[derive(Debug)]
 pub struct InotifyWatcher {
@@ -93,19 +89,20 @@ impl InotifyWatcher {
     }
 
     /// Put `resource`'s watch on what `path` names. The watch descriptor the add hands back says
-    /// what the name holds: the slot's own is the inode the slot watches, kept for `events`; another
-    /// slot's is that slot's inode, taken over where that slot's name no longer holds it, and
-    /// otherwise a second link to it, refused, with that slot's mask given back; a new one is placed
-    /// where the name still holds its inode once the add stands ([`bind::placed`]). A watch placed
-    /// lets go of the one the slot held on another inode. Where the bind places no watch, the slot
-    /// keeps the watch it held, and a new one goes.
+    /// whose watch the inode's is: the slot's own is kept for `events`; by any other the slot hears
+    /// from now, beside the slots that do already, and the watch it held on another inode is let
+    /// go. Either answer stands on the name still holding the inode once the add does
+    /// ([`bind::placed`]): where it does not, the bind places no watch, the slot keeps the one it
+    /// held, and a descriptor no slot hears by goes.
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = bind::open(path, libc::O_PATH)?;
         let kind = WatchKind::from_stat(bind::stat(&file)?.0);
         let mask = install_mask(events, kind);
-        let wd = self.add_watch(file.as_fd(), mask).map_err(|e| bind::failed(&e))?;
+        let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, file.as_fd(), mask)
+            .map_err(|e| bind::failed(&e))?;
+        self.watches.note_add(wd);
         tracing::debug!(
             r = %resource,
             ?path,
@@ -115,78 +112,33 @@ impl InotifyWatcher {
             mask = format_args!("{mask:#x}"),
             "inotify add"
         );
-        let (stat, metadata) = match self.watches.owner(wd) {
-            Some(owner) if owner == resource => {
-                if let Some(entry) = self.watches.get_mut(resource) {
-                    entry.held.set_events(events);
-                }
-                return bind::stat(&file).map(|(stat, _)| WatchOutcome::Kept(stat));
-            }
-            // That watch stood before this name was resolved: it reports every move of the inode
-            // since, so the takeover needs no look at the name once more.
-            Some(other) if self.watches.get(other).is_some_and(is_departed) => bind::stat(&file)?,
-            Some(other) => {
-                self.give_mask_back(other, wd, file.as_fd());
-                return Err(SECOND_LINK);
-            }
-            None => match bind::placed(&file, path, kind) {
-                Ok(found) => found,
-                Err(unplaced) => {
-                    self.watches.unroute(wd);
-                    self.release(wd);
-                    return Err(unplaced);
-                }
-            },
-        };
-        let entry = InotifyEntry {
-            wd,
-            held: WatchedObject::new(Arc::clone(path), stat, &metadata, events),
-        };
-        if let Some(displaced) = self.watches.place(resource, entry) {
-            self.release(displaced);
+        let (stat, metadata) =
+            bind::placed(&file, path, kind).inspect_err(|_| self.release_unheard(wd))?;
+        if let Some(held) = self.watches.held_by(resource, wd) {
+            held.set_events(events);
+            return Ok(WatchOutcome::Kept(stat));
         }
+        self.let_go(resource);
+        let held = WatchedObject::new(Arc::clone(path), stat, &metadata, events);
+        self.watches.place(resource, wd, held);
         Ok(WatchOutcome::Placed(stat))
     }
 
-    /// Install or update the kernel's watch on `fd`'s inode: the one way a wd enters the watcher.
-    fn add_watch(&mut self, fd: BorrowedFd<'_>, mask: u32) -> io::Result<libc::c_int> {
-        let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, fd, mask)?;
-        self.watches.note_wd(wd);
-        Ok(wd)
-    }
-
-    /// An add through a second link to the inode `other` watches replaced `other`'s mask with the
-    /// asker's (the kernel keeps one watch an inode): give `other` its own back, through `fd`, the
-    /// asker's descriptor on that inode. Best effort: where it fails, `other` keeps the asker's mask
-    /// until its next bind.
-    fn give_mask_back(&mut self, other: ResourceId, wd: libc::c_int, fd: BorrowedFd<'_>) {
-        let Some(mask) = self
-            .watches
-            .get(other)
-            .map(|entry| install_mask(entry.held.events(), entry.held.watch_kind()))
-        else {
-            tracing::error!(
-                %other,
-                wd,
-                "a mapped wd's slot holds no entry; its mask stays replaced"
-            );
-            return;
-        };
-        if let Err(error) = self.add_watch(fd, mask) {
-            tracing::warn!(
-                %other,
-                wd,
-                ?error,
-                "inotify mask give-back failed; it keeps the asker's"
-            );
+    /// Let go of the watch `resource` holds, where it holds one, and of its descriptor where no other
+    /// slot hears by it.
+    fn let_go(&mut self, resource: ResourceId) {
+        if let Some(wd) = self.watches.remove(resource) {
+            tracing::debug!(r = %resource, wd, "inotify unwatch");
+            self.release_unheard(wd);
         }
     }
 
-    /// Have the kernel remove the watch `wd`, which routes nowhere already. `EINVAL` means the kernel
+    /// Have the kernel remove the watch `wd` where no slot hears by it. `EINVAL` means the kernel
     /// had reaped it (its inode was deleted), its `IN_IGNORED` queued then; anything else is
     /// unexpected.
-    fn release(&self, wd: libc::c_int) {
-        if let Err(error) = ffi::inotify_rm_watch(&self.inotify_fd, wd)
+    fn release_unheard(&mut self, wd: libc::c_int) {
+        if self.watches.drop_unheard(wd)
+            && let Err(error) = ffi::inotify_rm_watch(&self.inotify_fd, wd)
             && error.raw_os_error() != Some(libc::EINVAL)
         {
             tracing::warn!(
@@ -210,7 +162,7 @@ impl InotifyWatcher {
         }
     }
 
-    /// Read the queue to empty, each record noted under its watch's slot ([`Watches::gather`]) and
+    /// Read the queue to empty, each record noted under its watch's slots ([`Watches::gather`]) and
     /// counted for the next drain. Loops on [`ffi::read_inotify`] (which under `IN_NONBLOCK` returns
     /// `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`: the kernel merges no records
     /// of two files, so one read can take thousands of one watch's. `EINTR` is retried inside the
@@ -244,13 +196,10 @@ impl Watcher for InotifyWatcher {
         outcome
     }
 
-    /// Let go of `resource`'s kernel watch (`InotifyWatcher::release`). Idempotent on stale ids.
+    /// Let go of `resource`'s watch (`InotifyWatcher::let_go`). Idempotent on stale ids.
     fn unwatch(&mut self, resource: ResourceId) {
         self.read_when_due();
-        if let Some(wd) = self.watches.remove(resource) {
-            self.release(wd);
-            tracing::debug!(r = %resource, wd, "inotify unwatch");
-        }
+        self.let_go(resource);
     }
 
     fn look(&mut self, path: &Path) -> LookOutcome {
@@ -268,11 +217,10 @@ impl FsWatcher for InotifyWatcher {
     /// so no run of them leaves it unread for longer.
     const PACE: Duration = Duration::from_millis(1);
 
-    /// A slot whose watch another took is owed its departure (`Watches::place`), and the records a
-    /// read inside a call took off the queue wait for a drain, with no record left to wake a poll
-    /// for them.
+    /// The records a read inside a call took off the queue wait for a drain, with none left there
+    /// to wake a poll for them.
     fn owes(&self) -> bool {
-        self.watches.owes() || self.read > 0
+        self.read > 0
     }
 
     fn count(&self) -> WatchCount {
@@ -280,20 +228,15 @@ impl FsWatcher for InotifyWatcher {
     }
 
     /// Reads the queue to empty (`InotifyWatcher::read_queue`), then makes one event a slot of every
-    /// record read since the last drain, inside a call too. A slot whose watch another took is told
-    /// its departure first (`Watches::place`). An `IN_Q_OVERFLOW` — the per-instance event queue
-    /// overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other events: the
-    /// engine reseeds every watch, and a reseed's whole read covers what they said.
+    /// record read since the last drain, inside a call too. An `IN_Q_OVERFLOW` — the per-instance
+    /// event queue overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other
+    /// events: the engine reseeds every watch, and a reseed's whole read covers what they said.
     ///
     /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error terminates
     /// the drain before it judges a record. The caller treats any `Err` as terminal for the watcher.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
-        let before = out.len();
-        out.extend(self.watches.take_owed().map(|resource| WatcherEvent::Fs {
-            resource,
-            event: FsEvent::Gone(Departure::Renamed),
-        }));
         self.read_queue()?;
+        let before = out.len();
         self.watches.take_notes(|resource, mask, entry| {
             // Read off the mask before the slot's watch: the `IN_IGNORED` that follows a delete-self
             // or an unmount took the watch from its slot as a read took it.
@@ -351,12 +294,6 @@ impl InotifyEntry {
         };
         FsEvent::changed(self.held.classes(notes, || look))
     }
-}
-
-/// Whether the inode `entry` watches has left the slot's name: a look there finds nothing, or another
-/// object. A look that fails says neither.
-fn is_departed(entry: &InotifyEntry) -> bool {
-    matches!(entry.held.named(), Ok(None))
 }
 
 impl AsFd for InotifyWatcher {

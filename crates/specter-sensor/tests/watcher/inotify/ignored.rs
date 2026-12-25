@@ -23,6 +23,7 @@ use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,6 +98,41 @@ fn unwatch_then_redrain_clears_draining_flag() {
         .expect("post-IN_IGNORED-drain re-watch must deliver a content change");
 
     drop(watcher);
+}
+
+/// The kernel's watch of an inode stands while a slot hears by it, and is removed with the last:
+/// one let go, or placed on another inode at its name, the old one standing elsewhere. Counted by
+/// the kernel's own list.
+#[test]
+fn the_kernels_watch_goes_with_the_last_slot_that_hears_by_it() {
+    let listed = |watcher: &InotifyWatcher| {
+        let fdinfo = format!("/proc/self/fdinfo/{}", watcher.as_fd().as_raw_fd());
+        let list = std::fs::read_to_string(fdinfo).unwrap();
+        list.lines().filter(|line| line.starts_with("inotify ")).count()
+    };
+    let temp_dir = TempDir::new().unwrap();
+    let [first, second, other, aside]: [Arc<Path>; 4] =
+        ["first", "second", "other", "aside"].map(|name| Arc::from(temp_dir.path().join(name)));
+    std::fs::write(&first, "x").unwrap();
+    std::fs::hard_link(&first, &second).unwrap();
+    std::fs::write(&other, "y").unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let mut placed = |slot, path| {
+        let asked = watcher.watch(slot, path, ClassSet::CONTENT);
+        assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
+        listed(&watcher)
+    };
+    assert_eq!(placed(key(1), &first), 1);
+    assert_eq!(placed(key(2), &second), 1, "one an inode");
+    std::fs::rename(&other, &second).unwrap();
+    assert_eq!(placed(key(2), &second), 2, "the first slot hears by the old one still");
+    std::fs::rename(&first, &aside).unwrap();
+    std::fs::hard_link(&second, &first).unwrap();
+    assert_eq!(placed(key(1), &first), 1, "no slot does now, though its file stands");
+    watcher.unwatch(key(1));
+    assert_eq!(listed(&watcher), 1, "the second slot hears by it");
+    watcher.unwatch(key(2));
+    assert_eq!(listed(&watcher), 0);
 }
 
 /// Four threads make and remove files in a directory without pause while its watch is placed and
