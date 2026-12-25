@@ -2,12 +2,11 @@
 //! a later one grafted onto the view, and the view let go.
 
 use crate::tree::ClaimKey;
-use crate::watch::state::{Baseline, HeldAnchor, TreeSnapshot, diff_tree};
+use crate::watch::state::{HeldAnchor, TreeSnapshot, diff_tree};
 use crate::watch::turn::Turn;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClassSet, Diff, DirChild, DirSnapshot, EntryPath, ResourceId, ResourceKind,
-    WindowOrigin,
 };
 
 /// What a commit moved in its watch's view, at its walk's root: what the view held there, and what
@@ -22,18 +21,11 @@ impl HeldAnchor {
     /// `answer`, a walk's at the anchor, is the view of a watch that holds none: each entry it lists
     /// that takes a kernel watch is claimed ([`claim_listed`]), and it is held whole. With no view
     /// the watch holds no claim under its anchor, so none is let go and none asks again.
-    ///
-    /// Hands back what opens the window again, where anything does ([`Baseline::note_first_view`]).
-    #[must_use]
-    pub(super) fn hold_view(
-        &mut self, answer: TreeSnapshot, baseline: &mut Baseline, turn: &mut Turn<'_>,
-    ) -> Option<WindowOrigin> {
+    pub(super) fn hold_view(&mut self, answer: TreeSnapshot, turn: &mut Turn<'_>) {
         if let TreeSnapshot::Dir(listing) = &answer {
             claim_listed(listing, turn.seat().anchor, turn);
         }
-        let origin = baseline.note_first_view(&answer, &turn.seat().path);
         self.install_view(answer);
-        origin
     }
 
     /// `answer`, a walk's at `root` that read all it was sent for, is grafted onto the view: spliced
@@ -248,8 +240,7 @@ mod tests {
     use crate::step::Step;
     use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
     use crate::tree::ClaimKey;
-    use crate::watch::WatchState;
-    use crate::watch::state::{AnchorState, HeldAnchor, TreeSnapshot};
+    use crate::watch::state::{HeldAnchor, TreeSnapshot};
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{
@@ -272,10 +263,7 @@ mod tests {
     fn hold(engine: &mut Engine, watch: WatchId, answer: TreeSnapshot) -> Step {
         let mut step = Step::new(Instant::now());
         engine.lend(watch, &mut step, |state, turn| {
-            let WatchState { anchor: AnchorState::Held(held), baseline, .. } = state else {
-                panic!("it holds its anchor");
-            };
-            held.hold_view(answer, baseline, turn)
+            state.held_mut().expect("it holds its anchor").hold_view(answer, turn);
         });
         step
     }

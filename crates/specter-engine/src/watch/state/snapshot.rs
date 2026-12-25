@@ -41,7 +41,7 @@ impl TreeSnapshot {
     /// Whether it shows no entry: a directory that lists none. A file's own leaf is the one entry
     /// it shows.
     #[must_use]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::watch) fn is_empty(&self) -> bool {
         match self {
             Self::File(_) => false,
             Self::Dir(listing) => listing.entries().is_empty(),

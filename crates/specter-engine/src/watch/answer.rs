@@ -167,10 +167,15 @@ impl HeldAnchor {
             // the tree at the pace of reads: a first answer, the anchor's over no view, is the view
             // whole, and any other is grafted onto it.
             WalkAnswer::Read(root, tree) => {
+                let Seat { path, scan_config, .. } = turn.seat();
                 let origin = if root.is_base() && self.view().is_none() {
-                    self.hold_view(tree, baseline, turn)
+                    // Each entry it shows is seen for the first time, and none could have been
+                    // announced: the anchor's appearance asks. One that shows none leaves the window
+                    // as it is, open since the anchor's hold.
+                    let origin = baseline.appearance(path).filter(|_| !tree.is_empty());
+                    self.hold_view(tree, turn);
+                    origin
                 } else if let Some(Commit { prior, diff }) = self.graft(&root, &tree, turn) {
-                    let Seat { path, scan_config, .. } = turn.seat();
                     let proof = scan_config.proof_classes();
                     self.sort_diff(&diff, &root.under(path), &prior, &tree, proof)
                 } else {
@@ -182,6 +187,7 @@ impl HeldAnchor {
                     self.abandon_burst(turn.now(), turn.spec());
                     return AnswerVerdict::Taken;
                 };
+                baseline.note_first_view(self);
                 if let Some(reason) = self.note_walk_read(origin, turn.now(), turn.spec()) {
                     return self.conclude(reason, baseline, reaction, turn);
                 }

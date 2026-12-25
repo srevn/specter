@@ -104,22 +104,14 @@ impl Baseline {
         }
     }
 
-    /// The watch sees `view`, what is at its anchor, the object at `path`, for the first time. A
-    /// baseline never set is `view` from now on, for what a watch attached over is never run on,
-    /// and nothing asks for quiet over it. One that was set stands, and the anchor's appearance asks
-    /// ([`Self::appearance`]) where `view` shows any entry: each is seen for the first time, and
-    /// none could have been announced. A view that shows none leaves the window as it is, open since
-    /// the anchor's hold.
-    #[must_use]
-    pub(super) fn note_first_view(
-        &mut self, view: &TreeSnapshot, path: &Arc<Path>,
-    ) -> Option<WindowOrigin> {
-        match self {
-            Self::Unset => {
-                *self = Self::Snapshot(view.clone());
-                None
-            }
-            Self::Absent | Self::Snapshot(_) => self.appearance(path).filter(|_| !view.is_empty()),
+    /// A read is in the view `held` holds: a baseline never set is that view from now on, for what
+    /// a watch attached over is never run on. One that was set stands: an anchor that appeared is
+    /// measured against its absence, and one that returned against what it left.
+    pub(super) fn note_first_view(&mut self, held: &HeldAnchor) {
+        if matches!(self, Self::Unset)
+            && let Some(view) = held.view()
+        {
+            *self = Self::Snapshot(view.clone());
         }
     }
 
@@ -173,7 +165,8 @@ mod tests {
     //! The fixtures the cells of this module's files share, beside the baseline's own cells.
 
     use super::{
-        Baseline, PathScope, PostFirePhase, PreFireBurst, TreeSnapshot, ViewDebt, WindowOpening,
+        Baseline, HeldAnchor, PathScope, PostFirePhase, PreFireBurst, TreeSnapshot, ViewDebt,
+        WindowOpening,
     };
     use crate::testkit::SETTLE_SPEC;
     use crate::watch::tests::{path_scope, walk};
@@ -209,10 +202,9 @@ mod tests {
 
     /// A first view is the baseline where none was ever set, one that shows nothing too, and nothing
     /// asks for quiet over it. Where one was, absence or the tree a lost anchor left, that stands,
-    /// under a view of another kind too; and the anchor's appearance asks, by an event at its path,
-    /// where the view shows any entry: a listing's, or a file anchor's own.
+    /// under a view of another kind too, and the anchor's appearance asks, by an event at its path.
     #[test]
-    fn a_first_view_is_the_baseline_or_asks_for_quiet_over_one() {
+    fn a_first_view_is_the_baseline_or_is_measured_against_one() {
         let listed = TreeSnapshot::Dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
         let file = TreeSnapshot::File(file_leaf(EntryKind::File, 1));
         let empty = TreeSnapshot::Dir(dir_snapshot(&[]));
@@ -221,15 +213,17 @@ mod tests {
         let path: Arc<Path> = Arc::from(Path::new("/w"));
         let appearance =
             WindowOrigin { by: WindowTrigger::Event, path: Some(LossyPath::from(Path::new("/w"))) };
-        for (view, asks) in
-            [(listed, Some(appearance.clone())), (file, Some(appearance)), (empty, None)]
-        {
+        for view in [listed, file, empty] {
+            let mut held = HeldAnchor::new(view.kind());
+            held.install_view(view.clone());
             let mut unset = Baseline::Unset;
-            assert_eq!(unset.note_first_view(&view, &path), None, "{view:?}");
+            assert_eq!(unset.appearance(&path), None);
+            unset.note_first_view(&held);
             assert_eq!(unset, Baseline::Snapshot(view.clone()));
             for set in [Baseline::Absent, left.clone()] {
                 let mut baseline = set.clone();
-                assert_eq!(baseline.note_first_view(&view, &path), asks, "{view:?} over {set:?}");
+                assert_eq!(baseline.appearance(&path), Some(appearance.clone()), "{set:?}");
+                baseline.note_first_view(&held);
                 assert_eq!(baseline, set, "it stands under {view:?}");
             }
         }

@@ -486,7 +486,7 @@ impl HeldAnchor {
 
     /// The walk in flight read, and its answer is in the view: it is finished
     /// ([`PreFireBurst::finish_walk`]), and the window opens at `now` where what it shows asks for
-    /// quiet, by `origin` ([`Self::sort_diff`], [`Baseline::note_first_view`]). Hands back why that
+    /// quiet, by `origin` ([`Self::sort_diff`], [`Baseline::appearance`]). Hands back why that
     /// concludes the burst, where it does ([`PreFireBurst::verdict`]), judged once noted: what was
     /// read may have opened the window again.
     #[must_use]
