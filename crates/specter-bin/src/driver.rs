@@ -1793,8 +1793,10 @@ actions   = [{{ exec = ["true"] }}]
         let watcher = rig.driver.reactor.watcher_mut();
         watcher.answer_next_watch(WatchOutcome::Placed(UNSERVED_STAT));
         watcher.fail_next_watch(WatchFailure::Pressure { errno: 24 });
+        watcher.inject_overflow();
 
-        rig.driver.step(Input::SensorOverflow, Instant::now());
+        wake_reactor(&rig);
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
         assert!(rig.prober.take_submitted().is_empty(), "the reseed's walk is never submitted");
         assert_eq!(

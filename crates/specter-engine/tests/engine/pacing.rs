@@ -8,7 +8,6 @@ use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::path::Path;
 use std::time::Duration;
@@ -134,7 +133,7 @@ fn a_look_whose_root_is_gone_paces_the_next_as_one_that_read_does() {
 #[test]
 fn a_dear_looks_rest_ends_where_the_tree_is_read_anew() {
     let overflowed: fn(&mut Harness) = |harness| {
-        harness.step(Input::SensorOverflow);
+        harness.overflow();
     };
     let replaced: fn(&mut Harness) = |harness| {
         harness.disk_mut().rename("/src", "/old");

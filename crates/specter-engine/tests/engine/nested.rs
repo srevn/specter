@@ -119,7 +119,7 @@ fn draining_unasked() -> Harness {
     harness.read("parent");
     harness.inject("/o/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
     harness.conclude("child");
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     for name in ["outer", "parent"] {
         harness.read(name);
     }
@@ -359,7 +359,7 @@ fn a_nested_run_whose_anchor_refuses_its_watch_holds_the_outer_to_its_end() {
     harness.conclude("child");
 
     harness.refuse_next("/src/mid/foo", PRESSURE);
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.watch("child").label(), StateLabel::Awaiting, "its run is out");
     harness.end_run("child", EffectOutcome::Ok);
@@ -461,7 +461,7 @@ fn a_nested_burst_that_differs_and_starts_no_run_releases_the_outer() {
     harness.end_run("inner", EffectOutcome::Ok);
     harness.read("inner");
     assert_eq!(harness.watch("inner").label(), StateLabel::Idle, "fixture: nothing is left owed");
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     harness.conclude("outer");
     assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "fixture: it holds the outer");
     let StateAccount::Verifying { burst, .. } = harness.watch("inner").state(harness.now()) else {
@@ -709,7 +709,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     // where none comes.
     harness.watcher_mut().refuse("/src/mid/foo", PRESSURE);
 
-    let overflowed = harness.step(Input::SensorOverflow);
+    let overflowed = harness.overflow();
 
     assert_eq!(overflowed.diagnostics[..], [Diagnostic::SensorOverflow], "its line alone");
     let StateAccount::Draining { held_by, .. } = harness.watch("parent").state(harness.now())
@@ -884,7 +884,7 @@ fn co_located_trees_each_read_a_change_at_their_anchor() {
 fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtree() {
     let mut harness = draining();
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "the parent keeps its place");
     assert!(reads_whole(&harness, "child"), "the child reseeded: {:?}", harness.request("child"));

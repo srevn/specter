@@ -10,8 +10,8 @@ use specter_core::{
     FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateAccount, StateLabel, UnwatchableKind,
     WatchOutcome, WindowAccount, WindowOrigin, WindowTrigger,
 };
+use specter_engine::ReactionAccount;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
-use specter_engine::{Input, ReactionAccount};
 
 /// A file that appears after its watch attached is witnessed: the attach's look found it absent,
 /// and the look its parent's change sends finds it, so the Seed born there owes its appearance a
@@ -100,7 +100,7 @@ fn a_prefix_gone_unheard_is_found_by_the_next_look_and_its_return_runs() {
     assert_eq!(harness.watcher().held(), ["/watch/a"]);
 
     harness.disk_mut().remove("/watch/a");
-    let climbed = harness.step(Input::SensorOverflow);
+    let climbed = harness.overflow();
 
     assert_eq!(said(&climbed), ["pending_path_awaiting_segment"], "its new rest, and no climb");
     let waiting =

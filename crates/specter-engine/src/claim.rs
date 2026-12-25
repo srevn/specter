@@ -497,7 +497,7 @@ mod tests {
             harness.refuse_next("/w/a", PRESSURE);
             let watch = harness.watch("a").id();
 
-            let overflowed = harness.step(Input::SensorOverflow);
+            let overflowed = harness.overflow();
 
             assert!(
                 matches!(overflowed.probe_ops.get(&watch), Some(ProbeOp::Cancel { .. })),

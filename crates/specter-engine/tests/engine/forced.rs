@@ -11,8 +11,8 @@ use specter_core::{
     LossyPath, SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin,
     WindowTrigger,
 };
+use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE};
-use specter_engine::{Input, StepOutput};
 use std::path::Path;
 use std::time::Duration;
 
@@ -217,7 +217,7 @@ fn what_a_forced_runs_commands_wrote_forces_no_run_after_it() {
 #[test]
 fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
     let overflowed: fn(&mut Harness) = |harness| {
-        harness.step(Input::SensorOverflow);
+        harness.overflow();
     };
     let replaced: fn(&mut Harness) = |harness| {
         harness.disk_mut().rename("/src", "/old");
@@ -226,7 +226,7 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
     };
     let refused: fn(&mut Harness) = |harness| {
         harness.watcher_mut().refuse("/src", PRESSURE);
-        harness.step(Input::SensorOverflow);
+        harness.overflow();
     };
     let parked = &["watch_claim_purged", "watch_parked"][..];
     for (act, after, lines) in [

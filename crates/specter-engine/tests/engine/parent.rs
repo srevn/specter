@@ -8,8 +8,8 @@ use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, LookOutcome, ProbeFailure, StateAccount, StateLabel,
     WatchOutcome, WatchRequest,
 };
+use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request};
-use specter_engine::{Input, StepOutput};
 use std::path::Path;
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
@@ -371,7 +371,7 @@ fn an_anchor_held_as_a_stand_moves_off_its_parent() {
     harness.disk_mut().create("/w/s/");
     let asked = harness.watcher().asks().len();
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.watcher().asks()[asked..], ["/", "/w", "/w/s"].map(Path::new));
     assert_eq!(harness.watcher().held(), ["/w", "/w/s"]);

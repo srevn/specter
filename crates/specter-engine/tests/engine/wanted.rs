@@ -151,7 +151,7 @@ fn a_run_refused_its_anchor_is_kept_past_its_watch_and_ends_once() {
     let fired = harness.conclude("test");
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     harness.refuse_next("/var/w", PRESSURE);
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     harness.detach("test");
     assert_eq!(harness.engine().active_count(), 1, "its run is at work");
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 2 });

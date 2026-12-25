@@ -9,8 +9,8 @@ use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, Sample, StateAccount, StateLabel, WatchFailure,
     WatchRequest, WindowAccount, WindowTrigger,
 };
+use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use specter_engine::{Input, StepOutput};
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ fn watching<const N: usize>(paths: [&str; N]) -> Harness {
 fn an_overflow_reseeds_a_watch_at_rest() {
     let mut harness = watching(["/w/a"]);
 
-    let overflow = harness.step(Input::SensorOverflow);
+    let overflow = harness.overflow();
 
     assert!(
         overflow.diagnostics.contains(&Diagnostic::SensorOverflow),
@@ -56,7 +56,7 @@ fn a_file_an_overflow_finds_changed_waits_for_its_quiet() {
     harness.attach(request("f", "/w/f"));
     harness.read("f");
     harness.disk_mut().write("/w/f", 1);
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     harness.read("f");
 
@@ -89,7 +89,7 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
         panic!("it settles: {:?}", harness.watch("w").state(harness.now()))
     };
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("it reads at once: {:?}", harness.watch("w").state(harness.now()))
@@ -109,7 +109,7 @@ fn a_directory_a_burst_could_not_read_is_named_once_through_an_overflow() {
     let first = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
     assert_eq!(unreadable(&first), [path("/w/a")]);
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("it reads at once: {:?}", harness.watch("w").state(harness.now()))
@@ -130,7 +130,7 @@ fn an_overflow_sends_a_waiting_watch_down_its_path() {
     assert_eq!(harness.watch("w").state(harness.now()), waiting);
     harness.disk_mut().create("/a/b/");
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.watch("w").label(), StateLabel::Verifying, "its anchor found, read");
 }
@@ -150,7 +150,7 @@ fn an_overflow_asks_again_for_each_bound_watch() {
     harness.inject("/w/departed", FsEvent::Gone(Departure::Renamed));
     let asked = harness.watcher().asks().len();
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.watcher().asks()[asked..], ["/", "/w"], "at once");
     let asked = harness.watcher().asks().len();
@@ -173,7 +173,7 @@ fn a_steps_asks_are_put_least_slot_first_an_answers_among_them() {
     }
     let asked = harness.watcher().asks().len();
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let asks = ["/q/a", "/q", "/r/b", "/r", "/q/a", "/r/b"];
     assert_eq!(harness.watcher().asks()[asked..], asks);
@@ -188,7 +188,7 @@ fn another_object_found_at_the_anchor_by_an_overflow_is_held_as_an_appearance() 
     harness.disk_mut().remove("/w");
     harness.disk_mut().create("/w/");
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("its Seed reads: {:?}", harness.watch("w").state(harness.now()))
@@ -207,7 +207,7 @@ fn an_anchor_gone_at_an_overflow_is_lost_and_waits_for_its_name() {
     let mut harness = watching(["/w/"]);
     harness.disk_mut().remove("/w");
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let waiting = StateAccount::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("w").state(harness.now()), waiting);
@@ -223,12 +223,12 @@ fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
     let named = |out: &StepOutput| {
         out.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }))
     };
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     let as_read = harness.read("w");
     assert!(!named(&as_read), "{:?}", as_read.diagnostics);
     assert_eq!(harness.watch("w").label(), StateLabel::Idle);
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     let read = harness.disk().probe(harness.request("w"));
     harness.disk_mut().create("/w/d/e");
     let moved = harness.answer("w", read);
@@ -249,7 +249,7 @@ fn a_kept_watch_compares_no_view_whose_claim_did_not_ask() {
     harness.disk_mut().create("/w/d/e");
     let asked = harness.watcher().asks().len();
 
-    let overflowed = harness.step(Input::SensorOverflow);
+    let overflowed = harness.overflow();
 
     assert!(harness.watcher().asks()[asked..].contains(&Path::new("/w/d")), "`d` asked again");
     let named =

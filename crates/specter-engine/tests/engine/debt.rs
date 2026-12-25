@@ -8,7 +8,7 @@ use specter_core::{
     StateAccount, StateLabel, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE};
-use specter_engine::{Input, StepOutput, TreeSnapshot};
+use specter_engine::{StepOutput, TreeSnapshot};
 use std::path::Path;
 use std::time::Duration;
 
@@ -133,7 +133,7 @@ fn what_is_left_owed_opens_the_window_of_the_seed_born_over_it() {
     assert_eq!(harness.watch("test").label(), StateLabel::Idle, "abandoned");
 
     harness.advance(Duration::from_secs(1));
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("a Seed reads at its birth: {:?}", harness.watch("test").state(harness.now()))
     };

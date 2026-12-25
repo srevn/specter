@@ -679,7 +679,7 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     for entry in ["/srv/b/", "/srv/b/log/"] {
         harness.disk_mut().create(entry);
     }
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     // The walker names no directory its view holds denied.
     let still_denied = |harness: &Harness| {
         let ProbeOutcome::SubtreeProven { snapshot, .. } =
@@ -1328,7 +1328,7 @@ fn overflow_reseed_recovers_missed_mints() {
 
     // At rest: `y` made in the overflow's window, its note lost.
     harness.disk_mut().create("/data/y/");
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     assert!(harness.watch("disc").is_probing(), "the overflow reseeds the walk at rest at once");
     let out = harness.conclude("disc");
     assert_eq!(mints(&out), [(template, path("/data/y"), MintEntry::Appeared)]);
@@ -1336,7 +1336,7 @@ fn overflow_reseed_recovers_missed_mints() {
     // Resting: `z` made and heard, and an overflow before the burst reads.
     harness.disk_mut().create("/data/z/");
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     assert!(harness.watch("disc").is_probing(), "the overflow reseeds the resting burst at once");
     let out = harness.conclude("disc");
     assert_eq!(mints(&out), [(template, path("/data/z"), MintEntry::Appeared)]);

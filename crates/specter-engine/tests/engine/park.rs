@@ -8,7 +8,6 @@ use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
     ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchRefusal, WatchRequest,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 
 /// The fixtures' watch `name` on `anchor`, hearing its files' content.
@@ -128,7 +127,7 @@ fn an_overflow_sends_a_parked_watch_down_its_path() {
     let parked = StateAccount::Parked { resumes_at: Some(path("/watch")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked);
 
-    let overflowed = harness.step(Input::SensorOverflow);
+    let overflowed = harness.overflow();
 
     assert_eq!(lifted(&overflowed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
@@ -149,7 +148,7 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
     assert_eq!(harness.watch("A").state(harness.now()), parked);
     let asked = harness.watcher().asks().len();
 
-    let overflowed = harness.step(Input::SensorOverflow);
+    let overflowed = harness.overflow();
 
     assert_eq!(harness.watcher().asks()[asked..], ["/", "/watch"]);
     assert_eq!(said(&overflowed), [""; 0], "{:?}", overflowed.diagnostics);

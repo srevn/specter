@@ -121,7 +121,7 @@ fn a_burst_that_reads_whole_under_a_live_window_folds_what_an_overflow_lost() {
     let mut harness = watching();
     absorb(&mut harness, None);
     harness.disk_mut().create("/w/echo.rs");
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let concluded = harness.conclude("w");
 
@@ -239,7 +239,7 @@ fn a_writer_that_never_rests_runs_once_a_window_has_lapsed() {
 fn a_burst_that_would_run_nothing_leaves_the_window_standing() {
     let mut harness = watching();
     absorb(&mut harness, None);
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     let reseeded = harness.read("w");
 
@@ -284,7 +284,7 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
     };
     let lose_word: Act = |harness| {
         harness.disk_mut().create("/w/b.rs");
-        harness.step(Input::SensorOverflow);
+        harness.overflow();
     };
     let remove: Act = |harness| {
         harness.disk_mut().remove("/w");
@@ -337,7 +337,7 @@ fn a_window_a_runs_command_alone_wrote_in_lapses() {
     let mut harness = bounded();
     write(&mut harness);
     harness.advance_to_read("w");
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     let read = harness.disk().probe(harness.request("w"));
     harness.disk_mut().write("/w/a.rs", 1);
     harness.answer("w", read);

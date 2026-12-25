@@ -284,7 +284,7 @@ fn a_quiet_run_restarts_at_its_completion_on_what_its_own_bind_found() {
     harness.advance_to_read("test");
     // The overflow sends the closing read again, whole, and leaves `a.rs`'s watch, which views claim
     // alone, to the commit that still shows it.
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
     let read = harness.disk().probe(harness.request("test"));
     harness.disk_mut().write("/src/a.rs", 2);
     harness.answer("test", read);
@@ -495,7 +495,7 @@ fn an_overflow_while_the_command_runs_is_the_runs() {
     let mut harness = running();
     let awaiting = harness.watch("test").state(harness.now());
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
     harness.end_run("test", EffectOutcome::Ok);
@@ -513,7 +513,7 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     let rebase = harness.request("test").correlation;
     harness.disk_mut().write("/src/a.rs", 1);
 
-    harness.step(Input::SensorOverflow);
+    harness.overflow();
 
     assert_eq!(harness.request("test").correlation, rebase, "the read in flight kept");
     harness.read("test");
@@ -542,7 +542,7 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
         let awaiting = harness.watch("test").state(harness.now());
 
         harness.watcher_mut().refuse("/var/w", PRESSURE);
-        let refused = harness.step(Input::SensorOverflow);
+        let refused = harness.overflow();
         let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
         assert_eq!(said(&refused), ["kernel_watch_refused"], "{:?}", refused.diagnostics);
         assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
@@ -574,13 +574,13 @@ fn an_anchor_its_run_leaves_unheard_is_asked_for_once_the_read_after_it_answers(
     let unheard: [fn(&mut Harness) -> &'static str; 3] = [
         |harness| {
             harness.refuse_next("/var/w", PRESSURE);
-            harness.step(Input::SensorOverflow);
+            harness.overflow();
             "/var"
         },
         |harness| {
             harness.refuse_next("/var/w", PRESSURE);
             harness.watcher_mut().refuse("/var", PRESSURE);
-            harness.step(Input::SensorOverflow);
+            harness.overflow();
             "/"
         },
         |harness| {

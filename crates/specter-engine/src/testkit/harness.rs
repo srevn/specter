@@ -206,6 +206,11 @@ impl Harness {
         self.step(Input::FsEvent { resource, event })
     }
 
+    /// An overflow, as the kernel reports one: of no path, where [`Self::inject`] tells of one.
+    pub fn overflow(&mut self) -> StepOutput {
+        self.step(Input::SensorOverflow)
+    }
+
     /// The watch's read in flight. Panics where none is.
     #[must_use]
     pub fn request(&self, watch: &str) -> &ProbeRequest {
