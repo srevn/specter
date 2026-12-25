@@ -452,6 +452,7 @@ mod tests {
         Frame, LevelEntry, ReachedDir, WalkContext, enter, probe_anchor_file, probe_subtree,
         read_level,
     };
+    use crate::testkit::ModeGuard;
     use compact_str::CompactString;
     use specter_core::testkit::entry_path;
     use specter_core::{
@@ -461,7 +462,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
@@ -536,7 +537,7 @@ mod tests {
         std::fs::rename(&sub, temp_dir.path().join("old")).unwrap();
         std::fs::create_dir(&sub).unwrap();
         let replaced = DirMetadata::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
-        let _locked = Mode::set(&sub, 0o000);
+        let _locked = ModeGuard::set(&sub, 0o000);
         let mut denied = BTreeSet::new();
         let entered = enter(&context, &mut frame.child("sub"), subdir, &mut denied);
 
@@ -589,7 +590,7 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let locked = temp_dir.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
-        let _locked = Mode::set(&locked, 0o000);
+        let _locked = ModeGuard::set(&locked, 0o000);
 
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
@@ -665,23 +666,6 @@ mod tests {
         match outcome {
             ProbeOutcome::SubtreeProven { snapshot, authority } => (snapshot, authority),
             other => panic!("expected SubtreeProven, got {other:?}"),
-        }
-    }
-
-    /// Sets `path`'s mode until the guard drops, then gives its owner `rwx` back, so that `TempDir`
-    /// can remove the tree even when an assertion fails first.
-    struct Mode(PathBuf);
-
-    impl Mode {
-        fn set(path: &Path, mode: u32) -> Self {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-            Self(path.to_path_buf())
-        }
-    }
-
-    impl Drop for Mode {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         }
     }
 
@@ -1733,7 +1717,7 @@ mod tests {
         }
         std::fs::write(temp_dir.path().join("ok.c"), b"x").unwrap();
         let on_id = FsIdentity::from_metadata(&std::fs::symlink_metadata(&on_chain).unwrap());
-        let _locked = [Mode::set(&on_chain, 0o000), Mode::set(&off_chain, 0o000)];
+        let _locked = [ModeGuard::set(&on_chain, 0o000), ModeGuard::set(&off_chain, 0o000)];
 
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         let leaf = on_chain.join("inside.c");
@@ -1765,7 +1749,7 @@ mod tests {
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         let walk = first_walk(scan_config);
         let (prior, _) = proven(probe_subtree(temp_dir.path(), &walk));
-        let _list_only = Mode::set(&r, 0o444);
+        let _list_only = ModeGuard::set(&r, 0o444);
 
         let (snapshot, authority) = proven(probe_subtree(
             temp_dir.path(),
@@ -1806,7 +1790,7 @@ mod tests {
             ChildEntry::Dir(DirChild::Covered(Arc::clone(&moved_d))),
         );
         let prior = Arc::new(DirSnapshot::new(real.root_metadata(), entries));
-        let _locked = Mode::set(&d, 0o000);
+        let _locked = ModeGuard::set(&d, 0o000);
 
         // The chain names a sibling: the root is read, and `d` lies off every chain.
         let sibling = temp_dir.path().join("other.c");
@@ -1829,7 +1813,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let d = temp_dir.path().join("d");
         std::fs::create_dir(&d).unwrap();
-        let _locked = Mode::set(&d, 0o000);
+        let _locked = ModeGuard::set(&d, 0o000);
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         let walk = first_walk(scan_config);
         let (prior, first) = proven(probe_subtree(temp_dir.path(), &walk));
@@ -1861,7 +1845,7 @@ mod tests {
         std::fs::create_dir(&staged).unwrap();
         std::fs::rename(&staged, &d).unwrap();
         let new_id = FsIdentity::from_metadata(&std::fs::symlink_metadata(&d).unwrap());
-        let _locked = Mode::set(&d, 0o000);
+        let _locked = ModeGuard::set(&d, 0o000);
 
         let (snapshot, authority) = proven(probe_subtree(
             temp_dir.path(),
@@ -1884,7 +1868,7 @@ mod tests {
         std::fs::create_dir(&full).unwrap();
         std::fs::write(full.join("f"), b"x").unwrap();
         std::fs::create_dir(&empty).unwrap();
-        let _list_only = [Mode::set(&full, 0o444), Mode::set(&empty, 0o444)];
+        let _list_only = [ModeGuard::set(&full, 0o444), ModeGuard::set(&empty, 0o444)];
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
 
         let outcome = probe_subtree(&full, &first_walk(scan_config.clone()));

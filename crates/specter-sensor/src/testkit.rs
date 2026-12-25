@@ -1,5 +1,5 @@
 //! Test fixtures: pure-Rust mocks of the watcher and the prober, the engine's end a real prober
-//! answers on, and [`kernel`], what a test asks of the kernel that `std` has no call for.
+//! answers on, and what a test asks of the disk ([`ModeGuard`]) and of the kernel ([`kernel`]).
 //!
 //! The mock watcher holds the watches it installed; tests inject events for `drain_ready` to deliver
 //! synchronously. It owns a `UnixStream::pair()` readiness substrate: every `inject` /
@@ -24,12 +24,39 @@ use specter_core::{
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::{self, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+/// A path's mode, set for a test: dropped, the guard gives the path's owner `rwx` back, so that a
+/// `TempDir` can remove a directory closed below it even where an assert fails first.
+#[derive(Debug)]
+#[must_use = "the mode stands until this drops"]
+pub struct ModeGuard(PathBuf);
+
+impl ModeGuard {
+    /// Set `path`'s mode.
+    ///
+    /// # Panics
+    ///
+    /// Where the kernel refuses it: the path is not there, or is another user's.
+    pub fn set(path: &Path, mode: u32) -> Self {
+        fs::set_permissions(path, Permissions::from_mode(mode)).expect("the path takes its mode");
+        Self(path.to_owned())
+    }
+}
+
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        // A path removed meanwhile has no mode to give back.
+        let _ = fs::set_permissions(&self.0, Permissions::from_mode(0o755));
+    }
+}
 
 /// The stat a bind answers with at a path no test served: a directory at the zero identity, stamped
 /// the epoch, the root metadata [`dir_snapshot`](specter_core::testkit::dir_snapshot) and
