@@ -22,62 +22,28 @@ use std::time::Duration;
 // ask a watcher of a concrete type for a watch.
 pub use specter_core::{ProbeFailure, ProbeResponse, SendError, WatchFailure, Watcher};
 
-/// Sensor-side extension on [`WatchFailure`] that classifies an `io::Error` from a watch-install
-/// syscall.
-///
-/// `WatchFailure` lives in `specter-core`, which is `libc`-banned per `deny.toml`, so the errno-name
-/// match cannot live there. This trait keeps the constructor reachable as `WatchFailure::from_io(&e)`
-/// while localising every `libc` reference to backends that actually link it.
-pub trait WatchFailureExt: Sized {
-    /// Map an `io::Error` (the kqueue / inotify watcher syscall surface) into the typed variant.
-    /// Backends call this at the trait boundary — the kernel error vocabulary stops here.
-    ///
-    /// # Preconditions
-    ///
-    /// Classifies errors from **watch-install syscalls only** (`inotify_add_watch` /
-    /// `open(O_EVTONLY)` / `kevent`). `ENOSPC` is interpreted as inotify watch-limit
-    /// (`max_user_watches`) exhaustion and maps to [`WatchFailure::Pressure`]; passing an `io::Error`
-    /// from a data-path syscall (where `ENOSPC` means "disk full") would misclassify a real I/O fault
-    /// as watch-pressure. Absence is the install's to draw first: a call that found nothing at the
-    /// name answers [`WatchOutcome::Vanished`](specter_core::WatchOutcome::Vanished), no failure.
-    /// And the call was made through `uninterrupted`, so the error is never an interruption.
-    fn from_io(error: &io::Error) -> Self;
-}
-
-impl WatchFailureExt for WatchFailure {
-    fn from_io(error: &io::Error) -> Self {
-        let errno = error.raw_os_error().unwrap_or(0);
-        match errno {
-            libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM => Self::Pressure { errno },
-            // A symlink refuses an `O_NOFOLLOW` open with `ELOOP`, and with `EMLINK` on FreeBSD.
-            libc::EACCES | libc::EPERM | libc::ELOOP | libc::EMLINK => Self::Unwatchable { errno },
-            _ => Self::Invariant { errno },
-        }
-    }
-}
-
 /// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from a read: any a probe
-/// makes, and a watcher's look ([`Watcher::look`]).
-///
-/// The dual of [`WatchFailureExt`], save that it draws absence itself: every such read resolves a
-/// name and refuses no link at it, so its errno alone says whether anything is there. `core` may
-/// not name `libc`, so the errno match lives here.
-pub trait ProbeFailureExt: Sized {
+/// makes, a watcher's look ([`Watcher::look`]), and what a bind reads of its name. `core` may not
+/// name `libc`, so the errno match lives here.
+pub(crate) trait ProbeFailureExt: Sized {
     /// Want of a resource, or a refusal by the path; `None` where the read found nothing at its name:
-    /// no entry, a component on the way that is no directory, or a link on the way that loops.
+    /// no entry, a component on the way that is no directory, or a link on the way that loops. An
+    /// open that follows no link says one at the name by the same `ELOOP`, or by `EMLINK` on FreeBSD
+    /// (`sys/kern/vfs_vnops.c vn_open_vnode`): kqueue's bind opens what it has just looked at, so a
+    /// link there has taken the name from what the look found.
     ///
     /// # Preconditions
     ///
-    /// The error comes from a read — an `lstat`, a directory's open or its next entry — so `ENOSPC`
-    /// is never a full disk: a read writes nothing. And the read was made through `uninterrupted`,
-    /// so the error is never an interruption.
+    /// The error comes from a read — an `lstat`, an open, a directory's next entry — so `ENOSPC` is
+    /// never a full disk: a read writes nothing. And the read was made through `uninterrupted`, or
+    /// by std, so the error is never an interruption.
     fn from_io(error: &io::Error) -> Option<Self>;
 }
 
 impl ProbeFailureExt for ProbeFailure {
     fn from_io(error: &io::Error) -> Option<Self> {
         match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => None,
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EMLINK) => None,
             Some(
                 errno @ (libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM | libc::EAGAIN),
             ) => Some(Self::Pressure { errno }),
@@ -347,8 +313,8 @@ pub fn default_watcher(reserve: usize) -> io::Result<(DefaultWatcher, Option<Des
 
 #[cfg(test)]
 mod tests {
-    use super::{ProbeFailureExt, WatchFailureExt, uninterrupted};
-    use specter_core::{ProbeFailure, WatchFailure};
+    use super::{ProbeFailureExt, uninterrupted};
+    use specter_core::ProbeFailure;
     use std::io;
 
     /// An interruption is no answer: the call is made again until it answers, and its answer is the
@@ -372,7 +338,7 @@ mod tests {
     #[test]
     fn probe_classifier_tells_absence_want_of_a_resource_and_a_refusal_apart() {
         let class = |errno| ProbeFailure::from_io(&io::Error::from_raw_os_error(errno));
-        for errno in [libc::ENOENT, libc::ENOTDIR, libc::ELOOP] {
+        for errno in [libc::ENOENT, libc::ENOTDIR, libc::ELOOP, libc::EMLINK] {
             assert_eq!(class(errno), None, "errno {errno}");
         }
         for errno in [libc::EMFILE, libc::ENFILE, libc::ENOSPC, libc::ENOMEM, libc::EAGAIN] {
@@ -381,15 +347,5 @@ mod tests {
         for errno in [libc::EACCES, libc::EIO] {
             assert_eq!(class(errno), Some(ProbeFailure::Denied { errno }), "errno {errno}");
         }
-    }
-
-    /// The watch side labels want of kernel memory as pressure too; the engine routes every watch
-    /// failure alike, so the class is what `kernel_watch_refused` reports.
-    #[test]
-    fn watch_classifier_labels_want_of_kernel_memory_as_pressure() {
-        assert_eq!(
-            WatchFailure::from_io(&io::Error::from_raw_os_error(libc::ENOMEM)),
-            WatchFailure::Pressure { errno: libc::ENOMEM },
-        );
     }
 }

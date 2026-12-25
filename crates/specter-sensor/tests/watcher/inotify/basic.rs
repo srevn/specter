@@ -13,9 +13,7 @@
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
-use specter_sensor::{InotifyWatcher, WatchFailure, Watcher};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use specter_sensor::{InotifyWatcher, Watcher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -129,34 +127,6 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     .expect("expected a metadata change on file");
 
     drop(watcher);
-}
-
-#[test]
-fn watch_path_with_nul_byte_returns_error() {
-    let mut watcher = InotifyWatcher::new().unwrap();
-    let resource = key(1);
-
-    let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
-    let bad_path: Arc<Path> = Arc::from(Path::new(bad));
-
-    // Path with embedded NUL → `CString::new` rejects → `Error::other` which carries no
-    // `raw_os_error`, so the trait wrapper hits the `_ → Invariant { errno: 0 }` arm.
-    let outcome = watcher.watch(resource, &bad_path, ClassSet::EMPTY);
-    assert_eq!(
-        outcome,
-        WatchOutcome::Failed(WatchFailure::Invariant { errno: 0 }),
-        "expected Invariant on NUL byte; got {outcome:?}"
-    );
-}
-
-#[test]
-fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
-    let mut watcher = InotifyWatcher::new().unwrap();
-    let resource = key(1);
-
-    let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
-    let outcome = watcher.watch(resource, &missing, ClassSet::EMPTY);
-    assert_eq!(outcome, WatchOutcome::Vanished);
 }
 
 #[test]

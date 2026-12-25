@@ -100,23 +100,27 @@ impl KqueueWatcher {
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let (found, _) = bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path)))?;
-        let kind = WatchKind::from_stat(found);
-        let fflags = translate::class_set_to_fflags(events, kind);
         if let Some(KqueueEntry { file, held }) = self.by_resource.get_mut(resource)
             && held.id() == found.fs_id()
         {
-            if fflags != translate::class_set_to_fflags(held.events(), held.watch_kind()) {
+            let kind = held.watch_kind();
+            let fflags = translate::class_set_to_fflags(events, kind);
+            if fflags != translate::class_set_to_fflags(held.events(), kind) {
                 register(&self.kqueue, file.as_fd(), resource, fflags)?;
             }
             held.set_events(events);
-            return bind::stat(file).map(|(stat, _)| WatchOutcome::Kept(stat));
+            // After the registration, which reports nothing of what moved before it.
+            return bind::opened(file).map(WatchOutcome::Kept);
         }
         if !self.by_resource.contains_key(resource) && self.by_resource.len() >= self.share {
             return Err(PAST_ITS_SHARE);
         }
         let file = bind::open(path, OPEN_FLAGS)?;
+        let opened = bind::opened(&file)?;
+        let kind = WatchKind::from_stat(opened);
+        let fflags = translate::class_set_to_fflags(events, kind);
         register(&self.kqueue, file.as_fd(), resource, fflags)?;
-        let (stat, metadata) = bind::placed(&file, path, kind)?;
+        let (stat, metadata) = bind::placed(path, opened.fs_id())?;
         tracing::debug!(
             r = %resource,
             ?path,

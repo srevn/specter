@@ -98,7 +98,8 @@ impl InotifyWatcher {
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
         let file = bind::open(path, libc::O_PATH)?;
-        let kind = WatchKind::from_stat(bind::stat(&file)?.0);
+        let opened = bind::opened(&file)?;
+        let kind = WatchKind::from_stat(opened);
         let mask = install_mask(events, kind);
         let wd = ffi::inotify_add_watch_fd(&self.inotify_fd, file.as_fd(), mask)
             .map_err(|e| bind::failed(&e))?;
@@ -113,7 +114,7 @@ impl InotifyWatcher {
             "inotify add"
         );
         let (stat, metadata) =
-            bind::placed(&file, path, kind).inspect_err(|_| self.release_unheard(wd))?;
+            bind::placed(path, opened.fs_id()).inspect_err(|_| self.release_unheard(wd))?;
         if let Some(held) = self.watches.held_by(resource, wd) {
             held.set_events(events);
             return Ok(WatchOutcome::Kept(stat));

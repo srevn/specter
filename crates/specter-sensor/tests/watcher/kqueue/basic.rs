@@ -12,12 +12,8 @@
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
-use specter_sensor::{KqueueWatcher, WatchFailure, Watcher};
-use std::ffi::OsStr;
-use std::fs::OpenOptions;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use specter_sensor::{KqueueWatcher, Watcher};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,50 +126,6 @@ fn watch_file_observes_metadata_changed_on_chmod() {
     .expect("expected a metadata change on file");
 
     drop(watcher);
-}
-
-#[test]
-fn watch_path_with_nul_byte_returns_error() {
-    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
-    let resource = key(1);
-
-    let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
-    let bad_path: Arc<Path> = Arc::from(Path::new(bad));
-
-    // The open fails before fstat.
-    let outcome = watcher.watch(resource, &bad_path, ClassSet::EMPTY);
-    assert!(matches!(outcome, WatchOutcome::Failed(_)), "{outcome:?}");
-}
-
-#[test]
-fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
-    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
-    let resource = key(1);
-    let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
-    assert_eq!(watcher.watch(resource, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
-}
-
-/// A symlink, a socket and a FIFO are refused before anything is opened: the watch looks at the name
-/// first. An open would have refused the first two with what it met (`ELOOP`, `EOPNOTSUPP`), and
-/// the FIFO is left with no reader.
-#[test]
-fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
-    let temp_dir = TempDir::new().unwrap();
-    let link = temp_dir.path().join("link");
-    std::os::unix::fs::symlink(temp_dir.path(), &link).unwrap();
-    let socket = temp_dir.path().join("socket");
-    let _listener = UnixListener::bind(&socket).unwrap();
-    let fifo = temp_dir.path().join("fifo");
-    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
-
-    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
-    for (number, path) in (1..).zip([&link, &socket, &fifo]) {
-        let answer = watcher.watch(key(number), &Arc::from(path.as_path()), ClassSet::CONTENT);
-        let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
-        assert_eq!(answer, refused, "{path:?}");
-    }
-    let writer = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
-    assert_eq!(writer.map_err(|e| e.raw_os_error()).err(), Some(Some(libc::ENXIO)), "a reader");
 }
 
 /// A note queued on a descriptor goes with it: a write's note, queued before its slot's unwatch, is

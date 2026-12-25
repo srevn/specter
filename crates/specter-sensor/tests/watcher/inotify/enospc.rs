@@ -1,6 +1,5 @@
 //! `ENOSPC` round-trip — the kernel's `max_user_watches` ceiling eventually rejects
-//! `inotify_add_watch` with `ENOSPC`, which the watcher classifies as [`WatchFailure::Pressure`]
-//! (per [`specter_sensor::WatchFailureExt::from_io`]).
+//! `inotify_add_watch` with `ENOSPC`, which the watcher classifies as [`WatchFailure::Pressure`].
 //!
 //! The kernel ceiling is per-user (typically `524288` on modern distros, much lower in containers).
 //! This test reads `/proc/sys/fs/inotify/max_user_watches` and adapts:

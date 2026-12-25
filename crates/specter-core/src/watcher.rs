@@ -59,19 +59,17 @@ pub enum WatchOutcome {
 /// Absence is no failure: it answers [`WatchOutcome::Vanished`]. The engine routes every class alike;
 /// the class and its `errno` are the operator's.
 ///
-/// The `From<io::Error>` translation lives in `specter-sensor` (`WatchFailureExt::from_io`):
-/// errno-name matching needs `libc`, which `deny.toml` keeps out of `core`.
+/// The sensor classifies the errno: `core` may not name `libc`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WatchFailure {
-    /// The daemon lacked a descriptor or a watch: kqueue's `EMFILE` / `ENFILE`, inotify's `ENOSPC`
-    /// at `max_user_watches`, `ENOMEM` on both. Nothing is said of the path.
+    /// The daemon lacked a descriptor (`EMFILE`, `ENFILE`), a watch (inotify's `ENOSPC` at
+    /// `max_user_watches`) or memory (`ENOMEM`). Nothing is said of the path.
     Pressure { errno: i32 },
-    /// The name holds what a watch cannot be put on: a symlink, a special file, an entry the daemon
-    /// may not open.
+    /// The name holds what a watch cannot be put on — a symlink, a special file, an entry the daemon
+    /// may not open — or the path refused to say what it holds (`EIO`, …).
     Unwatchable { errno: i32 },
-    /// The watcher's own invariant broke: a path with an embedded NUL, `EBADF` against its own
-    /// descriptor.
+    /// The watcher's own invariant broke: `EBADF` against its own descriptor.
     Invariant { errno: i32 },
 }
 

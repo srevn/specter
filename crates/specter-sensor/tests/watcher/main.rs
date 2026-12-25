@@ -2,6 +2,7 @@
 //! the kernel tells the watcher is read. What both backends promise is asked of the platform's own
 //! ([`watcher`]); a backend's module asks what its kernel alone does.
 
+mod asks;
 mod names;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
