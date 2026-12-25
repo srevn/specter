@@ -5,9 +5,8 @@
 #   [[watch]] one entry per watch
 
 [log]
-level       = "info"     # trace | debug | info | warn | error
-destination = "stderr"   # stderr | file  (when "file", path is required)
-# path      = "/var/log/specter.log"
+level  = "info"                     # trace | debug | info | warn | error
+# path = "/var/log/specter.log"     # absolute; without it, the log goes to stderr
 
 # Replace this example with one [[watch]] block per watch. The `name`,
 # `path`, and `actions` fields are required; everything else is optional,

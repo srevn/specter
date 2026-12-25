@@ -17,10 +17,10 @@ mod raw;
 mod template;
 
 pub use cli::{
-    AbsorbArgs, Cli, ClientArgs, ColorWhen, Command, DaemonArgs, ListArgs, NameTargetArgs,
+    AbsorbArgs, Cli, ClientArgs, ColorWhen, Command, DaemonArgs, ListArgs, LogArgs, NameTargetArgs,
     OutputFormat, ShowArgs, StatusArgs, TailArgs, WaitArgs, WaitKind,
 };
-pub use config::{Config, LogConfig, LogDestination, LogLevel};
+pub use config::{Config, LogConfig, LogLevel};
 pub use duration::DisplayDuration;
 pub use error::{ConfigError, IssueKind, ValidationIssue};
 pub use path::{PathError, canonicalize_lenient};

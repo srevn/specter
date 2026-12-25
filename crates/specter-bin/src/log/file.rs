@@ -28,13 +28,14 @@ const EXIT_WAIT: Duration = Duration::from_secs(1);
 /// that cannot be opened fails here, with an error that names it.
 pub(super) fn spawn_writer(path: &Path) -> io::Result<(LogWriter, LogQueue)> {
     let file = open_log(path)?;
+    let path: Arc<Path> = path.into();
     let (writer, orders) = channel::bounded(QUEUED_LINES);
     let dropped = Arc::new(AtomicU64::new(0));
     thread::Builder::new().name("log-writer".into()).spawn({
-        let (path, dropped) = (path.to_path_buf(), Arc::clone(&dropped));
+        let (path, dropped) = (Arc::clone(&path), Arc::clone(&dropped));
         move || write_lines(&orders, &path, file, &dropped)
     })?;
-    Ok((LogWriter(writer.clone()), LogQueue { writer, dropped }))
+    Ok((LogWriter { path, writer: writer.clone() }, LogQueue { writer, dropped }))
 }
 
 /// What a log file's writer does next, in the order it was asked.
@@ -47,18 +48,27 @@ enum Order {
     Stop(Sender<()>),
 }
 
-/// A log file's writer as the handle and the guard reach it: the reopen and the stop.
+/// A log file's writer as the handle and the guard reach it: the path it writes at, the reopen and
+/// the stop.
 #[derive(Clone, Debug)]
-pub(super) struct LogWriter(Sender<Order>);
+pub(super) struct LogWriter {
+    path: Arc<Path>,
+    writer: Sender<Order>,
+}
 
 impl LogWriter {
+    /// The path the log file is opened at, by the start and by each reopen.
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Have the writer open the log file again at its path, so a rotation can move it: a line logged
     /// before this lands in the file the writer had, a line logged after it in the file at the path.
     pub(super) fn reopen(&self) {
         // With the queue full this waits for a slot: a reopen the writer never took would write on
         // into a file the rotator then deletes. A stopped writer takes no order, and no line could
         // say so.
-        let _ = self.0.send(Order::Reopen);
+        let _ = self.writer.send(Order::Reopen);
     }
 
     /// Stop the writer once it has written the lines queued before, waiting at most [`EXIT_WAIT`].
@@ -66,7 +76,7 @@ impl LogWriter {
         // One deadline for both waits: a slot in a full queue, then the writer's answer.
         let deadline = Instant::now() + EXIT_WAIT;
         let (answer, answered) = channel::bounded(1);
-        if self.0.send_deadline(Order::Stop(answer), deadline).is_ok() {
+        if self.writer.send_deadline(Order::Stop(answer), deadline).is_ok() {
             let _ = answered.recv_deadline(deadline);
         }
     }
@@ -152,16 +162,17 @@ fn open_log(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use crate::ipc::render::style::Styler;
-    use crate::log::subscriber;
+    use crate::log::{AtomicLevel, Log};
     use specter_config::LogLevel;
     use std::fs;
     use tempfile::TempDir;
+    use tracing::Dispatch;
 
     /// Stop `writer` once it has written what was queued, waiting longer than its own stop would: a
     /// starved runner can outlast [`EXIT_WAIT`].
-    fn stop(writer: &LogWriter) {
+    fn stop(LogWriter { writer, .. }: &LogWriter) {
         let (answer, answered) = channel::bounded(1);
-        writer.0.send(Order::Stop(answer)).expect("the writer takes its stop");
+        writer.send(Order::Stop(answer)).expect("the writer takes its stop");
         answered.recv_timeout(Duration::from_secs(10)).expect("the writer answers its stop");
     }
 
@@ -210,11 +221,11 @@ mod tests {
         // sender gone, it ends once the queue is empty.
         drop(queue);
         let (said, heard) = channel::unbounded();
-        let (capture, _) = subscriber(
-            LogLevel::Info,
-            LogQueue { writer: said, dropped: Arc::default() },
-            Styler::Plain,
-        );
+        let capture = Dispatch::new(Log {
+            level: Arc::new(AtomicLevel::new(LogLevel::Info)),
+            writer: LogQueue { writer: said, dropped: Arc::default() },
+            styler: Styler::Plain,
+        });
         tracing::dispatcher::with_default(&capture, || {
             write_lines(&orders, &path, open_log(&path).expect("the log file opens"), &dropped);
         });
@@ -237,7 +248,7 @@ mod tests {
             let returned = returned.clone();
             thread::spawn(move || {
                 let stopping = Instant::now();
-                LogWriter(writer).stop();
+                LogWriter { path: Path::new("/").into(), writer }.stop();
                 let _ = returned.send(stopping.elapsed());
             });
         }

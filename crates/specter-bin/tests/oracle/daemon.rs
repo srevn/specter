@@ -125,7 +125,7 @@ impl Sandbox {
             None => Command::new(daemon),
         };
         command
-            .args(["run", "--no-config-watch", "--log-level", "debug", "--log-destination", "file"])
+            .args(["run", "--no-config-watch", "--log-level", "debug"])
             .arg("--config")
             .arg(&config)
             .arg("--socket")

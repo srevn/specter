@@ -31,7 +31,6 @@ mod tick;
 mod wake;
 
 use crate::actuator::ActuatorIO;
-use crate::app::CliLogOverrides;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
@@ -76,9 +75,6 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = WorkerProber> {
     engine: Engine,
     loader: Loader,
-    /// CLI overrides applied to `[log]` at startup. Re-applied on every reload so CLI precedence
-    /// stays consistent across the process lifetime (`CLI > config > default`).
-    cli_log_overrides: CliLogOverrides,
     log_handle: LogHandle,
     /// Process-level facts (startup instants + reload counters + socket path). Constructed at boot
     /// via [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge
@@ -120,7 +116,6 @@ impl<W: FsWatcher, P: Prober> std::fmt::Debug for EngineDriver<W, P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineDriver")
             .field("loader", &self.loader)
-            .field("cli_log_overrides", &self.cli_log_overrides)
             .field("log_handle", &self.log_handle)
             .field("driver_state", &self.driver_state)
             .field("ipc", &self.ipc)
@@ -144,13 +139,12 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// new driver would write the constructor call in the same syntactic shape as the struct.
     #[must_use]
     pub(crate) fn new(
-        engine: Engine, loader: Loader, socket_path: PathBuf, cli_log_overrides: CliLogOverrides,
-        log_handle: LogHandle, prober: P, actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
+        engine: Engine, loader: Loader, socket_path: PathBuf, log_handle: LogHandle, prober: P,
+        actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
     ) -> Self {
         Self {
             engine,
             loader,
-            cli_log_overrides,
             log_handle,
             driver_state: DriverState::new(socket_path),
             prober,
@@ -286,7 +280,6 @@ mod tests {
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
     use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
-    use crate::app::CliLogOverrides;
     use crate::ipc::protocol::{
         ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
     };
@@ -296,7 +289,7 @@ mod tests {
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
-    use specter_config::{Config, LogConfig};
+    use specter_config::{Config, LogArgs, LogConfig};
     use specter_core::testkit::{key, true_program};
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
@@ -396,19 +389,17 @@ mod tests {
         let ipc = Hub::new(listener, registry_for_ipc).expect("ipc server init");
         let (actuator_io, actuator_side) = ActuatorIO::pair();
 
-        let log_config = config.log.clone();
         // Stderr's log whatever the config names: a file's would open the path and start a writer
         // each reload reopens through. Its subscriber is dropped, installed nowhere: no rig races
-        // another for the global subscriber, and a reload's level is stored where nothing loads it.
-        let (_, log_handle, _) =
-            crate::log::build(&LogConfig::default()).expect("stderr's log builds");
-        let loader = Loader::new(config_path, config, log_config, ConfigWatch::Off);
+        // another for the global subscriber, and a reload's level filters no line.
+        let (_, log_handle, _) = crate::log::build(LogArgs::default(), &LogConfig::default())
+            .expect("stderr's log builds");
+        let loader = Loader::new(config_path, config, ConfigWatch::Off);
 
         let driver = EngineDriver::new(
             Engine::new(),
             loader,
             socket_path.clone(),
-            CliLogOverrides::default(),
             log_handle,
             MockProber::new(),
             actuator_io,
@@ -1045,6 +1036,7 @@ settle    = "50ms"
     mod reload {
         use super::*;
         use crate::driver::reload::ReloadRefusal;
+        use tracing::level_filters::LevelFilter;
 
         /// A `[[watch]]` named `name` on `path` running `true`, and `knobs`, a line each.
         fn block(name: &str, path: &str, knobs: &[&str]) -> String {
@@ -1390,6 +1382,28 @@ actions = [{{ exec = ["{exec}"] }}]
             assert_eq!(watch(&rig, "w").id(), held, "and so does its watch");
         }
 
+        /// A reload hands the log the file's `[log]` before it says anything of the file, so the
+        /// level the file asks for governs all of it.
+        #[test]
+        fn a_reload_applies_the_files_log_level_before_it_says_more() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over([], "", config_path);
+            assert_eq!(rig.driver.log_handle.level(), LevelFilter::INFO, "the rig's log");
+
+            let log = MockLog::default();
+            tracing::subscriber::with_default(log.clone(), || {
+                reload_to(&mut rig, "[log]\nlevel = \"debug\"\n");
+            });
+
+            assert_eq!(rig.driver.log_handle.level(), LevelFilter::DEBUG);
+            assert_eq!(
+                log.take_lines(),
+                ["log level updated", "config reload applied"]
+                    .map(|line| (tracing::Level::INFO, line.to_owned())),
+            );
+        }
+
         /// Once a stop has begun a reload takes nothing, whatever asked for it, and says so: the
         /// file adds a watch, and none is added or counted.
         #[test]
@@ -1515,54 +1529,6 @@ actions = [{{ exec = ["{exec}"] }}]
             );
             assert_eq!(numbers(&rig), held, "every other watch keeps its number");
         }
-    }
-
-    // ============================================================
-    // Reload: the log it applies
-    // ============================================================
-
-    /// Destination mismatch on reload preserves the running log shape in `loader.current_log` — the
-    /// log does not move, so what the loader takes is what is applied.
-    #[test]
-    fn reload_with_destination_mismatch_preserves_running_log() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let log_path = temp_dir.path().join("specter.log");
-
-        let file_text = format!(
-            r#"
-[log]
-destination = "file"
-path        = "{}"
-level       = "info"
-"#,
-            log_path.display(),
-        );
-        let stderr_text = r#"
-[log]
-destination = "stderr"
-level       = "info"
-"#;
-
-        std::fs::write(&config_path, &file_text).unwrap();
-        let initial = Config::from_str(&file_text).expect("initial parses");
-        let initial_log = initial.log.clone();
-
-        let mut rig = rig_for(initial, config_path.clone());
-
-        assert_eq!(
-            rig.driver.loader.current_log().destination,
-            specter_config::LogDestination::File
-        );
-
-        std::fs::write(&config_path, stderr_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert_eq!(
-            rig.driver.loader.current_log().destination,
-            specter_config::LogDestination::File
-        );
-        assert_eq!(rig.driver.loader.current_log().path, initial_log.path);
     }
 
     // ============================================================
@@ -1713,9 +1679,9 @@ actions   = [{{ exec = ["true"] }}]
     fn rig_at_the_configs_run(config_path: PathBuf, text: &str) -> (TestRig, StepOutput, Instant) {
         std::fs::write(&config_path, text).expect("write the config");
         let config = Loader::read(&config_path).expect("the config is taken");
-        let (log, config_watch) = (config.log.clone(), ConfigWatch::resolve(&config_path));
+        let config_watch = ConfigWatch::resolve(&config_path);
         let mut rig = rig_for(config.clone(), config_path.clone());
-        rig.driver.loader = Loader::new(config_path, config, log, config_watch);
+        rig.driver.loader = Loader::new(config_path, config, config_watch);
         let wanted = rig.driver.loader.wanted();
         let file = wanted.get(CONFIG_WATCH).expect("the file's own watch is wanted");
         let file = file.target.path().as_str().to_owned();

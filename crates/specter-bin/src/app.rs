@@ -97,9 +97,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let DaemonArgs {
         config,
         socket,
-        log_level,
-        log_destination,
-        log_path,
+        log: log_args,
         concurrency,
         probe_concurrency,
         no_config_watch,
@@ -117,24 +115,15 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let initial_config = Loader::read(&config)
         .map_err(|error| eprintln!("specter: config load failed:\n{error}"))?;
 
-    // The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
-    // `ValidationIssue` (not wrapped in `ConfigError::Validate`): the issue's own `Display` carries
-    // the field + detail + kind, so we forward it verbatim.
-    let log_config = initial_config
-        .log
-        .clone()
-        .merge_cli(log_level, log_destination, log_path.as_deref())
-        .map_err(|issue| eprintln!("specter: log config invalid: {issue}"))?;
     // `_log_guard` drops last, after the last line, and its drop stops the log file's writer once
     // it has written what was queued.
-    let (log_handle, _log_guard) =
-        log::init(&log_config).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
+    let (log_handle, _log_guard) = log::init(log_args, &initial_config.log)
+        .map_err(|error| eprintln!("specter: log init failed: {error}"))?;
     // `disabled_watches` names each block the file holds off, `[]` where none rather than a branch
     // in the format: an operator asking why a watch never runs finds its name in the log.
     tracing::info!(
-        level = ?log_config.level,
-        destination = ?log_config.destination,
-        path = ?log_config.path.as_ref().map(|p| p.display().to_string()),
+        level = %log_handle.level(),
+        path = log_handle.path().map(|path| tracing::field::display(path.display())),
         watches = initial_config.watches().len() + initial_config.disabled().len(),
         discovery = initial_config.dynamic_count(),
         disabled_watches = ?initial_config.disabled(),
@@ -148,7 +137,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     } else {
         ConfigWatch::resolve(&config)
     };
-    let loader = Loader::new(config, initial_config, log_config, config_watch);
+    let loader = Loader::new(config, initial_config, config_watch);
 
     // Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
     // registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
@@ -272,13 +261,10 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     .map_err(|error| tracing::error!(?error, "failed to spawn actuator thread"))?;
 
     // Engine driver — main thread.
-    let cli_log_overrides =
-        CliLogOverrides { level: log_level, destination: log_destination, path: log_path };
     let mut driver = EngineDriver::new(
         Engine::new(),
         loader,
         socket_path,
-        cli_log_overrides,
         log_handle,
         prober,
         actuator_io,
@@ -308,15 +294,6 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     unlink_guard.unlink_now();
 
     answer_stop(stop, actuator_handle.join())
-}
-
-/// CLI overrides for `[log]`. Captured at startup so SIGHUP-driven reloads can re-apply them on top
-/// of the freshly-parsed config (CLI wins, matching the startup precedence).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct CliLogOverrides {
-    pub level: Option<specter_config::LogLevel>,
-    pub destination: Option<specter_config::LogDestination>,
-    pub path: Option<std::path::PathBuf>,
 }
 
 /// Spawn the actuator thread. Constructs [`SubprocessActuator`] with the resolved concurrency and

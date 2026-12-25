@@ -5,9 +5,8 @@ overrides win over file values, file values over defaults.
 
 ```toml
 [log]
-level       = "info"            # trace | debug | info | warn | error
-destination = "stderr"          # stderr | file
-# path      = "/var/log/specter.log"   # required when destination = "file"
+level  = "info"                     # trace | debug | info | warn | error
+# path = "/var/log/specter.log"     # absolute; without it, the log goes to stderr
 
 [[watch]]
 name      = "rebuild"
@@ -17,11 +16,14 @@ actions   = [{ exec = ["cargo", "build"] }]
 
 ## `[log]`
 
-The daemon's log. It goes to stderr, which the service's supervisor
-captures (systemd's journal, launchd's `StandardErrorPath`, FreeBSD
-`daemon(8)`'s `-o` file), or to `path` where `destination = "file"`. A line
-about a watch is the line `specter tail` prints, at its level:
-[control.md](control.md#lines) says what each tag means.
+The daemon's log. It goes to the file `path` names, or, without one, to
+stderr, which the service's supervisor captures (systemd's journal,
+launchd's `StandardErrorPath`, FreeBSD `daemon(8)`'s `-o` file). `path` is
+absolute, and a file that cannot be opened stops the start. `--log-level`
+and `--log-path` each stand over their key: `--log-path /dev/stderr` brings
+one run's log to the terminal. A line about a watch is the line
+`specter tail` prints, at its level: [control.md](control.md#lines) says
+what each tag means.
 
 A command's output never reaches it — see
 [Command output](#command-output).
@@ -443,9 +445,9 @@ those commands end, or until its own `max_settle`: `show` says
 `held by <name> (removed; its commands still run)`. It then runs on
 what they changed since it started.
 
-`[log] level` applies at the reload; a new `destination` or `path` waits
-for the next start, and the log says so. Each reload opens the log file
-again, so a rotation can move it.
+`[log] level` applies at the reload; a new `path` waits for the next
+start, and the log says so. Each reload opens the log file again, so a
+rotation can move it.
 
 ## Placeholders
 

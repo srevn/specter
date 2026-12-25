@@ -8,6 +8,7 @@ use crate::error::{ConfigError, IssueKind, ValidationIssue};
 use crate::path::{PathError, canonicalize_lenient};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use crate::template;
+use clap::ValueEnum as _;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
     ExecAction, GlobPattern, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters,
@@ -51,112 +52,32 @@ pub struct Config {
     disabled: BTreeSet<Arc<str>>,
 }
 
-/// Engine-telemetry configuration — the operator-facing diagnostic stream's level, sink, and (for
-/// [`LogDestination::File`]) target path.
+/// What the file's `[log]` says of the daemon's log, a key it leaves out at its default. The command
+/// line's words stand over it ([`LogArgs::unwrap_or`](crate::LogArgs::unwrap_or)).
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct LogConfig {
     pub level: LogLevel,
-    pub destination: LogDestination,
-    /// Required iff `destination == LogDestination::File`. Validated at load time: must be absolute.
-    /// For `LogDestination::Stderr`, callers should ignore this field.
+    /// The file the log goes to, absolute; none, to stderr.
     pub path: Option<PathBuf>,
 }
 
-impl LogConfig {
-    /// Merge CLI overrides onto a config-loaded [`LogConfig`].
-    ///
-    /// Precedence is symmetric for every field: `CLI > config > default`. When destination resolves
-    /// to [`LogDestination::File`] but no path was supplied (neither CLI nor config), returns a
-    /// [`ValidationIssue`] with [`IssueKind::EmptyLogPath`] on `log.path`. CLI-supplied paths must
-    /// be absolute (matching the config-time rule), or the same error surfaces with
-    /// [`IssueKind::NonAbsolute`].
-    ///
-    /// Returns the bare [`ValidationIssue`] rather than wrapping it in [`ConfigError::Validate`]:
-    /// this entry point is the CLI-merge flow, not a TOML parse; wrapping would mislabel the
-    /// operator-visible source as `<inline>` (the [`ConfigError::Validate`] fallback when no file
-    /// path is associated). The bin's callers own the CLI-source context in their format strings
-    /// instead.
-    pub fn merge_cli(
-        mut self, level: Option<LogLevel>, destination: Option<LogDestination>, path: Option<&Path>,
-    ) -> Result<Self, ValidationIssue> {
-        self.level = level.unwrap_or(self.level);
-        self.destination = destination.unwrap_or(self.destination);
-        self.path = validate_log_path(
-            self.destination,
-            path.or(self.path.as_deref()),
-            " (provide --log-path or `[log] path` in the config)",
-        )?;
-        Ok(self)
-    }
-}
-
-/// Resolve the `(destination, path)` pair against the [`LogDestination::File`]-implies-absolute-path
-/// rule. Returns `Ok(Some(p))` when File is paired with an absolute path, `Ok(None)` when
-/// [`LogDestination::Stderr`] (path is dropped — File is the only destination that carries a path)
-/// and `Err(issue)` otherwise. Single-issue by construction: one input pair, one possible failure
-/// mode.
-///
-/// Shared by [`LogConfig::merge_cli`] (the CLI-overrides flow, applied post-config-load by
-/// `specter-bin`) and [`validate_log`] (the config-load flow). The structural rule lives here once;
-/// callers don't recheck it.
-///
-/// `empty_hint` is appended to the [`IssueKind::EmptyLogPath`] detail when File is paired with no
-/// path. The CLI flow passes `" (provide --log-path or `\[log\] path` in the config)"` so the
-/// operator sees both override sites; the config-load flow passes the empty string for the bare
-/// structural rule.
-fn validate_log_path(
-    destination: LogDestination, path: Option<&Path>, empty_hint: &str,
-) -> Result<Option<PathBuf>, ValidationIssue> {
-    match (destination, path) {
-        (LogDestination::Stderr, _) => Ok(None),
-        (LogDestination::File, None) => Err(ValidationIssue::new(
-            None,
-            "log.path",
-            IssueKind::EmptyLogPath,
-            format!("log.path is required when destination = \"file\"{empty_hint}"),
-        )),
-        (LogDestination::File, Some(path)) if path.is_absolute() => Ok(Some(path.to_path_buf())),
-        (LogDestination::File, Some(path)) => Err(ValidationIssue::new(
-            None,
-            "log.path",
-            IssueKind::NonAbsolute,
-            format!("log.path `{}` must be absolute", path.display()),
-        )),
-    }
-}
-
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Default, clap::ValueEnum)]
-pub enum LogDestination {
-    /// The log to stderr, which the service's supervisor captures (systemd, launchd, FreeBSD's
-    /// `daemon -o`).
-    #[default]
-    Stderr,
-    /// The log to the file `--log-path` or `[log] path` names, opened again at every reload, so a
-    /// rotation can move it.
-    File,
-}
-
+/// The finest line the log takes. The file's word and `--log-level`'s are read alike, by clap's
+/// derive and in any case.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default, clap::ValueEnum)]
 pub enum LogLevel {
     Trace,
     Debug,
     #[default]
     Info,
+    #[value(alias = "warning")]
     Warn,
     Error,
 }
 
-impl LogLevel {
-    fn parse(raw_level: &str) -> Option<Self> {
-        match raw_level.to_ascii_lowercase().as_str() {
-            "trace" => Some(Self::Trace),
-            "debug" => Some(Self::Debug),
-            "info" => Some(Self::Info),
-            "warn" | "warning" => Some(Self::Warn),
-            "error" => Some(Self::Error),
-            _ => None,
-        }
-    }
+/// `path`, refused where it is relative: it would lead from the directory the daemon starts in, which
+/// is its supervisor's to pick.
+pub(crate) fn refuse_relative(path: PathBuf) -> Result<PathBuf, &'static str> {
+    if path.is_absolute() { Ok(path) } else { Err("must be absolute") }
 }
 
 impl Config {
@@ -249,56 +170,38 @@ fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError>
     }
 }
 
-/// Resolve the `[log]` block. Returns `Ok(LogConfig)` when every field validates;
-/// `Err(Vec<ValidationIssue>)` collects every field-level failure (level / destination / path can
-/// each independently fail, so multi-issue is the right shape).
-///
-/// `raw` is materialised by serde from either a present `[log]` table or the implicit `default()`
-/// for an absent one (see [`RawConfig::log`](crate::raw::RawConfig::log)); both shapes unfold into
-/// the documented defaults here (`LogLevel::Info`, `LogDestination::Stderr`, `path = None`).
+/// Validate the `[log]` table into what it says of the log, accumulating each key's failure: the
+/// level's first, then the path's.
 fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-
-    let level = match raw.level.as_deref() {
-        None => LogLevel::Info,
-        Some(raw_level) => match LogLevel::parse(raw_level) {
-            Some(parsed) => parsed,
-            None => {
-                errors.push(ValidationIssue::new(
-                    None,
-                    "log.level",
-                    IssueKind::InvalidEnum,
-                    format!("unknown log level `{raw_level}`"),
-                ));
-                LogLevel::Info
-            }
-        },
-    };
-
-    let destination = match raw.destination.as_deref() {
-        None => LogDestination::Stderr,
-        Some("stderr") => LogDestination::Stderr,
-        Some("file") => LogDestination::File,
-        Some(other) => {
-            errors.push(ValidationIssue::new(
+    let level_result = match raw.level.as_deref() {
+        None => Ok(LogLevel::default()),
+        Some(raw_level) => LogLevel::from_str(raw_level, true).map_err(|_| {
+            ValidationIssue::new(
                 None,
-                "log.destination",
+                "log.level",
                 IssueKind::InvalidEnum,
-                format!("unknown log destination `{other}` (expected `stderr` or `file`)"),
-            ));
-            LogDestination::Stderr
-        }
+                format!("unknown log level `{raw_level}`"),
+            )
+        }),
+    };
+    let path_result = match raw.path.as_deref() {
+        None => Ok(None),
+        Some(raw_path) => refuse_relative(PathBuf::from(raw_path)).map(Some).map_err(|refusal| {
+            ValidationIssue::new(
+                None,
+                "log.path",
+                IssueKind::NonAbsolute,
+                format!("log.path `{raw_path}` {refusal}"),
+            )
+        }),
     };
 
-    let path = match validate_log_path(destination, raw.path.as_deref().map(Path::new), "") {
-        Ok(p) => p,
-        Err(issue) => {
-            errors.push(issue);
-            None
+    match (level_result, path_result) {
+        (Ok(level), Ok(path)) => Ok(LogConfig { level, path }),
+        (level_result, path_result) => {
+            Err(level_result.err().into_iter().chain(path_result.err()).collect())
         }
-    };
-
-    if errors.is_empty() { Ok(LogConfig { level, destination, path }) } else { Err(errors) }
+    }
 }
 
 /// Validate the `name` field. Two failures are mutually exclusive: empty (rejected as
@@ -1051,7 +954,7 @@ fn parse_events_field(
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, LogConfig, LogDestination, LogLevel, WatchTarget};
+    use super::{Config, LogConfig, LogLevel, WatchTarget};
     use crate::error::{ConfigError, IssueKind};
     use specter_core::program::SpawnBody;
     use specter_core::{
@@ -1059,7 +962,6 @@ mod tests {
         WatchRequest,
     };
     use std::num::NonZeroU32;
-    use std::path::Path;
     use std::str::FromStr;
     use std::sync::Arc;
     use std::time::Duration;
@@ -1097,109 +999,22 @@ mod tests {
     #[test]
     fn empty_input_yields_default_log_config_and_no_watches() {
         let config = Config::from_str("").unwrap();
-        assert_eq!(config.log.level, LogLevel::Info);
-        assert_eq!(config.log.destination, LogDestination::Stderr);
-        assert!(config.log.path.is_none());
+        assert_eq!(config.log, LogConfig { level: LogLevel::Info, path: None });
         assert!(config.watches().is_empty() && config.disabled().is_empty(), "{config:?}");
     }
 
+    /// Each key of `[log]` is refused by itself, the level's first.
     #[test]
-    fn log_level_block_parses_each_variant() {
-        for (input, expected) in [
-            ("trace", LogLevel::Trace),
-            ("debug", LogLevel::Debug),
-            ("info", LogLevel::Info),
-            ("warn", LogLevel::Warn),
-            ("warning", LogLevel::Warn),
-            ("error", LogLevel::Error),
-        ] {
-            let config = Config::from_str(&format!("[log]\nlevel = \"{input}\"")).unwrap();
-            assert_eq!(config.log.level, expected, "input `{input}`");
-        }
-    }
-
-    #[test]
-    fn unknown_log_level_rejected() {
-        let error = Config::from_str("[log]\nlevel = \"verbose\"").unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-        assert_eq!(errors[0].field, "log.level");
-        assert!(errors[0].watch_index.is_none());
-    }
-
-    #[test]
-    fn legacy_top_level_log_level_is_rejected_as_unknown_field() {
-        // A top-level `log_level` field is not part of the schema. RawConfig has
-        // `deny_unknown_fields`, so the parse fails fast rather than silently dropping the value.
-        let error = Config::from_str("log_level = \"debug\"").unwrap_err();
-        assert!(matches!(error, ConfigError::Parse { .. }));
-    }
-
-    #[test]
-    fn log_destination_file_requires_path() {
-        let error = Config::from_str("[log]\ndestination = \"file\"").unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::EmptyLogPath);
-        assert_eq!(errors[0].field, "log.path");
-    }
-
-    #[test]
-    fn log_destination_file_with_relative_path_rejected() {
-        let error =
-            Config::from_str("[log]\ndestination = \"file\"\npath = \"specter.log\"").unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::NonAbsolute);
-        assert_eq!(errors[0].field, "log.path");
-    }
-
-    #[test]
-    fn log_destination_file_with_absolute_path_round_trips() {
-        let config =
-            Config::from_str("[log]\ndestination = \"file\"\npath = \"/var/log/specter.log\"")
-                .unwrap();
-        assert_eq!(config.log.destination, LogDestination::File);
-        assert_eq!(config.log.path.as_deref(), Some(std::path::Path::new("/var/log/specter.log")));
-    }
-
-    #[test]
-    fn log_destination_unknown_value_rejected() {
-        let error = Config::from_str("[log]\ndestination = \"syslog\"").unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-        assert_eq!(errors[0].field, "log.destination");
-    }
-
-    #[test]
-    fn log_path_ignored_for_stderr_destination() {
-        // Stderr path is dropped (set to None) — an operator may set `path = ...` alongside a stderr
-        // destination; we drop it rather than fail validation, because the field carries no meaning
-        // when destination = stderr.
-        let config =
-            Config::from_str("[log]\ndestination = \"stderr\"\npath = \"/var/log/ignored.log\"")
-                .unwrap();
-        assert_eq!(config.log.destination, LogDestination::Stderr);
-        assert!(config.log.path.is_none(), "path is dropped for stderr destination");
-    }
-
-    /// A relative `--log-path` overrides into a `LogDestination::File` fixture; `merge_cli` returns
-    /// the bare typed [`crate::error::ValidationIssue`] (no `Vec`, no [`ConfigError::Validate`]
-    /// envelope) so the bin caller can format the CLI-merge context in its own `eprintln!` without
-    /// the `<inline>:` prefix that the config-layer error type would impose. Pinning the field /
-    /// kind here documents the post-Bundle-B contract: CLI-merge failures bypass [`ConfigError`]
-    /// entirely.
-    #[test]
-    fn merge_cli_relative_log_path_yields_non_absolute_issue() {
-        let log_config =
-            LogConfig { level: LogLevel::Info, destination: LogDestination::File, path: None };
-        let issue =
-            log_config.merge_cli(None, None, Some(Path::new("relative-log.txt"))).unwrap_err();
-        assert!(issue.watch_index.is_none());
-        assert_eq!(issue.field, "log.path");
-        assert_eq!(issue.kind, IssueKind::NonAbsolute);
+    fn an_unknown_log_level_and_a_relative_log_path_are_each_refused() {
+        let toml = "[log]\nlevel = \"verbose\"\npath = \"specter.log\"";
+        let errors = validation_errors(Config::from_str(toml).unwrap_err());
+        assert!(
+            errors.iter().map(|issue| (issue.watch_index, issue.field, issue.kind)).eq([
+                (None, "log.level", IssueKind::InvalidEnum),
+                (None, "log.path", IssueKind::NonAbsolute),
+            ]),
+            "{errors:?}",
+        );
     }
 
     #[test]
@@ -1480,6 +1295,12 @@ mod tests {
     #[test]
     fn unknown_top_level_field_yields_parse_error() {
         let error = Config::from_str("foo = \"bar\"").unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }));
+    }
+
+    #[test]
+    fn unknown_log_field_yields_parse_error() {
+        let error = Config::from_str("[log]\ndestination = \"stderr\"").unwrap_err();
         assert!(matches!(error, ConfigError::Parse { .. }));
     }
 

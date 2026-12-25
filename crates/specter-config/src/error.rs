@@ -19,16 +19,9 @@ pub struct ValidationIssue {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum IssueKind {
-    /// User-supplied `[[watch]] name` is empty. Distinct from [`Self::EmptyLogPath`] (the
-    /// file-destination path) and [`Self::EmptyPath`] (the watch path) so operator-triage categories
-    /// stay one-to-one with their fields.
+    /// `[[watch]] name` is empty.
     EmptyName,
-    /// `[log] destination = "file"` with no `[log] path` (and no `--log-path` CLI override). The
-    /// `path` field is required iff the destination resolves to `File`. Distinct from
-    /// [`Self::EmptyName`] and [`Self::EmptyPath`].
-    EmptyLogPath,
-    /// `[[watch]] path` is empty. Distinct from [`Self::EmptyName`] and [`Self::EmptyLogPath`] so
-    /// operator-triage categories stay one-to-one with their fields.
+    /// `[[watch]] path` is empty.
     EmptyPath,
     /// `[[watch]] path` contains a `..` component (anywhere). The operator must supply a literal
     /// absolute path without parent-dir traversal — `..` segments would silently change filesystem
@@ -189,7 +182,6 @@ impl fmt::Display for ValidationIssue {
 const fn kind_label(kind: IssueKind) -> &'static str {
     match kind {
         IssueKind::EmptyName => "empty-name",
-        IssueKind::EmptyLogPath => "empty-log-path",
         IssueKind::EmptyPath => "empty-path",
         IssueKind::PathContainsParentDir => "path-contains-parent-dir",
         IssueKind::PathInaccessible => "path-inaccessible",

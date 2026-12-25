@@ -1,7 +1,7 @@
 //! Integration tests: parse + validate against TOML fixtures.
 
 use super::{load, lowered, validation_errors};
-use specter_config::{Config, ConfigError, IssueKind};
+use specter_config::{Config, ConfigError, IssueKind, LogConfig, LogLevel};
 use specter_core::program::{BranchTarget, SpawnBody};
 use specter_core::{
     ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan, WatchTarget,
@@ -19,8 +19,10 @@ fn minimal_fixture_round_trips() {
 #[test]
 fn full_fixture_round_trips_every_field() {
     let config = load("full.toml").unwrap();
-    assert_eq!(config.log.level, specter_config::LogLevel::Debug);
-    assert_eq!(config.log.destination, specter_config::LogDestination::Stderr);
+    assert_eq!(
+        config.log,
+        LogConfig { level: LogLevel::Debug, path: Some("/var/log/specter.log".into()) },
+    );
     assert_eq!(config.watches().len(), 1);
     let request = config.watches().get("build").expect("the fixture enables `build`");
     assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
@@ -44,6 +46,13 @@ fn full_fixture_round_trips_every_field() {
     assert_eq!(exec.argv()[1].parts()[0], ArgPart::literal("--input="));
     assert_eq!(exec.argv()[1].parts()[1], ArgPart::Placeholder(Placeholder::Path));
     assert_eq!(exec.argv()[2].parts()[0], ArgPart::Placeholder(Placeholder::Created));
+}
+
+/// The file `make install-config` seeds loads as it ships.
+#[test]
+fn the_example_config_loads() {
+    let config = Config::from_str(include_str!("../../../../etc/specter.example.toml")).unwrap();
+    assert!(config.watches().iter().map(|request| &*request.name).eq(["example"]));
 }
 
 /// The file writes `build`, `lint`, `fmt`; the set holds them in the names' order.

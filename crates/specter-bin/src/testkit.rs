@@ -34,16 +34,11 @@ pub(crate) fn fresh_state() -> crate::driver::DriverState {
     crate::driver::DriverState::new("/tmp/specter-test.sock".into())
 }
 
-/// A fresh daemon's loader of `config`, read from no file: its path `/etc/specter.toml`, its log
-/// the default, and no watch on the file, as under `--no-config-watch`.
+/// A fresh daemon's loader of `config`, read from no file: its path `/etc/specter.toml`, and no watch
+/// on the file, as under `--no-config-watch`.
 #[cfg(test)]
 pub(crate) fn fresh_loader(config: Config) -> crate::loader::Loader {
-    crate::loader::Loader::new(
-        "/etc/specter.toml".into(),
-        config,
-        specter_config::LogConfig::default(),
-        crate::loader::ConfigWatch::Off,
-    )
+    crate::loader::Loader::new("/etc/specter.toml".into(), config, crate::loader::ConfigWatch::Off)
 }
 
 /// One `[[watch]]` per `(name, path, enabled)`, each running `true`. A path holding a glob lowers

@@ -1,5 +1,5 @@
 //! The daemon whole: each test spawns the built `specter` against a sandbox of its own and drives
-//! it through its socket (`ipc`) or its config file (`reload`), or reads its stderr (`log`).
+//! it through its socket (`ipc`) or its config file (`reload`), or reads its log (`log`).
 //!
 //! One daemon a test, in a process of its own, keeps apart what the daemon holds process-wide: its
 //! signal handlers, which would receive another test's signals; its subscriber, which installs once
@@ -144,7 +144,6 @@ where
             .arg(&sb.config)
             .arg("--socket")
             .arg(&sb.socket)
-            .args(["--log-destination", "file"])
             .arg("--log-path")
             .arg(&sb.log)
             .args(["--log-level", "info"])

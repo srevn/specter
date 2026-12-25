@@ -1,16 +1,16 @@
 //! The command line: `specter run`'s flags and each client verb's arguments, as clap parses them
 //! and prints their help.
 
-use crate::config::{LogDestination, LogLevel};
+use crate::config::{LogConfig, LogLevel, refuse_relative};
 use crate::duration;
 use clap::builder::{
-    PossibleValuesParser, Styles, TypedValueParser,
+    PathBufValueParser, PossibleValuesParser, Styles, TypedValueParser,
     styling::{AnsiColor, Style},
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use specter_core::DiagnosticTag;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const HEADING: Style = AnsiColor::Yellow.on_default().bold();
@@ -69,7 +69,7 @@ pub enum Command {
     Wait(WaitArgs),
 }
 
-/// Daemon arguments — the historical flat `Cli` fields, preserved under `Command::Run`.
+/// `specter run` arguments.
 #[derive(Debug, Args)]
 #[must_use]
 pub struct DaemonArgs {
@@ -84,22 +84,8 @@ pub struct DaemonArgs {
     #[arg(long)]
     pub socket: Option<PathBuf>,
 
-    /// Override log level from config.
-    #[arg(long, value_enum)]
-    pub log_level: Option<LogLevel>,
-
-    /// Override log destination from config.
-    ///
-    /// When `file`, the resolved path must come from either `--log-path` or `[log] path` in the
-    /// config.
-    #[arg(long, value_enum)]
-    pub log_destination: Option<LogDestination>,
-
-    /// Override log file path (must be absolute).
-    ///
-    /// Only meaningful when the resolved destination is `file`.
-    #[arg(long)]
-    pub log_path: Option<PathBuf>,
+    #[command(flatten)]
+    pub log: LogArgs,
 
     /// How many watches may run their actions at once.
     ///
@@ -123,6 +109,33 @@ pub struct DaemonArgs {
     /// after it.
     #[arg(long, env = "SPECTER_NO_CONFIG_WATCH")]
     pub no_config_watch: bool,
+}
+
+/// What `specter run`'s flags say of the log, each over the config's key ([`Self::unwrap_or`]).
+#[derive(Debug, Default, Args)]
+#[must_use]
+pub struct LogArgs {
+    /// Override log level from config.
+    #[arg(long = "log-level", value_name = "LOG_LEVEL", value_enum, ignore_case = true)]
+    pub level: Option<LogLevel>,
+
+    /// Override log file path from config (must be absolute).
+    ///
+    /// `/dev/stderr` brings the log to the terminal.
+    #[arg(
+        long = "log-path",
+        value_name = "LOG_PATH",
+        value_parser = PathBufValueParser::new().try_map(refuse_relative)
+    )]
+    pub path: Option<PathBuf>,
+}
+
+impl LogArgs {
+    /// The level and the path of the log, each the command line's, or else `config`'s.
+    #[must_use]
+    pub fn unwrap_or<'a>(&'a self, config: &'a LogConfig) -> (LogLevel, Option<&'a Path>) {
+        (self.level.unwrap_or(config.level), self.path.as_deref().or(config.path.as_deref()))
+    }
 }
 
 /// Arguments common to every client subcommand. Flattened via `#[command(flatten)]` so `--socket`
@@ -304,7 +317,11 @@ pub enum WaitKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use clap::{CommandFactory, Parser};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::str::FromStr as _;
 
     fn parse(argv: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(argv.iter().copied())
@@ -315,6 +332,12 @@ mod tests {
             Command::Run(args) => args,
             other => panic!("expected Run subcommand, got {other:?}"),
         }
+    }
+
+    /// What `specter run` under `flags` says of the log.
+    fn log_args(flags: &[&str]) -> Result<LogArgs, clap::Error> {
+        let argv = [&["specter", "run", "--config", "/foo"][..], flags].concat();
+        parse(&argv).map(|cli| run_args(cli).log)
     }
 
     #[test]
@@ -328,8 +351,6 @@ mod tests {
             "/run/specter/specter.sock",
             "--log-level",
             "debug",
-            "--log-destination",
-            "stderr",
             "--log-path",
             "/var/log/specter.log",
             "--concurrency",
@@ -342,9 +363,8 @@ mod tests {
         let args = run_args(cli);
         assert_eq!(args.config, std::path::Path::new("/etc/specter.toml"));
         assert_eq!(args.socket.as_deref(), Some(std::path::Path::new("/run/specter/specter.sock")));
-        assert_eq!(args.log_level, Some(LogLevel::Debug));
-        assert_eq!(args.log_destination, Some(LogDestination::Stderr));
-        assert_eq!(args.log_path.as_deref(), Some(std::path::Path::new("/var/log/specter.log")));
+        assert_eq!(args.log.level, Some(LogLevel::Debug));
+        assert_eq!(args.log.path.as_deref(), Some(Path::new("/var/log/specter.log")));
         assert_eq!(args.concurrency, NonZeroUsize::new(8));
         assert_eq!(args.probe_concurrency, NonZeroUsize::new(16));
         assert!(args.no_config_watch);
@@ -355,7 +375,53 @@ mod tests {
         let cli = parse(&["specter", "run", "--config", "/foo"]).unwrap();
         let args = run_args(cli);
         assert!(!args.no_config_watch);
-        assert!(args.log_level.is_none());
+        assert!(args.log.level.is_none());
+    }
+
+    /// Each word of the command line stands over the file's key of its name, and over no other.
+    #[test]
+    fn each_log_flag_stands_over_its_own_key() {
+        let config = LogConfig { level: LogLevel::Debug, path: Some("/file.log".into()) };
+        for (flags, level, path) in [
+            (&[][..], LogLevel::Debug, "/file.log"),
+            (&["--log-level", "error"], LogLevel::Error, "/file.log"),
+            (&["--log-path", "/flag.log"], LogLevel::Debug, "/flag.log"),
+            (&["--log-level", "error", "--log-path", "/flag.log"], LogLevel::Error, "/flag.log"),
+        ] {
+            let args = log_args(flags).unwrap();
+            assert_eq!(args.unwrap_or(&config), (level, Some(Path::new(path))), "{flags:?}");
+        }
+    }
+
+    /// The flag's level is read as the file's is: each by its name, in any case, and `warning` for
+    /// `warn`.
+    #[test]
+    fn a_log_level_is_one_word_in_the_file_and_on_the_command_line() {
+        for (word, level) in [
+            ("trace", LogLevel::Trace),
+            ("debug", LogLevel::Debug),
+            ("info", LogLevel::Info),
+            ("warn", LogLevel::Warn),
+            ("warning", LogLevel::Warn),
+            ("error", LogLevel::Error),
+            ("ERROR", LogLevel::Error),
+        ] {
+            let config = Config::from_str(&format!("[log]\nlevel = \"{word}\"")).unwrap();
+            let args = log_args(&["--log-level", word]).unwrap();
+            assert_eq!((config.log.level, args.level), (level, Some(level)), "{word}");
+        }
+    }
+
+    /// A log's path is absolute, and need not be UTF-8.
+    #[test]
+    fn a_log_path_is_taken_in_any_bytes_and_refused_where_it_is_relative() {
+        let path = OsStr::from_bytes(b"/var/log/\xff.log");
+        let argv = ["specter", "run", "--config", "/foo", "--log-path"].map(OsStr::new);
+        let cli = Cli::try_parse_from(argv.into_iter().chain([path])).unwrap();
+        assert_eq!(run_args(cli).log.path.as_deref(), Some(Path::new(path)));
+
+        let error = log_args(&["--log-path", "specter.log"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]

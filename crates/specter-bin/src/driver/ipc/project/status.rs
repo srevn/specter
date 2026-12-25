@@ -79,7 +79,7 @@ mod tests {
     use crate::ipc::protocol::{ReloadTrigger, WireConfigWatch};
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state};
-    use specter_config::{Config, LogConfig};
+    use specter_config::Config;
     use specter_core::{ClassSet, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
     use specter_engine::testkit::{Harness, anchor_request};
     use specter_engine::{Engine, Input};
@@ -222,7 +222,7 @@ mod tests {
     fn status_says_how_the_config_files_own_watch_stands() {
         let loader = |config_watch| {
             let config = Config::from_str("").expect("empty config parses");
-            Loader::new("/etc/specter.toml".into(), config, LogConfig::default(), config_watch)
+            Loader::new("/etc/specter.toml".into(), config, config_watch)
         };
         let config_watch = |engine: &Engine, loader: &Loader| {
             status(engine, &fresh_state(), loader, NONE_HELD, Instant::now()).config_watch

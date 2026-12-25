@@ -76,9 +76,9 @@ they share a common reload contract:
   launchd each runs on to its own end.
 - **Logs** — go to the supervisor's journal (systemd), the configured
   `StandardErrorPath` (launchd), or the file in `command_args -o ...`
-  (FreeBSD). Specter's own log destination is set in `[log]`. A
-  command's output is not among them — see
-  [Command output](configuration.md#command-output).
+  (FreeBSD). Where the config's [`[log]`](configuration.md#log) names a
+  `path`, they go to that file instead. A command's output is not among
+  them — see [Command output](configuration.md#command-output).
 - **IPC socket** — the daemon binds `/run/specter/specter.sock`
   (systemd provisions the dir via `RuntimeDirectory=specter`),
   `/var/run/specter/specter.sock` (the FreeBSD rc script provisions it

@@ -7,15 +7,8 @@ use std::time::Duration;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawConfig {
-    /// Block of operator-facing engine telemetry settings — level, destination, file path. The schema
-    /// groups them under one table: a top-level `log_level` is rejected as an unknown field (no
-    /// migration). Use `[log]\nlevel = "debug"`.
-    ///
-    /// `#[serde(default)]` collapses "no `[log]` table" and "empty `[log]` table" into the same
-    /// `RawLogConfig::default()` state (every field `None`). Both surface identically through
-    /// `validate_log`, which unfolds the Nones to the [`crate::LogConfig`] defaults. Wrapping the
-    /// field in an `Option<_>` would only duplicate that defaulting on the validator side without
-    /// buying any extra distinction.
+    /// The `[log]` table. One the file leaves out reads as an empty one, each key `None`:
+    /// `validate_log` gives both the same defaults.
     #[serde(default)]
     pub log: RawLogConfig,
     #[serde(default, rename = "watch")]
@@ -26,7 +19,6 @@ pub(crate) struct RawConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawLogConfig {
     pub level: Option<String>,
-    pub destination: Option<String>,
     pub path: Option<String>,
 }
 

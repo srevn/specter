@@ -1,16 +1,17 @@
-//! The daemon's log: the subscriber every line reaches, the handle a reload takes, and the guard
-//! that stops a log file's writer. [`line`](mod@line) renders a line's bytes and [`file`](mod@file)
-//! writes them to a log file; on stderr a line is written as it is logged, with no thread and no
-//! queue.
+//! The daemon's log: the subscriber every line reaches, the handle a reload reaches it through, and
+//! the guard that stops a log file's writer. [`line`](mod@line) renders a line's bytes and
+//! [`file`](mod@file) writes them to a log file; on stderr a line is written as it is logged, with
+//! no thread and no queue.
 
 mod file;
 mod line;
 
 use crate::ipc::render::style::{self, Stream, Styler};
 use file::LogWriter;
-use specter_config::{ColorWhen, LogConfig, LogDestination, LogLevel};
+use specter_config::{ColorWhen, LogArgs, LogConfig, LogLevel};
 use std::cell::Cell;
 use std::io::{self, Write as _};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -18,20 +19,44 @@ use std::time::SystemTime;
 use tracing::level_filters::LevelFilter;
 use tracing::{Dispatch, Event, Metadata, Subscriber, span};
 
-/// The log's controls a reload takes: its level, and its file's reopen.
+/// The running log, as the daemon's start and its reloads reach it.
 #[derive(Debug)]
 pub(crate) struct LogHandle {
+    /// What the command line says of the log, which stands over every file's `[log]`.
+    args: LogArgs,
     level: Arc<AtomicLevel>,
     /// Where the log is a file, its writer.
     writer: Option<LogWriter>,
 }
 
 impl LogHandle {
-    /// Set the finest line the log takes.
-    pub(crate) fn set_level(&self, level: LogLevel) {
-        self.level.store(level);
-        // tracing keeps each callsite's interest as the level before gave it, until asked again.
-        tracing::callsite::rebuild_interest_cache();
+    /// The finest line the log takes.
+    pub(crate) fn level(&self) -> LevelFilter {
+        self.level.load()
+    }
+
+    /// The file the log goes to; none where it goes to stderr.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.writer.as_ref().map(LogWriter::path)
+    }
+
+    /// Take the `[log]` of a file the daemon takes, the command line's words over it.
+    ///
+    /// Its level is the log's from here, and so governs what is said of the rest of the file. Its
+    /// path waits for a restart: each take that would have the log go elsewhere than it goes says so.
+    pub(crate) fn take(&self, config: &LogConfig) {
+        let (level, path) = self.args.unwrap_or(config);
+        if self.level.store(level) {
+            // tracing keeps each callsite's interest as the level before gave it, until asked again.
+            tracing::callsite::rebuild_interest_cache();
+            tracing::info!(new_level = %self.level(), "log level updated");
+        }
+        if path != self.path() {
+            tracing::error!(
+                new_path = path.map(|path| tracing::field::display(path.display())),
+                "log path change is not hot-reloadable; restart specter to apply",
+            );
+        }
     }
 
     /// Have a log file's writer open the file again at its path, so a rotation can move it
@@ -59,53 +84,35 @@ impl Drop for LogGuard {
     }
 }
 
-/// Build the log `config` names and install it for every thread: once a process.
-pub(crate) fn init(config: &LogConfig) -> io::Result<(LogHandle, LogGuard)> {
-    let (subscriber, handle, guard) = build(config)?;
+/// [`build`] the log and install it for every thread: once a process.
+pub(crate) fn init(args: LogArgs, config: &LogConfig) -> io::Result<(LogHandle, LogGuard)> {
+    let (subscriber, handle, guard) = build(args, config)?;
     tracing::dispatcher::set_global_default(subscriber).map_err(io::Error::other)?;
     Ok((handle, guard))
 }
 
-/// The log `config` names, not installed: its subscriber, the handle a reload takes, and the guard
-/// that stops a log file's writer. A log file is opened here, so a path that cannot be opened fails
-/// the start with an error that names it.
-pub(crate) fn build(config: &LogConfig) -> io::Result<(Dispatch, LogHandle, LogGuard)> {
-    match config.destination {
-        LogDestination::Stderr => {
-            let (subscriber, level) = subscriber(
-                config.level,
-                io::stderr(),
-                style::resolve(ColorWhen::Auto, Stream::Stderr),
-            );
-            Ok((subscriber, LogHandle { level, writer: None }, LogGuard { writer: None }))
-        }
-        LogDestination::File => {
-            let path = config.path.as_ref().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "LogDestination::File requires a path; caller must validate",
-                )
-            })?;
-            let (writer, queue) = file::spawn_writer(path)?;
-            let (subscriber, level) = subscriber(config.level, queue, Styler::Plain);
-            Ok((
-                subscriber,
-                LogHandle { level, writer: Some(writer.clone()) },
-                LogGuard { writer: Some(writer) },
-            ))
-        }
-    }
-}
-
-/// The log's subscriber over `writer`, its lines painted by `styler`, and the level a reload stores
-/// through.
-fn subscriber<W>(level: LogLevel, writer: W, styler: Styler) -> (Dispatch, Arc<AtomicLevel>)
-where
-    W: Send + Sync + 'static,
-    for<'w> &'w W: io::Write,
-{
+/// The log of a daemon whose command line says `args` and whose file says `config`, not installed:
+/// its subscriber, the handle the driver takes, and the guard that stops a log file's writer. A log
+/// file is opened here, so a path that cannot be opened fails the start with an error that names it.
+pub(crate) fn build(
+    args: LogArgs, config: &LogConfig,
+) -> io::Result<(Dispatch, LogHandle, LogGuard)> {
+    let (level, path) = args.unwrap_or(config);
     let level = Arc::new(AtomicLevel::new(level));
-    (Dispatch::new(Log { level: Arc::clone(&level), writer, styler }), level)
+    let (subscriber, writer) = match path {
+        None => {
+            let styler = style::resolve(ColorWhen::Auto, Stream::Stderr);
+            let log = Log { level: Arc::clone(&level), writer: io::stderr(), styler };
+            (Dispatch::new(log), None)
+        }
+        Some(path) => {
+            let (writer, queue) = file::spawn_writer(path)?;
+            let log = Log { level: Arc::clone(&level), writer: queue, styler: Styler::Plain };
+            (Dispatch::new(log), Some(writer))
+        }
+    };
+    let handle = LogHandle { args, level, writer: writer.clone() };
+    Ok((subscriber, handle, LogGuard { writer }))
 }
 
 /// The finest line a log takes: its subscriber loads it, and a reload stores it through the handle.
@@ -138,11 +145,13 @@ impl AtomicLevel {
         Self(AtomicUsize::new(Self::index(level)))
     }
 
-    fn store(&self, level: LogLevel) {
+    /// Store `level`: whether it is another than the last.
+    fn store(&self, level: LogLevel) -> bool {
         // Relaxed: the rebuild that follows a store loads the level on the thread that stored it. A
         // callsite another thread registers meanwhile may cache either level whatever the ordering,
         // for tracing computes a callsite's interest and stores it in two steps.
-        self.0.store(Self::index(level), Ordering::Relaxed);
+        let index = Self::index(level);
+        self.0.swap(index, Ordering::Relaxed) != index
     }
 
     fn load(&self) -> LevelFilter {
@@ -198,10 +207,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::MockLog;
     use crossbeam::channel::{self, Sender};
     use jiff::Timestamp;
     use std::fs;
-    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
     use tracing::Level;
@@ -265,7 +274,8 @@ mod tests {
     /// by `styler`: each the one write its event made, its time taken out by [`untimed`].
     fn lines(thread: &str, styler: Styler, say: fn()) -> Vec<String> {
         let (said, heard) = channel::unbounded();
-        let (log, _) = subscriber(LogLevel::Trace, LineSender(said), styler);
+        let level = Arc::new(AtomicLevel::new(LogLevel::Trace));
+        let log = Dispatch::new(Log { level, writer: LineSender(said), styler });
         thread::Builder::new()
             .name(thread.to_owned())
             // A scoped default is its thread's alone: the thread that says the events sets it.
@@ -295,12 +305,8 @@ mod tests {
     fn a_log_files_lines_carry_no_colour() {
         let temp_dir = TempDir::new().expect("tempdir");
         let path = temp_dir.path().join("specter.log");
-        let log_config = LogConfig {
-            level: LogLevel::Info,
-            destination: LogDestination::File,
-            path: Some(path.clone()),
-        };
-        let (log, _, _guard) = build(&log_config).expect("the log file opens");
+        let config = LogConfig { path: Some(path.clone()), ..LogConfig::default() };
+        let (log, _, _guard) = build(LogArgs::default(), &config).expect("the log file opens");
         tracing::dispatcher::with_default(&log, || tracing::warn!(count = 1, "a warning"));
         // Read again until the writer, on a thread of its own, has written the line.
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -319,12 +325,11 @@ mod tests {
     fn open_failure_error_includes_path() {
         // ENOENT on the parent directory should surface a message that names the offending log path,
         // not just "No such file or directory" — operators need to see which file failed.
-        let log_config = LogConfig {
-            level: LogLevel::Info,
-            destination: LogDestination::File,
-            path: Some(PathBuf::from("/nonexistent-parent-x9z/specter.log")),
+        let config = LogConfig {
+            path: Some("/nonexistent-parent-x9z/specter.log".into()),
+            ..LogConfig::default()
         };
-        let error = build(&log_config).expect_err("nonexistent parent should fail");
+        let error = build(LogArgs::default(), &config).expect_err("nonexistent parent should fail");
         let message = error.to_string();
         assert!(
             message.contains("/nonexistent-parent-x9z/specter.log"),
@@ -334,7 +339,8 @@ mod tests {
 
     #[test]
     fn each_level_is_the_finest_line_the_log_takes() {
-        let (log, handle, _) = build(&LogConfig::default()).expect("stderr's log builds");
+        let (log, handle, _) =
+            build(LogArgs::default(), &LogConfig::default()).expect("stderr's log builds");
         // With one subscriber built, tracing rebuilds each callsite's interest through the default
         // of the thread that sets the level (tracing-core `callsite.rs` `Rebuilder::JustOne`), so
         // each level is set where it is read.
@@ -356,10 +362,61 @@ mod tests {
                 (LogLevel::Debug, [true, true, true, true, false]),
                 (LogLevel::Trace, [true, true, true, true, true]),
             ] {
-                handle.set_level(level);
+                handle.take(&LogConfig { level, ..LogConfig::default() });
                 assert_eq!(takes(), taken, "{level:?}");
             }
         });
+    }
+
+    /// What `handle` says as it takes `config`.
+    fn take(handle: &LogHandle, config: &LogConfig) -> Vec<(Level, String)> {
+        let log = MockLog::default();
+        tracing::subscriber::with_default(log.clone(), || handle.take(config));
+        log.take_lines()
+    }
+
+    /// A take moves the level where the file asks for another, and says so. The path it never moves:
+    /// it says so at each take whose file has the log go elsewhere, to a file or to stderr, and no
+    /// more once a file names the one it goes to.
+    #[test]
+    fn a_take_moves_the_level_and_says_a_path_it_cannot_move() {
+        let temp_dir = TempDir::new().expect("tempdir");
+        let running = Some(temp_dir.path().join("specter.log"));
+        let config = LogConfig { level: LogLevel::Info, path: running.clone() };
+        let (_, handle, _guard) = build(LogArgs::default(), &config).expect("the log file opens");
+        let moved = || vec![(Level::INFO, "log level updated".to_owned())];
+        let stays = || {
+            let line = "log path change is not hot-reloadable; restart specter to apply";
+            vec![(Level::ERROR, line.to_owned())]
+        };
+        let elsewhere = Some("/elsewhere/specter.log".into());
+        for (level, path, said) in [
+            (LogLevel::Info, &running, vec![]),
+            (LogLevel::Debug, &running, moved()),
+            (LogLevel::Debug, &elsewhere, stays()),
+            (LogLevel::Debug, &elsewhere, stays()),
+            (LogLevel::Debug, &None, stays()),
+            (LogLevel::Debug, &running, vec![]),
+        ] {
+            let config = LogConfig { level, path: path.clone() };
+            assert_eq!(take(&handle, &config), said, "{config:?}");
+        }
+        assert_eq!((handle.level(), handle.path()), (LevelFilter::DEBUG, running.as_deref()));
+    }
+
+    /// The command line's words stand over every file's: whatever a take is handed, the log neither
+    /// moves nor says that it cannot.
+    #[test]
+    fn a_take_moves_nothing_the_command_line_says() {
+        let temp_dir = TempDir::new().expect("tempdir");
+        let path = temp_dir.path().join("specter.log");
+        let args = LogArgs { level: Some(LogLevel::Warn), path: Some(path.clone()) };
+        let config =
+            LogConfig { level: LogLevel::Debug, path: Some("/elsewhere/specter.log".into()) };
+        let (_, handle, _guard) = build(args, &config).expect("the log file opens");
+        assert_eq!(take(&handle, &config), []);
+        assert_eq!(take(&handle, &LogConfig::default()), []);
+        assert_eq!((handle.level(), handle.path()), (LevelFilter::WARN, Some(&*path)));
     }
 
     /// Each line the [`corpus`] says on a thread named `main` is its time, RFC 3339 to the
