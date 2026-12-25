@@ -39,6 +39,11 @@ pub enum LookOutcome {
 ///
 /// A kept or placed watch's stat is taken once its registration stands: a change to its object after
 /// it is the kernel's to report, and one before it shows in the stat.
+///
+/// An answer that places no watch takes none away: one the slot held goes on saying what its object
+/// does, though the name holds another by now. That object's departure is told by the event it is,
+/// which no answer stands for; and until a read finds the name one was renamed to, no other watch
+/// hears it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum WatchOutcome {
     /// The slot's watch already stood on the name's object.
@@ -48,9 +53,9 @@ pub enum WatchOutcome {
     /// for it.
     Placed(EntryStat),
     /// The name does not hold the object the bind found there: nothing is at it, or another object
-    /// took it before the bind's registration stood. The slot keeps whatever it held.
+    /// took it before the bind's registration stood.
     Vanished,
-    /// The watch could not be put on the name. The slot keeps whatever it held.
+    /// The watch could not be put on the name.
     Failed(WatchFailure),
 }
 
@@ -96,6 +101,18 @@ impl FsEvent {
     #[must_use]
     pub const fn changed(classes: ClassSet) -> Option<Self> {
         if classes.is_empty() { None } else { Some(Self::Changed(classes)) }
+    }
+
+    /// Whether it is the last its watch says: a watcher lets a watch go as it tells that the object
+    /// was removed, or that its volume went. A removed file is written on by whoever holds it open;
+    /// told of still, it would run the command that removed it once more.
+    ///
+    /// An object renamed away is told of still, until its slot is let go of or its watch placed on
+    /// another: no other watch hears it before a read finds its new name. One removed that has
+    /// another name is heard there from the read that finds it, as an entry just made is.
+    #[must_use]
+    pub const fn ends_watch(self) -> bool {
+        matches!(self, Self::Gone(Departure::Removed | Departure::Revoked))
     }
 }
 
@@ -388,6 +405,17 @@ mod tests {
         ] {
             assert!(read(token).is_err(), "{token:?} admitted");
         }
+    }
+
+    /// A watch ends as its object is told removed, and as its volume is told gone; one renamed away,
+    /// or changed, is told of still.
+    #[test]
+    fn a_watch_ends_where_nothing_is_left_to_hear() {
+        for departure in [Departure::Removed, Departure::Revoked] {
+            assert!(FsEvent::Gone(departure).ends_watch(), "{departure:?}");
+        }
+        assert!(!FsEvent::Gone(Departure::Renamed).ends_watch());
+        assert!(!FsEvent::Changed(ClassSet::CONTENT).ends_watch());
     }
 
     mod class_set {

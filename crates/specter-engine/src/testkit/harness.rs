@@ -186,10 +186,10 @@ impl Harness {
         self.step(Input::Watches(wanted))
     }
 
-    /// `event`, as the kernel reports it of the watch held at `path`. Panics where no watch is held
-    /// there, or where it reports no such change: one in a class it is registered for and its
-    /// object's kind has, a directory's `structure`, a file's `content` and `metadata`. A departure
-    /// is always reported.
+    /// `event`, as the kernel reports it of the watch held at `path`, which goes where the event
+    /// ends it ([`FsEvent::ends_watch`]). Panics where no watch is held there, or where it reports
+    /// no such change: one in a class it is registered for and its object's kind has, a directory's
+    /// `structure`, a file's `content` and `metadata`. A departure is always reported.
     pub fn inject(&mut self, path: impl AsRef<Path>, event: FsEvent) -> StepOutput {
         let path = path.as_ref();
         let Some((resource, object)) = self.watcher.held_at(path) else {
@@ -206,6 +206,9 @@ impl Harness {
                 "the watch at {} reports {reported:?}, never {classes:?}",
                 path.display()
             );
+        }
+        if event.ends_watch() {
+            self.watcher.unwatch(resource);
         }
         self.step(Input::FsEvent { resource, event })
     }
@@ -340,10 +343,11 @@ pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
 /// way ([`Disk::close`]); nothing at the path is [`WatchOutcome::Vanished`]; and what is there is
 /// bound with its stat, a directory's or a regular file's: kept where the slot's watch stands on
 /// that identity, placed where the slot holds none or one on another. A kept or placed watch holds
-/// the slot; a vanished or failed one leaves it as it was, and a let-go drops it. A look takes the
-/// answer set for its path, once ([`Self::find_next`]), or the failure its path is under
-/// ([`Self::deny`]), where a test states what no disk holds, a name made between a look and the bind
-/// after it; and is refused below a closed directory.
+/// the slot; a vanished or failed one leaves it as it was, and a let-go drops it, or an event that
+/// ends it ([`Harness::inject`]). A look takes the answer set for its path, once
+/// ([`Self::find_next`]), or the failure its path is under ([`Self::deny`]), where a test states
+/// what no disk holds, a name made between a look and the bind after it; and is refused below a
+/// closed directory.
 ///
 /// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
 /// by the test. No route of the engine asks a watch on a symlink or a special file — a watch whose
@@ -898,7 +902,9 @@ mod tests {
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
     use crate::{Input, TreeSnapshot};
     use specter_core::testkit::entry_path;
-    use specter_core::{ChildEntry, ClassSet, FsEvent, Stamp, WatchOutcome, WatchRequest};
+    use specter_core::{
+        ChildEntry, ClassSet, Departure, FsEvent, Stamp, WatchOutcome, WatchRequest,
+    };
     use std::path::Path;
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
@@ -994,6 +1000,15 @@ mod tests {
     #[should_panic(expected = "w has no read in flight")]
     fn an_answered_read_is_no_longer_in_flight() {
         let _ = watching().request("w");
+    }
+
+    /// A removal is the last its watch reports, until its slot is asked for again.
+    #[test]
+    #[should_panic(expected = "no watch is held at /w/a")]
+    fn a_change_past_a_watchs_end_is_refused() {
+        let mut harness = watching();
+        harness.inject("/w/a", FsEvent::Gone(Departure::Removed));
+        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
     }
 
     /// A directory's watch reports its listing alone: a write to a file under it is said at the file.

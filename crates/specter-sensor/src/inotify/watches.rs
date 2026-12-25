@@ -141,15 +141,14 @@ impl Watches {
         }
     }
 
-    /// Hand `judge` each slot's notes since a drain last took them, in the order the slots were first
-    /// named, with the watch the slot holds: none where the kernel reaped it as its records were
-    /// read.
-    pub(super) fn take_notes(
-        &mut self, mut judge: impl FnMut(ResourceId, u32, Option<&mut InotifyEntry>),
-    ) {
-        for (id, mask) in self.notes.take() {
-            judge(id, mask, self.by_resource.get_mut(id));
-        }
+    /// What each slot's records said since a drain last took them ([`Notes::take`]).
+    pub(super) fn take_notes(&mut self) -> impl Iterator<Item = (ResourceId, u32)> + use<> {
+        self.notes.take()
+    }
+
+    /// The watch `id` holds: none where the kernel reaped it as its records were read.
+    pub(super) fn get_mut(&mut self, id: ResourceId) -> Option<&mut InotifyEntry> {
+        self.by_resource.get_mut(id)
     }
 }
 
@@ -181,9 +180,8 @@ mod tests {
 
     /// Each slot's records since this was last asked, beside the descriptor it hears by.
     fn told(watches: &mut Watches) -> Vec<(ResourceId, u32, Option<libc::c_int>)> {
-        let mut told = Vec::new();
-        watches.take_notes(|id, mask, entry| told.push((id, mask, entry.map(|entry| entry.wd))));
-        told
+        let notes = watches.take_notes();
+        notes.map(|(id, mask)| (id, mask, watches.get_mut(id).map(|entry| entry.wd))).collect()
     }
 
     /// Two slots on one inode hear by its one descriptor, a record told to each, and it is counted

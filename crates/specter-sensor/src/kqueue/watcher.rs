@@ -5,10 +5,10 @@
 //! it for edge-triggered readiness; `drain_ready` is non-blocking and drains the kqueue to empty on
 //! every call (satisfying the edge-triggered contract without caller discipline).
 //!
-//! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a name whose
-//! object is replaced keeps its old descriptor until the slot is bound again. So a bind looks at
-//! the name before it opens anything, and the look tells whether the slot's descriptor is on the
-//! object the name holds ([`KqueueWatcher::bind`]).
+//! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a slot whose
+//! object is renamed away holds its descriptor until it is let go of or bound to another. So a bind
+//! looks at the name before it opens anything, and the look tells whether the slot's descriptor is
+//! on the object the name holds ([`KqueueWatcher::bind`]).
 //!
 //! # Drop semantics
 //!
@@ -68,6 +68,10 @@ pub struct KqueueWatcher {
 /// registration), and what the watch holds of the object the descriptor is bound to, whose identity
 /// so never goes stale while the entry lives. It is registered for the flags its held classes
 /// translate to.
+///
+/// A volume that goes takes the object from under the descriptor, and the entry goes as that is told
+/// ([`FsEvent::ends_watch`]): kept, it would be taken for the watch on a mount point whose volume
+/// came back under its own identity, and each ask there would fail with `EBADF`.
 #[derive(Debug)]
 struct KqueueEntry {
     file: File,
@@ -95,7 +99,7 @@ impl KqueueWatcher {
     /// object is opened and registered, and the descriptor the slot held is let go for it where the
     /// name still holds that object once the registration stands ([`bind::placed`]) — but a slot
     /// that holds none is refused unopened where the watcher holds its share. Where the bind places
-    /// no watch, the slot keeps what it held, and a new descriptor closes.
+    /// no watch, the slot keeps the one it held ([`WatchOutcome`]), and a new descriptor closes.
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -143,6 +147,9 @@ impl KqueueEntry {
     /// a link note, judged against that look's stat. A directory has one name, so the look finds
     /// one at home only after it was renamed away and back: its listing is read again. Any other
     /// note is judged against the descriptor's stat.
+    ///
+    /// A delete is noted for any link of the file, so one renamed away reads as removed once another
+    /// of its names goes.
     fn event(&mut self, fflags: u32) -> Option<FsEvent> {
         let notes = normalize::note_set(fflags);
         let (notes, look) = match normalize::departure(fflags) {
@@ -244,9 +251,11 @@ impl FsWatcher for KqueueWatcher {
                 entry.is_some(),
                 "a kqueue note for {resource:?}, which holds no descriptor"
             );
-            if let Some(event) = entry.and_then(|entry| entry.event(fflags)) {
-                out.push(WatcherEvent::Fs { resource, event });
+            let event = entry.and_then(|entry| entry.event(fflags));
+            if event.is_some_and(FsEvent::ends_watch) {
+                self.unwatch(resource);
             }
+            out.extend(event.map(|event| WatcherEvent::Fs { resource, event }));
         }
         let total = out.len() - before;
         if total > 0 {

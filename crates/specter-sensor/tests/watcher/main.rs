@@ -72,6 +72,14 @@ fn drain_for(watcher: &mut impl FsWatcher, window: Duration) -> Changes {
     changes
 }
 
+/// What `watcher` tells from here on, by slot: each kernel queues the notes of one change in an order
+/// of its own.
+fn told(watcher: &mut impl FsWatcher) -> Changes {
+    let mut told = drain_for(watcher, Duration::from_millis(100));
+    told.sort_by_key(|&(slot, _)| slot);
+    told
+}
+
 /// The changes `watcher` drains within `within`, ending early once `done` holds of them all: `Ok`
 /// once it does, `Err` if it never did, each holding every change drained. It drains at once, so
 /// what the watcher owes is read before any record wakes its descriptor, then again at each wake or

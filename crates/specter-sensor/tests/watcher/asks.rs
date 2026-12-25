@@ -1,10 +1,10 @@
 //! What an ask answers of its name, whichever kernel is asked: what the name holds, whatever stood
 //! there before; and the watch that stands on it kept, whatever an open would be refused for.
 
-use crate::{changed_in, drain_for, watcher};
+use crate::{changed_in, drain_for, told, watcher};
 use nix::sys::resource::{Resource, setrlimit};
 use specter_core::testkit::key;
-use specter_core::{ClassSet, FsEvent, WatchFailure, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, WatchFailure, WatchOutcome};
 use specter_sensor::testkit::ModeGuard;
 use specter_sensor::testkit::kernel::make_fifo;
 use specter_sensor::{DefaultWatcher, Watcher};
@@ -92,6 +92,33 @@ fn a_slot_asked_again_after_its_object_was_replaced_is_placed_on_the_new_one() {
     write(&log);
     let told = drain_for(&mut watcher, Duration::from_millis(100));
     assert_eq!(told, [(key(1), FsEvent::Changed(ClassSet::CONTENT))]);
+}
+
+/// An ask that places no watch takes none away, whether its name holds nothing or a file the daemon
+/// may not read. That the slot's own file left the name is told still, by the event it is; and told
+/// so, the file is told of on, for no other watch hears it yet at the name it was renamed to.
+#[test]
+fn an_ask_that_places_no_watch_takes_none_away() {
+    let unreadable = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EACCES });
+    for (replaced, answer) in [(false, WatchOutcome::Vanished), (true, unreadable)] {
+        let temp_dir = TempDir::new().unwrap();
+        let [file, aside] = ["file", "aside"].map(|name| temp_dir.path().join(name));
+        fs::write(&file, "x").unwrap();
+        let mut watcher = watcher();
+        let placed = ask(&mut watcher, 1, &file);
+        assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
+        fs::rename(&file, &aside).unwrap();
+        let _closed = replaced.then(|| {
+            fs::write(&file, "another").unwrap();
+            ModeGuard::set(&file, 0o000)
+        });
+
+        assert_eq!(ask(&mut watcher, 1, &file), answer, "its leaving untold");
+        assert_eq!(told(&mut watcher), [(key(1), FsEvent::Gone(Departure::Renamed))]);
+        assert_eq!(ask(&mut watcher, 1, &file), answer, "its leaving told");
+        OpenOptions::new().append(true).open(&aside).unwrap().write_all(b"y").unwrap();
+        assert_eq!(told(&mut watcher), [(key(1), FsEvent::Changed(ClassSet::CONTENT))]);
+    }
 }
 
 /// With every descriptor the process may hold spent, an ask answers for what its name holds, as ever:

@@ -491,8 +491,8 @@ mod tests {
         assert!(!tree.release(resource, prefix), "an unbound slot");
     }
 
-    /// The last claim's release lets the watch go whatever the slot's mark: the sensor keeps a
-    /// departed object's watch until then.
+    /// The last claim's release lets the watch go whatever the slot's mark: the sensor keeps the
+    /// watch of an object renamed away until then.
     #[test]
     fn the_last_release_lets_the_watch_go_whatever_the_mark() {
         let mut tree = Tree::default();

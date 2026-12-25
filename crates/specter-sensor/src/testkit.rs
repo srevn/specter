@@ -69,8 +69,7 @@ impl Drop for ModeGuard {
 pub const UNSERVED_STAT: EntryStat =
     EntryStat::Dir(DirMetadata::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
 
-/// Live record of a watch the mock holds. One entry per resource a `watch()` kept or placed; cleared
-/// on `unwatch()`.
+/// Live record of a watch the mock holds: one entry a resource ([`MockFsWatcher::installed`]).
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MockEntry {
     pub path: PathBuf,
@@ -79,10 +78,11 @@ pub struct MockEntry {
 
 #[derive(Debug)]
 pub struct MockFsWatcher {
-    /// The watches the mock holds: `r ∈ installed` ⇔ a `watch(r)` kept or placed one and no
-    /// `unwatch(r)` has cleared it since — an answer that keeps or places nothing leaves the slot
-    /// as it was, as a watcher's does. A test mints the ids it watches: the map holds nothing at
-    /// the null `ResourceId::default()`, which `watch` still answers placed.
+    /// The watches the mock holds: `r ∈ installed` ⇔ a `watch(r)` kept or placed one, and neither
+    /// an `unwatch(r)` nor a drained event that ends it ([`FsEvent::ends_watch`]) has cleared it
+    /// since — an answer that keeps or places nothing leaves the slot as it was, as a watcher's does.
+    /// A test mints the ids it watches: the map holds nothing at the null `ResourceId::default()`,
+    /// which `watch` still answers placed.
     pub installed: SecondaryMap<ResourceId, MockEntry>,
     /// Per-resource events queued for delivery on the next `drain_ready` call. Drained into
     /// [`WatcherEvent::Fs`] before an overflow, in the order [`FsWatcher::drain_ready`] states.
@@ -255,15 +255,14 @@ impl FsWatcher for MockFsWatcher {
         let mut sink = [0u8; 64];
         while uninterrupted(|| (&self.read_fd).read(&mut sink)).is_ok_and(|count| count > 0) {}
         // 2. Hand over what the mock owes, then the queued events and the overflow, a record each.
-        let owed = std::mem::take(&mut self.owed);
-        out.extend(owed.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }));
-        let events = std::mem::take(&mut self.queued_events);
-        let overflowed = std::mem::take(&mut self.overflowed);
-        let read = events.len() + usize::from(overflowed);
-        out.extend(
-            events.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }),
-        );
-        out.extend(overflowed.then_some(WatcherEvent::Overflow));
+        let read = self.queued_events.len() + usize::from(self.overflowed);
+        for (resource, event) in self.owed.drain(..).chain(self.queued_events.drain(..)) {
+            if event.ends_watch() {
+                self.installed.remove(resource);
+            }
+            out.push(WatcherEvent::Fs { resource, event });
+        }
+        out.extend(std::mem::take(&mut self.overflowed).then_some(WatcherEvent::Overflow));
         Ok(read)
     }
 }

@@ -453,6 +453,36 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
         );
 }
 
+/// `a/f` is renamed `a/g` under the run of a watch at `w/a`, a millisecond before its exit. A watch
+/// of `w` has just read `a/f` as it was, and asks for its watch once the rename is told: the name
+/// holds nothing. `a/g` is written a millisecond after the exit, before the read after the run: what
+/// tells of it is the watch that went with the file, which the ask left standing.
+#[test]
+fn a_file_renamed_under_the_run_and_asked_for_at_the_name_it_left() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/a"))
+        .with(Op::write("w/a/f", 1))
+        .watch(Watch::at("w/a").named("inner"))
+        .watch(Watch::at("w").named("outer").attached(At::fire(1, 297)))
+        .at(1000, Op::write("w/a/trig", 1))
+        .at(At::fire(1, 299), Op::rename("w/a/f", "w/a/g"))
+        .at(At::exit(1, 1), Op::append("w/a/g", 1))
+        .run()
+        .pins(
+            "
+            2 inner idle
+            2004 inner #1 held {f=1 trig=1} diff c:[trig]
+            3307 inner #2 held {g=2 trig=1} diff d:[f]
+            3607 inner idle
+            3610 outer #1 held {a/{g=2 trig=1}} diff r:[a/f>a/g]
+            3910 outer idle
+            end inner: idle; view = disk; reference = disk
+            end outer: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A process the command left behind appends after the exit.
 #[test]
 fn a_writer_left_behind() {

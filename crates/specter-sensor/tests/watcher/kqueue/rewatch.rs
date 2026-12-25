@@ -1,12 +1,12 @@
 //! A slot asked again: [`KqueueWatcher::watch`] on a resource that already holds a descriptor.
 //!
 //! The watcher looks at the name first. On the object its descriptor is on, it keeps the watch for
-//! the new classes, registered again via `EV_ADD` where their flags differ from the old ones'; on
-//! another object it places a new watch; where nothing is, it keeps the descriptor it held.
+//! the new classes, registered again via `EV_ADD` where their flags differ from the old ones'. What
+//! an ask of any other name answers, on every kernel, is `asks`'.
 
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
-use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
+use specter_core::{ClassSet, WatchOutcome};
 use specter_sensor::{KqueueWatcher, Watcher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -163,24 +163,4 @@ fn unwatch_then_watch_starts_fresh() {
         .expect("post unwatch+watch, write should fire a content change");
 
     drop(watcher);
-}
-
-/// A slot asked again where nothing is at its name answers so, and keeps its descriptor: the
-/// removal's note, queued on it before the ask, is still drained after it.
-#[test]
-fn a_slot_asked_where_nothing_is_keeps_its_descriptor() {
-    let temp_dir = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
-    std::fs::write(&path, "x").unwrap();
-
-    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
-    let resource = key(1);
-
-    let first = watcher.watch(resource, &path, ClassSet::CONTENT);
-    assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-    std::fs::remove_file(&path).unwrap();
-    assert_eq!(watcher.watch(resource, &path, ClassSet::CONTENT), WatchOutcome::Vanished);
-
-    drain_until(&mut watcher, |(r, e)| *r == resource && *e == FsEvent::Gone(Departure::Removed))
-        .expect("the removal's note is still drained");
 }

@@ -183,12 +183,17 @@ fn an_absorb_over_a_file_saved_twice_folds_once_on_itself_as_on_its_directory() 
         harness.read("w");
         absorb(&mut harness, None);
 
-        for apart in [SETTLE / 2, SETTLE * 3 / 4] {
-            harness.advance(apart);
+        let save = |harness: &mut Harness| {
             harness.disk_mut().replace("/w/f");
             harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
             harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
-        }
+        };
+        harness.advance(SETTLE / 2);
+        save(&mut harness);
+        harness.advance(SETTLE * 3 / 4);
+        // The file the first save left is watched from the read that finds it.
+        harness.read("w");
+        save(&mut harness);
         assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
         harness.conclude("w");
 

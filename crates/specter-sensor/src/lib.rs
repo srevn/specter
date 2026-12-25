@@ -171,7 +171,8 @@ pub trait FsWatcher: Watcher + AsFd {
     /// Each kernel backend reads its whole queue before it makes an event: a slot's records make at
     /// most one [`Fs`](WatcherEvent::Fs) event a drain, judged once against what the drain finds of
     /// its object, whatever order the kernel queued them in. The slots' events come in the order
-    /// the slots were first named, and an [`Overflow`](WatcherEvent::Overflow) after them, once.
+    /// the slots were first named, and an [`Overflow`](WatcherEvent::Overflow) after them, once. A
+    /// slot whose event ends its watch holds none once it is told ([`FsEvent::ends_watch`]).
     ///
     /// # Errors
     ///

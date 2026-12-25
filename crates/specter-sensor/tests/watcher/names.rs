@@ -2,7 +2,7 @@
 //! slot is told what its own classes hear, by a look at its own name. A kqueue slot opens a
 //! descriptor of its own; inotify keeps one watch an inode, by which each slot hears.
 
-use crate::{changed_in, drain_for, watcher};
+use crate::{changed_in, told, watcher};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::{DefaultWatcher, FsWatcher, Watcher};
@@ -11,7 +11,6 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 use tempfile::TempDir;
 
 const CONTENT: ClassSet = ClassSet::CONTENT;
@@ -26,14 +25,6 @@ fn path(temp_dir: &TempDir, name: &str) -> Arc<Path> {
 fn place(watcher: &mut DefaultWatcher, slot: ResourceId, path: &Arc<Path>, events: ClassSet) {
     let asked = watcher.watch(slot, path, events);
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{}: {asked:?}", path.display());
-}
-
-/// What `watcher` tells from here on, by slot: each kernel queues the notes of one change in an order
-/// of its own.
-fn told(watcher: &mut DefaultWatcher) -> Vec<(ResourceId, FsEvent)> {
-    let mut told = drain_for(watcher, Duration::from_millis(100));
-    told.sort_by_key(|&(slot, _)| slot);
-    told
 }
 
 /// A write that truncates nothing: on kqueue a truncation is an attribute note as well.
@@ -119,8 +110,8 @@ fn a_name_is_told_nothing_of_what_came_before_its_ask() {
 }
 
 /// Two names of one file, each a slot's: each is told what its own classes hear, whichever asked
-/// last and whatever the other asks for. The first name's removal is its own slot's departure and a
-/// link the other lost; and that slot let go, the other hears on.
+/// last and whatever the other asks for. The first name's removal is the last its own slot is told
+/// and a link the other lost; and the other hears on.
 #[test]
 fn two_names_of_one_file_are_each_told_what_it_does() {
     let temp_dir = TempDir::new().unwrap();
@@ -145,7 +136,6 @@ fn two_names_of_one_file_are_each_told_what_it_does() {
     fs::remove_file(&first).unwrap();
     let removed = (first_slot, FsEvent::Gone(Departure::Removed));
     assert_eq!(told(&mut watcher), [removed, (second_slot, metadata)]);
-    watcher.unwatch(first_slot);
     append(&second);
     let heard = told(&mut watcher);
     assert!(

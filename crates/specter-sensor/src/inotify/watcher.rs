@@ -21,7 +21,8 @@
 //! inotify watches an inode: one kernel watch an inode on this instance, whatever names it has, its
 //! descriptor the same for every add of that inode. So each slot whose name holds the inode hears
 //! by that one descriptor: a record is noted under each, and each is told what its own classes hear,
-//! by a look at its own name.
+//! by a look at its own name. A slot told that the inode was removed from its name hears no more,
+//! while the inode's other names' slots hear on.
 //!
 //! A bind looks at the name before it opens anything, and the look tells whether the slot's watch
 //! is on the object the name holds ([`InotifyWatcher::bind`]). A watch that stands there is kept as
@@ -96,8 +97,8 @@ impl InotifyWatcher {
     /// Otherwise the object is opened and added, and the slot hears by the descriptor the add hands
     /// back, beside whatever slots do already: its own still, or another, the watch it held on
     /// another inode let go. Either stands where the name still holds the object once the add does
-    /// ([`bind::placed`]). Where the bind places no watch, the slot keeps the one it held, and a
-    /// descriptor no slot hears by goes.
+    /// ([`bind::placed`]). Where the bind places no watch, the slot keeps the one it held
+    /// ([`WatchOutcome`]), and a descriptor no slot hears by goes.
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -262,12 +263,13 @@ impl FsWatcher for InotifyWatcher {
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
         self.read_queue()?;
         let before = out.len();
-        self.watches.take_notes(|resource, mask, entry| {
+        for (resource, mask) in self.watches.take_notes() {
             // Read off the mask before the slot's watch: the `IN_IGNORED` that follows a delete-self
             // or an unmount took the watch from its slot as a read took it.
             let event = match normalize::departure(mask) {
                 Some(departure) => Some(FsEvent::Gone(departure)),
                 None => {
+                    let entry = self.watches.get_mut(resource);
                     debug_assert!(
                         entry.is_some(),
                         "an inotify record for {resource:?}, which holds no watch"
@@ -275,8 +277,11 @@ impl FsWatcher for InotifyWatcher {
                     entry.and_then(|entry| entry.event(mask))
                 }
             };
+            if event.is_some_and(FsEvent::ends_watch) {
+                self.let_go(resource);
+            }
             out.extend(event.map(|event| WatcherEvent::Fs { resource, event }));
-        });
+        }
         if mem::take(&mut self.overflowed) {
             out.push(WatcherEvent::Overflow);
         }
@@ -291,14 +296,19 @@ impl FsWatcher for InotifyWatcher {
 impl InotifyEntry {
     /// What the records read for this watch since the last drain, carrying `mask` between them, say
     /// of its inode, where none is its unmount or its delete-self. A file is looked at by its name:
-    /// the drain's one stat of it, and the test of the name. A move-self is the inode's departure
-    /// where the look does not find it there, a look that fails keeping the record's word; where
-    /// the name still holds it, another of its names was moved, and the record is a link note. An
-    /// attribute record is the file's departure where the look finds another object at its name, or
-    /// none — the record a name unlinked while another link or a holder keeps the inode raises alone.
+    /// the drain's one stat of it, and the test of the name. An attribute record is the file's
+    /// removal where the look finds another object at its name, or none — the record a name unlinked
+    /// while another link or a holder keeps the inode raises alone. A move-self is the inode's
+    /// departure where the look does not find it there, a look that fails keeping the record's word;
+    /// where the name still holds it, another of its names was moved, and the record is a link note.
     /// A file whose name holds it no more, and that drew neither, left it before and is still
     /// written: its records are judged as though everything moved. A directory is looked at only at
     /// a move-self.
+    ///
+    /// A file renamed and then removed drew both records, and so did one renamed and given another
+    /// mode: no record tells the two apart, and a watch kept for the second would go on telling of
+    /// the first. So either reads as a removal, as does the attribute record of a file renamed away
+    /// before.
     fn event(&mut self, mask: u32) -> Option<FsEvent> {
         let moved = mask & IN_MOVE_SELF != 0;
         let notes = normalize::note_set(mask);
@@ -310,11 +320,10 @@ impl InotifyEntry {
             Some(Ok(Some(metadata))) => {
                 (if moved { notes | NoteSet::LINK } else { notes }, Some(metadata))
             }
-            Some(Ok(None)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
             Some(Ok(None)) if mask & IN_ATTRIB != 0 => {
                 return Some(FsEvent::Gone(Departure::Removed));
             }
-            Some(Err(_)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
+            Some(Ok(None) | Err(_)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
             _ => (notes, None),
         };
         FsEvent::changed(self.held.classes(notes, || look))

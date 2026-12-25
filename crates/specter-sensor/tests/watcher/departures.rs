@@ -1,13 +1,13 @@
-//! What takes a watched file from its name, whichever kernel tells it: a removal, a rename or another
-//! file put there is its departure, and the like done to another of its names is not, though it
-//! raises the same notes. What a kernel alone tells is its own module's.
+//! What takes a watched file from its name, whichever kernel tells it, and what ends its watch: a
+//! removal, a rename or another file put there is its departure, and the like done to another of
+//! its names is not, though it raises the same notes. What a kernel alone tells is its own module's.
 
-use crate::{drain_for, watcher};
+use crate::{drain_for, told, watcher};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{DefaultWatcher, Watcher};
+use specter_sensor::{DefaultWatcher, FsWatcher, Watcher};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +26,8 @@ enum Case {
     RemovedWhileHeld,
     ReplacedByRename,
     RenamedAway,
+    /// Renamed away and then removed, while a writer holds it open.
+    RenamedThenRemoved,
     RemovedAndMadeAgain,
     DirectoryRenamed,
 }
@@ -34,14 +36,20 @@ impl Case {
     /// Do the case to `dir`'s `f`, handing back what must stay open until the drain.
     fn apply(self, dir: &Path) -> io::Result<Option<File>> {
         let [f, g] = [dir.join("f"), dir.join("g")];
+        let holder = || OpenOptions::new().write(true).open(&f);
         match self {
             Self::SecondNameRemoved => fs::hard_link(&f, &g).and_then(|()| fs::remove_file(&g)),
             Self::SecondNameRenamed => fs::rename(&g, f.with_extension("h")),
             Self::WatchedNameRemoved => fs::hard_link(&f, &g).and_then(|()| fs::remove_file(&f)),
             Self::Removed => fs::remove_file(&f),
             Self::RemovedWhileHeld => {
-                let holder = OpenOptions::new().write(true).open(&f)?;
+                let holder = holder()?;
                 return fs::remove_file(&f).map(|()| Some(holder));
+            }
+            Self::RenamedThenRemoved => {
+                let holder = holder()?;
+                fs::rename(&f, &g)?;
+                return fs::remove_file(&g).map(|()| Some(holder));
             }
             Self::ReplacedByRename => fs::write(&g, "y").and_then(|()| fs::rename(&g, &f)),
             Self::RenamedAway => fs::rename(&f, &g),
@@ -82,6 +90,7 @@ fn run_the_cases(events: ClassSet, column: usize) {
         (Case::RemovedWhileHeld, [removed; 2]),
         (Case::ReplacedByRename, [removed; 2]),
         (Case::RenamedAway, [Some(FsEvent::Gone(Departure::Renamed)); 2]),
+        (Case::RenamedThenRemoved, [removed; 2]),
         (Case::RemovedAndMadeAgain, [removed; 2]),
         (Case::DirectoryRenamed, [None; 2]),
     ];
@@ -126,4 +135,41 @@ fn a_departure_is_told_only_where_the_name_no_longer_holds_the_file_under_conten
 #[test]
 fn a_departure_is_told_only_where_the_name_no_longer_holds_the_file_under_content_and_metadata() {
     run_the_cases(ClassSet::CONTENT | ClassSet::METADATA, 1);
+}
+
+/// A file removed while a writer holds it open is told of no more, however that one goes on, and
+/// its watch is let go of; a file and a directory renamed away are told of still, by the watches
+/// that went with them.
+#[test]
+fn a_watch_ends_as_its_object_is_told_removed_and_not_as_it_is_told_renamed() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let [removed, renamed, dir] =
+        ["removed", "renamed", "dir"].map(|name| temp_dir.path().join(name));
+    let aside = |path: &Path| path.with_extension("aside");
+    let mut writers = [&removed, &renamed].map(|file| File::create(file).unwrap());
+    fs::create_dir(&dir).unwrap();
+    let mut watcher = watcher();
+    for (slot, path, events) in [
+        (1, &removed, ClassSet::CONTENT),
+        (2, &renamed, ClassSet::CONTENT),
+        (3, &dir, ClassSet::STRUCTURE),
+    ] {
+        let placed = watcher.watch(key(slot), &Arc::from(path.as_path()), events);
+        assert!(matches!(placed, WatchOutcome::Placed(_)), "{}: {placed:?}", path.display());
+    }
+
+    fs::remove_file(&removed).unwrap();
+    for path in [&renamed, &dir] {
+        fs::rename(path, aside(path)).unwrap();
+    }
+    let [removal, rename] = [Departure::Removed, Departure::Renamed].map(FsEvent::Gone);
+    assert_eq!(told(&mut watcher), [(key(1), removal), (key(2), rename), (key(3), rename)]);
+    assert_eq!(watcher.count().held, 2, "the removed file's is let go of");
+
+    for writer in &mut writers {
+        writer.write_all(b"y").unwrap();
+    }
+    fs::write(aside(&dir).join("made"), "").unwrap();
+    let [content, structure] = [ClassSet::CONTENT, ClassSet::STRUCTURE].map(FsEvent::Changed);
+    assert_eq!(told(&mut watcher), [(key(2), content), (key(3), structure)]);
 }

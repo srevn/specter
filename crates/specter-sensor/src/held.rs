@@ -68,9 +68,17 @@ impl WatchedObject {
         self.events = events;
     }
 
-    /// The stat of the watch's name where it still holds the watched object: one look.
+    /// The stat of the watch's name where it still holds the watched object: one look. None, too,
+    /// where it holds a file whose last link went since it was last seen, and the name is going:
+    /// Linux raises an unlink's record before the name goes (`fs/namei.c vfs_unlink`), so a look
+    /// can fall between the two. A file that has another link reads as at its name there, and its
+    /// going is the next read's to find.
     pub(crate) fn named(&self) -> io::Result<Option<Metadata>> {
-        bind::named(&self.path, self.id)
+        let metadata = bind::named(&self.path, self.id)?;
+        Ok(metadata.filter(|metadata| match &self.kind {
+            ObjectKind::File(seen) => !seen.is_unlinked(metadata.nlink()),
+            ObjectKind::Dir => true,
+        }))
     }
 
     /// The classes `notes`, a drain's notes for this watch, stand for — of those its slot is
@@ -142,6 +150,12 @@ impl FileStat {
             owner: (metadata.uid(), metadata.gid()),
             links: metadata.nlink(),
         }
+    }
+
+    /// Whether a file so seen has no link left, `links` being its count now: a volume that counts
+    /// none counts none of a file that stands.
+    const fn is_unlinked(&self, links: u64) -> bool {
+        self.links != 0 && links == 0
     }
 
     /// What moved since `self`, which becomes `new`.
@@ -219,9 +233,10 @@ impl Notes {
     }
 
     /// Each slot's flags, in the order the slots were first named, but a slot's whose notes say
-    /// nothing; nothing is left gathered.
-    pub(crate) fn take(&mut self) -> impl Iterator<Item = (ResourceId, u32)> + '_ {
-        self.gathered.drain(..).filter(|&(_, flags)| flags != 0)
+    /// nothing. They are handed out whole, nothing left gathered, so a slot can be let go of as its
+    /// notes are judged.
+    pub(crate) fn take(&mut self) -> impl Iterator<Item = (ResourceId, u32)> + use<> {
+        mem::take(&mut self.gathered).into_iter().filter(|&(_, flags)| flags != 0)
     }
 
     /// The flags gathered for `id`, where `gathered` holds it.
@@ -332,6 +347,16 @@ mod tests {
             ClassSet::EMPTY,
             "held stat stood"
         );
+    }
+
+    /// A file seen with a link and counted none has lost its last, and one with a link left has not;
+    /// nor has one on a volume that counted none from the first.
+    #[test]
+    fn a_file_is_unlinked_as_its_count_falls_to_none() {
+        let seen = |links| FileStat { links, ..seen() };
+        assert!(seen(1).is_unlinked(0));
+        assert!(!seen(2).is_unlinked(1));
+        assert!(!seen(0).is_unlinked(0));
     }
 
     /// A directory's notes are its listing's, and it is never stat'ed: a write or a link is
