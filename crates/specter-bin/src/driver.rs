@@ -295,7 +295,7 @@ mod tests {
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
         EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRead, ProbeRequest,
         ProbeResponse, ResourceId, SettleSpec, SpawnSpec, StateLabel, WatchFailure, WatchId,
-        WatchOutcome, WatchParameters, WatchRequest,
+        WatchOutcome, WatchParameters, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -3055,6 +3055,37 @@ actions = [{ exec = ["true"] }]
             ),
             "w reads its tree again: {walks:?}",
         );
+    }
+
+    /// `event`, of the engine a harness built and the rig was given, queued on the rig's watcher.
+    fn queue(rig: &mut TestRig, event: WatcherEvent) {
+        let watcher = rig.driver.reactor.watcher_mut();
+        match event {
+            WatcherEvent::Fs { resource, event } => watcher.inject(resource, event),
+            WatcherEvent::Overflow => watcher.inject_overflow(),
+        }
+    }
+
+    /// What one drain hands over is stepped as one input: a watch whose anchor departs in the drain
+    /// of an overflow is sent to read once, by the last word of the step, where each stepped alone
+    /// sends a read of its own.
+    #[test]
+    fn the_tick_steps_a_drain_whole() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let mut rig =
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(request("w", "/w"));
+        harness.read("w");
+        let departed = harness.raise("/w", FsEvent::Gone(Departure::Removed));
+        rig.driver.engine = harness.into_engine();
+        queue(&mut rig, departed);
+        queue(&mut rig, WatcherEvent::Overflow);
+
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+
+        let reads = rig.driver.prober.take_submitted();
+        assert_eq!(reads.len(), 1, "one read: {reads:?}");
     }
 
     // ============================================================

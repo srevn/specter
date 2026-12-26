@@ -52,7 +52,7 @@ impl Prefix {
     /// A name made after a directory's watch stood raises a note there, and one made before it is
     /// in any look taken after. So a look is believed where the watch of the directory it stopped
     /// in stood before it, and the watch that rests on it is told every note that directory raises
-    /// from then on: its claim is made in the step of the look, and no note is stepped inside a step.
+    /// from then on: its claim is made in the step of the look, whose notes were all told before it.
     ///
     /// - On its own prefix it stands: it came to stand there by an answer, and an ask out for that
     ///   slot now is another claim's, for another class.

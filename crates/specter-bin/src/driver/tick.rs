@@ -23,10 +23,11 @@
 //!   ([`super::Reactor::poll_and_drain`]), and this tick steps fs events before probe answers and
 //!   completions. A command's notes are queued by the time its process can be reaped, so its own
 //!   writes and the pool's unlink of its diff file are stepped before its completion, as the run's;
-//!   a write made during a walk is stepped before the walk's answer. No order places three things:
-//!   another program's change between the command's exit and the driver taking its completion,
-//!   stepped before the completion and so taken for the run's; on inotify, a close-after-write raised
-//!   at the last close, by whoever holds the descriptor; and a writer the command left behind.
+//!   a write made during a walk is stepped before the walk's answer; and an overflow reseeds before
+//!   it, the reseed's read taking the place of the walk's. No order places three things: another
+//!   program's change between the command's exit and the driver taking its completion, stepped before
+//!   the completion and so taken for the run's; on inotify, a close-after-write raised at the last
+//!   close, by whoever holds the descriptor; and a writer the command left behind.
 //! - **What is due AFTER the sensor's inputs.** A walk's answer meets its burst's deadline armed
 //!   though the deadline fell before the tick: the walk read before it fell, so an answer that finds
 //!   its window open rests the burst, and the deadline's own closing read is the last.
@@ -61,7 +62,7 @@
 use super::ipc::hub;
 use super::{EngineDriver, Stop};
 use specter_engine::Input;
-use specter_sensor::{FsWatcher, Prober, WatcherEvent};
+use specter_sensor::{FsWatcher, Prober};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -80,7 +81,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         // the ready set into per-source buckets on [`super::reactor::DrainedTick`]; the listener's
         // readiness surfaces as a bool flag (the accept itself runs through
         // [`super::Hub::drain_accept`] below).
-        let mut drained = match self.reactor.poll_and_drain(timeout) {
+        let drained = match self.reactor.poll_and_drain(timeout) {
             Ok(d) => d,
             Err(error) => {
                 tracing::error!(?error, "the reactor failed; shutting down");
@@ -101,14 +102,16 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             self.ipc.drain_accept(now);
         }
 
-        // 1. Sensor inputs — fs events + overflows + probe responses. Once a stop has begun the
-        //    walks' answers are let go: a run starts on one alone, and the actuator starts none.
-        //    The rest is stepped still: what falls due (2), left due, would have each poll wait for
-        //    nothing.
-        if self.first_termination.is_some() {
-            drained.probe_responses.clear();
+        // 1. Sensor inputs — the watcher's drain whole, one step, then each walk's answer. Once a
+        //    stop has begun the answers are let go: a run starts on one alone, and the actuator
+        //    starts none. The rest is stepped still: what falls due (2), left due, would have each
+        //    poll wait for nothing.
+        self.step(Input::WatcherEvents(drained.watcher_events), now);
+        if self.first_termination.is_none() {
+            for response in drained.probe_responses {
+                self.step(Input::ProbeResponse(response), now);
+            }
         }
-        self.drain_sensor_inputs(&mut drained, now);
 
         // 2. What is due — one step takes every burst due at `now`, in the order it fell.
         if self.engine.next_due().is_some_and(|at| at <= now) {
@@ -116,13 +119,13 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
 
         // 3. Signals, in arrival order.
-        for signal in drained.signals.iter().copied() {
+        for signal in drained.signals {
             self.dispatch_signal(signal, now);
         }
 
         // 4. Effect completions — already drained off the TOKEN_WAKER arm into
         //    `drained.effect_completions`.
-        for completion in drained.effect_completions.drain(..) {
+        for completion in drained.effect_completions {
             self.step(Input::EffectComplete(completion), now);
         }
 
@@ -182,24 +185,5 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             .flatten()
             .min()
             .map(|d| d.saturating_duration_since(now))
-    }
-
-    /// Step the sensor's inputs, in the order the tick reads them: the watcher's events as its drain
-    /// handed them over, then the prober's answers, each lifted into an [`Input`] here.
-    ///
-    /// An overflow follows its drain's events ([`FsWatcher::drain_ready`]), so the reseed an
-    /// `IN_Q_OVERFLOW` starts sees the freshest engine state. Answers follow the watcher's events,
-    /// so an overflow that arrived mid-burst reseeds before the answer is stepped: the reseed
-    /// supersedes the walk in flight, and its late answer is fenced by the correlation gate.
-    fn drain_sensor_inputs(&mut self, drained: &mut super::reactor::DrainedTick, now: Instant) {
-        drained
-            .watcher_events
-            .drain(..)
-            .map(|watcher_event| match watcher_event {
-                WatcherEvent::Fs { resource, event } => Input::FsEvent { resource, event },
-                WatcherEvent::Overflow => Input::SensorOverflow,
-            })
-            .chain(drained.probe_responses.drain(..).map(Input::ProbeResponse))
-            .for_each(|input| self.step(input, now));
     }
 }

@@ -1,6 +1,6 @@
-//! What a step is handed ([`Input`]), and which watches that reaches, in what order: an event, a
-//! walk's answer, what falls due, a command's end, an overflow and an `absorb`, each told to a watch
-//! in its turn.
+//! What a step is handed ([`Input`]), and which watches that reaches, in what order: each event of
+//! a drain, an overflow among them, a walk's answer, what falls due, a command's end and an `absorb`,
+//! each told to a watch in its turn.
 
 use crate::Engine;
 use crate::claim::reask_watch;
@@ -10,25 +10,22 @@ use crate::watch::{AnswerVerdict, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet,
+    WatcherEvent,
 };
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What one step is handed: what a watch or an actor says, what is due, or an operator's command.
 #[derive(Debug)]
 pub enum Input {
-    FsEvent {
-        resource: ResourceId,
-        event: FsEvent,
-    },
+    /// What a drain of the watcher handed over, whole and in its order: one observation of the disk.
+    WatcherEvents(Vec<WatcherEvent>),
     ProbeResponse(ProbeResponse),
     /// What is due is taken: each burst due at the step's `now` ([`Engine::next_due`]).
     Due,
     /// One Effect's completion, as the actuator answers it.
     EffectComplete(EffectCompletion),
-    /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no
-    /// view and no watch is vouched for across them.
-    SensorOverflow,
     /// The watches the operator wants, whole: the engine brings the watches requests made to them.
     Watches(WatchSet),
     /// Arm the operator `absorb` window on each watch `watch` fires on, its own or, a dynamic
@@ -55,23 +52,43 @@ impl Engine {
     pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> Step {
         let mut step = Step::new(now);
         match input {
-            Input::FsEvent { resource, event } => self.on_fs_event(resource, event, &mut step),
+            Input::WatcherEvents(events) => self.on_watcher_events(events, &mut step),
             Input::ProbeResponse(response) => self.on_probe_response(response, &mut step),
             Input::Due => self.on_due(&mut step),
             Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
-            Input::SensorOverflow => self.on_sensor_overflow(&mut step),
             Input::Watches(wanted) => self.on_watches(&wanted, &mut step),
             Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(watch, duration, &mut step),
         }
         step
     }
 
-    /// Dispatch an [`FsEvent`] for `id`.
+    /// Dispatch a drain of the watcher: each of `events` is told in its turn, and the step's round
+    /// asks and looks for them all after the last. So the order the kernel queued them in decides
+    /// no more than which is said first, and at which entry a window opened last. Asks put between
+    /// two could let go of the slot the second names, which would then reach nobody, or place another
+    /// watch there, which never raised it.
+    ///
+    /// The looks an event sends are the step's alone while it is told: by them it is known whether
+    /// the event reached a watch ([`Self::on_fs_event`]).
+    fn on_watcher_events(&mut self, events: Vec<WatcherEvent>, step: &mut Step) {
+        let (mut descents, mut doubts) = (BTreeSet::new(), BTreeSet::new());
+        for event in events {
+            match event {
+                WatcherEvent::Fs { resource, event } => self.on_fs_event(resource, event, step),
+                WatcherEvent::Overflow => self.on_sensor_overflow(step),
+            }
+            descents.append(&mut step.descents);
+            doubts.append(&mut step.doubts);
+        }
+        (step.descents, step.doubts) = (descents, doubts);
+    }
+
+    /// Dispatch an [`FsEvent`] for `id`, to a step that holds no other event's looks.
     ///
     /// Routing:
-    /// 1. Idempotence guard — a slot that is gone, or that no claim leans on ⇒
-    ///    `EventOnUnwatchedResource` + drop: the kernel queued the note before the slot's watch was
-    ///    let go.
+    /// 1. Guard — a slot that is gone, or that no claim leans on ⇒ `EventOnUnwatchedResource` + drop.
+    ///    No watcher tells of one: a watch let go tells nothing after
+    ///    ([`specter_core::Watcher::unwatch`]), and a step lets none go before its events are told.
     /// 2. The watches that stand or wait at the slot: a departure is the slot's object leaving its
     ///    name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads
     ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
@@ -235,15 +252,15 @@ mod tests {
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
         FsEvent, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
-        ResourceId, StateLabel, WatchId, WatchRequest,
+        ResourceId, StateLabel, WatchId, WatchRequest, WatcherEvent,
     };
     use std::time::{Duration, Instant};
 
-    /// A note at a slot no watch holds — one the kernel queued before the slot's watch was let go —
-    /// is said unwatched and moves nothing: at a slot that is gone, and at the anchor of a watch
-    /// its read was denied, which a note there would otherwise send down its path.
+    /// An event at a slot no claim leans on, which no watcher tells of, is said and moves nothing:
+    /// at a slot that is gone, and at the anchor of a watch its read was denied, which an event there
+    /// would otherwise send down its path.
     #[test]
-    fn fs_event_for_unwatched_resource_emits_diagnostic() {
+    fn an_event_at_a_slot_no_claim_leans_on_is_said_and_moves_nothing() {
         let mut harness = Harness::new(["/p/w/"]);
         harness.attach(anchor_request("w", "/p/w"));
         harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
@@ -253,7 +270,8 @@ mod tests {
         // The null key names no slot, as one reaped since names none.
         for resource in [ResourceId::default(), anchor] {
             let event = FsEvent::Changed(ClassSet::STRUCTURE);
-            let out = harness.step(Input::FsEvent { resource, event });
+            let out =
+                harness.step(Input::WatcherEvents(vec![WatcherEvent::Fs { resource, event }]));
 
             assert_eq!(out.diagnostics[..], [Diagnostic::EventOnUnwatchedResource { resource }]);
             assert_eq!(harness.watch("w").label(), StateLabel::Parked, "and moves nothing");
@@ -262,9 +280,9 @@ mod tests {
 
     /// An input the engine is dispatched. None names a slot at random: the resource is always the
     /// one a fresh attach anchors at.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Debug)]
     enum Action {
-        FsEvent(FsEvent),
+        Drain { events: Vec<FsEvent>, overflowed: bool },
         AdvanceTime(u32), // ms to advance
         Probe,            // accept whatever probe is in flight, return Ok
         ProbeVanished,
@@ -283,7 +301,8 @@ mod tests {
 
     fn arb_action() -> impl Strategy<Value = Action> {
         prop_oneof![
-            arb_fsevent().prop_map(Action::FsEvent),
+            (prop::collection::vec(arb_fsevent(), 0..4), prop::bool::weighted(0.2))
+                .prop_map(|(events, overflowed)| Action::Drain { events, overflowed }),
             (1u32..200).prop_map(Action::AdvanceTime),
             Just(Action::Probe),
             Just(Action::ProbeVanished),
@@ -307,7 +326,11 @@ mod tests {
         last: &mut Last,
     ) {
         let input = match action {
-            Action::FsEvent(event) => Input::FsEvent { resource, event },
+            Action::Drain { events, overflowed } => {
+                let events = events.into_iter().map(|event| WatcherEvent::Fs { resource, event });
+                let overflow = overflowed.then_some(WatcherEvent::Overflow);
+                Input::WatcherEvents(events.chain(overflow).collect())
+            }
             Action::AdvanceTime(millis) => {
                 *t += Duration::from_millis(u64::from(millis));
                 Input::Due

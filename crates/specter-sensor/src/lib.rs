@@ -105,7 +105,6 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 /// # Caller pattern (illustrative)
 ///
 /// ```ignore
-/// let mut events: Vec<WatcherEvent> = Vec::with_capacity(64);
 /// poll.registry().register(
 ///     &mut SourceFd(&watcher.as_fd().as_raw_fd()),
 ///     WATCHER_TOKEN,
@@ -115,14 +114,12 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 ///     poll.poll(&mut mio_events, Some(timeout))?;
 ///     for event in &mio_events {
 ///         if event.token() == WATCHER_TOKEN {
-///             events.clear();
+///             let mut events: Vec<WatcherEvent> = Vec::new();
 ///             watcher.drain_ready(&mut events)?;
-///             for w in events.drain(..) {
-///                 // step each: an FsEvent, or a SensorOverflow
-///             }
+///             // Step them as one input: the engine asks this watcher for watches once it is told
+///             // the last, on the same thread.
 ///         }
 ///     }
-///     // Between drains, the engine's round asks the same watcher for watches — same thread.
 /// }
 /// ```
 pub trait FsWatcher: Watcher + AsFd {

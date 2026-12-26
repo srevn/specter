@@ -165,8 +165,8 @@ impl WatchState {
     /// - **In a burst past its conclusion** ([`HeldAnchor::has_concluded`]) — it keeps its place
     ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
-    ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
-    ///   so one stepped while the command runs lost only what was said under it, and the read after
+    ///   A run in flight is the run's to end: an overflow is told by the drain its notes were lost
+    ///   to, so one told while the command runs lost only what was said under it, and the read after
     ///   the run takes the whole subtree, the read an overflow asks for. A rebase in flight may have
     ///   read before the loss, so the burst it restarts reads the whole subtree.
     /// - **At rest, or in a burst still proving its quiet** — it reads the whole subtree at once

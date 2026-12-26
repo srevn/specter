@@ -154,12 +154,11 @@ enum WatcherWake {
 /// each ready event to its `drain_*` helper, then drains the watcher, ready or not; each helper
 /// appends to the matching `DrainedTick` field, and [`super::EngineDriver::tick`] consumes the fields
 /// in its drain order. The watcher's events, the prober's answers and the actuator's completions
-/// each keep their source's type; the tick lifts each into the engine's input where it steps it.
+/// each keep their source's type: the tick steps the watcher's as one input, for its drain is one
+/// observation, and each of the others as its own.
 ///
-/// Consumption discipline: every field is drained with `std::mem::take` (or by-value `drain`) so a
-/// second read returns an empty Vec, making "drain each source at most once per tick" structurally
-/// enforced rather than caller-disciplined. The `listener_ready` and `actuator_gone` bools are
-/// non-draining (the consumer reads them as gates rather than walking them).
+/// Consumption discipline: the tick moves each source's `Vec` out where it steps it, so no source
+/// is stepped twice. The `listener_ready` and `actuator_gone` bools are gates it reads.
 #[derive(Default)]
 pub(super) struct DrainedTick {
     /// The watcher's events, in the order its drain handed them over ([`FsWatcher::drain_ready`]).

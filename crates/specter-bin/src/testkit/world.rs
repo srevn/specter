@@ -87,8 +87,8 @@ struct World {
     clock: Clock,
     engine: Engine,
     watcher: DefaultWatcher,
-    /// The path each slot's watch was last asked at, kept past its let-go and its reap: a note
-    /// drained before the step that let it go may still name it ([`Asks`]).
+    /// The path each slot's watch was last asked at ([`Asks`]), by which the trace names an event's
+    /// slot.
     paths: BTreeMap<ResourceId, Arc<Path>>,
     walker: Walker,
     /// Walks the engine emitted that the walker has not read, in the order they were emitted.
@@ -425,34 +425,28 @@ impl World {
         }
     }
 
-    /// The watcher's notes, in the order of the driver's sensor drain
-    /// (`EngineDriver::drain_sensor_inputs`): its events as its drain handed them over. At an
-    /// overflow the scenario places, every event is lost, and the overflow, stepped after them,
-    /// stands for them.
+    /// The watcher's drain, one step, as the tick takes it. At an overflow the scenario places each
+    /// of its events is lost, and the overflow is stepped in their place.
     fn drain(&mut self, ahead: &mut Schedule) {
         let now = self.clock.now;
-        let overflowed =
-            ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0;
-        let mut watcher_events = Vec::new();
-        self.watcher.drain_ready(&mut watcher_events).expect("the watcher drains");
-        for watcher_event in watcher_events {
-            match watcher_event {
-                WatcherEvent::Fs { resource, event } if overflowed => {
-                    let slot = self.slot(resource);
-                    self.note(&format!("lost to an overflow: {event:?} @ {slot}"));
-                }
+        let mut events = Vec::new();
+        self.watcher.drain_ready(&mut events).expect("the watcher drains");
+        let told: Vec<String> = events
+            .iter()
+            .map(|event| match *event {
                 WatcherEvent::Fs { resource, event } => {
-                    let slot = self.slot(resource);
-                    self.step(
-                        &format!("event {event:?} @ {slot}"),
-                        Input::FsEvent { resource, event },
-                    );
+                    format!("event {event:?} @ {}", self.slot(resource))
                 }
-                WatcherEvent::Overflow => self.step("an overflow", Input::SensorOverflow),
+                WatcherEvent::Overflow => "an overflow".to_owned(),
+            })
+            .collect();
+        if ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0 {
+            for lost in told {
+                self.note(&format!("lost to an overflow: {lost}"));
             }
-        }
-        if overflowed {
-            self.step("an overflow", Input::SensorOverflow);
+            self.step("an overflow", Input::WatcherEvents(vec![WatcherEvent::Overflow]));
+        } else if !events.is_empty() {
+            self.step(&told.join(", "), Input::WatcherEvents(events));
         }
     }
 
@@ -716,6 +710,9 @@ impl World {
             Diagnostic::WatchParked { refusal: Some(WatchRefusal { path, failure }), .. } => {
                 let path = self.root.show(path);
                 notes.push(format!("{} on {path} refused {failure:?}", variant(diagnostic)));
+            }
+            Diagnostic::EventOnUnwatchedResource { resource } => {
+                panic!("the watcher told of {}, whose watch was let go", self.slot(*resource));
             }
             Diagnostic::BoundNotAsRead { path, .. } => {
                 notes.push(format!("{} bound not as read", self.root.show(path)));

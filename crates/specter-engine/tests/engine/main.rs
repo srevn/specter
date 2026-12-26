@@ -8,6 +8,7 @@ mod anchor;
 mod debt;
 mod discovery;
 mod due;
+mod events;
 mod filtering;
 mod fire;
 mod forced;

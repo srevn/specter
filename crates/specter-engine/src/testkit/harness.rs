@@ -10,7 +10,7 @@ use specter_core::{
     EffectOutcome, EntryKind, EntryStat, FsEvent, FsIdentity, LeafEntry, LookOutcome, PriorDir,
     ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
     ProofObligation, ResourceId, ScanPath, Stamp, StateLabel, SubtreeWalk, WatchFailure, WatchId,
-    WatchOutcome, WatchRequest, WatchSet, Watcher,
+    WatchOutcome, WatchRequest, WatchSet, Watcher, WatcherEvent,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,10 +126,7 @@ impl Harness {
             Input::EffectComplete(completion) => {
                 self.effects.retain(|effect| effect.correlation != completion.correlation);
             }
-            Input::FsEvent { .. }
-            | Input::Due
-            | Input::SensorOverflow
-            | Input::ArmAbsorb { .. } => {}
+            Input::WatcherEvents(_) | Input::Due | Input::ArmAbsorb { .. } => {}
         }
         let out = self.engine.step(input, self.now, &mut self.watcher);
         assert_invariants(&self.engine);
@@ -186,11 +183,25 @@ impl Harness {
         self.step(Input::Watches(wanted))
     }
 
-    /// `event`, as the kernel reports it of the watch held at `path`, which goes where the event
-    /// ends it ([`FsEvent::ends_watch`]). Panics where no watch is held there, or where it reports
-    /// no such change: one in a class it is registered for and its object's kind has, a directory's
-    /// `structure`, a file's `content` and `metadata`. A departure is always reported.
+    /// `event`, as the kernel reports it of the watch held at `path` ([`Self::raise`]), stepped as
+    /// a drain of its own.
     pub fn inject(&mut self, path: impl AsRef<Path>, event: FsEvent) -> StepOutput {
+        let raised = self.raise(path, event);
+        self.step(Input::WatcherEvents(vec![raised]))
+    }
+
+    /// An overflow, as the kernel reports one: of no path, where [`Self::inject`] tells of one.
+    pub fn overflow(&mut self) -> StepOutput {
+        self.step(Input::WatcherEvents(vec![WatcherEvent::Overflow]))
+    }
+
+    /// `event` raised by the watch held at `path`, which goes where the event ends it
+    /// ([`FsEvent::ends_watch`]): the test's to step, beside what else one drain hands over. Panics
+    /// where no watch is held there, or where it reports no such change: one in a class it is
+    /// registered for and its object's kind has, a directory's `structure`, a file's `content` and
+    /// `metadata`. A departure is always reported.
+    #[must_use = "an event raised and never stepped is told to no watch"]
+    pub fn raise(&mut self, path: impl AsRef<Path>, event: FsEvent) -> WatcherEvent {
         let path = path.as_ref();
         let Some((resource, object)) = self.watcher.held_at(path) else {
             panic!("no watch is held at {}: no kernel reports there", path.display());
@@ -210,12 +221,7 @@ impl Harness {
         if event.ends_watch() {
             self.watcher.unwatch(resource);
         }
-        self.step(Input::FsEvent { resource, event })
-    }
-
-    /// An overflow, as the kernel reports one: of no path, where [`Self::inject`] tells of one.
-    pub fn overflow(&mut self) -> StepOutput {
-        self.step(Input::SensorOverflow)
+        WatcherEvent::Fs { resource, event }
     }
 
     /// The watch's read in flight. Panics where none is.
@@ -344,7 +350,7 @@ pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
 /// bound with its stat, a directory's or a regular file's: kept where the slot's watch stands on
 /// that identity, placed where the slot holds none or one on another. A kept or placed watch holds
 /// the slot; a vanished or failed one leaves it as it was, and a let-go drops it, or an event that
-/// ends it ([`Harness::inject`]). A look takes the answer set for its path, once
+/// ends it ([`Harness::raise`]). A look takes the answer set for its path, once
 /// ([`Self::find_next`]), or the failure its path is under ([`Self::deny`]), where a test states
 /// what no disk holds, a name made between a look and the bind after it; and is refused below a
 /// closed directory.

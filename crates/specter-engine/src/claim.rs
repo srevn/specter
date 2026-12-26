@@ -166,7 +166,7 @@ impl Engine {
     /// slot again. Each watch anchored there with no claim looks down its path again: the name may
     /// hold its anchor now.
     ///
-    /// Neither sayer meets a claim that awaits its answer: a note is stepped before its step's round,
+    /// Neither sayer meets a claim that awaits its answer: a step's notes are told before its round,
     /// and a batch of looks starts with none, its doubts claiming only directories their looks found,
     /// before any anchor is claimed.
     pub(crate) fn depart(&mut self, resource: ResourceId, step: &mut Step) {
@@ -299,7 +299,9 @@ mod tests {
     use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
     use crate::tree::{ClaimKey, Resource, Tree};
     use smallvec::smallvec;
-    use specter_core::{ClassSet, ResourceId, StateLabel, WatchId, WatchOutcome, WatchRequest};
+    use specter_core::{
+        ClassSet, ResourceId, StateLabel, WatchId, WatchOutcome, WatchRequest, WatcherEvent,
+    };
     use std::collections::BTreeMap;
     use std::time::Instant;
 
@@ -479,7 +481,8 @@ mod tests {
             watcher.moves = usize::MAX;
             let asked = watcher.watcher.asks().len();
 
-            let _ = engine.step(Input::SensorOverflow, now, &mut watcher);
+            let overflow = Input::WatcherEvents(vec![WatcherEvent::Overflow]);
+            let _ = engine.step(overflow, now, &mut watcher);
 
             assert_eq!(watcher.watcher.asks()[asked..], ["/w", "/w/a"]);
             assert_eq!(engine.watch("a").expect("attached").state(now), waiting("a", "/w"));

@@ -282,8 +282,8 @@ pub enum Diagnostic {
         path: LossyPath,
         event: FsEvent,
     },
-    /// An event at a slot no claim leans on: one the kernel queued before the slot's watch was let
-    /// go, which the engine cannot route anywhere.
+    /// An event at a slot no claim leans on, which the engine cannot route anywhere: a breach, for
+    /// a watch let go tells nothing after ([`crate::Watcher::unwatch`]).
     EventOnUnwatchedResource { resource: ResourceId },
     /// An event at a slot a claim leans on, which no watch covers and where it sent no waiting watch
     /// down its path — typically an entry made beside a held anchor, heard by the watch's claim on
