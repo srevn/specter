@@ -293,8 +293,8 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
         EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
-        ResourceId, SettleSpec, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome,
-        WatchParameters, WatchRef, WatchRequest, WatcherEvent,
+        ResourceId, SettleSpec, SpawnSpec, StateLabel, Termination, WatchFailure, WatchId,
+        WatchOutcome, WatchParameters, WatchRef, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -1169,6 +1169,36 @@ settle    = "50ms"
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
             assert_eq!(read_kinds(&mut client), ["sensor_overflow", "status"]);
+        }
+
+        /// The tick that reads the actuator's end serves its clients first: a stream is sent what
+        /// the last completions say, and a request that came is answered.
+        #[test]
+        fn the_tick_that_stops_sends_its_lines_and_its_answers() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            let mut harness = Harness::new(["/w/"]);
+            harness.attach(request("w", "/w"));
+            harness.read("w");
+            harness.disk_mut().create("/w/a");
+            harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+            let fired = harness.conclude("w");
+            let [effect] = &fired.effects[..] else { panic!("w runs once: {:?}", fired.effects) };
+            rig.driver.engine = harness.into_engine();
+            let mut stream = subscribe(&mut rig, None, Vec::new());
+            let mut client = ask(&rig, &[WireRequest::Status]);
+
+            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+            let stopped = EffectOutcome::Failed(Termination::Stopped);
+            rig.effect_sink()
+                .send(EffectCompletion::new(effect, stopped))
+                .expect("send into wake'd channel");
+            rig.drop_effect_sink();
+            assert_eq!(rig.driver.tick(), ControlFlow::Break(Stop::Asked));
+
+            assert_eq!(read_kinds(&mut stream), ["run_failed"]);
+            assert_eq!(read_kinds(&mut client), ["status"]);
         }
 
         /// A line longer than a request may be ends its connection with no answer, and the log warns

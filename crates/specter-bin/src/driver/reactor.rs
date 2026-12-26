@@ -177,7 +177,7 @@ pub(super) struct DrainedTick {
     /// The actuator thread owns its [`super::WakingSink`]: when the thread's closure exits (clean
     /// or panic), the sink drops, closing the channel before it pulses the wake edge. The driver's
     /// next `try_recv` on the paired `effect_complete_rx` returns Disconnected, surfacing here as
-    /// `true`, and the tick stops there — the actuator-gone signal that closes the
+    /// `true`, and the tick stops by it — the actuator-gone signal that closes the
     /// [`super::EngineDriver::run`] loop end-to-end.
     ///
     /// `false` in steady state and after a no-op drain (Empty arm). The drain visits queued

@@ -3,7 +3,7 @@
 //!
 //! [`EngineDriver::tick`] consults the [`super::Reactor`] for the multi-source mio poll, then drains
 //! the partitioned [`super::reactor::DrainedTick`] in canonical order: listener accept → sensor
-//! inputs → what is due → signals → effect completions → actuator-gone gate → the clients. `reload`
+//! inputs → what is due → signals → effect completions → the clients → actuator-gone gate. `reload`
 //! itself lives in [`super::reload`]; downstream dispatch, and the config file's own watch's run,
 //! in [`super::forward`]; IPC dispatch in [`super::ipc`].
 //!
@@ -12,6 +12,9 @@
 //! What a client is answered is the engine as this tick's own steps left it: `status.watch_active`
 //! counts a burst that one of them began, and none that one ended. And what the steps said to a
 //! stream leaves with the responses, in one write a client.
+//!
+//! The gate comes after them, so the tick that ends the daemon is to its clients one like any other:
+//! a stream is sent the lines of the runs the stop ended, and a request is answered.
 //!
 //! # Drain order rationale
 //!
@@ -42,7 +45,7 @@
 //! - **`effect_complete_rx` Disconnected** is the load-bearing actuator-gone signal. The actuator
 //!   thread owns a [`super::WakingSink`], whose drop closes the channel BEFORE pulsing the wake edge
 //!   (the close-then-wake symmetry of the send-then-wake protocol). The Reactor's drain surfaces
-//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`], and the tick stops there:
+//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`], and the tick stops by it:
 //!   [`super::Stop::Asked`] where a termination began the stop, [`super::Stop::Unasked`] where none
 //!   did. A clean actuator exit (its `run` returned) and a crash (a panic unwound the closure)
 //!   converge on this one path.
@@ -59,8 +62,8 @@ use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// One pass through the drain order. `Break` where the reactor fails, or where step 4b reads
-    /// the actuator's end, with whether the stop was asked: the daemon ends.
+    /// One pass through the drain order. `Break` where the reactor fails, or where step 6 reads the
+    /// actuator's end, with whether the stop was asked: the daemon ends.
     pub(super) fn tick(&mut self) -> ControlFlow<Stop> {
         let now = Instant::now();
 
@@ -117,14 +120,12 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             self.step(Input::EffectComplete(completion), now);
         }
 
-        // 4b. Actuator-gone signal. The drain above set `drained.actuator_gone` iff
-        // `effect_complete_rx` observed Disconnected (the actuator thread's sink dropped, closing
-        // its channel). The check sits AFTER the completion drain so any in-flight completions queued
-        // ahead of the disconnect still flow through `engine.step` — losing those would orphan
-        // post-fire transitions on the way out. The stop is the one asked for where a termination
-        // began it; an end with none is said here. The hard-exit handshake stays installed up to
-        // and through this point because the SignalPipe lives on the Reactor lives on this driver —
-        // the second-SIGINT escalation reaches `resolve_signal`'s HardExit arm naturally.
+        // 5. The clients: the next request of each answered, then what is queued for each written.
+        self.serve_clients(now);
+
+        // 6. The actuator's end ([`super::reactor::DrainedTick::actuator_gone`]), read after the
+        //    completions queued ahead of it are stepped, and what they said is sent. The stop is
+        //    the one asked for where a termination began it; an end with none is said here.
         if drained.actuator_gone {
             if self.first_termination.is_some() {
                 return ControlFlow::Break(Stop::Asked);
@@ -132,9 +133,6 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             tracing::error!("the actuator ended unasked; shutting down");
             return ControlFlow::Break(Stop::Unasked);
         }
-
-        // 5. The clients: the next request of each answered, then what is queued for each written.
-        self.serve_clients(now);
 
         ControlFlow::Continue(())
     }
