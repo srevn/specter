@@ -74,10 +74,10 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 /// counts is the engine's to decide.
 ///
 /// One thread owns the watcher and makes every call, the engine's and the reactor's: the watcher
-/// keeps no synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`,
-/// `libc::poll`, etc.) registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready`
-/// on a watcher with nothing queued returns nothing, so a reactor may drain at every wake. The trait
-/// itself is non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
+/// keeps no synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`)
+/// registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready` on a watcher with
+/// nothing queued returns nothing, so a reactor may drain at every wake. The trait itself is
+/// non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
 /// coordination lives in the reactor (e.g. `mio::Waker`), not on the watcher.
 ///
 /// # `AsFd` contract
@@ -93,11 +93,9 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 ///   drain returns no events) is permitted but should be rare; a missed wake (events queued, fd stays
 ///   non-readable) silently strands the records. A record the watcher reads off its queue inside a
 ///   call leaves none there: [`owes`](FsWatcher::owes) says one is held.
-/// - **Edge-triggered support.** Reactors register with edge semantics (`Interest::READABLE`); the
-///   fd must transition from "drained" to "non-drained" via the kernel's internal queue state on
-///   every fresh event arrival. [`drain_ready`](FsWatcher::drain_ready)'s drain-to-empty discipline
-///   (see below) is the implementor's complement to this contract — partial drains leave the queue
-///   non-empty, the next arrival can't fire an edge, and the record is silently stranded.
+/// - **Edge-triggered support.** Reactors register with edge semantics (`Interest::READABLE`): a
+///   record wakes one as the kernel queues it, and never again. So a drain leaves queued only what
+///   wakes the reactor once it is over ([`drain_ready`](FsWatcher::drain_ready)).
 /// - **`BorrowedFd` lifetime.** The returned borrow is the call expression's scope; reactors capture
 ///   the underlying `RawFd` (`as_fd().as_raw_fd()` is `Copy`) before the borrow ends. Holding the
 ///   `BorrowedFd` across `&mut self` calls is unnecessary.
@@ -135,18 +133,21 @@ pub trait FsWatcher: Watcher + AsFd {
     /// How many kernel watches it holds, and of what share ([`WatchCount`]).
     fn count(&self) -> WatchCount;
 
-    /// Read every record queued on the kqueue or inotify fd, until the kernel has none left
-    /// (`EAGAIN`, or a `kevent(2)` that fills less than its buffer), and push the [`WatcherEvent`]s
-    /// they make into `out`, with those of the records a call read since the last drain. Returns
-    /// how many records were read since the last drain, whether or not one made an event.
+    /// Read every record queued on the kqueue or inotify fd as the call begins, and push the
+    /// [`WatcherEvent`]s they make into `out`, with those of the records a call read since the last
+    /// drain. Returns how many records were read since the last drain, whether or not one made an
+    /// event.
     ///
-    /// # Why drain-to-empty internally
+    /// # What it leaves queued
     ///
-    /// Edge-triggered readiness REQUIRES drain-to-empty: a partial drain leaves residual kernel-side
-    /// records, and the next event must transition the fd from "not readable" to "readable" to fire
-    /// an edge. If the kernel queue is still non-empty when the next record arrives, the edge does
-    /// not fire and the new record is silently stranded. Pinning the loop *inside* the watcher makes
-    /// the invariant a structural property of the trait, not a caller discipline.
+    /// Nothing that was there as it began: an edge-triggered reactor is woken by a record as it is
+    /// queued, and one left behind would wait for another's edge, which may never come. What comes
+    /// while it reads it may leave, where that raises an edge of its own: a drain that had to come
+    /// to an empty queue would never come back under writers that refill it as fast as it reads.
+    /// inotify raises one at every record it queues (`fs/notify/notification.c
+    /// fsnotify_insert_event`), as FreeBSD's kqueue does; macOS's raises one only as a note lands
+    /// in an empty queue (xnu `bsd/kern/kern_event.c knote_enqueue`), so a kqueue is read until the
+    /// kernel has no more to give.
     ///
     /// # One event a slot
     ///

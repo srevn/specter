@@ -4,7 +4,7 @@
 //! substrate, and the caller blocks via a reactor (`mio::Poll`) on the fd. Linux twin of
 //! `kqueue::wake` — pins the same contract against the kernel-backed inotify fd.
 
-use crate::queued;
+use crate::{PATIENCE, queued};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use specter_core::testkit::key;
@@ -13,9 +13,11 @@ use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::sync::Arc;
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -95,6 +97,42 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     let mut buf: Vec<WatcherEvent> = Vec::new();
     assert_eq!(watcher.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
+}
+
+/// A drain comes back under writers that never pause, each on a file of its own: the kernel merges
+/// no records of two files, so they fill the queue faster than any read empties it.
+#[test]
+fn a_drain_comes_back_under_writers_that_never_pause() {
+    const WRITERS: usize = 4;
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let files: Vec<PathBuf> = (0..WRITERS).map(|i| temp_dir.path().join(format!("f{i}"))).collect();
+    for (number, path) in (1..).zip(&files) {
+        fs::write(path, "x").unwrap();
+        let outcome = watcher.watch(key(number), &Arc::from(path.as_path()), ClassSet::CONTENT);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch {path:?} ok: {outcome:?}");
+    }
+    let (written, stop) = (&Barrier::new(WRITERS + 1), &AtomicBool::new(false));
+    let (drained, is_drained) = mpsc::channel();
+    let answered = thread::scope(|scope| {
+        for path in &files {
+            scope.spawn(move || {
+                let file = OpenOptions::new().write(true).open(path).unwrap();
+                file.write_all_at(b"y", 0).unwrap();
+                written.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    file.write_all_at(b"y", 0).unwrap();
+                }
+            });
+        }
+        written.wait();
+        scope.spawn(move || drained.send(watcher.drain_ready(&mut Vec::new())));
+        let answered = is_drained.recv_timeout(PATIENCE);
+        stop.store(true, Ordering::Relaxed);
+        answered
+    });
+    let read = answered.expect("the drain comes back while they write").expect("drain");
+    assert!(read > 0, "it read what they wrote");
 }
 
 /// A call a run makes of the watcher: an ask, which reads the kernel's queue whatever its name holds,

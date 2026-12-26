@@ -3,8 +3,8 @@
 //! Single-threaded: one thread owns the [`InotifyWatcher`] value and drives every [`Watcher::watch`]
 //! / [`Watcher::unwatch`] / [`Watcher::look`] / [`FsWatcher::drain_ready`] call. The inotify fd is
 //! exposed via [`AsFd`] so a reactor can register it for edge-triggered readiness; `drain_ready` is
-//! non-blocking and drains the inotify queue to empty on every call (satisfying the edge-triggered
-//! contract without caller discipline).
+//! non-blocking, and reads all that was queued as it was called, the edge-triggered contract's part
+//! of it.
 //!
 //! # Drop semantics
 //!
@@ -64,7 +64,7 @@ pub struct InotifyWatcher {
 
     watches: Watches,
     pressure_warning: PressureWarning,
-    /// When a read last left the queue empty.
+    /// When the queue was last read.
     read_at: Instant,
     /// How many records the reads since the last drain took off the queue: the drain's count.
     read: usize,
@@ -183,11 +183,11 @@ impl InotifyWatcher {
         }
     }
 
-    /// Read the queue where its pace has passed since a read last left it empty, so that a run of
-    /// calls longer than the queue's fill time loses no record: the let-gos of a large watch, which
-    /// queue an `IN_IGNORED` each, or the looks of many watches down their paths; a bind reads it
-    /// each time. What the read takes waits for the next drain. A read that fails leaves the rest
-    /// of the queue to that drain, which meets the failure again and reports it.
+    /// Read the queue where its pace has passed since it was last read, so that a run of calls longer
+    /// than the queue's fill time loses no record: the let-gos of a large watch, which queue an
+    /// `IN_IGNORED` each, or the looks of many watches down their paths; a bind reads it each time.
+    /// What the read takes waits for the next drain. A read that fails leaves the rest of the queue
+    /// to that drain, which meets the failure again and reports it.
     fn read_when_due(&mut self) {
         if self.read_at.elapsed() >= Self::PACE
             && let Err(error) = self.read_queue()
@@ -196,17 +196,19 @@ impl InotifyWatcher {
         }
     }
 
-    /// Read the queue to empty, each record noted under its watch's slots ([`Watches::gather`]) and
-    /// counted for the next drain. Loops on [`ffi::read_inotify`] (which under `IN_NONBLOCK` returns
-    /// `Ok(0)` on an empty queue) until the kernel signals `EAGAIN`: the kernel merges no records
-    /// of two files, so one read can take thousands of one watch's. `EINTR` is retried inside the
-    /// FFI helper; any other error stops the read.
-    fn read_queue(&mut self) -> io::Result<()> {
-        loop {
+    /// Read what the queue holds as it is called, each record noted under its watch's slots
+    /// ([`Watches::gather`]) and counted for the next drain, and hand back how many bytes that was.
+    /// No further: the kernel merges no records of two files, so writers that never pause refill
+    /// the queue as it is read, and a read to its end might never come back. An error stops the read.
+    fn read_queue(&mut self) -> io::Result<usize> {
+        let queued = ffi::queued_bytes(&self.inotify_fd)?;
+        let mut left = queued;
+        while left > 0 {
             let filled = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)?;
             if filled == 0 {
                 break;
             }
+            left = left.saturating_sub(filled);
             for record in record::parse(&self.read_buf[..filled]) {
                 self.read += 1;
                 if record.mask & IN_Q_OVERFLOW != 0 {
@@ -218,7 +220,7 @@ impl InotifyWatcher {
             }
         }
         self.read_at = Instant::now();
-        Ok(())
+        Ok(queued)
     }
 }
 
@@ -261,15 +263,25 @@ impl FsWatcher for InotifyWatcher {
         WatchCount { held: self.watches.len(), share: None }
     }
 
-    /// Reads the queue to empty (`InotifyWatcher::read_queue`), then makes one event a slot of every
-    /// record read since the last drain, inside a call too. An `IN_Q_OVERFLOW` — the per-instance
-    /// event queue overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other
-    /// events: the engine reseeds every watch, and a reseed's whole read covers what they said.
+    /// Reads the queue (`InotifyWatcher::read_queue`), then makes one event a slot of every record
+    /// read since the last drain, inside a call too. An `IN_Q_OVERFLOW` — the per-instance event
+    /// queue overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other events:
+    /// the engine reseeds every watch, and a reseed's whole read covers what they said.
+    ///
+    /// It reads on for as long as each read finds less than the one before. The drain gains on the
+    /// writers then, and leaves the queue empty for what comes until the next one. Where it does
+    /// not, they fill the queue faster than any read empties it: reading on would hold the daemon's
+    /// one thread for as long as they write, and the queue overflow all the same.
     ///
     /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error terminates
     /// the drain before it judges a record. The caller treats any `Err` as terminal for the watcher.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
-        self.read_queue()?;
+        let mut last = usize::MAX;
+        while let queued @ 1.. = self.read_queue()?
+            && queued < last
+        {
+            last = queued;
+        }
         let before = out.len();
         for (resource, mask) in self.watches.take_notes() {
             // Read off the mask before the slot's watch: the `IN_IGNORED` that follows a delete-self

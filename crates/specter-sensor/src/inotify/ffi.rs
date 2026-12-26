@@ -12,10 +12,8 @@
 //! ## Non-blocking discipline
 //!
 //! `inotify_init1(IN_NONBLOCK)` arms the inotify fd as non-blocking so [`read_inotify`] returns
-//! `Ok(0)` on `EAGAIN` (empty queue) and never wedges the calling thread. The trait surface
-//! ([`crate::FsWatcher::drain_ready`]) wraps this in a drain-to-empty loop that terminates on
-//! `Ok(0)`; callers block at the reactor level on [`std::os::fd::AsFd::as_fd`] of the watcher, never
-//! inside the FFI.
+//! `Ok(0)` on `EAGAIN` (empty queue) and never wedges the calling thread; callers block at the
+//! reactor level on [`std::os::fd::AsFd::as_fd`] of the watcher, never inside the FFI.
 
 #![expect(unsafe_code, reason = "the inotify backend makes its syscalls here, behind safe fns")]
 
@@ -27,9 +25,8 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 /// Create an inotify instance with `IN_NONBLOCK | IN_CLOEXEC`.
 ///
-/// `IN_NONBLOCK` lets the watcher's drain-to-empty loop terminate on `Ok(0)` (kernel reports `EAGAIN`
-/// on an empty queue) instead of blocking the calling thread; `IN_CLOEXEC` plugs the fork+exec leak
-/// (see module docs).
+/// `IN_NONBLOCK` has a read of an empty queue answer `EAGAIN` instead of blocking the calling thread;
+/// `IN_CLOEXEC` plugs the fork+exec leak (see module docs).
 pub(super) fn inotify_init() -> io::Result<OwnedFd> {
     // SAFETY: `inotify_init1` returns a fresh non-negative fd or -1. The flag set is a valid bit-or
     // of two libc constants. No memory or fd ownership crosses the boundary.
@@ -108,6 +105,20 @@ pub(super) fn inotify_rm_watch(inotify_fd: &OwnedFd, wd: c_int) -> io::Result<()
     Ok(())
 }
 
+/// How many bytes the records queued now come to, as a read takes them: the kernel adds them up under
+/// the queue's lock (`fs/notify/inotify/inotify_user.c inotify_ioctl`).
+pub(super) fn queued_bytes(inotify_fd: &OwnedFd) -> io::Result<usize> {
+    let mut queued: c_int = 0;
+    // SAFETY: `inotify_fd` is a valid open inotify_fd, and `FIONREAD` writes the one `c_int` it is
+    // handed, which outlives the call.
+    let answered = unsafe { libc::ioctl(inotify_fd.as_raw_fd(), libc::FIONREAD, &raw mut queued) };
+    if answered < 0 {
+        return Err(Error::last_os_error());
+    }
+    // A sum past what a `c_int` holds wraps below zero.
+    Ok(usize::try_from(queued).unwrap_or(usize::MAX))
+}
+
 /// Read pending inotify records into `buf`, made again where interrupted.
 ///
 /// `EAGAIN` (kernel's `IN_NONBLOCK` short-circuit on an empty queue) returns `Ok(0)` rather than an
@@ -164,9 +175,7 @@ mod tests {
 
     /// [`read_inotify`] on an empty queue must return promptly: the `IN_NONBLOCK` flag armed at
     /// [`inotify_init`] makes `read(2)` return `EAGAIN` immediately, which the helper folds into
-    /// `Ok(0)`. Pins the non-blocking contract the trait surface ([`crate::FsWatcher::drain_ready`])
-    /// relies on for the drain-to-empty loop's termination — a regression that dropped `IN_NONBLOCK`
-    /// would deadlock here on a fresh inotify fd.
+    /// `Ok(0)`: a regression that dropped `IN_NONBLOCK` would deadlock here on a fresh inotify fd.
     #[test]
     fn read_inotify_empty_queue_returns_promptly() {
         let fd = inotify_init().expect("inotify_init");

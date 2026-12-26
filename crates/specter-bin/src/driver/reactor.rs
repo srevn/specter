@@ -275,11 +275,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// at [`MAX_POLL_WAIT`] where nothing ended it sooner. While the watcher is busy its descriptor
     /// is out of the poll ([`WatcherWake`]), and `timeout` must not pass [`Self::watcher_due`].
     ///
-    /// Every static-source drain helper is internally drain-to-empty. The mio reactor's
-    /// edge-triggered convention REQUIRES drain-to-empty on every ready fd: a partial drain leaves
-    /// kernel-side state non-empty, the next arrival can't transition empty→ non-empty, and the edge
-    /// silently misses. Each `drain_*` helper loops internally until the underlying source reports
-    /// none left.
+    /// Each `drain_*` helper takes all its source held as the poll returned: registered
+    /// edge-triggered, a source wakes the poll for what comes and not for what a helper left there.
     ///
     /// Listener and per-conn readiness are surfaced as flags / token vectors on the returned
     /// [`DrainedTick`]; the caller delegates to [`super::Hub`] for accept / per-conn drain.
