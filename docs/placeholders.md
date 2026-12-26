@@ -100,15 +100,19 @@ inherited parent environment.
 | `SPECTER_EVENT_KIND`    | `file` where `SPECTER_PATH` is a file, `dir-subtree` where it is a directory |
 | `SPECTER_FORCED`        | `0` or `1` — `1` where `max_settle` ran the command before the tree settled; `watch_fired`'s `forced` says what last changed |
 | `SPECTER_CORRELATION`   | this command's number, rising; a line about a command no run awaits names it (`correlation`) |
-| `SPECTER_DIFF_PATH`     | a file listing the run's changes (below), set where the lists are filled; the same file through each action of one list, removed when its last action ends |
+| `SPECTER_DIFF_PATH`     | a file listing the run's changes (below), set where the lists are filled; one file for all the run's commands, removed when the last of them ends |
 
 The diff file holds one change a line, tab-separated: its kind
 (`created`, `deleted`, `modified`, or a rename as a `renamed_from` line
 and a `renamed_to` line), its path from the directory the command runs
-in, and its inode number. A name holding a newline or a tab breaks both
-this file's lines and the lists' variables. On Linux the kernel refuses
-a command one of whose variables passes 128 KiB: the run fails, and so
-does each later one while its list stays that long.
+in, and its inode number. The run's commands share the file, and one that
+moves, changes or removes it does so for those after it: copy it first. A
+daemon killed while a run goes on leaves the file in its temp directory,
+as `specter-<its pid>-….diff`. A name holding a newline or a tab breaks
+both this file's lines and the lists' variables. On Linux the kernel
+refuses a command one of whose variables passes 128 KiB: the run fails
+(`unstarted(errno=7)`), and so does each later one while its list stays
+that long.
 
 ## Escape rules
 

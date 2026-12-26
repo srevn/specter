@@ -57,6 +57,10 @@ pub fn default_concurrency() -> NonZeroUsize {
 #[must_use]
 pub struct RunWiring {
     /// Effects pipe. The controller drains [`Effect`]s via `select!` against the shutdown legs.
+    ///
+    /// A run's Effects are sent one after another, and a watch's next run once each Effect of its
+    /// last is answered: the pool tells a run by its watch alone, and gives its commands one diff
+    /// file.
     pub effects_rx: Receiver<Effect>,
     /// Soft-shutdown pulse. Drained once at the start of the graceful stop arm (SIGTERM-then-wait
     /// fanout with the grace window).
@@ -171,7 +175,7 @@ impl SubprocessActuator {
                     }
                 },
                 recv(reap_rx) -> message => match message {
-                    Ok(reaped) => state.on_reap(reaped),
+                    Ok(reaped) => state.on_reap(reaped, effects_rx.try_recv().ok()),
                     Err(_) => unreachable!(
                         "the state's sender keeps reap_rx connected for run's lifetime",
                     ),
@@ -472,26 +476,6 @@ mod tests {
         harness.shutdown();
     }
 
-    #[test]
-    fn subtree_and_per_file_for_same_watch_serialize() {
-        let mut harness = Harness::new(non_zero(4));
-        harness.submit(subtree_effect(5, 1, true_program(), Path::new("/")));
-        harness.submit(per_file_effect(5, 2, true_program(), Path::new("/")));
-        let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
-        thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            harness.spawner.spawns().len(),
-            1,
-            "Subtree and PerFile for the same watch serialize"
-        );
-        harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
-        let spawns2 = harness.wait_for_spawns(2, Duration::from_secs(1));
-        assert_eq!(spawns2.len(), 2);
-        harness.spawner.complete(spawns2[1].pid, EffectOutcome::Ok).unwrap();
-        harness.wait_for_effect_completes(2, Duration::from_secs(1));
-        harness.shutdown();
-    }
-
     // ---------- shutdown ----------
 
     #[test]
@@ -709,25 +693,12 @@ mod tests {
         let mut harness = Harness::new(non_zero(4));
         harness.submit(file_effect("a.rs", &[("a.rs", 1)], 7, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
-        let env = &spawns[0].env;
-        let path = env
-            .iter()
-            .find(|(k, _)| k == "SPECTER_DIFF_PATH")
-            .expect("SPECTER_DIFF_PATH set")
-            .1
-            .clone();
-        // File was written by the actuator.
-        assert!(std::path::Path::new(&path).exists(), "tmp file exists");
-        let contents = std::fs::read_to_string(&path).unwrap();
+        let path = spawns[0].var("SPECTER_DIFF_PATH").expect("SPECTER_DIFF_PATH set");
+        let contents = std::fs::read_to_string(path).expect("the actuator wrote the file");
         assert!(contents.starts_with("created\ta.rs\t1"));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        // After the wait thread finishes, the tmp file should be cleaned up.
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while std::path::Path::new(&path).exists() {
-            assert!(Instant::now() < deadline, "tmp file not cleaned up: {path}");
-            thread::sleep(Duration::from_millis(5));
-        }
+        assert!(!Path::new(path).exists(), "gone once its command is answered");
         harness.shutdown();
     }
 
@@ -737,40 +708,7 @@ mod tests {
         let effect = subtree_effect(1, 1, true_program(), Path::new("/"));
         harness.submit(effect);
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
-        assert!(spawns[0].env.iter().all(|(k, _)| k != "SPECTER_DIFF_PATH"));
-        harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
-        harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        harness.shutdown();
-    }
-
-    /// `start_plan` must read from [`crate::pool::state::ActuatorState::temp_dir`] (captured once
-    /// at actuator startup) when handing `DiffTempFile::create` its `temp_dir` argument — not call
-    /// `std::env::temp_dir()` per Effect. With a custom `temp_dir` distinct from the ambient one, a
-    /// regression that reads from the process env would land the tmp file under `$TMPDIR` instead
-    /// of the override, failing the prefix check below.
-    #[test]
-    fn diff_temp_path_lives_under_actuator_state_temp_dir() {
-        let custom = tempfile::tempdir().expect("custom tempdir");
-
-        let mut harness = Harness::over(SubprocessActuator {
-            temp_dir: custom.path().to_path_buf(),
-            ..actuator(non_zero(4))
-        });
-        harness.submit(file_effect("a.rs", &[("a.rs", 1)], 7, true_program(), Path::new("/")));
-
-        let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
-        let path = spawns[0]
-            .env
-            .iter()
-            .find(|(k, _)| k == "SPECTER_DIFF_PATH")
-            .expect("SPECTER_DIFF_PATH set")
-            .1
-            .clone();
-        assert!(
-            Path::new(&path).starts_with(custom.path()),
-            "tmp path under custom temp_dir; got {path} vs {}",
-            custom.path().display(),
-        );
+        assert_eq!(spawns[0].var("SPECTER_DIFF_PATH"), None);
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
         harness.shutdown();
@@ -832,8 +770,7 @@ mod tests {
         harness.shutdown();
     }
 
-    /// Multi-step plan with diff: tmp file is materialised once at plan start, every step's env has
-    /// the same `SPECTER_DIFF_PATH`, the file is cleaned exactly once after the terminal step.
+    /// A plan's steps read one diff file, which stands until the last of them has ended.
     #[test]
     fn multi_step_plan_shares_temp_diff_path_and_cleans_at_terminus() {
         let mut harness = Harness::new(non_zero(4));
@@ -841,37 +778,17 @@ mod tests {
         harness.submit(file_effect("a.rs", &[("a.rs", 1)], 7, plan, Path::new("/")));
 
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
-        let path0 = spawns0[0]
-            .env
-            .iter()
-            .find(|(k, _)| k == "SPECTER_DIFF_PATH")
-            .expect("SPECTER_DIFF_PATH set on step 0")
-            .1
-            .clone();
-        assert!(std::path::Path::new(&path0).exists(), "tmp file exists during step 0");
+        let path0 = spawns0[0].var("SPECTER_DIFF_PATH").expect("SPECTER_DIFF_PATH set on step 0");
+        assert!(Path::new(path0).exists(), "tmp file exists during step 0");
         harness.spawner.complete(spawns0[0].pid, EffectOutcome::Ok).unwrap();
 
         let spawns1 = harness.wait_for_spawns(2, Duration::from_secs(1));
-        let path1 = spawns1[1]
-            .env
-            .iter()
-            .find(|(k, _)| k == "SPECTER_DIFF_PATH")
-            .expect("SPECTER_DIFF_PATH set on step 1")
-            .1
-            .clone();
+        let path1 = spawns1[1].var("SPECTER_DIFF_PATH").expect("SPECTER_DIFF_PATH set on step 1");
         assert_eq!(path0, path1, "step 1 sees the same tmp path as step 0");
-        // Mid-plan: the file MUST still exist (cleanup is at terminal).
-        assert!(std::path::Path::new(&path0).exists(), "tmp file persists across steps");
+        assert!(Path::new(path0).exists(), "tmp file persists across steps");
         harness.spawner.complete(spawns1[1].pid, EffectOutcome::Ok).unwrap();
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
-
-        // After the terminal step, the file is cleaned (poll briefly since cleanup happens on the
-        // controller thread post-reap).
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while std::path::Path::new(&path0).exists() {
-            assert!(Instant::now() < deadline, "tmp file not cleaned up: {path0}");
-            thread::sleep(Duration::from_millis(5));
-        }
+        assert!(!Path::new(path0).exists(), "gone once its plan is answered");
         harness.shutdown();
     }
 

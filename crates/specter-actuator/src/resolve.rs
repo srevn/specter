@@ -21,12 +21,11 @@
 //!
 //! # `SPECTER_DIFF_PATH` slots in alphabetically
 //!
-//! The pool materialises the diff temp file at plan start (its path depends on the actuator process's
-//! pid, so it can't be derived purely) and passes the resulting `&Path` to [`resolve_stage`] as
-//! `diff_path`. The resolver inserts `SPECTER_DIFF_PATH` at its alphabetical position in the env
-//! vec rather than relying on the caller to append after the fact. The env-order golden test
-//! (`tests::env_order_is_alphabetical`) is then a guarantee about the bytes the spawned child sees,
-//! not just a property of the resolver's standalone output.
+//! The pool writes a run's diff file, at a path drawn for it, and passes the path to
+//! [`resolve_stage`] as `diff_path`. The resolver inserts `SPECTER_DIFF_PATH` at its alphabetical
+//! position in the env vec rather than relying on the caller to append after the fact. The env-order
+//! golden test (`tests::env_order_is_alphabetical`) is then a guarantee about the bytes the spawned
+//! child sees, not just a property of the resolver's standalone output.
 //!
 //! # Argv substitution semantics
 //!
@@ -157,10 +156,9 @@ struct DerivedValues<'a> {
 /// instant immediately before the kernel runs the user's command. Tests inject a deterministic `now`;
 /// production sources `SystemTime::now()`.
 ///
-/// `diff_path` is the absolute path of the actuator-materialised diff temp file when the Effect
-/// carries a [`specter_core::Diff`] AND the file write succeeded; otherwise `None`. The resolver
-/// emits `SPECTER_DIFF_PATH` in alphabetical position iff this is `Some`, keeping env order total
-/// across the spawn-time set the child observes.
+/// `diff_path` is the run's diff file's, where the Effect carries a [`specter_core::Diff`] AND the
+/// file write succeeded; otherwise `None`. The resolver emits `SPECTER_DIFF_PATH` in alphabetical
+/// position iff this is `Some`, keeping env order total across the spawn-time set the child observes.
 pub(crate) fn resolve_stage<'a>(
     effect: &'a Effect, stage: &ExecAction, now: SystemTime, diff_path: Option<&'a Path>,
     env_snapshot: &EnvSnapshot,

@@ -92,8 +92,8 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
     );
 }
 
-/// The actuator's diff file, on a watch that holds the daemon's `TMPDIR`: each run's file is made
-/// before it starts and unlinked before its completion is sent, so a trigger runs once.
+/// The actuator's diff file, on a watch that holds the daemon's `TMPDIR`: a run's file is made as
+/// its first command starts and unlinked before its last is answered, so a trigger runs once.
 #[test]
 fn the_diff_file_on_a_watch_holding_tmpdir() {
     let daemon = Sandbox::new()

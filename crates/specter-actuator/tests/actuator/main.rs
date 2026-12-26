@@ -1,7 +1,6 @@
 //! The actuator end to end, with real subprocesses: each module submits Effects to a
 //! `SubprocessActuator` as the bin runs it and reads the completions it sends the engine.
 
-mod atomicity;
 mod concurrency;
 mod env;
 mod failures;

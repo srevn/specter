@@ -111,7 +111,8 @@ impl Harness {
     ///
     /// Panics where the reads the engine then waits for, or the runs it awaits, are not those in
     /// flight: a burst that waits for what no one answers waits for good, and what nothing waits
-    /// for is done for nothing.
+    /// for is done for nothing. And where a watch is handed a run while a command of its last is in
+    /// flight: the actuator tells a run by its watch, and gives its commands one diff file.
     pub fn step(&mut self, input: Input) -> StepOutput {
         match &input {
             Input::Watches(wanted) => self.wanted = wanted.clone(),
@@ -139,6 +140,13 @@ impl Harness {
                     self.reads.remove(owner);
                 }
             }
+        }
+        for effect in &out.effects {
+            assert!(
+                self.effects.iter().all(|in_flight| in_flight.watch != effect.watch),
+                "{} is handed a run while a command of its last is in flight",
+                effect.watch_name,
+            );
         }
         self.effects.extend(out.effects.iter().cloned());
         let Engine { watches, .. } = &self.engine;

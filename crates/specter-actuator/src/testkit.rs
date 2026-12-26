@@ -32,6 +32,14 @@ pub struct SpawnRecord {
     pub cwd: PathBuf,
 }
 
+impl SpawnRecord {
+    /// The value the stage was handed for the variable `name`.
+    #[must_use]
+    pub fn var(&self, name: &str) -> Option<&str> {
+        self.env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    }
+}
+
 /// A signal a spawned process was sent, by its pid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalRecord {

@@ -22,12 +22,13 @@
 //!   The reactor reads the watcher after the channels in every poll, ready or not
 //!   ([`super::Reactor::poll_and_drain`]), and this tick steps fs events before probe answers and
 //!   completions. A command's notes are queued by the time its process can be reaped, so its own
-//!   writes and the pool's unlink of its diff file are stepped before its completion, as the run's;
-//!   a write made during a walk is stepped before the walk's answer; and an overflow reseeds before
-//!   it, the reseed's read taking the place of the walk's. No order places three things: another
-//!   program's change between the command's exit and the driver taking its completion, stepped before
-//!   the completion and so taken for the run's; on inotify, a close-after-write raised at the last
-//!   close, by whoever holds the descriptor; and a writer the command left behind.
+//!   writes are stepped before its completion, and the pool's unlink of a run's diff file before
+//!   the run's last, as the run's; a write made during a walk is stepped before the walk's answer;
+//!   and an overflow reseeds before it, the reseed's read taking the place of the walk's. No order
+//!   places three things: another program's change between the command's exit and the driver taking
+//!   its completion, stepped before the completion and so taken for the run's; on inotify, a
+//!   close-after-write raised at the last close, by whoever holds the descriptor; and a writer the
+//!   command left behind.
 //! - **What is due AFTER the sensor's inputs.** A walk's answer meets its burst's deadline armed
 //!   though the deadline fell before the tick: the walk read before it fell, so an answer that finds
 //!   its window open rests the burst, and the deadline's own closing read is the last.
