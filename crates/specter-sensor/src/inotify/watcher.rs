@@ -376,23 +376,23 @@ impl InotifyEntry {
     /// An unlink raises its file's attribute record before the name goes (`fs/namei.c vfs_unlink`),
     /// and the thread that record wakes can run before the rest of the call does: on one processor,
     /// under a kernel that preempts, it mostly will. It finds the file there still, and where another
-    /// name or a holder keeps the file no record says the rest. So a look by which a link may have
-    /// gone ([`WatchedObject::may_have_lost_link`]) is taken again once no such unlink is under way.
-    /// A count of none would tell the last name's removal by itself, and too soon: on that word the
-    /// engine looks at the name and asks for it, and would have the file it finds there watched
-    /// again.
+    /// name or a holder keeps the file no record says the rest. So a look that finds a link gone
+    /// ([`WatchedObject::has_lost_link`]) is taken again once no such unlink is under way. A count
+    /// of none would tell the last name's removal by itself, and too soon: on that word the engine
+    /// looks at the name and asks for it, and would have the file it finds there watched again.
     ///
     /// One wait a directory a drain, `waited` holding where: the drain read its records before it
     /// judged the first, so past the wait no name there is going by one of them. Files whose other
     /// names went elsewhere ask for one by the thousand.
     ///
     /// Not at each attribute record: the lock waited for is other programs' too, and a copy onto a
-    /// share whose server has stopped would stop the daemon with it. A limit: a link let go beside
-    /// one made and a mode or a time changed, all since the last look, is taken for those.
+    /// share whose server has stopped would stop the daemon with it. A limit: a name let go beside
+    /// another made since the last look, which a program that renames a file by a link does, leaves
+    /// the count as it was and is not waited for.
     fn look(&self, waited: &mut BTreeSet<PathBuf>) -> io::Result<Option<Metadata>> {
         let found = self.held.named();
         if let Ok(Some(metadata)) = &found
-            && self.held.may_have_lost_link(metadata)
+            && self.held.has_lost_link(metadata)
             && let Some(dir) = self.held.path().parent()
             && !waited.contains(dir)
         {

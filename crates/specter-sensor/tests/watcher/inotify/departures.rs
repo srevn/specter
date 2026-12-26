@@ -53,11 +53,8 @@ fn a_record_whose_look_fails_keeps_its_word() {
 enum Keeper {
     /// A reader that holds it open.
     Reader,
-    /// Another name, there when the watch was placed.
+    /// Another name.
     Name,
-    /// Another name, made since the watcher last looked: its links are as many as it saw once the
-    /// watched one goes.
-    NameSince,
 }
 
 /// A file unlinked on the one processor its watcher sleeps on is told removed as its record wakes
@@ -73,7 +70,8 @@ fn an_unlink_that_wakes_its_watcher_is_told_once_the_name_has_gone() {
     let temp_dir = tempfile::tempdir().unwrap();
     let file: Arc<Path> = Arc::from(temp_dir.path().join("file"));
     let other = temp_dir.path().join("other");
-    // A file of another directory. Its look asks for a wait there, which says nothing of `file`'s.
+    // A file of another directory, which loses a link beside `file`. Its look asks for a wait there,
+    // which says nothing of `file`'s.
     let elsewhere = temp_dir.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     let [apart, link] = ["apart", "link"].map(|name| elsewhere.join(name));
@@ -82,11 +80,11 @@ fn an_unlink_that_wakes_its_watcher_is_told_once_the_name_has_gone() {
     let placed = watcher.watch(key(2), &Arc::from(apart.as_path()), ClassSet::EMPTY);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
     let (mut poll, mut ready) = (poll_for(&watcher), Events::with_capacity(1));
-    let rounds = (0..100).flat_map(|round| {
-        [Keeper::Reader, Keeper::Name, Keeper::NameSince].map(|keeper| (round, keeper))
-    });
+    let rounds =
+        (0..100).flat_map(|round| [Keeper::Reader, Keeper::Name].map(|keeper| (round, keeper)));
     for (round, keeper) in rounds {
         let _ = fs::remove_file(&other);
+        fs::hard_link(&apart, &link).unwrap();
         fs::write(&file, "x").unwrap();
         let _reader = matches!(keeper, Keeper::Reader).then(|| File::open(&file).unwrap());
         if matches!(keeper, Keeper::Name) {
@@ -94,12 +92,8 @@ fn an_unlink_that_wakes_its_watcher_is_told_once_the_name_has_gone() {
         }
         let placed = watcher.watch(key(1), &file, ClassSet::CONTENT);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "round {round}, {keeper:?}: {placed:?}");
-        if matches!(keeper, Keeper::NameSince) {
-            fs::hard_link(&file, &other).unwrap();
-        }
-        // Between the new name's record and the unlink's, which the kernel would merge, and wake
-        // nobody.
-        fs::hard_link(&apart, &link).unwrap();
+        // `apart` is seen with its second link, which then goes.
+        let _ = drain_for(&mut watcher, Duration::ZERO);
         fs::remove_file(&link).unwrap();
         // The edge of each record queued by now, so that the unlink's is the next to end a poll.
         poll.poll(&mut ready, Some(Duration::ZERO)).unwrap();
@@ -128,23 +122,30 @@ fn an_unlink_that_wakes_its_watcher_is_told_once_the_name_has_gone() {
     }
 }
 
-/// A drain waits in a directory once, however many of its files may have lost a link, and for no
-/// change that something else explains: here a mode's. Programs that rename entries there hold the
-/// lock it waits for nearly all the time, and the kernel counts each wait of a thread as a switch
-/// of its own accord.
+/// A drain waits in a directory once, however many of its files have lost a link, and for no other
+/// change of theirs: here a mode's. Programs that rename entries there hold the lock it waits for
+/// nearly all the time, and the kernel counts each wait of a thread as a switch of its own accord.
 #[test]
-fn a_drain_waits_once_in_a_directory_and_only_where_a_link_may_have_gone() {
+fn a_drain_waits_once_in_a_directory_and_only_where_a_link_has_gone() {
     const FILES: u64 = 100;
     const DRAINS: c_long = 100;
     const HANDS: usize = 8;
     let temp_dir = tempfile::tempdir().unwrap();
-    let [here, link] = ["here", "link"].map(|name| temp_dir.path().join(name));
+    let here = temp_dir.path().join("here");
     fs::create_dir(&here).unwrap();
+    // A link of `file` for each round, outside its directory.
+    let link = |file: &Path, round: c_long| {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        temp_dir.path().join(format!("{name}.{round}"))
+    };
     let files: Vec<Arc<Path>> =
         (0..FILES).map(|index| Arc::from(here.join(format!("f{index}")))).collect();
     let mut watcher = InotifyWatcher::new().unwrap();
     for (slot, file) in (1..).zip(&files) {
         fs::write(file, "x").unwrap();
+        for round in 0..DRAINS {
+            fs::hard_link(file, link(file, round)).unwrap();
+        }
         let placed = watcher.watch(key(slot), file, ClassSet::CONTENT);
         assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
     }
@@ -174,10 +175,7 @@ fn a_drain_waits_once_in_a_directory_and_only_where_a_link_may_have_gone() {
                 }
             });
         }
-        let links = waits(&|file, _| {
-            fs::hard_link(file, &link).unwrap();
-            fs::remove_file(&link).unwrap();
-        });
+        let links = waits(&|file, round| fs::remove_file(link(file, round)).unwrap());
         let modes = waits(&|file, round| {
             let mode = if round % 2 == 0 { 0o600 } else { 0o640 };
             fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
