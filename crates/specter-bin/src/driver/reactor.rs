@@ -150,11 +150,10 @@ enum WatcherWake {
 
 /// Partitioned drain output of one [`Reactor::poll_and_drain`] call.
 ///
-/// The mio reactor's `iter()` yields events in unspecified Token order. `poll_and_drain` dispatches
-/// each ready event to its `drain_*` helper, then drains the watcher, ready or not; each helper
-/// appends to the matching `DrainedTick` field, and [`super::EngineDriver::tick`] consumes the fields
-/// in its drain order. The watcher's events, the prober's answers and the actuator's completions
-/// each keep their source's type: the tick steps the watcher's as one input, for its drain is one
+/// A poll's events come in no order to go by: `poll_and_drain` drains each ready source into its
+/// field, then the watcher, ready or not, and [`super::EngineDriver::tick`] consumes the fields in
+/// its drain order. The watcher's events, the prober's answers and the actuator's completions each
+/// keep their source's type: the tick steps the watcher's as one input, for its drain is one
 /// observation, and each of the others as its own.
 ///
 /// Consumption discipline: the tick moves each source's `Vec` out where it steps it, so no source
@@ -167,8 +166,8 @@ pub(super) struct DrainedTick {
     pub(super) probe_responses: Vec<ProbeResponse>,
     /// The actuator's completions, in the order its channel took them.
     pub(super) effect_completions: Vec<EffectCompletion>,
-    /// Signals queued on the signal-hook pipe since the last `poll_and_drain` call. The tick walks
-    /// them in arrival order; dispatch on each is one `EngineDriver::dispatch_signal` call.
+    /// The signals caught since the pipe was last read, each once, in the order of their numbers
+    /// ([`SignalPipe::pending`]).
     pub(super) signals: Vec<i32>,
     /// `true` iff `TOKEN_LISTENER` fired this tick. The tick delegates accept to
     /// [`super::Hub::drain_accept`] gated on this bool — making the accept step explicit in `tick.rs`
@@ -275,8 +274,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// at [`MAX_POLL_WAIT`] where nothing ended it sooner. While the watcher is busy its descriptor
     /// is out of the poll ([`WatcherWake`]), and `timeout` must not pass [`Self::watcher_due`].
     ///
-    /// Each `drain_*` helper takes all its source held as the poll returned: registered
-    /// edge-triggered, a source wakes the poll for what comes and not for what a helper left there.
+    /// Each source is drained of all it held as the poll returned: registered edge-triggered, it
+    /// wakes the poll for what comes and not for what a drain left there.
     ///
     /// Listener and per-conn readiness are surfaced as flags / token vectors on the returned
     /// [`DrainedTick`]; the caller delegates to [`super::Hub`] for accept / per-conn drain.
@@ -301,36 +300,24 @@ impl<W: FsWatcher> Reactor<W> {
                 return Err(io::Error::new(error.kind(), format!("poll failed: {error}")));
             }
         }
-        // Snapshot every ready event's `(token, readable, writable)` tuple into a local vector BEFORE
-        // invoking any `&mut self` drain helper. Each per-Source drain (`drain_watcher` etc.) needs
-        // `&mut self` to reach `self.watcher` / `self.signals` / channel receivers, but
-        // `self.events.iter()` holds an immutable borrow of `self.events` (a field of `self`).
-        // Lifting the iteration into a snapshot releases that borrow before the drains run. `Token`
-        // is `Copy` and the readiness flags are bools, so this is bytewise cheap — the events buffer
-        // holds ≤64 entries (`Events::with_capacity(64)` at construction), so the allocation is
-        // bounded and small.
-        let ready: Vec<(Token, bool, bool)> = self
-            .events
-            .iter()
-            .map(|event| (event.token(), event.is_readable(), event.is_writable()))
-            .collect();
-        for (token, readable, writable) in ready {
-            match token {
+        // Borrowed as they are read, so each arm reaches its source by its field.
+        for event in &self.events {
+            match event.token() {
                 // Drained after the loop, ready or not.
                 TOKEN_WATCHER => {}
-                TOKEN_SIGNAL => self.drain_signals(&mut out),
+                TOKEN_SIGNAL => out.signals.extend(self.signals.pending()),
                 TOKEN_WAKER => {
-                    self.drain_prober_responses(&mut out);
+                    out.probe_responses.extend(self.prober_response_rx.try_iter());
                     self.drain_effect_completions(&mut out);
                 }
                 TOKEN_LISTENER => out.listener_ready = true,
-                _ if token.0 >= super::ipc::hub::TOKEN_CONN_BASE => {
+                token if token.0 >= super::ipc::hub::TOKEN_CONN_BASE => {
                     // Per-conn readiness — collect tokens here, defer the actual byte shoveling to
                     // the Hub's post-drain pass (read_conn_into_lines / drain_writable).
-                    if readable {
+                    if event.is_readable() {
                         out.ready_reads.push(token);
                     }
-                    if writable {
+                    if event.is_writable() {
                         out.ready_writes.push(token);
                     }
                 }
@@ -405,43 +392,8 @@ impl<W: FsWatcher> Reactor<W> {
         }
     }
 
-    /// Drain queued signals from the signal-hook pipe. Each signal is pushed into `out.signals` in
-    /// arrival order; the tick walks them and dispatches via `EngineDriver::dispatch_signal`.
-    fn drain_signals(&mut self, out: &mut DrainedTick) {
-        for signal in self.signals.pending() {
-            out.signals.push(signal);
-        }
-    }
-
-    /// Drain the prober response channel. Loops `try_recv` until `Empty`; `Disconnected` is ignored
-    /// here (the channel's sender is the prober's sink, which its workers hold for as long as the
-    /// driver holds the prober).
-    ///
-    /// Takes `&self` because [`crossbeam::channel::Receiver::try_recv`] only needs a shared borrow
-    /// — the receiver's internal state is thread-safe. The `&mut DrainedTick` is the only mutable
-    /// surface.
-    fn drain_prober_responses(&self, out: &mut DrainedTick) {
-        while let Ok(response) = self.prober_response_rx.try_recv() {
-            out.probe_responses.push(response);
-        }
-    }
-
-    /// Drain the effect completion channel.
-    ///
-    /// Mirror-shape of [`Self::drain_prober_responses`] on the Ok / Empty arms — both loop `try_recv`
-    /// until the channel reports no more queued items. Diverges on the **Disconnected** arm: a
-    /// disconnect on this channel is the actuator-gone signal (see [`DrainedTick::actuator_gone`]
-    /// for the load-bearing rationale), so the drain sets the flag and breaks.
-    ///
-    /// Queued completions drain BEFORE the flag is set — the loop continues until `try_recv` reports
-    /// either `Empty` (steady-state pause) or `Disconnected` (the actuator's sink has dropped). A
-    /// post-disconnect tick that observes any leftover Ok arms first is the correct behavior: the
-    /// actuator's late completions are still valid engine input, and the tick steps them before it
-    /// stops.
-    ///
-    /// Takes `&self` because [`crossbeam::channel::Receiver::try_recv`] only needs a shared borrow
-    /// — the receiver's internal state is thread-safe. The `&mut DrainedTick` is the only mutable
-    /// surface.
+    /// Drain the actuator's channel into `out`: its completions, then whether it is closed behind
+    /// the last of them ([`DrainedTick::actuator_gone`]).
     fn drain_effect_completions(&self, out: &mut DrainedTick) {
         use crossbeam::channel::TryRecvError;
         loop {

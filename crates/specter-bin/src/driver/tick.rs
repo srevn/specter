@@ -118,7 +118,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             self.step(Input::Due, now);
         }
 
-        // 3. Signals, in arrival order.
+        // 3. Signals.
         for signal in drained.signals {
             self.dispatch_signal(signal, now);
         }
