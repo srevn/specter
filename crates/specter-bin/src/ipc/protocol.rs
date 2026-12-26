@@ -1,29 +1,9 @@
 //! The operator's request and every answer, with each type an answer holds that no line does. A
 //! line's types, and the [`WireTime`] a line and an answer both carry, are [`super::wire`]'s.
 //!
-//! # Single-type request shape
-//!
-//! ```text
-//!                        ┌─ JSON line ─┐
-//! client ──write──> [WireRequest] ────────> driver (parses + dispatches inline)
-//! ```
-//!
-//! [`WireRequest`] is the only request type the daemon ever sees: the mio-reactor driver reads bytes
-//! off each per-conn stream, parses one `WireRequest` per line, and dispatches inline on the same
-//! thread — no channel envelope, no per-request reply channel, no per-conn worker thread.
-//!
-//! Deserialize-only: operators address by name, not by id, so no request carries a key.
-//!
-//! # Response shape
-//!
 //! [`ResponsePayload`] is internally tagged on `kind`; every variant flattens into a single JSON
 //! object keyed by `kind`, symmetric with a line's `diag` tag ([`super::wire::WireLine`]). Operators
 //! filter the entire wire surface with one `jq` pattern.
-//!
-//! # Visibility
-//!
-//! Every export is `pub(crate)`. The driver IPC drain, projection helpers, and client verbs consume
-//! each type at its own point of use.
 
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
@@ -52,8 +32,7 @@ use std::num::NonZeroU32;
 /// [`crate::ipc::framing::parse_strict`] round-trip-validates every incoming request line so a typoed
 /// JSON (`{"op":"subscribe","names":"build"}`) reaches the handler as [`WireErrorCode::Malformed`]
 /// rather than silently dropping the typo'd field. The boundary discipline applies uniformly to
-/// `WireRequest` (daemon read) and [`ResponsePayload`] (client read); a streamed line is deliberately
-/// exempt ([`super::wire::WireLine`]) — it stays forward-compatible with older `tail`/`wait` clients.
+/// `WireRequest` (daemon read) and [`ResponsePayload`] (client read).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(crate) enum WireRequest {
@@ -163,17 +142,9 @@ pub(crate) enum WireErrorCode {
     Malformed,
     /// `subscribe` on a connection whose client had subscribed: the first subscription stands.
     AlreadySubscribed,
-    /// Daemon is winding down — mutating verbs (`Reload`, `Disable`, `Enable`, `Absorb`) refused.
-    /// The gate fires iff `EngineDriver::first_termination.is_some()` — the operator pulsed SIGINT
-    /// / SIGTERM and the actuator is in the middle of its SIGTERM → grace → SIGKILL → reap-drain
-    /// pipeline. Read-only verbs (`Status`, `List`, `Show`, `Subscribe`) continue working so
-    /// operators can observe in-flight shutdown via `specter tail`; the engine still emits
-    /// diagnostics during shutdown (late effect completions, a rebase that could not read, etc.).
-    ///
-    /// Operator-script branch: a `code == "shutting_down"` Err surfaces "daemon is going away; don't
-    /// retry against this PID"; the operator can re-issue the verb against the next boot. Subscribe
-    /// stays accessible because its mutation is bin-local — flipping `conn.role` doesn't touch engine
-    /// state and is safe to enact during shutdown.
+    /// A stop has begun, and the verbs that move the engine (`disable`, `enable`, `absorb`, `reload`)
+    /// are refused: this daemon will not take them, and the next one may. The verbs that read and a
+    /// subscribe are answered still, so an operator can `specter tail` the stop.
     ShuttingDown,
 }
 
@@ -372,11 +343,8 @@ pub(crate) enum ShowResponse {
     Unknown { name: String },
 }
 
-/// [`WireRequest`] is structurally infallible to serialize: every variant carries only plain-data
-/// fields ([`CompactString`] / unit), every derived `Serialize` walks through `serialize_str` /
-/// `serialize_unit` against in-memory values, and no field uses a `serialize_with` adapter that could
-/// fail. Marks the client-side request path ([`crate::ipc::client::connect::write_request`]) safe
-/// for the `Vec<u8>`-returning wrapper without an `.expect`-at-a-distance.
+/// A request cannot fail to serialize: a verb's word, a name and a tag are a `serialize_str`, a
+/// duration a `serialize_u64`, and no field uses a `serialize_with` adapter that could fail.
 impl InfallibleSerialize for WireRequest {}
 
 /// An answer cannot fail to serialize: a string it carries — a time, a word, a name — is a

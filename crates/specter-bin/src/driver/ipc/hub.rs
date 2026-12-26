@@ -1,8 +1,7 @@
-//! [`Hub`] — owner of the operator-IPC kernel-fd surface: the bound listener, the per-conn map, the
-//! per-conn Token allocator, and the [`Registry`] clone the conn lifecycle uses for register /
-//! deregister.
+//! [`Hub`] — owner of the operator-IPC kernel-fd surface: the bound listener, the live connections,
+//! the allocator of their tokens, and the [`Registry`] clone they are all registered through.
 //!
-//! Constructed once by `App::run` from the [`Registry`] clone minted via
+//! Constructed once by `app::try_run` from the [`Registry`] clone minted via
 //! [`crate::driver::Reactor::registry_clone`]. Owned by [`crate::driver::EngineDriver`] for the rest
 //! of the daemon's lifetime, dropped BEFORE [`crate::driver::Reactor`] so the explicit `Drop` impl
 //! below can deregister listener + every live conn stream against a still-live Poll selector.
@@ -15,10 +14,10 @@
 //! 1. **`Drop::drop` runs first** — `Registry::deregister` for the listener and every live conn
 //!    stream. The Reactor's Poll selector is still live at this moment (the
 //!    [`crate::driver::EngineDriver`] field order places `ipc` before `reactor`), so the deregister
-//!    calls succeed against the underlying selector via this server's [`Registry`] clone. Errors
-//!    are best-effort.
+//!    calls succeed against the underlying selector via the hub's [`Registry`] clone. Errors are
+//!    best-effort.
 //! 2. **`listener`** drops — closes the bound socket fd; any racing client connect that observed
-//!    the listener now sees the socket gone before any other server state is torn down.
+//!    the listener now sees the socket gone before any other of the hub's state is torn down.
 //! 3. **`conns`** drops — each connection's stream closes, deregistered above; one that ended before
 //!    was deregistered as it did ([`Hub::flush`]).
 //! 4. **`registry`** drops — the [`Registry::try_clone()`] handle releases one Arc-reference on the
@@ -28,8 +27,9 @@
 //! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
 //!    neither registered.
 
-use super::conns::ConnState;
-use crate::ipc::framing::{MAX_LINE_BYTES, encode_line};
+use super::conns::Conn;
+use crate::driver::reactor::TOKEN_LISTENER;
+use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode};
 use crate::ipc::wire::WireLine;
 use mio::net::UnixStream;
@@ -62,7 +62,7 @@ pub(crate) struct Hub {
     /// teardown reaches the kernel.
     listener: mio::net::UnixListener,
     /// The live connections, served in the order they came: a token is minted past every other.
-    conns: BTreeMap<Token, ConnState>,
+    conns: BTreeMap<Token, Conn>,
     /// The Reactor's own registry, by a clone of its handle: the listener's registration and each
     /// connection's are made through it. Dropped after `conns` so the deregister calls in
     /// `Drop::drop` have a live registry to reach.
@@ -82,7 +82,7 @@ impl Hub {
     /// its spare, and the one in hand while a client past them is told it is refused.
     pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 2;
 
-    /// Construct the server from a bound listener + the Registry clone the Reactor handed back.
+    /// Construct the hub from a bound listener + the Registry clone the Reactor handed back.
     ///
     /// `listener` is the bound `std::os::unix::net::UnixListener` from
     /// [`crate::ipc::socket::bind_socket_atomic`]; we re-wrap it into mio's flavor after setting
@@ -101,11 +101,7 @@ impl Hub {
         // flag), or the next `accept()` would block the reactor thread on an empty listen queue.
         listener.set_nonblocking(true)?;
         let mut listener = mio::net::UnixListener::from_std(listener);
-        registry.register(
-            &mut listener,
-            super::super::reactor::TOKEN_LISTENER,
-            Interest::READABLE,
-        )?;
+        registry.register(&mut listener, TOKEN_LISTENER, Interest::READABLE)?;
         Ok(Self {
             listener,
             conns: BTreeMap::new(),
@@ -141,13 +137,14 @@ impl Hub {
     ///
     /// A client the daemon cannot take is accepted and refused: it is written one structured
     /// [`WireErrorCode::Busy`] line, non-blocking and best-effort, and its connection closes, so it
-    /// is told rather than left queued. One arrives past [`MAX_IPC_CONNS`] live connections. One
-    /// arrives when the daemon has no descriptor free: each accept is made into the slot of the spare
-    /// descriptor the hub gives up for it, and a connection that leaves no slot to take the spare
-    /// back is refused, the spare taken back once it closes. So while the hub holds its spare the
-    /// kernel is asked for no descriptor the daemon has not got, which matters on macOS: xnu drops
-    /// a connection it cannot give one (`bsd/kern/uipc_syscalls.c accept_nocancel`), and its client
-    /// would read only the close.
+    /// is told rather than left queued. One arrives past [`MAX_IPC_CONNS`] live connections; one
+    /// whose client has closed since the last tick still counts, for it ends as this tick does
+    /// ([`Self::flush`]). One arrives when the daemon has no descriptor free: each accept is made
+    /// into the slot of the spare descriptor the hub gives up for it, and a connection that leaves
+    /// no slot to take the spare back is refused, the spare taken back once it closes. So while the
+    /// hub holds its spare the kernel is asked for no descriptor the daemon has not got, which
+    /// matters on macOS: xnu drops a connection it cannot give one (`bsd/kern/uipc_syscalls.c
+    /// accept_nocancel`), and its client would read only the close.
     ///
     /// A connection aborted before its accept is gone from the queue, and skipped. One that cannot
     /// be registered is dropped. An accept that fails otherwise holds the listener back for
@@ -178,11 +175,9 @@ impl Hub {
                 Err(error) => return self.pause(now, &error),
             }
         }
-        if let Err(error) = self.registry.reregister(
-            &mut self.listener,
-            super::super::reactor::TOKEN_LISTENER,
-            Interest::READABLE,
-        ) {
+        if let Err(error) =
+            self.registry.reregister(&mut self.listener, TOKEN_LISTENER, Interest::READABLE)
+        {
             self.pause(now, &error);
         }
     }
@@ -193,16 +188,16 @@ impl Hub {
         self.paused_until
     }
 
-    /// When the hub is next due a tick that no wake brings: at once while a connection's request
-    /// stands read ([`ConnState::is_due`]), else as the listener's pause ends.
+    /// When the hub is next due a tick that no wake brings: at once while a connection's request is
+    /// due ([`Conn::is_due`]), else as the listener's pause ends.
     pub(in crate::driver) fn next_due(&self, now: Instant) -> Option<Instant> {
-        if self.conns.values().any(ConnState::is_due) { Some(now) } else { self.paused_until }
+        if self.conns.values().any(Conn::is_due) { Some(now) } else { self.paused_until }
     }
 
     /// Take `stream` as a live connection; one that cannot be registered is dropped.
     fn admit(&mut self, stream: UnixStream) {
         let token = self.allocate_conn_token();
-        match ConnState::new(stream, token, &self.registry) {
+        match Conn::new(stream, token, &self.registry) {
             Ok(conn) => {
                 self.conns.insert(token, conn);
             }
@@ -241,9 +236,9 @@ impl Hub {
     }
 
     /// Queue `line` for each client whose subscription takes it, encoded once, where one first does:
-    /// each connection is lent one cell ([`ConnState::push_line`]). A storm's lines, said once a
-    /// change, cost a subscriber that takes none of them a filter's read apiece, where an encode
-    /// costs more than the step that said the line.
+    /// each connection is lent one cell ([`Conn::push_line`]). A storm's lines, said once a change,
+    /// cost a subscriber that takes none of them a filter's read apiece, where an encode costs more
+    /// than the step that said the line.
     ///
     /// A tick's lines leave in one write a client, as it ends ([`Self::flush`]).
     pub(in crate::driver) fn dispatch_to_subscribers(&mut self, line: &WireLine<'_>) {
@@ -256,11 +251,11 @@ impl Hub {
     /// Whether any client has subscribed: where none has, a step's lines are given no time and made
     /// no [`WireLine`] of.
     pub(in crate::driver) fn has_any_subscriber(&self) -> bool {
-        self.conns.values().any(ConnState::is_subscribed)
+        self.conns.values().any(Conn::is_subscribed)
     }
 
-    /// The next request of each client that has one to be taken ([`ConnState::take_request`]): one
-    /// a client, so that one which asks on holds the loop for one response a tick. Every connection
+    /// The next request of each client that has one to be taken ([`Conn::take_request`]): one a
+    /// client, so that one which asks on holds the loop for one response a tick. Every connection
     /// is read, whichever woke the poll, as the watcher is.
     pub(super) fn take_requests(&mut self) -> Vec<(Token, Vec<u8>)> {
         self.conns
@@ -270,20 +265,20 @@ impl Hub {
     }
 
     /// The connection of `token`, whose request this tick took: none ends before the tick's end.
-    pub(super) fn conn_mut(&mut self, token: Token) -> &mut ConnState {
+    pub(super) fn conn_mut(&mut self, token: Token) -> &mut Conn {
         self.conns.get_mut(&token).expect("a connection ends as a tick does")
     }
 
     /// The tick's last act for its clients: write what is queued for each, as far as it takes it at
     /// once, and have the poll wake each connection for what it waits for from here
-    /// ([`ConnState::wait`]). Waits on no client.
+    /// ([`Conn::flush`]). Waits on no client.
     ///
     /// The one place a connection ends, where its client is gone or it is over: out of the poll,
     /// then out of the map, which closes its socket.
     pub(super) fn flush(&mut self) {
         let registry = &self.registry;
         self.conns.retain(|&token, conn| {
-            let Err(error) = conn.flush().and_then(|()| conn.wait(token, registry)) else {
+            let Err(error) = conn.flush(token, registry) else {
                 return true;
             };
             match error.kind() {
@@ -291,7 +286,7 @@ impl Hub {
                 io::ErrorKind::UnexpectedEof => {}
                 io::ErrorKind::InvalidData => tracing::warn!(
                     ?token,
-                    "ipc request line exceeds {MAX_LINE_BYTES} bytes; connection closed"
+                    "ipc request line exceeds {MAX_REQUEST_BYTES} bytes; connection closed"
                 ),
                 _ => tracing::debug!(?token, ?error, "ipc client gone; connection closed"),
             }
@@ -333,7 +328,6 @@ impl Drop for Hub {
         for conn in self.conns.values_mut() {
             conn.deregister(&self.registry);
         }
-        // Field-order drop (listener → conns → registry → counter) runs after this method returns.
     }
 }
 

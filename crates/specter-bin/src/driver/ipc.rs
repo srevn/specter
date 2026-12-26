@@ -1,5 +1,5 @@
-//! Daemon-side operator-IPC concern — transport, per-conn state, verb dispatch, and engine-state
-//! projection.
+//! Daemon-side operator-IPC concern — transport, each client's connection, verb dispatch, and
+//! engine-state projection.
 //!
 //! Three siblings own the runtime split; one sub-tree holds the pure projections:
 //!

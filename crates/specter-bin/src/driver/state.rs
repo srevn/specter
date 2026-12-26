@@ -14,9 +14,9 @@
 //! - **Most-recent reload attribution** (`last_reload`) — wall-clock and trigger lifted into a single
 //!   [`LastReload`] observable; `None` before the first reload fires, `Some` after.
 //! - **Socket path** (`socket_path`) — the UNIX-socket path the IPC server bound to. Set once in
-//!   [`DriverState::new`] from the path `App::run` passed to `socket::bind_socket_atomic`; invariant
-//!   for the daemon's lifetime (no setter). Read by the IPC `status` projection so operators see
-//!   the exact path the listener is serving.
+//!   [`DriverState::new`] from the path `app::try_run` passed to `socket::bind_socket_atomic`;
+//!   invariant for the daemon's lifetime (no setter). Read by the IPC `status` projection so
+//!   operators see the exact path the listener is serving.
 //!
 //! **Sole writer:** [`DriverState::record_reload`]. The counter and the [`LastReload`] pair move
 //! together as one observable transition; the edge method captures the wall-clock internally rather
@@ -54,9 +54,10 @@ pub(crate) struct DriverState {
     /// first reload fires. Packing both into one struct makes the impossible product `(Some, None)`
     /// / `(None, Some)` unconstructable at the type level — see [`LastReload`].
     pub(crate) last_reload: Option<LastReload>,
-    /// UNIX-socket path the IPC server bound to. Set once in [`Self::new`] from `App::run`'s resolved
-    /// path (which it also hands to `socket::bind_socket_atomic`); the projection's `socket_path`
-    /// therefore exactly matches the bound listener. Invariant for the daemon's lifetime — no setter.
+    /// UNIX-socket path the IPC server bound to. Set once in [`Self::new`] from `app::try_run`'s
+    /// resolved path (which it also hands to `socket::bind_socket_atomic`); the projection's
+    /// `socket_path` therefore exactly matches the bound listener. Invariant for the daemon's
+    /// lifetime — no setter.
     pub(crate) socket_path: PathBuf,
 }
 
@@ -65,7 +66,7 @@ impl DriverState {
     /// moment — both `now()` calls happen in this constructor, so the wall-clock and the monotonic
     /// instant agree to within their own nanosecond resolution. Reload counters initialise to a
     /// fresh-process zero state. `socket_path` is the path the IPC server is bound to (resolved by
-    /// `App::run` and threaded through `EngineDriver::new`).
+    /// `app::try_run` and threaded through `EngineDriver::new`).
     pub(crate) fn new(socket_path: PathBuf) -> Self {
         Self {
             start_instant: Instant::now(),

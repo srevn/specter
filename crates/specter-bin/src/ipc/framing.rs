@@ -4,9 +4,9 @@
 //! # Framing contract
 //!
 //! One JSON object per line, terminated by `\n`, which a client's last request alone may lack. A
-//! request is at most [`MAX_LINE_BYTES`] long; a response is as long as what it answers. This module
-//! owns the envelope contract: the cap, the step that builds a line's bytes, and the strict parse
-//! of one that comes in.
+//! request is at most [`MAX_REQUEST_BYTES`] long; a response is as long as what it answers. This
+//! module owns the envelope contract: the cap, the step that builds a line's bytes, and the strict
+//! parse of one that comes in.
 //!
 //! # Boundary strictness
 //!
@@ -17,8 +17,8 @@
 //! here because internally-tagged enums ([`super::protocol::WireRequest`],
 //! [`super::protocol::ResponsePayload`], [`super::protocol::ShowResponse`]) cannot use serde derive's
 //! `deny_unknown_fields` — a long-standing serde-derive gap — so the gate is implemented at the wire
-//! boundary instead. Streamed [`super::wire::WireLine`]s are deliberately exempt: an older
-//! `tail`/`wait` client reading from a newer daemon stays forward-compatible.
+//! boundary instead. A streamed [`super::wire::WireLine`] is read by its tag, through a parse of
+//! its own, which passes a key it does not know.
 //!
 //! # Infallible serialization discipline
 //!
@@ -41,7 +41,7 @@ use std::io;
 ///
 /// It is as far as a client may ask ahead of the answers it has read, too: thousands of requests,
 /// and a bound on what the daemon holds for one that never reads.
-pub(crate) const MAX_LINE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 /// Serialize `value` as JSON and append a trailing `\n` so the bytes are wire-ready for the operator
 /// IPC protocol's LF-delimited framing.
@@ -78,7 +78,7 @@ fn serialize_line<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
 ///
 /// Implemented for the three wire surfaces that production code sends through the boundary:
 /// [`super::wire::WireLine`] (diagnostic fan-out + client `tail -o json` re-emit),
-/// [`super::protocol::ResponsePayload`] (daemon response enqueue + over-cap busy reply), and
+/// [`super::protocol::ResponsePayload`] (each response, and a refused client's busy line), and
 /// [`super::protocol::WireRequest`] (client request shipping). Each impl is co-located with its type
 /// so the audit lives next to the structural floor it certifies; adding a new wire type that needs
 /// to reach [`encode_line`] is a paired edit (declare it, impl the marker) so a forgotten impl

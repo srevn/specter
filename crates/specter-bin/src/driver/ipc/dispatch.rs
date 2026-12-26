@@ -129,16 +129,16 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// it. A match is not declared: its refusal names the dynamic watch it is of.
     fn admit_watch(&self, name: &str) -> Result<WatchId, RequestRefusal> {
         let watch = self.find_watch(name)?;
-        let Some(template) = watch.template() else {
-            return Ok(watch.id());
-        };
-        Err(RequestRefusal {
-            code: WireErrorCode::MintedWatchNoOp,
-            error: format!(
-                "{name} is a match of the dynamic watch {}; address the watch by its own name",
-                template.name(),
-            ),
-        })
+        match watch.template() {
+            None => Ok(watch.id()),
+            Some(template) => Err(RequestRefusal {
+                code: WireErrorCode::MintedWatchNoOp,
+                error: format!(
+                    "{name} is a match of the dynamic watch {}; address the watch by its own name",
+                    template.name(),
+                ),
+            }),
+        }
     }
 
     /// Subscribe the client of `token` to the lines about the watch `name`, or to every line where

@@ -185,8 +185,8 @@ fn unknown_op_returns_err() {
 
 // ---------- reload via IPC -------------------------------------------
 
-/// `{"op":"reload"}` routes through the IPC drain to `on_reload` and bumps `reload_count`. A
-/// follow-up `status` call carries the updated counter and `last_reload_via = "ipc"`.
+/// `{"op":"reload"}` reloads the config and bumps `reload_count`. A follow-up `status` call carries
+/// the updated counter and `last_reload_via = "ipc"`.
 #[test]
 fn reload_via_ipc_increments_counters() {
     let sb = Sandbox::new();
@@ -623,8 +623,8 @@ fn tail_json_output_round_trips_via_serde() {
 ///
 /// **Settle sized for parallel-test load.** The settle window (300ms) is comfortably larger than
 /// the worst-case subscribe handshake under heavy `nextest` parallelism. A smaller window (e.g. the
-/// 50ms used by the per-touch happy-path tests) lets the touch's burst fire before the conn has
-/// flipped role under contention — the diagnostic is then dispatched to no one and the post-ack
+/// 50ms used by the per-touch happy-path tests) lets the touch's burst fire before the client has
+/// subscribed, under contention — the diagnostic is then dispatched to no one and the post-ack
 /// assertion below would fail, masking the ack-ordering fence the test is meant to express.
 #[test]
 fn subscribe_ack_precedes_first_diagnostic_on_wire() {

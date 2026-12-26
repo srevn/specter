@@ -5,9 +5,9 @@
 //! CLI (today's in-bin client, a hypothetical out-of-process tool tomorrow) could reuse the same
 //! vocabulary without dragging in the daemon's runtime.
 //!
-//! Daemon-side IPC code — the kernel-fd owner ([`crate::driver::Hub`]), per-conn state, verb
-//! dispatch, and engine-state projection — lives under `crate::driver::ipc`. Direction is one-way:
-//! `driver::ipc` consumes this module, never the reverse.
+//! Daemon-side IPC code — the kernel-fd owner ([`crate::driver::Hub`]), each client's connection,
+//! verb dispatch, and engine-state projection — lives under `crate::driver::ipc`. Direction is
+//! one-way: `driver::ipc` consumes this module, never the reverse.
 //!
 //! # Submodules
 //!

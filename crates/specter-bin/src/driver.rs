@@ -16,7 +16,7 @@
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
 //!   signal pipe, waker, channel receivers).
-//! - [`ipc`] — the daemon-side IPC concern: kernel-fd owner ([`ipc::Hub`]), per-conn state
+//! - [`ipc`] — the daemon-side IPC concern: kernel-fd owner ([`ipc::Hub`]), each client's connection
 //!   ([`ipc::conns`]), verb dispatch ([`ipc::dispatch`]), and engine-state projection
 //!   ([`ipc::project`]) — all registered against the same Poll selector as the Reactor via a
 //!   [`mio::Registry::try_clone()`] handle.
@@ -740,9 +740,8 @@ settle    = "50ms"
         }
     }
 
-    /// `Subscribe` stays accessible after the driver observes shutdown — its mutation is bin-local
-    /// (flipping `conn.role`) and does not touch engine state. Operators can `specter tail` a
-    /// wind-down to observe the actuator's grace + reap-drain diagnostics.
+    /// `Subscribe` is answered once a stop has begun, for it moves nothing of the engine's: an
+    /// operator can `specter tail` the stop.
     #[test]
     fn ipc_subscribe_allowed_mid_shutdown() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -831,7 +830,7 @@ settle    = "50ms"
         //! Whom the hub takes, and how each is served: a request at a time, in the order asked.
 
         use super::*;
-        use crate::ipc::framing::{MAX_LINE_BYTES, encode_line};
+        use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
         use crossbeam::channel::TryRecvError;
         use std::net::Shutdown;
 
@@ -1206,9 +1205,9 @@ settle    = "50ms"
         #[test]
         fn a_line_too_long_ends_its_connection_and_the_log_says_so() {
             let too_long =
-                format!("ipc request line exceeds {MAX_LINE_BYTES} bytes; connection closed");
+                format!("ipc request line exceeds {MAX_REQUEST_BYTES} bytes; connection closed");
             for (sent, warned) in [
-                (vec![b'x'; MAX_LINE_BYTES + 1], vec![(tracing::Level::WARN, too_long)]),
+                (vec![b'x'; MAX_REQUEST_BYTES], vec![(tracing::Level::WARN, too_long)]),
                 (encode_line(&WireRequest::Status), Vec::new()),
             ] {
                 let temp_dir = tempfile::TempDir::new().unwrap();

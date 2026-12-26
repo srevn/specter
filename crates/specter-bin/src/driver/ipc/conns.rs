@@ -1,17 +1,16 @@
-//! One client's connection ([`ConnState`]): what the client has sent, what is queued for it, and
-//! what the connection waits for.
+//! One client's connection ([`Conn`]): what the client has sent, what is queued for it, and what
+//! the connection waits for.
 //!
 //! What the client sends is read as it comes, and what is queued for it is written as it has room.
 //! Between the two one request at a time is taken, once nothing stands queued
-//! ([`ConnState::take_request`]). So no response is refused, for its length or for what stands before
-//! it; a line of a stream alone may be lost, and it is counted ([`ConnState::push_line`]).
+//! ([`Conn::take_request`]). So no response is refused, for its length or for what stands before
+//! it; a line of a stream alone may be lost, and it is counted ([`Conn::push_line`]).
 //!
 //! What a connection waits for is worked out from what it holds, and kept nowhere
-//! ([`ConnState::waits_for`]): more of its client's asking, until that has ended; room, while bytes
-//! are queued. Where it waits for neither and no request stands read, it is over
-//! ([`ConnState::wait`]).
+//! ([`Conn::waits_for`]): more of its client's asking, until that has ended; room, while bytes are
+//! queued. Where it waits for neither and no request is due, it is over ([`Conn::flush`]).
 
-use crate::ipc::framing::{MAX_LINE_BYTES, encode_line};
+use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
 use crate::ipc::protocol::ResponsePayload;
 use crate::ipc::wire::{WireLine, WireTime};
 use mio::net::UnixStream;
@@ -22,7 +21,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 
 /// The most bytes that may stand queued for a client as a line of its stream joins them: past it
-/// the line is missed ([`ConnState::push_line`]). A response is held to no such bound.
+/// the line is missed ([`Conn::push_line`]). A response is held to no such bound.
 const WRITE_QUEUE_HIGH_WATER: usize = 256 * 1024;
 
 /// What a subscription takes of the stream: the lines about the watch it names, and about each match
@@ -47,38 +46,32 @@ impl StreamFilter {
 }
 
 /// One client's connection, in [`super::hub::Hub`]'s map from its accept to its end.
-pub(super) struct ConnState {
+pub(super) struct Conn {
     /// The accepted stream, which mio's accept made non-blocking.
     stream: UnixStream,
     /// What the client has sent and nothing has taken yet: a request a line, the last as far as it
     /// has come.
     read_queue: Vec<u8>,
+    /// Whether the client's input has ended: it asks no more.
+    read_closed: bool,
     /// What is queued for the client: a response, or its stream's lines.
     write_queue: VecDeque<u8>,
-    /// Whether the client's input has ended: it asks no more.
-    ended: bool,
-    role: ConnRole,
+    /// What the client has subscribed to, where it has ([`Self::subscribe`]).
+    subscription: Option<Subscription>,
 }
 
-/// Whether the connection's client has subscribed ([`ConnState::subscribe`]): once, and for as long
-/// as the connection stands.
-#[derive(Debug)]
-enum ConnRole {
-    /// It asks, and is sent responses alone.
-    Requests,
-    /// It is sent the lines its subscription takes, beside the responses to what it asks.
-    Sub {
-        filter: StreamFilter,
-        /// The lines its stream has lost and not told of, for the marker that tells of them
-        /// ([`WireLine::missed`]). Written by [`ConnState::push_line`] alone.
-        missed: MissedWindow,
-    },
+/// A client's subscription: it is sent the lines `filter` takes, beside the responses to what it
+/// asks.
+struct Subscription {
+    filter: StreamFilter,
+    /// The lines its stream has lost and not told of, for the marker that tells of them
+    /// ([`WireLine::missed`]). Written by [`Conn::push_line`] alone.
+    missed: MissedWindow,
 }
 
 /// The lines a stream has lost since it was last told of any: none, or how many and since when.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 enum MissedWindow {
-    #[default]
     Closed,
     Open {
         /// How many lines, held at `u32::MAX` past it.
@@ -99,7 +92,7 @@ impl MissedWindow {
     }
 }
 
-impl ConnState {
+impl Conn {
     /// A connection over an accepted `stream`, registered as `token` for its client's first request.
     pub(super) fn new(
         mut stream: UnixStream, token: Token, registry: &Registry,
@@ -108,20 +101,20 @@ impl ConnState {
         Ok(Self {
             stream,
             read_queue: Vec::new(),
+            read_closed: false,
             write_queue: VecDeque::new(),
-            ended: false,
-            role: ConnRole::Requests,
+            subscription: None,
         })
     }
 
-    /// Read what the client has sent, as far as [`MAX_LINE_BYTES`] of it may stand untaken. A read
-    /// that fails is its input's end: the write that follows says whether anybody is left.
+    /// Read what the client has sent, as far as [`MAX_REQUEST_BYTES`] of it may stand untaken. A
+    /// read that fails is its input's end: the write that follows says whether anybody is left.
     fn read(&mut self) {
-        // One byte past the most tells a line that is too long from one that fits.
-        let room = MAX_LINE_BYTES + 1 - self.read_queue.len();
-        self.ended = match (&self.stream).take(room as u64).read_to_end(&mut self.read_queue) {
-            // The end of the input, unless `room` ended the read.
-            Ok(count) => count < room,
+        let limit = MAX_REQUEST_BYTES - self.read_queue.len();
+        let read = (&self.stream).take(limit as u64).read_to_end(&mut self.read_queue);
+        self.read_closed = match read {
+            // The end of the input, unless `limit` ended the read.
+            Ok(count) => count < limit,
             // What came before the socket ran dry stands in the queue.
             Err(error) => error.kind() != io::ErrorKind::WouldBlock,
         };
@@ -129,12 +122,12 @@ impl ConnState {
 
     /// Write what is queued, as far as the client takes it at once. An error says that nobody is
     /// left to take it.
-    pub(super) fn flush(&mut self) -> io::Result<()> {
+    fn write(&mut self) -> io::Result<()> {
         while !self.write_queue.is_empty() {
             match (&self.stream).write(self.write_queue.as_slices().0) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(written) => {
-                    self.write_queue.drain(..written);
+                Ok(count) => {
+                    self.write_queue.drain(..count);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -144,17 +137,19 @@ impl ConnState {
         Ok(())
     }
 
-    /// How long the request to take next is, its newline counted, which a client's last may lack.
-    /// No request is to be taken while anything stands queued, until it has come whole, or where it
-    /// is longer than one may be ([`MAX_LINE_BYTES`]).
-    fn request_len(&self) -> Option<usize> {
+    /// The request that is due, its newline with it, which a client's last may lack: the first that
+    /// stands read, once it has come whole and nothing stands queued before it.
+    fn due_request(&self) -> Option<&[u8]> {
         if !self.write_queue.is_empty() {
             return None;
         }
-        match self.read_queue.iter().take(MAX_LINE_BYTES).position(|&byte| byte == b'\n') {
-            Some(newline) => Some(newline + 1),
-            None => (self.ended && !self.read_queue.is_empty()).then_some(self.read_queue.len()),
-        }
+        let line = self.read_queue.split_inclusive(|&byte| byte == b'\n').next()?;
+        (line.ends_with(b"\n") || self.read_closed).then_some(line)
+    }
+
+    /// Whether a request is due, for the next tick to take: no wake will announce it.
+    pub(super) fn is_due(&self) -> bool {
+        self.due_request().is_some()
     }
 
     /// The client's next request, its newline off, once what is queued for it is written. What it
@@ -163,42 +158,37 @@ impl ConnState {
     pub(super) fn take_request(&mut self) -> Option<Vec<u8>> {
         self.read();
         // A write that fails here fails again as the tick ends, where the connection does.
-        self.flush().ok()?;
-        let len = self.request_len()?;
+        self.write().ok()?;
+        let len = self.due_request()?.len();
         let mut request: Vec<u8> = self.read_queue.drain(..len).collect();
         request.pop_if(|&mut byte| byte == b'\n');
         Some(request)
     }
 
-    /// Whether a request stands read for the next tick to take: no wake will announce it.
-    pub(super) fn is_due(&self) -> bool {
-        self.request_len().is_some()
-    }
-
     /// What the connection waits for: more of its client's asking, until that has ended or as much
     /// of it stands untaken as may; room, while anything is queued.
     fn waits_for(&self) -> Option<Interest> {
-        let more = !self.ended && self.read_queue.len() <= MAX_LINE_BYTES;
-        let room = !self.write_queue.is_empty();
-        [more.then_some(Interest::READABLE), room.then_some(Interest::WRITABLE)]
-            .into_iter()
-            .flatten()
-            .reduce(Interest::add)
+        let more = (!self.read_closed && self.read_queue.len() < MAX_REQUEST_BYTES)
+            .then_some(Interest::READABLE);
+        let room = (!self.write_queue.is_empty()).then_some(Interest::WRITABLE);
+        [more, room].into_iter().flatten().reduce(Interest::add)
     }
 
-    /// Have the poll wake it for what it waits for, and for what of that is there already: every
-    /// kernel looks as it registers (Linux `fs/eventpoll.c ep_modify`, xnu `bsd/kern/kern_event.c
-    /// kevent_register`, FreeBSD `sys/kern/kern_event.c kqueue_register`). So an edge that a tick
-    /// met and did not follow up is raised again, and none has to be remembered.
+    /// Write what is queued ([`Self::write`]), then have the poll wake the connection for what it
+    /// waits for from here, and for what of that is there already: every kernel looks as it registers
+    /// (Linux `fs/eventpoll.c ep_modify`, xnu `bsd/kern/kern_event.c kevent_register`, FreeBSD
+    /// `sys/kern/kern_event.c kqueue_register`). So an edge that a tick met and did not follow up
+    /// is raised again, and none has to be remembered.
     ///
-    /// An error is the connection's end. It is over where it waits for nothing and is not due:
-    /// `UnexpectedEof` where its client has asked its last, `InvalidData` where what stands read is
-    /// longer than a request may be.
-    pub(super) fn wait(&mut self, token: Token, registry: &Registry) -> io::Result<()> {
+    /// An error is the connection's end: its client is gone, or it is over, for it waits for nothing
+    /// and no request is due. That is `UnexpectedEof` where its client has asked its last,
+    /// `InvalidData` where what stands read is longer than a request may be.
+    pub(super) fn flush(&mut self, token: Token, registry: &Registry) -> io::Result<()> {
+        self.write()?;
         match self.waits_for() {
             Some(interest) => registry.reregister(&mut self.stream, token, interest),
             None if self.is_due() => Ok(()),
-            None if self.read_queue.is_empty() => Err(io::ErrorKind::UnexpectedEof.into()),
+            None if self.read_closed => Err(io::ErrorKind::UnexpectedEof.into()),
             None => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -217,18 +207,16 @@ impl ConnState {
     /// subscribe is handed its filter back, and the first stands, the count of what it has missed
     /// with it.
     pub(super) fn subscribe(&mut self, filter: StreamFilter) -> Result<(), StreamFilter> {
-        match self.role {
-            ConnRole::Requests => {
-                self.role = ConnRole::Sub { filter, missed: MissedWindow::Closed };
-                Ok(())
-            }
-            ConnRole::Sub { .. } => Err(filter),
+        if self.is_subscribed() {
+            return Err(filter);
         }
+        self.subscription = Some(Subscription { filter, missed: MissedWindow::Closed });
+        Ok(())
     }
 
     /// Whether the client has subscribed.
     pub(super) const fn is_subscribed(&self) -> bool {
-        matches!(self.role, ConnRole::Sub { .. })
+        self.subscription.is_some()
     }
 
     /// Queue `line` where the client's subscription takes it and it fits, behind a marker for the
@@ -236,7 +224,7 @@ impl ConnState {
     /// `bytes` is the line's encoding, made by the first connection that takes the line and read by
     /// the rest: a line none takes is never encoded.
     pub(super) fn push_line(&mut self, line: &WireLine<'_>, bytes: &OnceCell<Vec<u8>>) {
-        let ConnRole::Sub { filter, missed } = &mut self.role else {
+        let Some(Subscription { filter, missed }) = &mut self.subscription else {
             return;
         };
         // A marker is no line of the fan-out's: each connection writes its own, from its window.
@@ -279,10 +267,10 @@ mod tests {
 
     /// A connection waiting for its client's first request, its client's end of the socket, which
     /// blocks no more than the connection's does, and the poll it is registered in.
-    fn fresh_conn() -> (ConnState, UnixStream, Poll) {
+    fn fresh_conn() -> (Conn, UnixStream, Poll) {
         let poll = Poll::new().expect("a poll");
         let (stream, client) = UnixStream::pair().expect("a pair of sockets");
-        let conn = ConnState::new(stream, TOKEN, poll.registry()).expect("the stream registers");
+        let conn = Conn::new(stream, TOKEN, poll.registry()).expect("the stream registers");
         (conn, client, poll)
     }
 
@@ -293,26 +281,23 @@ mod tests {
     }
 
     /// A connection whose client subscribed to the lines `filter` takes, and the client's end.
-    fn subscribed(filter: StreamFilter) -> (ConnState, UnixStream) {
+    fn subscribed(filter: StreamFilter) -> (Conn, UnixStream) {
         let (mut conn, client, _) = fresh_conn();
         conn.subscribe(filter).expect("its first subscribe");
         (conn, client)
     }
 
     /// The bytes `conn` has queued.
-    fn queued(conn: &ConnState) -> Vec<u8> {
+    fn queued(conn: &Conn) -> Vec<u8> {
         conn.write_queue.iter().copied().collect()
     }
 
     /// What a subscription with no selection takes: every line.
     const EVERY_LINE: StreamFilter = StreamFilter { watch: None, tags: Vec::new() };
 
-    /// The missed window of `conn`, a subscription.
-    fn window(conn: &ConnState) -> &MissedWindow {
-        match &conn.role {
-            ConnRole::Sub { missed, .. } => missed,
-            ConnRole::Requests => panic!("expected Sub role"),
-        }
+    /// The missed window of `conn`, whose client has subscribed.
+    fn window(conn: &Conn) -> &MissedWindow {
+        &conn.subscription.as_ref().expect("a subscription").missed
     }
 
     /// What a connection waits for, by what it holds and whatever brought it there: more of its
@@ -324,36 +309,36 @@ mod tests {
         const MORE: Option<Interest> = Some(Interest::READABLE);
         const ROOM: Option<Interest> = Some(Interest::WRITABLE);
         const BOTH: Option<Interest> = Some(Interest::READABLE.add(Interest::WRITABLE));
+        // More than any socket holds: some of it stays queued past a write.
+        const UNREAD: usize = 1 << 20;
         let line = |len: usize| [vec![b'x'; len - 1], vec![b'\n']].concat();
-        let full = [line(2), line(MAX_LINE_BYTES - 1)].concat();
-        let too_long = line(MAX_LINE_BYTES + 1);
+        let too_long = vec![b'x'; MAX_REQUEST_BYTES];
 
         let (mut conn, _client, poll) = fresh_conn();
-        for (ended, read, queued, waits_for, due, end) in [
+        for (closed, read, queued, waits_for, due, end) in [
             // Its client may ask on.
             (false, Vec::new(), 0, MORE, false, None),
             (false, b"a".to_vec(), 0, MORE, false, None),
             (false, line(2), 0, MORE, true, None),
-            (false, line(2), 1, BOTH, false, None),
-            (false, line(MAX_LINE_BYTES), 0, MORE, true, None),
-            (false, full.clone(), 0, None, true, None),
-            (false, full, 1, ROOM, false, None),
+            (false, line(2), UNREAD, BOTH, false, None),
+            (false, line(MAX_REQUEST_BYTES), 0, None, true, None),
+            (false, line(MAX_REQUEST_BYTES), UNREAD, ROOM, false, None),
             (false, too_long.clone(), 0, None, false, Some(io::ErrorKind::InvalidData)),
-            (false, too_long, 1, ROOM, false, None),
+            (false, too_long, UNREAD, ROOM, false, None),
             // Its client asks no more.
-            (true, Vec::new(), 1, ROOM, false, None),
-            (true, line(2), 1, ROOM, false, None),
+            (true, Vec::new(), UNREAD, ROOM, false, None),
+            (true, line(2), UNREAD, ROOM, false, None),
             (true, line(2), 0, None, true, None),
             (true, b"a".to_vec(), 0, None, true, None),
             (true, Vec::new(), 0, None, false, Some(io::ErrorKind::UnexpectedEof)),
         ] {
-            let row = format!("ended: {ended}, {} bytes read, {queued} queued", read.len());
-            conn.ended = ended;
+            let row = format!("closed: {closed}, {} bytes read, {queued} queued", read.len());
+            conn.read_closed = closed;
             conn.read_queue = read;
             conn.write_queue = vec![b'x'; queued].into();
             assert_eq!((conn.waits_for(), conn.is_due()), (waits_for, due), "{row}");
-            let waited = conn.wait(TOKEN, poll.registry());
-            assert_eq!(waited.err().map(|error| error.kind()), end, "{row}");
+            let flushed = conn.flush(TOKEN, poll.registry());
+            assert_eq!(flushed.err().map(|error| error.kind()), end, "{row}");
         }
     }
 
@@ -363,7 +348,7 @@ mod tests {
     #[test]
     fn requests_are_taken_in_turn_each_once_the_response_before_it_is_written() {
         let (mut conn, mut client, _poll) = fresh_conn();
-        let taken = |conn: &mut ConnState| {
+        let taken = |conn: &mut Conn| {
             conn.take_request().map(|request| String::from_utf8(request).unwrap())
         };
 
@@ -378,20 +363,20 @@ mod tests {
         client.write_all(b"st").unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         assert_eq!(taken(&mut conn), None);
-        assert_eq!((conn.read_queue.as_slice(), conn.ended), (&b"second\nlast"[..], true));
+        assert_eq!((conn.read_queue.as_slice(), conn.read_closed), (&b"second\nlast"[..], true));
 
         let mut response = Vec::new();
         while response.len() < 1 << 20 {
             let _ = client.read_to_end(&mut response);
-            conn.flush().unwrap();
+            conn.write().unwrap();
         }
         assert_eq!(taken(&mut conn).as_deref(), Some("second"));
         assert_eq!(taken(&mut conn).as_deref(), Some("last"));
         assert_eq!(taken(&mut conn), None);
     }
 
-    /// Of what its client sends no more is read ahead than tells that a line is too long, however
-    /// much more waits.
+    /// Of what its client sends no more is read ahead than a request may be long, however much more
+    /// waits.
     #[test]
     fn a_client_is_read_ahead_as_far_as_a_request_may_be_long() {
         let (mut conn, mut client, _poll) = fresh_conn();
@@ -400,8 +385,8 @@ mod tests {
             sent += count;
             conn.read();
         }
-        assert!(sent > MAX_LINE_BYTES + 1, "the socket fills behind what was read: {sent}");
-        assert_eq!((conn.read_queue.len(), conn.ended), (MAX_LINE_BYTES + 1, false));
+        assert!(sent > MAX_REQUEST_BYTES, "the socket fills behind what was read: {sent}");
+        assert_eq!((conn.read_queue.len(), conn.read_closed), (MAX_REQUEST_BYTES, false));
     }
 
     /// A second subscribe is handed its filter back, and leaves the first as it stands: what the
@@ -420,17 +405,16 @@ mod tests {
         assert_eq!(*window(&conn), MissedWindow::Open { count: 2, since: at(100) });
     }
 
-    /// `push_line` skips a line when the conn is still in `Requests` role — pre-subscribe conns don't
-    /// receive lines.
+    /// `push_line` skips a line where the client has not subscribed.
     #[test]
-    fn push_line_skips_on_requests_role() {
+    fn push_line_skips_without_a_subscription() {
         let (mut conn, _client, _poll) = fresh_conn();
         conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());
         assert!(conn.write_queue.is_empty());
     }
 
     /// `push_line` skips a line about another watch than the filter's, and leaves it unencoded. The
-    /// unfiltered-tail (filter=None) path is covered by `push_line_pushes_on_unfiltered_sub`.
+    /// unfiltered path is covered by `push_line_pushes_on_an_unfiltered_subscription`.
     #[test]
     fn push_line_skips_on_filter_mismatch() {
         let (mut conn, _client) =
@@ -470,10 +454,10 @@ mod tests {
         assert_eq!(queued(&conn), encode_line(&line), "the line under the tag alone is queued");
     }
 
-    /// Happy path: an unfiltered Sub-mode conn under the capacity cap queues the line's bytes
-    /// verbatim.
+    /// Happy path: a subscription to every line, its queue under the capacity cap, queues the line's
+    /// bytes verbatim.
     #[test]
-    fn push_line_pushes_on_unfiltered_sub() {
+    fn push_line_pushes_on_an_unfiltered_subscription() {
         let (mut conn, _client) = subscribed(EVERY_LINE);
         let line = WireLine::new(at(0), &Diagnostic::SensorOverflow);
         conn.push_line(&line, &OnceCell::new());

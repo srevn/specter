@@ -14,8 +14,8 @@
 //!
 //! # Visibility
 //!
-//! Every export is `pub(crate)`. `App::run` wires every one (parent pre-check, stale-or-remove check,
-//! atomic bind, disarm at graceful shutdown). The committed path itself comes from
+//! Every export is `pub(crate)`. `app::try_run` wires every one (parent pre-check, stale-or-remove
+//! check, atomic bind, disarm at graceful shutdown). The committed path itself comes from
 //! [`super::resolve`].
 
 use std::fmt;
