@@ -566,8 +566,8 @@ fn validate_exec_argv(
 ///   [`IssueKind::SettleTooSmall`] when zero.
 /// - `max_settle` is rejected with [`IssueKind::MaxSettleTooSmall`] when written below `4 × settle`,
 ///   and omitted it is [`DEFAULT_MAX_SETTLE`] or `4 × settle`, whichever is longer: every watch that
-///   loads meets the floor. It has no ceiling but the grammar's ([`crate::duration::parse`]): one
-///   no change outlasts, as `999999h`, is how a config says never.
+///   loads meets the floor. It has no ceiling: one no change outlasts, as `999999h`, is how a config
+///   says never.
 fn validate_settle(
     watch_index: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
 ) -> Result<SettleSpec, Vec<ValidationIssue>> {
