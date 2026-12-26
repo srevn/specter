@@ -264,7 +264,7 @@ graceful exit.
 
 Read the config file again and apply what changed, as `SIGHUP` does; then
 look at every watched path again, whatever the file changed, for
-[what only a reload finds](configuration.md#events). The answer comes once
+[what only a reload finds](configuration.md#path). The answer comes once
 both are done, so a `status` read after it sees the new state and counts
 the reload (`via ipc`). A file the daemon refuses — unreadable, not TOML,
 or invalid — answers `reload_refused` with why, and the client exits `1`;

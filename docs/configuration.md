@@ -36,15 +36,15 @@ everything else has a default.
 | Field        | Default              | Purpose                                            |
 |--------------|----------------------|----------------------------------------------------|
 | `name`       | —                    | Identifies the watch in logs and IPC verbs. Unique.|
-| `path`       | —                    | Absolute. A path not there yet is waited for. A glob makes the watch dynamic — see below. |
-| `actions`    | —                    | What runs when the watch settles. See below.       |
+| `path`       | —                    | Absolute. A path not there yet is waited for. A glob makes the watch [dynamic](#dynamic-watches). |
+| `actions`    | —                    | What runs when the watch settles ([Actions](#actions)). |
 | `enabled`    | `true`               | `false` ⇒ inert at runtime; toggle without deleting.|
 | `settle`     | `200ms`              | Quiet window after the last change; a new entry counts when the watch first sees it. |
-| `max_settle` | `1h`, or 4 × `settle` | Runs even if changes keep arriving — see [When a watch runs](#when-a-watch-runs). |
+| `max_settle` | `1h`, or 4 × `settle` if longer | Runs even if changes keep arriving ([When a watch runs](#when-a-watch-runs)). A command's default `timeout` is four of it ([Actions](#actions)). |
 | `scope`      | `subtree-root`       | `subtree-root` \| `per-stable-file`.               |
 | `events`     | (depends on scope)   | What wakes the watch — see below.                  |
-| `pattern`    | unset (match-all)    | Glob filter.                                       |
-| `exclude`    | `[]`                 | Globs to exclude.                                  |
+| `pattern`    | unset (match-all)    | Glob on a file's path below `path`: `*.c` matches at any depth. |
+| `exclude`    | `[]`                 | Globs to leave out, read the same way; a directory goes with all it holds. |
 | `hidden`     | `false`              | Scan dotfiles.                                     |
 | `recursive`  | `true`               | `false` lists one level, as `max_depth = 1`.       |
 | `max_depth`  | unbounded            | Levels listed; above 1 only with `recursive`.      |
@@ -56,22 +56,34 @@ and a unit up to hours, and may chain: `500ms`, `30s`, `1m30s`,
 ### `path`
 
 A symlink on the way is followed as the daemon starts and at each reload,
-whether or not what it names is there, and `list` and `show` name where the
-path leads. After changing one, reload: the watch then stands at the new
-place, and starts from the tree it finds there.
+whether or not what it names is there. Where the path then leads is the
+watch's anchor, which `list` and `show` name. After changing a symlink,
+reload: the watch stands at the new place, and starts from the tree it
+finds there.
 
 A path that cannot be looked up — a directory on the way may not be
 searched, or a file or a looping symlink stands where a directory should —
 refuses no config: the other watches run, and the log says which watch,
-where and why. A watch that was running stays where its path last led. Any
-other waits ([States](control.md#states)): once the path is mended,
-`specter reload` finds it.
+where and why. A watch that was running stays where its path last led; any
+other waits ([States](control.md#states)). Mend the path, then
+`specter reload`.
 
-### `max_settle`
+**What only a reload finds.** A watch hears its own path, and the
+directory it is in. Some things move a path and wake no watch:
 
-Default `1h`, or four `settle` where that is longer. A command that sets
-no `timeout` is stopped four `max_settle` after it starts: four hours at
-the default ([Actions](#actions)).
+- a directory further up renamed or replaced;
+- a disk or a network share mounted over the path, or over a directory on
+  the way, while the daemon runs;
+- the permissions of a directory on the way given back;
+- on Linux, an empty directory removed and made again while a process
+  sits in it.
+
+The watch goes on reading `idle`, `pending` or `parked` until a change it
+still hears has it look at its path, or until you ask: `specter reload`, or
+a SIGHUP, looks at every watched path again, and a watch runs on what
+changed there, by its own command too. The reload an edit of the config
+file brings does not look. Where a path is on a volume mounted at boot,
+start specter after it (systemd: `RequiresMountsFor=`).
 
 ### `scope`
 
@@ -86,7 +98,8 @@ the default ([Actions](#actions)).
 
 ### `events`
 
-What wakes the watch, class by class. Default depends on scope:
+The watch's mask: what wakes it, class by class. The default is
+`["structure", "content"]`, and `per-stable-file` adds `metadata`.
 
 | Class       | Wakes the watch when                                    |
 |-------------|---------------------------------------------------------|
@@ -94,8 +107,14 @@ What wakes the watch, class by class. Default depends on scope:
 | `content`   | A file is written, truncated, replaced (an editor's atomic save), deleted or renamed, or its modification time is set by hand. |
 | `metadata`  | A file's attributes change: permissions, owner, extended attributes, link count. |
 
+Whatever the mask, the watch's own path reports its deletion or rename.
 Reading, mapping or running a file wakes no watch, and neither does a change
 to the attributes of a directory, a symlink or a special file.
+
+**A change of attributes alone runs nothing.** What a read compares is a
+file's size, its modification time and which file it is: a change of
+permissions, owner or extended attributes wakes a `metadata` watch,
+finds the tree as it was, and counts as suppressed (`DEDUP_SUPPRESSED`).
 
 The platforms differ:
 
@@ -111,11 +130,6 @@ The platforms differ:
 - On Linux, a file opened for writing and closed unwritten wakes a
   `content` watch.
 
-Whatever the mask, the watch's own path reports its deletion or rename.
-
-`subtree-root` defaults to `["structure", "content"]`; `per-stable-file`
-adds `metadata`.
-
 **What a class costs.** `content` and `metadata` put a kernel watch on
 each file, `structure` one on each directory. On macOS and FreeBSD each
 holds a file descriptor: the daemon raises its open-file limit at start
@@ -125,10 +139,11 @@ watch parks. On FreeBSD a watch also keeps its volume busy: `disable` it
 before an unmount, or unmount by force. On Linux each is an inotify watch,
 bounded by the kernel's `fs.inotify.max_user_watches`; a file's names share
 one. A watch the kernel refuses at an entry of a tree is not asked again
-while the entry stays; one refused at a watch's own path, or at a directory
-on the way to it, is asked again at each change beside it. The watcher
-warns at its first refusal for want of a resource, once, and `show`'s
-`unwatched` counts the entries of each watch that hold none.
+while the entry stays, but by `disable` and `enable`; one refused at a
+watch's own path, or at a directory on the way to it, is asked again at each
+change beside it. The daemon warns at its first refusal for want of a
+resource, once, and `show`'s `unwatched` counts the entries of each watch
+that hold none.
 
 **A change nothing hears is found later.** Without `structure`, a file
 or a directory made, a directory renamed, or an empty one removed wakes
@@ -137,57 +152,34 @@ not a write to a file made unheard, until the watch has found the file —
 and without `content`, a write wakes nothing. On any mask, neither does
 a change at an entry whose kernel watch was refused. Such a change is
 not lost: the next time something the watch hears wakes it, its read
-finds the change, and it is in that run's lists. To find it, a watch
-reads, each time it settles and after each run, its whole tree where its
-mask leaves out `structure` or `content`, and otherwise the directory of
-each of its refused entries, found by looking over every entry refused
-in the daemon, another watch's too: about a millisecond for each ten
-thousand.
+finds the change, and it is in that run's lists. A mask that leaves out
+`structure` or `content` so costs a read of the whole tree each time the
+watch settles, and one after each run.
 
-**Some changes run only beside another.** A symlink's own modification
-time set by hand wakes no watch, nor, on macOS, space preallocated in a
-file or a hole punched in it (`F_PREALLOCATE`, `F_PUNCHHOLE`), nor, on
-FreeBSD, a write through a memory mapping on ZFS or tmpfs, a hole
-punched in a file on ZFS (`fspacectl`) or a range copied into one where
-ZFS clones its blocks (`copy_file_range`), nor, on Linux and FreeBSD, a
-file system mounted under the tree, nor another host's writes on a
-network or FUSE mount. Such a change waits for the next one the watch
-hears in the same directory, and goes with it; on a mask that leaves out
-`structure` or `content`, for the next one it hears anywhere. A mapped
-write on tmpfs goes only with a change heard some 30 seconds or more
-after it. On Linux, a write through a memory mapping wakes the watch
-only when the last process holding the file lets it go: where a process
-a command left behind holds it past the command's exit, the watch runs
-again on its own command's write.
+**Some changes run only beside another.** No watch wakes for them:
 
-**A change of attributes alone runs nothing.** What a read compares is a
-file's size, its modification time and which file it is: a change of
-permissions, owner or extended attributes wakes a `metadata` watch,
-finds the tree as it was, and counts as suppressed (`DEDUP_SUPPRESSED`).
+- another host's writes on a network or FUSE mount;
+- on Linux and FreeBSD, a file system mounted under the tree;
+- a symlink's own modification time set by hand;
+- on macOS, space preallocated in a file or a hole punched in it
+  (`F_PREALLOCATE`, `F_PUNCHHOLE`);
+- on FreeBSD, a write through a memory mapping on ZFS or tmpfs, a hole
+  punched in a file on ZFS (`fspacectl`), or a range copied into one where
+  ZFS clones its blocks (`copy_file_range`).
+
+Such a change waits for the next one the watch hears in the same directory,
+and goes with it; on a mask that leaves out `structure` or `content`, for
+the next one it hears anywhere. A mapped write on tmpfs goes only with a
+change heard some 30 seconds or more after it. On Linux, a write through a
+memory mapping wakes the watch only when the last process holding the file
+lets it go: where a process a command left behind holds it past the
+command's exit, the watch runs again on its own command's write.
 
 **What no read sees.** On macOS, and on FreeBSD's ZFS, a mapped write
 never synced is never seen, nor, on FreeBSD's tmpfs, a hole punched in a
 file. On a volume whose times are coarser than a create (HFS+, FAT, some
 network mounts), an entry made in a directory just after the watch read
 it can go unseen until something else changes there.
-
-**What only a reload finds.** A watch hears its own path, and the
-directory it is in. Some things move a path and wake no watch:
-
-- a directory further up renamed or replaced;
-- a disk or a network share mounted over the path, or over a directory on
-  the way, while the daemon runs;
-- the permissions of a directory on the way given back;
-- on Linux, an empty directory removed and made again while a process
-  sits in it.
-
-The watch goes on reading `idle`, `pending` or `parked` until a change it
-still hears has it look at its path, or until you ask: `specter reload`, or
-a SIGHUP, looks at every watched path again, and a watch runs on what
-changed there. An edit of the config file does not. A watch whose own
-command replaces a directory further up runs once more at each reload you
-ask for. Where a path is on a volume mounted at boot, start specter after
-it (systemd: `RequiresMountsFor=`).
 
 ## When a watch runs
 
@@ -215,13 +207,14 @@ last successful run left.
   own path replaced under its name, as an editor or `rsync` saves a file,
   is a change like another. Its deletion is not: it ends the wait, and the
   path's return starts another, so a path deleted and written again
-  without a pause runs once that stops. A directory the watch has to read
-  and cannot holds its run back: it is read again each `settle`, and if it
-  is still unreadable at `max_settle`, nothing runs and the change waits
-  for the next one (`quiescence_ceiling_unreadable`). Where the watch's
-  mask holds both `structure` and `content`, a directory made unreadable
-  holds nothing back until something changes in or below it: the watch
-  runs on what it last saw there.
+  without a pause runs once that stops.
+- **A directory it may not read.** One the watch has to read holds its run
+  back: it is read again each `settle`, and if it is still unreadable at
+  `max_settle`, nothing runs and the change waits for the next one
+  (`quiescence_ceiling_unreadable`). Where the watch's mask holds both
+  `structure` and `content`, a directory made unreadable holds nothing back
+  until something changes in or below it: the watch runs on what it last
+  saw there.
 - **While its commands run.** A change in the tree — the command's own, or
   another program's — is absorbed by the run and runs nothing: the watch
   takes the tree as its run left it. A change after the last command ends
@@ -273,30 +266,24 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   holds, when it appears, as matches that appeared: they run.
 - **What is skipped.** A match that is a symlink or a special file anchors
   nothing; the first one is named (`discovery_unsupported_anchor_kind`).
-- **A directory the daemon may not read** on the way to the matches holds up
-  no match beside it. It is retried until the walk's 2s ceiling, then named
-  (`discovery_denied`) and gone on without: its matches stay unknown until
-  it can be read, and those already matched beneath it are kept. One never
-  read is named once, and read again at the next change in the directory
-  above it; what it then holds runs only where the directory came after the
-  watch attached, as `cp -a` makes one on Linux, closed to other users until
-  it is full. One that was readable before is named again at each walk that
-  has cause to read it — an event naming it, its parent listed after its own
-  listing moved, or a walk of the whole pattern — and a match made below it
-  while it was closed past the ceiling may stay unknown once it opens, until
-  something changes there again. `specter reload` walks the whole pattern,
-  and finds what has opened.
+- **A directory the daemon may not read** on the way to the matches — as
+  root's `cp -a` makes one on Linux, closed until it is full — holds up no
+  match beside it. The watch asks for it for two seconds, then names it
+  (`discovery_denied`) and goes on without: the matches it holds beneath it
+  stay, and any other there is unknown. Once the directory is open,
+  `specter reload` finds what is there; the next change there may find it
+  sooner. A match found late runs, as any that appears, but for those of a
+  directory that was closed already when the watch attached: they count as
+  present then.
 - **Matches come and go.** A match that vanishes leaves with its watch
   (`watch_detached`, `reason=match_vanished`); one replaced at its path keeps
   its watch, as a static watch keeps its own across a replace. Commands a
   vanished match was running run to their end, and a match made again at
   its path meanwhile waits for them before its first run. Past 1000
   matches the watch warns, once (`discovery_fanout_threshold`).
-- **The control surface** lists each match as `<name>@<path>`. `disable` and
-  `absorb` take the watch's own name and reach every match it holds; a
-  match's own name is refused (`minted_watch_no_op`). `show` takes either:
-  the watch's own name, or a match's, which shows the match. See
-  [control.md](control.md).
+- **The control surface** lists each match as `<name>@<path>`, and takes the
+  watch's own name for all of them: [control.md](control.md) says which
+  verbs take a match's.
 - **An edit** applies in place or replaces the configured watch as
   [Hot reload](#hot-reload) says of any watch: in place, it applies to
   every match; replaced, the watch's matches are found again, and,
@@ -336,16 +323,16 @@ A command runs in the watched directory; a watch on a single file runs
 its command in the directory that holds the file.
 
 An `exec` may set a `timeout`, a duration such as `"5m"`; one that sets
-none takes four of its watch's `max_settle`. If its process is still
-running when the timeout elapses, the daemon sends SIGTERM to it and to
-every process it started, then SIGKILL if it is still running 5s later,
-and logs a warning at each. A process it starts under `setsid`, or under
-a shell's `set -m`, is not reached, and once the command's own process
-has ended nothing more is sent: a process it started that survives — one
-trapping the SIGTERM its command died of, or one left behind — runs on. A
-command the daemon stopped has failed, whatever status it exits with.
-Each command's timeout counts from its own start, so a long run is never
-cut: a per-file watch runs every file it was handed.
+none takes four of its watch's `max_settle`, four hours at the default. If
+its process is still running when the timeout elapses, the daemon sends
+SIGTERM to it and to every process it started, then SIGKILL if it is still
+running 5s later, and logs a warning at each. A process it starts under
+`setsid`, or under a shell's `set -m`, is not reached, and once the
+command's own process has ended nothing more is sent: a process it started
+that survives — one trapping the SIGTERM its command died of, or one left
+behind — runs on. A command the daemon stopped has failed, whatever status
+it exits with. Each command's timeout counts from its own start, so a long
+run is never cut: a per-file watch runs every file it was handed.
 
 Each command leads a process group of its own. Under a terminal, Ctrl-C
 and Ctrl-Z reach the daemon alone, and a command that reads or sets the
@@ -449,13 +436,15 @@ Specter runs, so its exit status is the action's.
 
 ## Hot reload
 
-Three triggers, same apply path:
+Each of three triggers reads the file again and applies what changed. The
+first two, which you ask for, also look at every watched path again, for
+[what only a reload finds](#path).
 
 | Trigger                   | How                                                     |
 |---------------------------|---------------------------------------------------------|
 | `SIGHUP`                  | `kill -HUP <pid>`, `systemctl reload specter`, etc.     |
-| IPC `specter reload`      | Operator client over the UNIX socket.                   |
-| Auto file-watch (default) | Edit-and-save; disable with `--no-config-watch`.        |
+| `specter reload`          | Operator client over the UNIX socket.                   |
+| Auto-reload               | Edit-and-save.                                          |
 
 Auto-reload is on by default; turn it off (`--no-config-watch`) where
 the file's changes are not seen, as on a network file system. Where the
@@ -470,15 +459,13 @@ leaves the running config in place and says why in the log, and is read
 again at the next change to it, of its permissions too. `specter status`
 says whether the file is watched ([control.md](control.md#status)).
 
-A reload leaves each watch the file did not change as it was; one you ask
-for, by SIGHUP or `specter reload`, also looks at every watched path
-again, for [what only a reload finds](#events). An edit of `actions`,
-`settle`, `max_settle` or `scope` applies in place, the watch's history
-kept — but where `events` is left out, a `scope` edit moves the default
-mask, and so replaces the watch. An edit of `path`, a scan setting or
-`events` replaces the watch, which starts from the tree it finds. A watch
-disabled with `specter disable` stays disabled across reloads while its
-`[[watch]]` entry stays in the file.
+A reload leaves each watch the file did not change as it was. An edit of
+`actions`, `settle`, `max_settle` or `scope` applies in place, the watch's
+history kept — but where `events` is left out, a `scope` edit moves the
+default mask, and so replaces the watch. An edit of `path`, a scan setting
+or `events` replaces the watch, which starts from the tree it finds. A
+watch disabled with `specter disable` stays disabled across reloads while
+its `[[watch]]` entry stays in the file.
 
 A watch removed or edited while its commands run lets them run to their
 end, each stopped at its own timeout; `list` no longer shows a removed
