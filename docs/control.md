@@ -36,7 +36,7 @@ needs no flag to reach a daemon started with none. Precedence:
 |----------|-------------------------------------------------------------------------------------|
 | Linux    | `$XDG_RUNTIME_DIR/specter.sock` (session) if set, else `/run/specter/specter.sock` (system) |
 | macOS    | `/tmp/specter.sock`                                                                  |
-| BSD      | `/var/run/specter/specter.sock`                                                     |
+| FreeBSD  | `/var/run/specter/specter.sock`                                                     |
 
 The daemon binds one path; the client probes the convention in order —
 on Linux the session socket first, then the system socket — and connects
@@ -83,16 +83,16 @@ watches             12 attached · 2 disabled (toml) · 1 disabled (runtime)
 active              3
 discovery           1 template
 kernel              205 watches of a share of 16349
-config              /etc/specter.toml (watched)
-socket              /run/user/1000/specter.sock
+config              /usr/local/etc/specter.toml (watched)
+socket              /var/run/specter/specter.sock
 ```
 
 `watches … attached` counts every watch the config declares that the daemon
 holds: each static watch, each dynamic watch, and each of its matches.
-`active` counts the watched trees at work — settling, reading or running,
-or waiting for a path not there yet — each watch's own, the daemon's on
-its config file among them; a watch removed, disabled or replaced while
-its commands ran is counted until they end.
+`active` counts the watches at work — settling, reading or running, or
+waiting for a path not there yet — the daemon's own on its config file
+among them; one removed, disabled or replaced while its commands ran is
+counted until they end.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds, the two on its config file among them.
 On macOS and FreeBSD each holds a file descriptor, and the share is what
@@ -107,24 +107,22 @@ file, or a directory on its way, is not there;
 read its way to it; `(not watched: …)` under `--no-config-watch`, or where
 its path cannot be watched. SIGHUP and `specter reload` reload in each.
 
-`-o json` emits the lossless wire shape. `--wide` is accepted and changes
-nothing: `status` has no wider view.
-
 ### `list`
 
 Every attached watch, each match of a dynamic watch as its own
 `<name>@<path>` row, and every runtime-disabled and TOML-disabled watch —
 one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
 `FIRES`, `LAST_RUN`, `REACTION`, `DISABLED` columns; `--wide` adds
-`ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the lossless
-`ListRow` shape, where a match's row carries its dynamic watch's
-number in `minted_by`. [States](#states) says what each `STATE` means.
+`ID`, `DEDUP_SUPPRESSED`, `SETTLE`. Under `-o json` a match's row carries
+its dynamic watch's number (`minted_by`). [States](#states) says what each
+`STATE` means.
 
 `FIRES` counts the commands the watch handed out — one a run, or one a
-file for a per-file watch — and `LAST_FIRED` says when it last did; `wait`
-returns at that moment, before they run. `LAST_RUN` is how the watch's
-last run ended: `ok` where none of its commands failed, `failed` where
-any did (`show` says how), and `-` before a run has ended.
+file for a per-file watch, however many `actions` it holds — and
+`LAST_FIRED` says when it last did; `wait` returns at that moment, before
+they run. `LAST_RUN` is how the watch's last run ended: `ok` where none of
+its commands failed, `failed` where any did (`show` says how), and `-`
+before a run has ended.
 
 `DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
 settled as the watch last left it — its last successful run, an `absorb`,
@@ -163,14 +161,14 @@ One watch in detail. Three outcomes:
   response carries the `source` (`runtime` / `toml`) so the operator
   knows what to do next.
 - `unknown` — no `[[watch]]` block, no runtime disable record, and no match
-  of that name.
+  of that name; the client exits `1`.
 
 Before its run — `batching`, `verifying`, `draining` — the block also says
 when `max_settle` falls (`deadline in 41m 12s`, or `deadline reached`),
 what last restarted the quiet — a change that was reported, or one a read
-found that nothing reported — and where, and each directory the watch
-cannot read. A `max_settle` edited during a wait leaves its deadline as
-it is, and bounds the next wait.
+found that nothing reported — and where, and the directories the watch
+cannot read, the first three by name. A `max_settle` edited during a wait
+leaves its deadline as it is, and bounds the next wait.
 
 `events` lists the watch's classes as its `[[watch]]` names them: what
 each wakes the watch for, and what a mask without `structure` or `content`
@@ -185,8 +183,8 @@ the next time something else wakes the watch.
 Stop watching `<name>` until `enable`, and keep the name in the daemon's
 runtime-disable set. The set survives reload as long as the `[[watch]]`
 entry stays in TOML; if the operator removes the entry, it clears at the
-next reload. A command the watch is running runs on to its end, each at
-its own timeout, as after a removal or an edit
+next reload. The commands the watch is running run on to their end, each
+stopped at its own timeout, as after a removal or an edit
 ([configuration.md](configuration.md#hot-reload)).
 
 On a dynamic watch it detaches the watch and every match with it; each
@@ -256,9 +254,7 @@ absorbing and until when. A match that appears afterwards is not covered,
 and a dynamic watch that holds no match arms nothing and still answers ok.
 
 A match's own name is refused with `minted_watch_no_op`, as by `disable`; a
-name no attached watch holds returns `unknown_watch`. Like the other mutating
-verbs it is refused with `shutting_down` once the daemon has begun a
-graceful exit.
+name no attached watch holds returns `unknown_watch`.
 
 ### `reload`
 
@@ -272,7 +268,7 @@ the running config stays, and `reloads` does not count it:
 
 ```sh
 $ specter reload
-specter reload: reload_refused: /etc/specter.toml: 1 validation error(s):
+specter reload: reload_refused: /usr/local/etc/specter.toml: 1 validation error(s):
   watch[0].max_settle: max_settle (1s) must be ≥ 4 × settle (500ms) (max-settle-too-small)
 ```
 
@@ -282,9 +278,7 @@ and why, and the rest of the file applies
 
 A `SIGHUP` or an edit the daemon refuses is said in its log, and an
 edit's refusal on `tail` too, as a `run_failed` of `@config`
-([Lines](#lines)). Like the other mutating verbs, `reload` is refused
-with `shutting_down` once the daemon has begun a graceful exit, and a
-`SIGHUP` or an edit then reloads nothing.
+([Lines](#lines)).
 
 ### `tail`
 
@@ -302,8 +296,8 @@ the daemon's log prints the same line after its own time and level.
 `-o json` writes each line as one JSON object, its time and level
 first: `{"at":"2026-12-03T14:47:21Z","level":"info","diag":"watch_fired",…}`.
 A value's control characters are written as their escapes (`\x1b`,
-`\x0a`, `\u{9b}`), on `tail` and in the daemon's log alike, so a name
-read off a watched tree starts no line; `-o json` carries the name
+`\x0a`, `\u{9b}`), here and where the log prints the line, so a name read
+off a watched tree starts no line of its own; `-o json` carries the name
 itself.
 
 ```sh
@@ -319,13 +313,12 @@ given more than once; an unknown tag exits `2` with the full list printed
 to stderr. `tail` takes no watch name: a stream scoped to one watch is
 `wait`'s, and the wire's (see *Subscribe semantics*).
 
-Back-pressure: when a slow reader can't drain fast enough, the daemon
-drops events into a per-conn counter and emits a `_missed` marker on
-the next successful write
+A reader that falls 256 KiB behind loses lines, and is told: a `_missed`
+line stands where they are missing
 (`{"at":"...","level":"warn","diag":"_missed","count":N}`), its time the
-first dropped line's. The marker appears in-order so operators see
-exactly where the gap is. The marker counts lines this reader asked for,
-and `tail` prints it under any `--filter`.
+first lost line's. It counts lines this reader asked for, and `tail` prints
+it under any `--filter`. The lines at `trace` come as fast as a tree
+changes, so name the tags you act on.
 
 Exit codes:
 - `0` — graceful EOF (daemon shutdown or downstream pipe closed)
@@ -366,15 +359,16 @@ it `show` says what the watch waits for.
 
 - **`idle`** — at rest, until a change it hears. Where its last read could
   not be taken — a directory still unreadable at `max_settle`, or the read
-  after a run — `show` says what it left, read at the next change: `3
-  paths left unread`, the first named, or `the whole tree left unread`.
+  after a run — `show` says what it left, read at the next change: `5
+  paths left unread`, the first three named, or `the whole tree left
+  unread`.
 - **`pending`** — its path is not there yet: since its attach, since the
-  path was deleted or moved away, or while a symlink or a special file
-  holds a name on it, which `show` names at the path's last name (`a
-  symlink holds the name`). A file or a directory taking the name ends
-  it, and the watch reads it
-  ([configuration.md](configuration.md#when-a-watch-runs)). `show` says
-  `waiting for <name> under <directory>`.
+  path was deleted or moved away, or while something no path runs through
+  holds a name on it: a symlink, a special file, or a file where a
+  directory should be. `show` says `waiting for <name> under <directory>`,
+  and, at the path's last name, what holds it (`a symlink holds the name`).
+  A file or a directory taking the name ends it, and the watch reads it
+  ([configuration.md](configuration.md#when-a-watch-runs)).
 - **`parked`** — a refusal stopped the watch for now: its path's read was
   denied, the kernel refused a watch on its path or on the directory it
   would wait in, or a directory on the way may not be searched. It waits
@@ -389,10 +383,9 @@ it `show` says what the watch waits for.
   read. While the quiet window governs, `show` says `quiet 37s of 2m`: the
   tree has been quiet that long of the `settle` it waits for, and each
   change it hears starts the count again. Where its next read is due
-  later — a directory it could not read is read again a `settle` later,
-  and a `settle` shortened while it rests does not hurry that read until
-  its next change — or no window is open, it says `reads again in 19s`.
-  Its next read ends it, and `max_settle` takes that read at once.
+  later, as one of a directory it could not read, or no window is open, it
+  says `reads again in 19s`. Its next read ends it, and `max_settle` takes
+  that read at once.
 - **`verifying`** — a read is under way (`reading for 3s`). It ends in a
   run (`awaiting`), in nothing to run (`idle`), in another wait
   (`batching`, `draining`), or, its path gone or refused, in `pending` or
@@ -416,7 +409,7 @@ it `show` says what the watch waits for.
   `watch_detached` says how many, and a failed one is said by
   `run_failed`.
 - **`rebasing`** — one read after the run, of what the run may have
-  touched (`reading for 0.01s`); a run that left nothing to read takes
+  touched (`reading for 12ms`); a run that left nothing to read takes
   none. Then the watch rests, or settles again to run on what changed
   after its commands ended, and, where `max_settle` forced the run, while
   they ran.
@@ -427,9 +420,6 @@ it `show` says what the watch waits for.
 and `-o json` (lossless wire shape, one object). `tail` accepts the
 same flags but for the per-event line shape; `wait` always renders the
 matching event with the human renderer.
-
-`-o json` prints each object as the daemon sent it: parsed back, it is
-the same value.
 
 ## Lines
 
@@ -461,7 +451,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `event_no_consumer` | trace | A change at a watched entry no watch needs; ignored. |
 | `event_on_unwatched_resource` | warn | A change at an entry the daemon had let go of: a daemon fault, ignored. Report it. `resource` is a number no screen shows. |
 | `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
-| `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on or the daemon cannot read (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |
+| `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the log warns once), on what no watch is put on or the daemon cannot read (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |
 | `pending_path_awaiting_segment` | debug | A watch whose path is not there waits in `prefix` for `segment`. Said once as it comes to wait there; a change in `prefix` has it look again. |
 | `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |
 | `pending_path_materialized` | info | A watch that waited for its path found it. `prior` is what it read until then, `pending` or `parked`; `witness` says whether the path was seen missing since the watch attached (`appeared`) or never (`unobserved`). What it then runs on is in [configuration.md](configuration.md#when-a-watch-runs). |
@@ -484,7 +474,8 @@ its `run_failed` says the daemon refused the file, and the log says why.
 
 ## Error codes
 
-A failed verb returns a structured error:
+A verb the daemon refuses prints its code and why, and exits `1`. On the
+wire it is answered:
 
 ```json
 {"kind":"err","code":"toml_disabled","error":"runtime override cleared, but the watch is not active in the current TOML (enabled = false); edit config and reload to re-attach"}
@@ -500,10 +491,10 @@ A failed verb returns a structured error:
 | `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |
 | `already_subscribed` | A connection that had subscribed asked to subscribe again.      |
-| `shutting_down`      | Daemon is winding down; mutating verbs refused, reads still work.|
+| `shutting_down`      | `disable`, `enable`, `absorb` or `reload` once the daemon has begun to stop. |
 
-Read-only verbs (`status`, `list`, `show`, `tail`, `wait`) keep working
-during graceful shutdown so operators can observe the daemon's exit.
+The other verbs go on answering while the daemon stops, so you can follow
+its exit.
 
 ## Subscribe semantics
 
@@ -522,11 +513,6 @@ tags receives the lines under those tags alone; with none, every tag.
 `wait` names its watch and the tags it returns at, `watch_fired` and
 `watch_detached`. A subscription keeps the watch it named: an edit that
 replaces the watch leaves it quiet.
-
-Three lines come as fast as a tree changes (`event_absorbed_by_run`,
-`event_class_dropped`, `event_outside_proof_object`, each at `trace`). A
-reader that takes them can fall behind under a storm and lose lines,
-which its `_missed` marker counts: name the tags you act on.
 
 No line is lost to the subscribe itself: the subscription is in place
 before its answer is written, so every line after the answer reaches it,
