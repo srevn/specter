@@ -482,6 +482,78 @@ fn a_directory_on_a_watched_path_replaced_by_a_file() {
     );
 }
 
+/// A watch on `d/e/a`, which holds `f` and `s/g`. At 1000 `d` is renamed away and the path made
+/// again, holding `s/h`; no watch hears it, and the file made at 3000 in the `s` that left sends a
+/// read there. A file is made in the new `a` at 6000. At 9000 `d/e`, which the watch stands on, is
+/// renamed away, and the path made again holding `j`.
+#[test]
+fn a_watched_path_swapped_two_names_up_is_heard_from_the_next_read() {
+    let path = ["d", "d/e", "d/e/a"].map(Op::mkdir);
+    let tree = path.iter().cloned().fold(Scenario::new(), Scenario::with);
+    let left = tree
+        .with(Op::write("d/e/a/f", 1))
+        .with(Op::mkdir("d/e/a/s"))
+        .with(Op::write("d/e/a/s/g", 1))
+        .watch(Watch::at("d/e/a"))
+        .at(1000, Op::rename("d", "gone"));
+    path.iter()
+        .cloned()
+        .fold(left, |scenario, op| scenario.at(1000, op))
+        .at(1000, Op::mkdir("d/e/a/s"))
+        .at(1000, Op::write("d/e/a/s/h", 1))
+        .at(3000, Op::write("gone/e/a/s/stray", 1))
+        .at(6000, Op::write("d/e/a/i", 1))
+        .at(9000, Op::rename("d/e", "d/left"))
+        .at(9000, Op::mkdir("d/e"))
+        .at(9000, Op::mkdir("d/e/a"))
+        .at(9000, Op::write("d/e/a/j", 1))
+        .until(13_000)
+        .run()
+        .pins(
+            "
+            2 idle
+            4046 #1 held {s/{h=1}} diff c:[s,s/h] d:[f,s,s/g]
+            4346 idle
+            7004 #2 held {i=1 s/{h=1}} diff c:[i]
+            7304 idle
+            10004 #3 held {j=1} diff c:[j] d:[i,s,s/h]
+            10304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A watch on `d/e/a`. At 1000 `d` is renamed away and `d/e` made again without `a`; no watch hears
+/// it, and the file made at 2000 in the `a` that left sends a read to the path. `a` is made at 4000,
+/// and a file in it at 6000.
+#[test]
+fn a_watched_path_swapped_two_names_up_for_one_that_lacks_its_end() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/e"))
+        .with(Op::mkdir("d/e/a"))
+        .watch(Watch::at("d/e/a"))
+        .at(1000, Op::rename("d", "gone"))
+        .at(1000, Op::mkdir("d"))
+        .at(1000, Op::mkdir("d/e"))
+        .at(2000, Op::write("gone/e/a/f", 1))
+        .at(4000, Op::mkdir("d/e/a"))
+        .at(6000, Op::write("d/e/a/g", 1))
+        .until(10_000)
+        .run()
+        .pins(
+            "
+            2 idle
+            2002 pending
+            5002 #1 held {} diff ∅
+            5302 idle
+            7004 #2 held {g=1} diff c:[g]
+            7304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A watch on `d/e/a`. Its parent `d/e` is renamed away at 1000, and a file is made in the moved
 /// anchor at 2000. The path is made again at 4000, and a file in it at 6000.
 #[test]

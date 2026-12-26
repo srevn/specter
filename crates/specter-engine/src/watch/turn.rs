@@ -128,9 +128,10 @@ impl<'s> Turn<'s> {
         release_watch(self.tree, resource, key(self.id), self.step);
     }
 
-    /// The watch's anchor is asked for again, by no claim ([`reask_watch`]).
-    pub(super) fn reask_anchor(&mut self) {
-        reask_watch(self.tree, self.seat.anchor, self.step);
+    /// `resource`'s watch, on a slot of the watch's path, is asked for again, by no claim
+    /// ([`reask_watch`]).
+    pub(super) fn reask(&mut self, resource: ResourceId) {
+        reask_watch(self.tree, resource, self.step);
     }
 
     /// Whether the step owes the sensor a word of `resource`, whoever asked: its answer is to come.

@@ -4,7 +4,7 @@
 //! the baseline the watch keeps. A read rooted below the anchor that finds its root gone or denied
 //! loses nothing.
 
-use super::{lifted, path, reads_in_ms, request, said, unreadable};
+use super::{lifted, path, reads_in_ms, reads_whole, request, said, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, EntryStat, FsEvent, LossyPath,
@@ -435,10 +435,10 @@ fn delete_then_write_awaits_narrated_then_recovers() {
 }
 
 /// A read that finds nothing at an anchor that is there, as one that raced its rename away and back
-/// does, loses nothing: said, it has the anchor's watch asked for again, whose answer finds the
-/// anchor the watch holds, and is taken as one that could not read. Before a run it is read again a
-/// `settle` on, and the change it was sent for runs; after one, what the run absorbed is left to
-/// the next change.
+/// does, loses nothing: said, it has the watch of the directory above asked for again and then the
+/// anchor's, whose answer finds the anchor the watch holds, and is taken as one that could not read.
+/// Before a run it is read again a `settle` on, and the change it was sent for runs; after one, what
+/// the run absorbed is left to the next change.
 #[test]
 fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
     let mut harness = Harness::new(["/w/f"]);
@@ -453,7 +453,7 @@ fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
         let missed = harness.answer("w", ProbeOutcome::Vanished);
         let vanished = Diagnostic::ProbeVanished { watch: harness.watch("w").reference() };
         assert_eq!(missed.diagnostics[..], [vanished]);
-        assert_eq!(harness.watcher().asks()[asked..], ["/w/f"]);
+        assert_eq!(harness.watcher().asks()[asked..], ["/w", "/w/f"]);
     };
 
     write(&mut harness, 1);
@@ -468,6 +468,32 @@ fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
     let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w/f")] });
     let rests = StateAccount::Idle { left_unread: Some(left) };
     assert_eq!(harness.watch("w").state(harness.now()), rests);
+}
+
+/// A read that finds another directory at the anchor's name says so whatever it proves. The one that
+/// took the name here, by a swap two names above it that no event said, holds a directory no walk
+/// may read: nothing of the answer is the view, and the watch holds that one anew all the same, and
+/// reads it whole at once.
+#[test]
+fn another_directory_at_the_anchors_name_is_held_though_the_answer_is_not_taken() {
+    let mut harness = Harness::new(["/a/b/w/f"]);
+    harness.attach(request("w", "/a/b/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().rename("/a", "/old");
+    for made in ["/a/", "/a/b/", "/a/b/w/", "/a/b/w/shut/"] {
+        harness.disk_mut().create(made);
+    }
+    harness.disk_mut().close("/a/b/w/shut");
+    harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("w");
+    let asked = harness.watcher().asks().len();
+
+    let unread = harness.read("w");
+
+    assert_eq!(unreadable(&unread), [path("/a/b/w/shut")]);
+    assert_eq!(harness.watcher().asks()[asked..], ["/a/b", "/a/b/w"]);
+    assert!(harness.watch("w").view().is_none(), "nothing left of the last one");
+    assert!(reads_whole(&harness, "w"), "{:?}", harness.request("w"));
 }
 
 /// `w` on `/w`, whose view lists `d/e/f`: a write at `f` heard, and the closing read it rests for

@@ -10,10 +10,11 @@
 //! While it holds its anchor it moves by findings alone. A note says one object left one name, at
 //! some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
 //! the directory it stands on by whichever claim bound that, puts the hold in doubt at most, and
-//! the watch looks down its path in the same step ([`crate::Engine::descend`]). A look says what a
-//! name holds, and a bind that its watch is on it: the anchor is held at the answer that finds
-//! another object there, and lost at the one that finds none or is refused
-//! ([`WatchState::hold_anchor`], [`WatchState::lose_anchor`]).
+//! the watch looks down its path in the same step ([`crate::Engine::descend`]). So does a read that
+//! finds the anchor's object gone from its name ([`Prefix::doubt_path`]). A look says what a name
+//! holds, and a bind that its watch is on it: the anchor is held at the answer that finds another
+//! object there, and lost at the one that finds none or is refused ([`WatchState::hold_anchor`],
+//! [`WatchState::lose_anchor`]).
 //!
 //! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile, to
 //! hold it anew or to lose it, waits for the read after the run.
@@ -96,6 +97,18 @@ impl Prefix {
         }
     }
 
+    /// A read found the anchor's object gone from its name, nothing there or another, which no note
+    /// need have told: it may have left by a directory above, and the one the watch stands on with
+    /// it. So that one's watch is asked for again, and answered before the look the watch then takes
+    /// ([`Turn::doubt_hold`]): a look is believed where the watch of the directory it stops in stood
+    /// before it ([`Self::stand`]).
+    pub(super) fn doubt_path(&self, turn: &mut Turn<'_>) {
+        if let Some(dir) = self.0 {
+            turn.reask(dir);
+        }
+        turn.doubt_hold();
+    }
+
     /// The watch comes to stand on `dir`, which its claim holds and an answer bound: its claim on
     /// the directory it leaves, if on another, is let go.
     fn move_to(&mut self, dir: ResourceId, turn: &mut Turn<'_>) {
@@ -134,7 +147,7 @@ impl WatchState {
                 AnchorState::Held(_),
                 None | Some(DescentFinding::Failed(_, ProbeFailure::Pressure { .. })),
             ) => {
-                turn.reask_anchor();
+                turn.reask(turn.seat().anchor);
                 self.prefix.stand_nearest(turn);
             }
             (AnchorState::Held(_), Some(finding)) => self.lose_anchor(finding, turn),

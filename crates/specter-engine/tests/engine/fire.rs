@@ -355,8 +355,9 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
 
 /// An anchor replaced while its command runs is the run's, and is watched from the step the last
 /// one left in. Once the read after the run has answered, its watch is asked for again: where that
-/// read took the directory the name holds the watch rests, and where it lacked a resource the watch
-/// holds that directory anew, and reads it at once.
+/// read took the directory the name holds the watch rests, the directory above asked for too, for
+/// the read found another than the last; and where it lacked a resource the watch holds that
+/// directory anew, and reads it at once.
 #[test]
 fn an_anchor_its_command_replaced_is_watched_at_once_and_held_anew_where_no_read_took_it() {
     let read: fn(&mut Harness) = |harness| {
@@ -365,7 +366,9 @@ fn an_anchor_its_command_replaced_is_watched_at_once_and_held_anew_where_no_read
     let lack: fn(&mut Harness) = |harness| {
         harness.answer("test", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
     };
-    for (answer, after) in [(read, StateLabel::Idle), (lack, StateLabel::Verifying)] {
+    for (answer, asks, after) in
+        [(read, &["/", "/src"][..], StateLabel::Idle), (lack, &["/src"], StateLabel::Verifying)]
+    {
         let mut harness = running();
         harness.disk_mut().rename("/src", "/old");
         harness.disk_mut().create("/src/");
@@ -378,7 +381,7 @@ fn an_anchor_its_command_replaced_is_watched_at_once_and_held_anew_where_no_read
 
         answer(&mut harness);
 
-        assert_eq!(harness.watcher().asks()[asked..], ["/src"], "once its read has answered");
+        assert_eq!(harness.watcher().asks()[asked..], *asks, "once its read has answered");
         assert_eq!(harness.watch("test").label(), after);
     }
 }
@@ -408,7 +411,8 @@ fn a_directory_its_command_put_at_its_files_name_is_held_as_one_after_the_run() 
 
 /// A look down a watch's path denied while its command runs is the run's, and says nothing of what
 /// the name holds: `/p` swapped for a directory of its own `w`, the watch keeps its anchor, and once
-/// the read after the run has answered asks for its watch again, which stood on the `w` that left.
+/// the read after the run has answered asks for its watch again, which stood on the `w` that left,
+/// after that of the `/p` it stands on.
 #[test]
 fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
     let mut harness = Harness::new(["/p/w/a"]);
@@ -431,7 +435,7 @@ fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
 
     let read = harness.read("test");
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/p/w"]);
+    assert_eq!(harness.watcher().asks()[asked..], ["/p", "/p/w"]);
     assert_eq!(harness.watch("test").label(), StateLabel::Idle, "{:?}", read.diagnostics);
 }
 

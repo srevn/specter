@@ -454,16 +454,19 @@ fn a_command_that_remakes_its_path_without_the_directory_it_wrote_in() {
     );
 }
 
-/// The path made again with `sub` in it: the read after the run finds another directory where the
-/// one it is sent for was, and the command never runs on its own work.
+/// The path made again with `sub` in it, and a file made in it at 6000: the read after the run finds
+/// another directory where the one it is sent for was, and another anchor above it. The command never
+/// runs on its own work, and the new path is heard.
 #[test]
 fn a_command_that_remakes_its_path_with_the_directory_it_wrote_in() {
     let sub = [Op::mkdir("app/x/w/sub"), Op::write("app/x/w/sub/s", 1)];
-    remaking_its_path(&sub).run().pins(
+    remaking_its_path(&sub).at(6000, Op::write("app/x/w/n", 1)).run().pins(
         "
         2 idle
         2004 #1 held {f=1 sub/{s=1} trig=1} diff c:[trig]
         2308 idle
+        7004 #2 held {n=1 sub/{s=1}} diff c:[n]
+        7308 idle
         end: idle; view = disk; reference = disk
         ",
     );

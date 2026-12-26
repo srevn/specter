@@ -58,9 +58,9 @@ pub(crate) fn release_watch(tree: &mut Tree, resource: ResourceId, key: ClaimKey
     }
 }
 
-/// What `resource`'s watch said is in doubt — an overflow lost some of it, or news of the directory
-/// a watch that holds its anchor there stands on put the hold in doubt — and the sensor is owed a
-/// word of the slot again, by no claim, where [`Tree::reask`] says so.
+/// What `resource`'s watch said is in doubt — an overflow lost some of it, or a watch that holds
+/// its anchor there, or stands there, is in doubt that it still does — and the sensor is owed a word
+/// of the slot again, by no claim, where [`Tree::reask`] says so.
 pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, step: &mut Step) {
     if tree.reask(resource) {
         step.asks.entry(resource).or_default();

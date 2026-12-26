@@ -3,6 +3,7 @@
 
 use crate::discovery::MatchSet;
 use crate::watch::graft::Commit;
+use crate::watch::path::Prefix;
 use crate::watch::state::{
     AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathSet, Reaction,
     StableReason, TreeSnapshot,
@@ -65,13 +66,13 @@ impl WatchState {
     pub(crate) fn on_answer(
         &mut self, correlation: ProbeCorrelation, outcome: ProbeOutcome, turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
-        let Self { anchor: AnchorState::Held(held), baseline, reaction, .. } = self else {
+        let Self { anchor: AnchorState::Held(held), prefix, baseline, reaction } = self else {
             return AnswerVerdict::Stale;
         };
         let Some(walk) = held.walk().filter(|walk| walk.correlation == correlation) else {
             return AnswerVerdict::Stale;
         };
-        match held.certify_answer(&walk.root, outcome, turn) {
+        match held.certify_answer(&walk.root, outcome, prefix, turn) {
             // The watch rests on the denial and takes no look: an anchor still there would be found,
             // read and denied again, a walk's round trip at a time, for as long as it is denied.
             Err(denial) => {
@@ -89,11 +90,12 @@ impl WatchState {
 
 impl HeldAnchor {
     /// What `outcome`, the answer of a walk rooted at `root`, says of the tree the watch holds; the
-    /// answer's own lines are said. Nothing at the anchor puts the hold in doubt, and the watch looks
-    /// for what the name holds in the step's round. Where the anchor refused the read, `Err` is what
-    /// it is lost to: no answer its burst could take in, on either side of its fire.
+    /// answer's own lines are said. Nothing at the anchor, or another object than the view is of,
+    /// puts the watch's path in doubt ([`Prefix::doubt_path`]), and it looks for what the name holds
+    /// in the step's round. Where the anchor refused the read, `Err` is what it is lost to: no answer
+    /// its burst could take in, on either side of its fire.
     fn certify_answer(
-        &self, root: &EntryPath, outcome: ProbeOutcome, turn: &mut Turn<'_>,
+        &self, root: &EntryPath, outcome: ProbeOutcome, prefix: &Prefix, turn: &mut Turn<'_>,
     ) -> Result<WalkAnswer, DescentFinding> {
         let (tree, authority) = match outcome {
             // One `lstat` has nothing to skip, so its answer carries no certificate.
@@ -105,7 +107,7 @@ impl HeldAnchor {
             }
             ProbeOutcome::Vanished if root.is_base() => {
                 turn.say(Diagnostic::ProbeVanished { watch: turn.reference() });
-                turn.doubt_hold();
+                prefix.doubt_path(turn);
                 return Ok(WalkAnswer::Vanished);
             }
             // An `rm -rf` racing the walk, or a swap no note told: it says nothing of the anchor,
@@ -148,7 +150,13 @@ impl HeldAnchor {
                 prior_kind,
                 response_kind,
             });
-            return self.certify_answer(root, ProbeOutcome::Vanished, turn);
+            return self.certify_answer(root, ProbeOutcome::Vanished, prefix, turn);
+        }
+        // The anchor is a name, and its view and its kernel watch are of an object: the read finds
+        // another there, whatever it proves. It is taken in all the same: dropped, it would have a
+        // command that makes its own directory anew run on that, without end.
+        if root.is_base() && self.view().is_some_and(|view| view.fs_id() != tree.fs_id()) {
+            prefix.doubt_path(turn);
         }
         Ok(match (authority, turn.seat().scan_config.denial()) {
             (ProofAuthority::Undischarged { denied }, Denial::Hole) => {
