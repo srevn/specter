@@ -1,14 +1,14 @@
 //! One client's connection ([`Conn`]): what the client has sent, what is queued for it, and what
 //! the connection waits for.
 //!
-//! What the client sends is read as it comes, and what is queued for it is written as it has room.
-//! Between the two one request at a time is taken, once nothing stands queued
-//! ([`Conn::take_request`]). So no response is refused, for its length or for what stands before
-//! it; a line of a stream alone may be lost, and it is counted ([`Conn::push_line`]).
+//! What the client sends is read as it comes, and one request at a time is taken of it, once nothing
+//! stands queued ([`Conn::take_request`]); what is queued for the client is written as it has room
+//! ([`Conn::flush`]). So no response is refused, for its length or for what stands before it; a line
+//! of a stream alone may be lost, and it is counted ([`Conn::push_line`]).
 //!
 //! What a connection waits for is worked out from what it holds, and kept nowhere
 //! ([`Conn::waits_for`]): more of its client's asking, until that has ended; room, while bytes are
-//! queued. Where it waits for neither and no request is due, it is over ([`Conn::flush`]).
+//! queued. Where it waits for neither and no request is due, it is over.
 
 use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
 use crate::ipc::protocol::ResponsePayload;
@@ -152,13 +152,11 @@ impl Conn {
         self.due_request().is_some()
     }
 
-    /// The client's next request, its newline off, once what is queued for it is written. What it
-    /// sends meanwhile is read all the same: one that writes a batch before it reads any answer would
-    /// else block for good, once each side's socket is full.
+    /// The client's next request, its newline off, where one is due ([`Self::due_request`]). What
+    /// the client sends is read whether one is or not: one that writes a batch before it reads any
+    /// answer would else block for good, once each side's socket is full.
     pub(super) fn take_request(&mut self) -> Option<Vec<u8>> {
         self.read();
-        // A write that fails here fails again as the tick ends, where the connection does.
-        self.write().ok()?;
         let len = self.due_request()?.len();
         let mut request: Vec<u8> = self.read_queue.drain(..len).collect();
         request.pop_if(|&mut byte| byte == b'\n');

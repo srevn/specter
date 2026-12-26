@@ -1152,10 +1152,10 @@ settle    = "50ms"
             assert_eq!(read_kinds(&mut subscriber), ["subscribe_ack", "watch_detached"]);
         }
 
-        /// A line said to a subscriber holds up nothing it asks: a request that stands read is
-        /// answered in the tick that says the line, behind it.
+        /// A line said to a subscriber goes before the answer to what it asks: a request that stands
+        /// read is answered by the next tick, which comes at once for it.
         #[test]
-        fn a_subscriber_is_answered_in_a_tick_that_says_it_a_line() {
+        fn a_line_said_to_a_subscriber_goes_before_its_answer() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config = Config::from_str("").expect("empty config parses");
             let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
@@ -1166,8 +1166,11 @@ settle    = "50ms"
 
             rig.driver.reactor.watcher_mut().inject_overflow();
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            assert_eq!(read_kinds(&mut client), ["sensor_overflow"]);
 
-            assert_eq!(read_kinds(&mut client), ["sensor_overflow", "status"]);
+            assert_eq!(rig.driver.block_timeout(Instant::now()), Some(Duration::ZERO));
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            assert_eq!(read_kinds(&mut client), ["status"]);
         }
 
         /// The tick that reads the actuator's end serves its clients first: a stream is sent what

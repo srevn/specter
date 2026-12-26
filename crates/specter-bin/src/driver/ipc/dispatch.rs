@@ -48,8 +48,8 @@ impl From<RequestRefusal> for ResponsePayload {
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Serve the clients for this tick: answer the next request of each, then write what the tick
-    /// queued for each, the responses and its steps' lines ([`super::Hub::flush`]).
+    /// Serve the clients for this tick: answer the next request of each, where one is due, then write
+    /// what the tick queued for each, its steps' lines and the responses ([`super::Hub::flush`]).
     pub(in crate::driver) fn serve_clients(&mut self, now: Instant) {
         for (token, request) in self.ipc.take_requests() {
             let response =

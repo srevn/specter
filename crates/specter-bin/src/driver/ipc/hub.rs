@@ -254,9 +254,9 @@ impl Hub {
         self.conns.values().any(Conn::is_subscribed)
     }
 
-    /// The next request of each client that has one to be taken ([`Conn::take_request`]): one a
-    /// client, so that one which asks on holds the loop for one response a tick. Every connection
-    /// is read, whichever woke the poll, as the watcher is.
+    /// The next request of each client, where one is due ([`Conn::take_request`]): one a client, so
+    /// that one which asks on holds the loop for one response a tick. Every connection is read,
+    /// whichever woke the poll, as the watcher is.
     pub(super) fn take_requests(&mut self) -> Vec<(Token, Vec<u8>)> {
         self.conns
             .iter_mut()

@@ -14,7 +14,7 @@
 //! stream leaves with the responses, in one write a client.
 //!
 //! The gate comes after them, so the tick that ends the daemon is to its clients one like any other:
-//! a stream is sent the lines of the runs the stop ended, and a request is answered.
+//! a stream is sent the lines of the runs the stop ended, and a request that is due is answered.
 //!
 //! # Drain order rationale
 //!
@@ -120,7 +120,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             self.step(Input::EffectComplete(completion), now);
         }
 
-        // 5. The clients: the next request of each answered, then what is queued for each written.
+        // 5. The clients: the next request of each answered, where one is due, then what is queued
+        //    for each written.
         self.serve_clients(now);
 
         // 6. The actuator's end ([`super::reactor::DrainedTick::actuator_gone`]), read after the
