@@ -353,16 +353,18 @@ mod tests {
     /// [`rig_for`] the config `text`, written to `config_path` and taken from it as the start takes
     /// it, its engine [`idle`] on a disk holding `paths`.
     ///
-    /// The rig's watcher holds none of the watches the engine's harness bound, and places a watch
-    /// of its own at any slot it is asked for: a view of the slot reads it as another object. A step
-    /// that asks only where no tree is viewed — a new watch's anchor and the directory above it, as
-    /// a reload at rest asks — is answered as the harness's watcher answers it.
+    /// The rig's watcher holds none of the watches the engine's harness bound, and serves what each
+    /// was bound with: one asked for again is placed on the object it stood on.
     fn rig_over<const N: usize>(paths: [&str; N], text: &str, config_path: PathBuf) -> TestRig {
         std::fs::write(&config_path, text).expect("write the config");
         let config = Loader::read(&config_path).expect("the config is taken");
-        let engine = idle(&config, paths).into_engine();
-        let mut rig = rig_for(config, config_path);
-        rig.driver.engine = engine;
+        let harness = idle(&config, paths);
+        let mut watcher = MockFsWatcher::new();
+        for (path, stat) in harness.watcher().bound() {
+            watcher.serve(path, stat);
+        }
+        let mut rig = rig_with(watcher, config, config_path);
+        rig.driver.engine = harness.into_engine();
         rig
     }
 
@@ -1094,10 +1096,10 @@ actions = [{{ exec = ["true"] }}]
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let written = r#"events = ["structure", "content"]"#;
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[written]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[written]), config_path);
             let held = watch(&rig, "w").id();
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[written, r#"settle = "2s""#]));
+            reload_to(&mut rig, &block("w", "/w", &[written, r#"settle = "2s""#]));
             let w = watch(&rig, "w");
             assert_eq!(
                 (w.id(), w.settle_spec().settle),
@@ -1106,7 +1108,7 @@ actions = [{{ exec = ["true"] }}]
             );
 
             let per_file = [written, r#"settle = "2s""#, r#"scope = "per-stable-file""#];
-            reload_to(&mut rig, &block("w", "/srv/w", &per_file));
+            reload_to(&mut rig, &block("w", "/w", &per_file));
             let w = watch(&rig, "w");
             assert_eq!(
                 (w.id(), scope(w)),
@@ -1122,7 +1124,7 @@ actions = [{{ exec = ["true"] }}]
         fn an_edit_of_the_path_a_scan_setting_or_events_replaces_the_watch() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/", "/srv/v/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/", "/v/"], &block("w", "/w", &[]), config_path);
             let mut held = watch(&rig, "w").id();
 
             // Each edit adds its knob to the ones before it; the first moves the path alone.
@@ -1133,7 +1135,7 @@ actions = [{{ exec = ["true"] }}]
                 ("events", Some(r#"events = ["content"]"#)),
             ] {
                 knobs.extend(knob);
-                reload_to(&mut rig, &block("w", "/srv/v", &knobs));
+                reload_to(&mut rig, &block("w", "/v", &knobs));
                 let replaced = watch(&rig, "w").id();
                 assert_ne!(replaced, held, "an edit of {edit} replaces the watch");
                 held = replaced;
@@ -1146,10 +1148,10 @@ actions = [{{ exec = ["true"] }}]
         fn a_scope_edit_with_events_left_out_replaces_the_watch() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
             let held = watch(&rig, "w").id();
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[r#"scope = "per-stable-file""#]));
+            reload_to(&mut rig, &block("w", "/w", &[r#"scope = "per-stable-file""#]));
             let w = watch(&rig, "w");
             assert_eq!(
                 (w.id() == held, events(w)),
@@ -1164,11 +1166,11 @@ actions = [{{ exec = ["true"] }}]
         fn a_settle_edit_that_moves_the_default_max_settle_applies_in_place() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let five = block("w", "/srv/w", &[r#"settle = "5m""#]);
-            let mut rig = rig_over(["/srv/w/"], &five, config_path);
+            let five = block("w", "/w", &[r#"settle = "5m""#]);
+            let mut rig = rig_over(["/w/"], &five, config_path);
             let held = watch(&rig, "w").id();
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "20m""#]));
+            reload_to(&mut rig, &block("w", "/w", &[r#"settle = "20m""#]));
             let w = watch(&rig, "w");
             assert_eq!(
                 (w.id(), max_settle(w)),
@@ -1182,10 +1184,10 @@ actions = [{{ exec = ["true"] }}]
         fn events_written_as_their_default_leave_the_watch_as_it_was() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
             let held = watch(&rig, "w").id();
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[r#"events = ["structure", "content"]"#]));
+            reload_to(&mut rig, &block("w", "/w", &[r#"events = ["structure", "content"]"#]));
             assert_eq!(watch(&rig, "w").id(), held);
         }
 
@@ -1195,13 +1197,13 @@ actions = [{{ exec = ["true"] }}]
         fn an_edit_of_a_dynamic_watchs_pattern_or_a_scan_setting_replaces_it() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let logs = block("logs", "/srv/*/log", &[]);
-            let mut rig = rig_over(["/srv/a/log/"], &logs, config_path);
+            let logs = block("logs", "/w/*/log", &[]);
+            let mut rig = rig_over(["/w/a/log/"], &logs, config_path);
             let mut held = watch(&rig, "logs").id();
 
             for (edit, knobs) in [("the pattern", &[][..]), ("a scan setting", &["hidden = true"])]
             {
-                reload_to(&mut rig, &block("logs", "/srv/*/logs", knobs));
+                reload_to(&mut rig, &block("logs", "/w/*/logs", knobs));
                 let replaced = watch(&rig, "logs").id();
                 assert_ne!(replaced, held, "an edit of {edit} replaces the dynamic watch");
                 held = replaced;
@@ -1214,14 +1216,14 @@ actions = [{{ exec = ["true"] }}]
         fn a_block_held_off_in_the_file_attaches_as_last_edited_once_enabled() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let held_off = block("w", "/srv/w", &["enabled = false"]);
-            let mut rig = rig_over(["/srv/w/"], &held_off, config_path);
+            let held_off = block("w", "/w", &["enabled = false"]);
+            let mut rig = rig_over(["/w/"], &held_off, config_path);
             assert!(rig.driver.engine.watch("w").is_none(), "the file holds it off");
 
-            reload_to(&mut rig, &block("w", "/srv/w", &["enabled = false", r#"settle = "2s""#]));
+            reload_to(&mut rig, &block("w", "/w", &["enabled = false", r#"settle = "2s""#]));
             assert!(rig.driver.engine.watch("w").is_none(), "an edit while held off is no attach");
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "2s""#]));
+            reload_to(&mut rig, &block("w", "/w", &[r#"settle = "2s""#]));
             assert_eq!(
                 watch(&rig, "w").settle_spec().settle,
                 Duration::from_secs(2),
@@ -1235,14 +1237,14 @@ actions = [{{ exec = ["true"] }}]
         fn a_watch_enabled_after_its_block_was_edited_attaches_as_edited() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
             let held = watch(&rig, "w").id();
             let mut client = ipc_connect(&rig);
             let disable = WireRequest::Disable { name: CompactString::const_new("w") };
             let reply = ipc_round_trip(&mut rig, &mut client, &disable);
             assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "2s""#]));
+            reload_to(&mut rig, &block("w", "/w", &[r#"settle = "2s""#]));
             assert!(rig.driver.engine.watch("w").is_none(), "a reload leaves it held off");
 
             let mut client = ipc_connect(&rig);
@@ -1263,13 +1265,13 @@ actions = [{{ exec = ["true"] }}]
         fn a_watch_enabled_after_the_file_held_its_block_off_answers_toml_disabled() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
             let mut client = ipc_connect(&rig);
             let disable = WireRequest::Disable { name: CompactString::const_new("w") };
             let reply = ipc_round_trip(&mut rig, &mut client, &disable);
             assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
 
-            reload_to(&mut rig, &block("w", "/srv/w", &["enabled = false"]));
+            reload_to(&mut rig, &block("w", "/w", &["enabled = false"]));
 
             let mut client = ipc_connect(&rig);
             let enable = WireRequest::Enable { name: CompactString::const_new("w") };
@@ -1293,7 +1295,7 @@ actions = [{{ exec = ["true"] }}]
                     r#"
 [[watch]]
 name    = "logs"
-path    = "/srv/{{a,b}}/access.log"
+path    = "/w/{{a,b}}/access.log"
 actions = [{{ exec = ["{exec}"] }}]
 "#
                 )
@@ -1301,7 +1303,7 @@ actions = [{{ exec = ["{exec}"] }}]
             // What the config's first attach leaves: the template's walk found both matches and
             // minted a watch each.
             let mut rig =
-                rig_over(["/srv/a/access.log", "/srv/b/access.log"], &runs("true"), config_path);
+                rig_over(["/w/a/access.log", "/w/b/access.log"], &runs("true"), config_path);
             let template = watch(&rig, "logs").id();
             // The template's matches, in id order.
             let matches = |engine: &Engine| -> Vec<WatchId> {
@@ -1348,10 +1350,10 @@ actions = [{{ exec = ["{exec}"] }}]
         fn a_path_edited_across_the_patterns_boundary_replaces_the_watch_each_way() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
             let mut held = watch(&rig, "w").id();
 
-            for (path, dynamic) in [("/srv/w/*", true), ("/srv/w", false)] {
+            for (path, dynamic) in [("/w/*", true), ("/w", false)] {
                 reload_to(&mut rig, &block("w", path, &[]));
                 let w = watch(&rig, "w");
                 assert_eq!(
@@ -1369,7 +1371,7 @@ actions = [{{ exec = ["{exec}"] }}]
         fn a_file_the_daemon_refuses_leaves_its_config_and_every_watch_as_they_were() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
             let config = rig.driver.loader.current_config().clone();
             let held = watch(&rig, "w").id();
 
@@ -1417,9 +1419,9 @@ actions = [{{ exec = ["{exec}"] }}]
         fn a_reload_once_a_stop_has_begun_is_refused_and_takes_nothing() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let taken = block("w", "/srv/w", &[]);
-            let mut rig = rig_over(["/srv/w/"], &taken, config_path);
-            let added = taken + &block("v", "/srv/w", &[]);
+            let taken = block("w", "/w", &[]);
+            let mut rig = rig_over(["/w/"], &taken, config_path);
+            let added = taken + &block("v", "/w", &[]);
             std::fs::write(rig.driver.loader.path(), added).expect("write the config");
             rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
 
@@ -1443,10 +1445,10 @@ actions = [{{ exec = ["{exec}"] }}]
         fn a_watch_renamed_at_rest_starts_from_the_tree_it_finds() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/w/"], &block("a", "/srv/w", &[]), config_path);
+            let mut rig = rig_over(["/w/"], &block("a", "/w", &[]), config_path);
             let stood = watch(&rig, "a").id();
 
-            reload_to(&mut rig, &block("b", "/srv/w", &[]));
+            reload_to(&mut rig, &block("b", "/w", &[]));
             assert!(rig.driver.engine.watch("a").is_none(), "the old name leaves");
             let b = watch(&rig, "b");
             assert_eq!(
@@ -1462,9 +1464,9 @@ actions = [{{ exec = ["{exec}"] }}]
         fn a_watch_added_at_the_seat_an_edited_watch_leaves_takes_no_tree_of_it() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/srv/x/f"], &block("z", "/srv/x", &[]), config_path);
+            let mut rig = rig_over(["/x/f"], &block("z", "/x", &[]), config_path);
 
-            let edited = block("a", "/srv/x", &[]) + &block("z", "/srv/x", &["hidden = true"]);
+            let edited = block("a", "/x", &[]) + &block("z", "/x", &["hidden = true"]);
             reload_to(&mut rig, &edited);
             for name in ["a", "z"] {
                 let arrived = watch(&rig, name);
@@ -1480,11 +1482,11 @@ actions = [{{ exec = ["{exec}"] }}]
         fn two_watches_trading_paths_at_rest_both_start_from_the_tree_they_find() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let traded = block("a", "/srv/x", &[]) + &block("b", "/srv/y", &[]);
-            let mut rig = rig_over(["/srv/x/f", "/srv/y/g"], &traded, config_path);
+            let traded = block("a", "/x", &[]) + &block("b", "/y", &[]);
+            let mut rig = rig_over(["/x/f", "/y/g"], &traded, config_path);
             let stood = watch(&rig, "b").id();
 
-            reload_to(&mut rig, &(block("a", "/srv/y", &[]) + &block("b", "/srv/x", &[])));
+            reload_to(&mut rig, &(block("a", "/y", &[]) + &block("b", "/x", &[])));
             let a = watch(&rig, "a");
             assert_eq!(
                 (a.id() == stood, a.label()),
@@ -1502,11 +1504,11 @@ actions = [{{ exec = ["{exec}"] }}]
         fn a_reload_that_moves_no_watch_and_a_toggle_of_one_say_nothing_of_the_others() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
-            let kept = block("kept", "/srv/w", &[]);
-            let logs = block("logs", "/srv/*/log", &[]);
-            let toggled = block("toggled", "/srv/w", &[r#"settle = "1s""#]);
+            let kept = block("kept", "/v", &[]);
+            let logs = block("logs", "/w/*/log", &[]);
+            let toggled = block("toggled", "/v", &[r#"settle = "1s""#]);
             let text = format!("{kept}{logs}{toggled}");
-            let mut rig = rig_over(["/srv/w/", "/srv/a/log/"], &text, config_path);
+            let mut rig = rig_over(["/v/", "/w/a/log/"], &text, config_path);
             let numbers = |rig: &TestRig| [watch(rig, "kept").id(), watch(rig, "logs").id()];
             let held = numbers(&rig);
             let mut stream = subscribe(&mut rig, None, Vec::new());
@@ -1714,8 +1716,7 @@ actions   = [{{ exec = ["true"] }}]
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
         let held = rig.driver.engine.watch(CONFIG_WATCH).expect("the file's own watch").id();
         let mut stream = subscribe(&mut rig, None, Vec::new());
-        let added =
-            "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
+        let added = "[[watch]]\nname = \"w\"\npath = \"/w\"\nactions = [{ exec = [\"true\"] }]\n";
         std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
 
         rig.driver.forward(concluded, now);
@@ -1747,8 +1748,7 @@ actions   = [{{ exec = ["true"] }}]
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
         let mut stream = subscribe(&mut rig, None, vec![DiagnosticTag::WatchAttached]);
-        let added =
-            "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
+        let added = "[[watch]]\nname = \"w\"\npath = \"/w\"\nactions = [{ exec = [\"true\"] }]\n";
         std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
 
         rig.driver.forward(concluded, now);
@@ -2394,10 +2394,10 @@ actions   = [{{ exec = ["true"] }}]
         let w = r#"
 [[watch]]
 name    = "w"
-path    = "/srv/w"
+path    = "/w"
 actions = [{ exec = ["true"] }]
 "#;
-        let mut rig = rig_over(["/srv/w/"], w, config_path.clone());
+        let mut rig = rig_over(["/w/"], w, config_path.clone());
         let config = rig.driver.loader.current_config().clone();
         let held = rig.driver.engine.watch("w").expect("the start holds the watch").id();
         std::fs::write(&config_path, format!("{w}settle = \"500ms\"\nmax_settle = \"1s\"\n"))

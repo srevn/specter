@@ -478,6 +478,11 @@ impl DiskWatcher {
         self.held_at(path.as_ref()).map(|(_, object)| object.events)
     }
 
+    /// Each path a watch is held at, beside the stat it was bound with.
+    pub fn bound(&self) -> impl Iterator<Item = (&Path, EntryStat)> {
+        self.held.values().map(|object| (object.path.as_ref(), object.stat))
+    }
+
     /// Each path a watch is held at, in path order.
     #[must_use]
     pub fn held(&self) -> Vec<&Path> {
