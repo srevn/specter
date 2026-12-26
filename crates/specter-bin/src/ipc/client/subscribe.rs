@@ -31,9 +31,7 @@ use crate::ipc::wire::WireLine;
 
 /// Live subscription over a daemon connection: post-ack, ready for streamed [`WireLine`] reads.
 ///
-/// Drops the underlying [`UnixStream`] on `drop`. The daemon's mio reactor observes the peer-side
-/// close on the next read drain and terminates the corresponding per-conn entry, dropping the
-/// subscriber from the fan-out map on the same tick. No explicit "unsubscribe" verb is required.
+/// Its drop closes the connection, which ends the subscription: no verb does.
 ///
 /// `line_buf` is the reused inbound line buffer — [`Self::read_next`] clears it before each
 /// [`BufRead::read_line`] so the per-event allocation collapses to zero after the first read sizes

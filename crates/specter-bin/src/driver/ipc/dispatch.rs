@@ -2,7 +2,6 @@
 //! response back to the one loop that queues it.
 
 use super::conns::StreamFilter;
-use super::hub::ReadOutcome;
 use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
@@ -49,65 +48,20 @@ impl From<RequestRefusal> for ResponsePayload {
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Drain the per-conn readiness this tick into IPC verb dispatches.
-    ///
-    /// Walks every per-conn Token in `read_tokens`, asks the [`super::Hub`] to pull bytes off the
-    /// kernel buffer into LF-delimited line chunks, and dispatches each line through
-    /// [`Self::on_request`]. The two termination semantics are distinguished by the [`ReadOutcome`]
-    /// return:
-    ///
-    /// - [`ReadOutcome::PeerGone`] (EOF or unrecoverable read error) ⇒ unconditional
-    ///   [`super::Hub::terminate_conn`]. Any pending write-queue bytes are wasted because the peer's
-    ///   read end has closed.
-    /// - [`ReadOutcome::Continue`] ⇒ pair with [`super::Hub::try_terminate_if_idle`]. The read drain
-    ///   may have armed `close_after_flush` (oversize line, or over-cap read accumulator); the
-    ///   handler loop may have enqueued response bytes; the queue state at this point is the conn's
-    ///   settled state for the tick. If armed AND empty, the conn terminates inline. If armed AND
-    ///   non-empty, [`super::Hub::drain_writable`] handles the terminate on the flush edge.
-    ///
-    /// A read-side `Err` from the Hub is the "no conn for token" shape — a tick-body bug that
-    /// nonetheless terminates the (presumably already-gone) conn defensively.
-    ///
-    /// Write-side termination (peer-gone observed during a `drain_writable` call, or a
-    /// `close_after_flush` that flushed cleanly) lives on the tick's WRITABLE pass — that pass
-    /// terminates directly via [`super::Hub::terminate_conn`] because it doesn't need any IPC handler
-    /// state.
-    pub(in crate::driver) fn drain_ipc_lines(&mut self, read_tokens: &[Token], now: Instant) {
-        for &token in read_tokens {
-            // Per-conn line buffer — re-allocated each loop iteration because the line bytes are
-            // consumed by serde during dispatch (no benefit to reuse). `Vec<Vec<u8>>` keeps the
-            // line-framing explicit; `Vec<u8>` would force a re-scan for LFs at every dispatch.
-            let mut lines: Vec<Vec<u8>> = Vec::new();
-            let outcome = match self.ipc.read_conn_into_lines(token, &mut lines) {
-                Ok(o) => o,
-                Err(error) => {
-                    tracing::debug!(?token, ?error, "ipc read pipeline failed; closing conn");
-                    self.ipc.terminate_conn(token);
-                    continue;
-                }
-            };
-            for line in lines {
-                let response =
-                    self.on_request(token, &line, now).unwrap_or_else(ResponsePayload::from);
-                // Queued before anything more is said: a client this request subscribed is sent its
-                // ack first.
-                let _ = self.ipc.enqueue_response(token, &response);
-            }
-            match outcome {
-                ReadOutcome::Continue => {
-                    // Handler loop above may have pushed response bytes into the queue; the close-arm
-                    // may have been set by the read drain's oversize-line guard.
-                    // try_terminate_if_idle resolves the four combinations into the right action.
-                    self.ipc.try_terminate_if_idle(token);
-                }
-                ReadOutcome::PeerGone => {
-                    self.ipc.terminate_conn(token);
-                }
-            }
+    /// Serve the clients for this tick: answer the next request of each, then write what the tick
+    /// queued for each, the responses and its steps' lines ([`super::Hub::flush`]).
+    pub(in crate::driver) fn serve_clients(&mut self, now: Instant) {
+        for (token, request) in self.ipc.take_requests() {
+            let response =
+                self.on_request(token, &request, now).unwrap_or_else(ResponsePayload::from);
+            // Queued before anything more is said: a client this request subscribed is sent its ack
+            // first.
+            self.ipc.conn_mut(token).respond(&response);
         }
+        self.ipc.flush();
     }
 
-    /// Do what the client of `token` asks in `line`, and hand its response back.
+    /// Do what the client of `token` asks in `request`, and hand its response back.
     ///
     /// The parse is strict ([`parse_strict`]): a misspelt key (`{"op":"subscribe","names":"build"}`)
     /// is refused as a line that is no JSON is.
@@ -117,10 +71,9 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// actuator. The verbs that read, and a subscribe, which moves nothing of the engine's, are
     /// answered still, so a client can follow the stop.
     fn on_request(
-        &mut self, token: Token, line: &[u8], now: Instant,
+        &mut self, token: Token, request: &[u8], now: Instant,
     ) -> Result<ResponsePayload, RequestRefusal> {
-        let line = line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
-        let request = parse_strict(line).map_err(|error| RequestRefusal {
+        let request = parse_strict(request).map_err(|error| RequestRefusal {
             code: WireErrorCode::Malformed,
             error: format!("json parse: {error}"),
         })?;
@@ -194,14 +147,12 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         &mut self, token: Token, name: Option<&str>, tags: Vec<DiagnosticTag>,
     ) -> Result<ResponsePayload, RequestRefusal> {
         let watch = name.map(|name| self.find_watch(name).map(WatchAccount::id)).transpose()?;
-        self.ipc
-            .conn_mut(token)
-            .expect("a connection stands while its lines are answered")
-            .subscribe(StreamFilter { watch, tags })
-            .map_err(|_| RequestRefusal {
+        self.ipc.conn_mut(token).subscribe(StreamFilter { watch, tags }).map_err(|_| {
+            RequestRefusal {
                 code: WireErrorCode::AlreadySubscribed,
                 error: "conn already in subscribe mode".into(),
-            })?;
+            }
+        })?;
         Ok(ResponsePayload::SubscribeAck { id: watch })
     }
 

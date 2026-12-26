@@ -575,7 +575,6 @@ mod tests {
                 (WireErrorCode::TomlDisabled, "toml_disabled"),
                 (WireErrorCode::ReloadRefused, "reload_refused"),
                 (WireErrorCode::Busy, "busy"),
-                (WireErrorCode::ResponseTooBig, "response_too_big"),
                 (WireErrorCode::Malformed, "malformed"),
                 (WireErrorCode::AlreadySubscribed, "already_subscribed"),
                 (WireErrorCode::ShuttingDown, "shutting_down"),

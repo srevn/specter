@@ -16,15 +16,11 @@
 //!    stream. The Reactor's Poll selector is still live at this moment (the
 //!    [`crate::driver::EngineDriver`] field order places `ipc` before `reactor`), so the deregister
 //!    calls succeed against the underlying selector via this server's [`Registry`] clone. Errors
-//!    are best-effort: `NotFound` is benign on a stream whose fd was already closed by a prior
-//!    `terminate_conn`.
+//!    are best-effort.
 //! 2. **`listener`** drops — closes the bound socket fd; any racing client connect that observed
 //!    the listener now sees the socket gone before any other server state is torn down.
-//! 3. **`conns`** drops — each [`super::conns::ConnState`]'s stream Drop fires; the corresponding
-//!    mio-side registration was explicitly deregistered above so a `ConnState` reaching Drop without
-//!    going through `terminate_conn` does not strand a registration. The conn map is the only path
-//!    that removes entries — the audit grep `conns.remove\|conns.drain` returns only
-//!    [`Hub::terminate_conn`].
+//! 3. **`conns`** drops — each connection's stream closes, deregistered above; one that ended before
+//!    was deregistered as it did ([`Hub::flush`]).
 //! 4. **`registry`** drops — the [`Registry::try_clone()`] handle releases one Arc-reference on the
 //!    underlying selector. The Reactor's Poll still holds the other reference; the selector closes
 //!    when Reactor drops.
@@ -32,10 +28,11 @@
 //! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
 //!    neither registered.
 
-use super::conns::{self, ConnRole, ConnState, PushOutcome};
-use crate::ipc::framing::{InfallibleSerialize, MAX_LINE_BYTES, encode_line};
+use super::conns::ConnState;
+use crate::ipc::framing::{MAX_LINE_BYTES, encode_line};
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode};
 use crate::ipc::wire::WireLine;
+use mio::net::UnixStream;
 use mio::{Interest, Registry, Token};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -43,14 +40,9 @@ use std::fs::File;
 use std::io;
 use std::time::{Duration, Instant};
 
-/// First per-conn Token value. Chosen well above the static set so a new static Source can be added
-/// (Token(5..0xFF) are reserved) without migrating per-conn allocation; the gap also makes a
-/// debug-mode `assert!(token.0 >= TOKEN_CONN_BASE)` in per-conn arms a cheap structural check against
-/// accidental static-token aliasing.
-///
-/// Defined here (not in `reactor.rs`) because allocation is an Hub concern; the reactor dispatch
-/// arm imports it for the per-conn catch-all match.
-pub(in crate::driver) const TOKEN_CONN_BASE: usize = 0x100;
+/// The first connection's [`Token`], past every static source's (`crate::driver::reactor`), with
+/// room between for more of those.
+const TOKEN_CONN_BASE: usize = 0x100;
 
 /// Concurrent IPC client cap. Bound by the operator hand-control envelope (one engineer typically
 /// holds ≤2 sessions: a `tail` and a verb shell); the cap survives mostly as a denial-of-service
@@ -69,19 +61,13 @@ pub(crate) struct Hub {
     /// the bind fd then means any racing client connect sees the socket gone before any per-conn
     /// teardown reaches the kernel.
     listener: mio::net::UnixListener,
-    /// Per-conn state map. `BTreeMap` over `HashMap`: the conn count is small (≤[`MAX_IPC_CONNS`])
-    /// and `BTreeMap` carries no random state for the iteration order — the dispatch loop walks in
-    /// Token order, which makes test assertions deterministic without extra sort calls.
+    /// The live connections, served in the order they came: a token is minted past every other.
     conns: BTreeMap<Token, ConnState>,
-    /// Cloned [`Registry`] handle pointing at the same underlying selector as the Reactor's Poll.
-    /// Used for per-conn `register` / `reregister` / `deregister`; the clone lets the per-call
-    /// ergonomics stay clean (no `&Registry` parameter threading). Dropped after `conns` so the
-    /// deregister calls in `Drop::drop` have a live registry to reach.
+    /// The Reactor's own registry, by a clone of its handle: the listener's registration and each
+    /// connection's are made through it. Dropped after `conns` so the deregister calls in
+    /// `Drop::drop` have a live registry to reach.
     registry: Registry,
-    /// Monotone counter for fresh per-conn Token allocation. Starts at [`TOKEN_CONN_BASE`];
-    /// [`Self::allocate_conn_token`] panics loudly via `checked_add` on the unreachable `usize`
-    /// overflow edge — a silent wrap would alias a new accept against the static-token set and
-    /// misroute kernel events.
+    /// The next connection's token ([`Self::allocate_conn_token`]).
     next_conn_token: usize,
     /// A descriptor held to be given up for each accept ([`Self::drain_accept`]): none while another
     /// thread holds the slot it gave up.
@@ -89,71 +75,6 @@ pub(crate) struct Hub {
     /// Until when an accept error that stands holds the listener back; none while its accepts
     /// succeed.
     paused_until: Option<Instant>,
-}
-
-/// Outcome of one [`Hub::enqueue_response`] call.
-///
-/// The Hub-side wrapper around [`super::conns::ConnState::push_response`] threads the per-conn
-/// capacity verdict back along with a "conn-not-in-map" signal.
-#[must_use]
-#[derive(Debug, Eq, PartialEq)]
-pub(in crate::driver) enum EnqueueOutcome {
-    /// Bytes pushed into the `write_queue`; will flush on the next WRITABLE drain.
-    Accepted,
-    /// Response did not fit under the per-conn accept cap. The arm emitted a structured
-    /// [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err line into the per-conn reserve
-    /// and armed `close_after_flush`; the next [`Hub::drain_writable`] flushes the Err (and any prior
-    /// queued bytes) and terminates the conn at the flush-empty edge.
-    Refused,
-    /// `token` is not in the conn map — the caller addressed a conn that closed between an earlier
-    /// point in this tick and the enqueue (a read drain that observed EOF terminated it, or a write
-    /// failure removed it).
-    ConnGone,
-}
-
-/// Outcome of one [`Hub::read_conn_into_lines`] call.
-///
-/// The two variants distinguish the termination semantics the read drain triggers:
-///
-/// - `Continue` — the read end is alive (or pending). The caller processes any drained lines and
-///   then pairs with [`Hub::try_terminate_if_idle`] in case an oversize-line guard armed
-///   `close_after_flush` against an empty queue.
-/// - `PeerGone` — peer EOF or a non-recoverable read transport error. The caller terminates the conn
-///   unconditionally; any pending write-queue bytes are wasted because the peer's read end has
-///   closed.
-#[must_use]
-#[derive(Debug, Eq, PartialEq)]
-pub(in crate::driver) enum ReadOutcome {
-    Continue,
-    PeerGone,
-}
-
-/// Outcome of one [`Hub::drain_writable`] call.
-///
-/// Three discriminants — the tick's WRITABLE pass needs to know not only "does this conn keep going"
-/// but also "did the conn vanish mid-tick" (the read drain may have terminated it earlier this tick,
-/// in which case the WRITABLE pass's reach is a benign no-op).
-///
-/// The three discriminants are:
-/// - `Continue` ⇒ keep going,
-/// - `Terminate` ⇒ caller terminates,
-/// - `ConnGone` ⇒ conn already gone.
-///
-/// Lifting the three states into one enum makes the tick-side match total without an
-/// `io::ErrorKind::NotFound` arm masquerading as a transport error. Any other transport error folds
-/// into `Terminate` — the conn is closed by the same path either way.
-#[must_use]
-#[derive(Debug, Eq, PartialEq)]
-pub(in crate::driver) enum DrainWritableOutcome {
-    /// Queue still has bytes, OR queue empty without close-flag. The tick keeps the conn open; mio
-    /// re-arming happens at end-of-tick via [`Hub::arm_writable_interests`].
-    Continue,
-    /// Queue empty + `close_after_flush` set, OR a transport-level write error. The caller terminates
-    /// the conn via [`Hub::terminate_conn`].
-    Terminate,
-    /// `token` no longer in the conn map — the read drain earlier this tick already terminated it.
-    /// The caller silently skips (the mio-side registration is gone too).
-    ConnGone,
 }
 
 impl Hub {
@@ -266,19 +187,23 @@ impl Hub {
         }
     }
 
-    /// Until when an accept error that stands holds the listener back: the driver's poll is bounded
-    /// by it, and [`Self::drain_accept`] reads the listener again once it has passed.
+    /// Until when an accept error that stands holds the listener back: [`Self::drain_accept`] reads
+    /// it again once that has passed.
     pub(in crate::driver) const fn paused_until(&self) -> Option<Instant> {
         self.paused_until
     }
 
-    /// Take `stream` as a live connection, registered for reads; one that cannot be registered is
-    /// dropped.
-    fn admit(&mut self, stream: mio::net::UnixStream) {
+    /// When the hub is next due a tick that no wake brings: at once while a connection's request
+    /// stands read ([`ConnState::is_due`]), else as the listener's pause ends.
+    pub(in crate::driver) fn next_due(&self, now: Instant) -> Option<Instant> {
+        if self.conns.values().any(ConnState::is_due) { Some(now) } else { self.paused_until }
+    }
+
+    /// Take `stream` as a live connection; one that cannot be registered is dropped.
+    fn admit(&mut self, stream: UnixStream) {
         let token = self.allocate_conn_token();
-        let mut conn = ConnState::new(stream, token);
-        match self.registry.register(&mut conn.stream, token, Interest::READABLE) {
-            Ok(()) => {
+        match ConnState::new(stream, token, &self.registry) {
+            Ok(conn) => {
                 self.conns.insert(token, conn);
             }
             Err(error) => tracing::warn!(?token, ?error, "ipc connection unregistrable; dropped"),
@@ -304,14 +229,9 @@ impl Hub {
         }
     }
 
-    /// Mint a fresh per-conn [`Token`]. Monotone from [`TOKEN_CONN_BASE`].
-    ///
-    /// `checked_add` is loud on the unreachable overflow edge: `usize::MAX - TOKEN_CONN_BASE` accepts
-    /// is &gt;10^18 on 64-bit, so hitting the panic requires either an inflation bug at the caller
-    /// (the accept loop somehow runs without ever terminating a conn) or hardware running long enough
-    /// to outlive every realistic deployment. A loud panic on the unreachable edge beats a silent
-    /// wrap-and-alias against the static token set (which would collide a new accept with
-    /// `TOKEN_WATCHER` / `TOKEN_SIGNAL` and route fs events into the conn dispatch arm).
+    /// Mint the next connection's [`Token`], from [`TOKEN_CONN_BASE`] on, none twice: it keys the
+    /// connection, and one minted again would take the place of another client's. More accepts than
+    /// a `usize` counts is no daemon's life, and panics.
     const fn allocate_conn_token(&mut self) -> Token {
         let raw = self.next_conn_token;
         self.next_conn_token = raw
@@ -320,28 +240,12 @@ impl Hub {
         Token(raw)
     }
 
-    /// Queue `line` for every subscriber conn that takes it, encoded once, where one first does.
+    /// Queue `line` for each client whose subscription takes it, encoded once, where one first does:
+    /// each connection is lent one cell ([`ConnState::push_line`]). A storm's lines, said once a
+    /// change, cost a subscriber that takes none of them a filter's read apiece, where an encode
+    /// costs more than the step that said the line.
     ///
-    /// Subscriber storage IS the per-conn map: every conn whose role is
-    /// [`super::conns::ConnRole::Sub`] is a subscriber, the stream's filter and back-pressure marker
-    /// accumulator live on the role payload, and the line bytes are pushed directly into
-    /// [`ConnState::write_queue`] on the reactor thread — no envelope, no worker-thread re-serialize
-    /// hop.
-    ///
-    /// **A line is its own time.** A subscriber that drops `line` opens its missed window at the
-    /// line's `at`, which the window's `_missed` marker carries when it flushes.
-    ///
-    /// **One serialize per dispatch, and none for a line no conn takes.** Every conn is lent one
-    /// cell: the first whose filter takes the line encodes it there, and the rest append those bytes
-    /// ([`super::conns::ConnState::push_line`], which owns each conn's verdict: close, role, filter,
-    /// capacity, marker flush). A storm's lines, said once a change, cost a subscriber that takes
-    /// none of them a filter's read apiece, where an encode costs more than the step that said the
-    /// line.
-    ///
-    /// **Interest re-arming is deferred** to [`Self::arm_writable_interests`], which runs once at
-    /// the end of the tick's drain pass. Per-tick byte pushes therefore translate into one interest
-    /// rearm per ready conn rather than N (one per `dispatch_to_subscribers` call) — the
-    /// re-registration syscall amortizes across the whole tick.
+    /// A tick's lines leave in one write a client, as it ends ([`Self::flush`]).
     pub(in crate::driver) fn dispatch_to_subscribers(&mut self, line: &WireLine<'_>) {
         let bytes = OnceCell::new();
         for conn in self.conns.values_mut() {
@@ -349,341 +253,51 @@ impl Hub {
         }
     }
 
-    /// `true` iff at least one conn in the map is in [`super::conns::ConnRole::Sub`] role — i.e.,
-    /// at least one operator `tail` / `wait` session is live and would receive fan-out lines from
-    /// [`Self::dispatch_to_subscribers`].
-    ///
-    /// Composed by [`crate::driver::EngineDriver::forward_diagnostics`] once per `StepOutput` so
-    /// the no-subscriber common path skips the per-emission clock read, its rendering and the line
-    /// entirely. The walk is bounded above by [`MAX_IPC_CONNS`] enum-discriminator reads — well below
-    /// the syscall + timestamp-render allocation it saves per emission.
+    /// Whether any client has subscribed: where none has, a step's lines are given no time and made
+    /// no [`WireLine`] of.
     pub(in crate::driver) fn has_any_subscriber(&self) -> bool {
-        self.conns.values().any(|c| matches!(c.role, ConnRole::Sub { .. }))
+        self.conns.values().any(ConnState::is_subscribed)
     }
 
-    /// Borrow a per-conn state mutably by [`Token`]. Returns `None` if the conn closed between the
-    /// tick's drain and the caller's reach (e.g., an oversize line set `close_after_flush`, the flush
-    /// completed, and `terminate_conn` ran).
-    ///
-    /// Used by the IPC dispatcher's `Subscribe` arm ([`ConnState::subscribe`]).
-    pub(in crate::driver) fn conn_mut(&mut self, token: Token) -> Option<&mut ConnState> {
-        self.conns.get_mut(&token)
+    /// The next request of each client that has one to be taken ([`ConnState::take_request`]): one
+    /// a client, so that one which asks on holds the loop for one response a tick. Every connection
+    /// is read, whichever woke the poll, as the watcher is.
+    pub(super) fn take_requests(&mut self) -> Vec<(Token, Vec<u8>)> {
+        self.conns
+            .iter_mut()
+            .filter_map(|(&token, conn)| Some((token, conn.take_request()?)))
+            .collect()
     }
 
-    /// Drain the per-conn read end into LF-delimited lines.
+    /// The connection of `token`, whose request this tick took: none ends before the tick's end.
+    pub(super) fn conn_mut(&mut self, token: Token) -> &mut ConnState {
+        self.conns.get_mut(&token).expect("a connection ends as a tick does")
+    }
+
+    /// The tick's last act for its clients: write what is queued for each, as far as it takes it at
+    /// once, and have the poll wake each connection for what it waits for from here
+    /// ([`ConnState::wait`]). Waits on no client.
     ///
-    /// Edge-triggered: loops `read(2)` until `WouldBlock`. EOF (`Ok(0)`) returns
-    /// [`ReadOutcome::PeerGone`] so the caller terminates unconditionally. `Interrupted` retries;
-    /// any other read error returns `PeerGone` too (the peer-side is gone, no further bytes will
-    /// arrive).
-    ///
-    /// Complete lines are sliced off the front of `conn.read_buf` via `drain(..=newline)` (one
-    /// allocation per line, no tail copy). Each line carries its trailing `\n` — the dispatcher trims
-    /// it once before serde sees the bytes (mirroring `BufRead::read_line`'s convention).
-    ///
-    /// **Oversize line guard.** A line exceeding [`MAX_LINE_BYTES`] is structurally hostile (an
-    /// operator IPC verb is a small JSON object: a name and a few words). The guard arms
-    /// `close_after_flush` via [`super::conns::ConnState::arm_close_after_flush`], breaks the line
-    /// loop, and returns [`ReadOutcome::Continue`] — the caller pairs this with
-    /// `try_terminate_if_idle` (so an armed-close + empty-queue terminates inline rather than
-    /// lingering for a WRITABLE edge that will never come) AND lets `drain_writable` flush any
-    /// partially-queued response bytes before teardown.
-    ///
-    /// **Read-accumulator size guard.** A peer streaming bytes without ever emitting an LF would
-    /// grow `read_buf` unboundedly across ticks — every tick more bytes arrive, no LF, no line gets
-    /// dispatched, no post-process termination fires. The post-loop check on `read_buf.len()` arms
-    /// `close_after_flush` for that case; the same `try_terminate_if_idle` pairing terminates the
-    /// conn at end-of-tick.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(NotFound)` only if `token` is not in the conn map — that would be a tick-body
-    /// bug (we drain tokens that arrived this tick; if the conn isn't there, we never accepted it).
-    /// All transport-level read failures map to `Ok(ReadOutcome::PeerGone)` so the caller's terminate
-    /// path is uniform.
-    pub(in crate::driver) fn read_conn_into_lines(
-        &mut self, token: Token, out: &mut Vec<Vec<u8>>,
-    ) -> io::Result<ReadOutcome> {
-        use std::io::Read;
-        let conn = self.conns.get_mut(&token).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("ipc read: no conn for {token:?}"))
-        })?;
-        let mut buf = [0u8; 4096];
-        let mut peer_gone = false;
-        loop {
-            match conn.stream.read(&mut buf) {
-                Ok(0) => {
-                    peer_gone = true;
-                    break;
-                }
-                Ok(n) => conn.read_buf.extend_from_slice(&buf[..n]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => {
-                    tracing::debug!(?token, ?error, "ipc read failed; closing conn");
-                    peer_gone = true;
-                    break;
-                }
-            }
-        }
-        while let Some(newline) = conn.read_buf.iter().position(|&b| b == b'\n') {
-            // `drain(..=newline)` consumes the inclusive prefix in O(n) — the tail of `read_buf`
-            // shifts forward once per line. For the steady-state "one verb per line" cadence the
-            // tail is empty, so the shift is a no-op.
-            let line: Vec<u8> = conn.read_buf.drain(..=newline).collect();
-            if line.len() > MAX_LINE_BYTES {
-                tracing::warn!(
+    /// The one place a connection ends, where its client is gone or it is over: out of the poll,
+    /// then out of the map, which closes its socket.
+    pub(super) fn flush(&mut self) {
+        let registry = &self.registry;
+        self.conns.retain(|&token, conn| {
+            let Err(error) = conn.flush().and_then(|()| conn.wait(token, registry)) else {
+                return true;
+            };
+            match error.kind() {
+                // Its client has asked its last, and has all it asked for: an end like any other.
+                io::ErrorKind::UnexpectedEof => {}
+                io::ErrorKind::InvalidData => tracing::warn!(
                     ?token,
-                    len = line.len(),
-                    "ipc request line exceeds MAX_LINE_BYTES; closing conn",
-                );
-                conn.arm_close_after_flush();
-                break;
+                    "ipc request line exceeds {MAX_LINE_BYTES} bytes; connection closed"
+                ),
+                _ => tracing::debug!(?token, ?error, "ipc client gone; connection closed"),
             }
-            out.push(line);
-        }
-        if conn.read_buf.len() > MAX_LINE_BYTES {
-            tracing::warn!(
-                ?token,
-                buffered = conn.read_buf.len(),
-                "ipc read accumulator exceeds MAX_LINE_BYTES with no LF; closing conn",
-            );
-            conn.arm_close_after_flush();
-        }
-        Ok(if peer_gone { ReadOutcome::PeerGone } else { ReadOutcome::Continue })
-    }
-
-    /// Serialize a response value and append the JSON line to the conn's `write_queue` (the trailing
-    /// `\n` is added by [`encode_line`]; framing is line-delimited).
-    ///
-    /// Capacity-gated via [`super::conns::ConnState::push_response`]: if the projected queue length
-    /// would exceed [`super::conns::ACCEPT_CAP`] (the soft cap, sitting
-    /// [`super::conns::RESPONSE_TOO_BIG_RESERVE`] bytes below
-    /// [`super::conns::WRITE_QUEUE_HIGH_WATER`]), the queue is left untouched, `close_after_flush`
-    /// is armed, and this returns [`EnqueueOutcome::Refused`]. The refusal arm then emits a
-    /// structured [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err line into the per-conn
-    /// reserve via [`super::conns::ConnState::push_error_in_reserve`] — the reserve's existence
-    /// guarantees the Err line fits regardless of queue state, so the operator branches on
-    /// `response_too_big` instead of decoding an `UnexpectedEof`. With the Err line queued, the conn
-    /// is no longer idle, so the trailing [`Self::try_terminate_if_idle`] is a structural no-op;
-    /// the next WRITABLE drain flushes the Err and observes `close_after_flush` at the flush-empty
-    /// edge. The path converges with the queue-non-empty case: the in-flight bytes drain, then the
-    /// Err drains, then the conn terminates.
-    ///
-    /// The cap-class signal vocabulary now matches the accept-cap's `Err { code: Busy }` shape
-    /// ([`Self::drain_accept`]'s cap arm): both cap surfaces emit a closed-vocabulary structured
-    /// token before close. Operator scripts decode either with one wire-stable `code` field.
-    ///
-    /// The `T: InfallibleSerialize` bound is the structural floor for the serializer-cannot-fail
-    /// claim — every call site passes a type whose marker impl carries an audit of its serialize
-    /// tree, so the wrapper's `expect` lives at the contract source in [`crate::ipc::framing`] rather
-    /// than scattered as one-off `.expect("…")` strings at every enqueue arm.
-    pub(in crate::driver) fn enqueue_response<T: InfallibleSerialize>(
-        &mut self, token: Token, response: &T,
-    ) -> EnqueueOutcome {
-        let bytes = encode_line(response);
-        // Scope the conn borrow so the post-push reaches into &mut self cleanly on the Refused arm.
-        // PushOutcome is Copy, so the binding outlives the borrow without effort.
-        let outcome = match self.conns.get_mut(&token) {
-            Some(conn) => conn.push_response(&bytes),
-            None => return EnqueueOutcome::ConnGone,
-        };
-        match outcome {
-            PushOutcome::Accepted => EnqueueOutcome::Accepted,
-            PushOutcome::Refused => {
-                tracing::warn!(
-                    ?token,
-                    response_len = bytes.len(),
-                    accept_cap = conns::ACCEPT_CAP,
-                    "ipc response over accept cap; emitting ResponseTooBig + arming close",
-                );
-                let error_payload = ResponsePayload::Err {
-                    code: WireErrorCode::ResponseTooBig,
-                    error: format!(
-                        "response of {} bytes exceeds per-conn cap of {} bytes",
-                        bytes.len(),
-                        conns::ACCEPT_CAP,
-                    ),
-                };
-                let error_bytes = encode_line(&error_payload);
-                // push_response just refused (so conn was in the map and close_after_flush is armed).
-                // The same &mut self borrow continues here — nothing between the two reaches has
-                // had the opportunity to remove the entry. The reserve invariant (ACCEPT_CAP +
-                // RESPONSE_TOO_BIG_RESERVE = WRITE_QUEUE_HIGH_WATER) makes push_error_in_reserve
-                // total.
-                self.conns
-                    .get_mut(&token)
-                    .expect(
-                        "conn was in map at push_response — same &mut self.conns borrow continues",
-                    )
-                    .push_error_in_reserve(&error_bytes);
-                // No-op once the Err line populated the queue (queue is no longer empty) — a
-                // defensive call against the unreachable queue-empty post-condition costs one map
-                // lookup and a flag read.
-                self.try_terminate_if_idle(token);
-                EnqueueOutcome::Refused
-            }
-        }
-    }
-
-    /// Terminate `token` iff the conn is armed for close AND the `write_queue` is empty (nothing
-    /// left to flush). Returns `true` on terminate, `false` otherwise (queue still holding bytes,
-    /// close not armed, or conn already gone).
-    ///
-    /// Called from [`crate::driver::EngineDriver::drain_ipc_lines`] after a conn's lines are
-    /// processed — the post-process pass folds in any response bytes the handler may have pushed,
-    /// so the queue state at THIS point is the conn's settled state for the tick. The read drain's
-    /// oversize-line guard arms `close_after_flush` without queueing anything, so an armed guard
-    /// against an empty queue terminates inline here rather than waiting for a WRITABLE edge that
-    /// will never come.
-    ///
-    /// Also called defensively at the tail of [`Self::enqueue_response`]'s Refused arm. There the
-    /// structured `ResponseTooBig` Err line populates the queue ahead of this call, so the
-    /// `write_queue.is_empty()` precondition does not hold and the call is a structural no-op; the
-    /// flush-then-terminate path on the next WRITABLE drain handles teardown uniformly with the
-    /// queue-non-empty case.
-    ///
-    /// Termination needs the cloned [`Registry`] to deregister the stream, which is why this lives
-    /// on Hub rather than on `ConnState`.
-    pub(in crate::driver) fn try_terminate_if_idle(&mut self, token: Token) -> bool {
-        let should_terminate =
-            self.conns.get(&token).is_some_and(|c| c.close_after_flush && c.write_queue.is_empty());
-        if should_terminate {
-            self.terminate_conn(token);
-        }
-        should_terminate
-    }
-
-    /// Drain the conn's `write_queue` to the kernel non-blockingly.
-    ///
-    /// Edge-triggered: loops `write(2)` against the queue's front slice until `WouldBlock`, the queue
-    /// empties, or the peer is gone. `Interrupted` retries; an `Ok(0)` is treated as "no progress
-    /// this iteration" and breaks the loop (the next WRITABLE edge re-enters).
-    ///
-    /// **Queue-empty bookkeeping.** When the queue empties:
-    /// 1. If `close_after_flush` is set (oversize line, over-water response, etc.), return
-    ///    [`DrainWritableOutcome::Terminate`] so the caller runs `terminate_conn` — the
-    ///    reregister-to-READABLE is short-circuited (the conn is about to be deregistered entirely).
-    ///    The arm-for-close → drain → close sequence guarantees the last queued bytes reach the wire
-    ///    before teardown.
-    /// 2. Otherwise re-register the conn with `READABLE` only — the WRITABLE interest was a transient
-    ///    "drain me" flag; leaving it armed against an empty queue would have mio fire on every
-    ///    socket-send-buffer-room edge.
-    ///
-    /// Three-state return ([`DrainWritableOutcome`]) — `Continue` (keep the conn open), `Terminate`
-    /// (caller closes), `ConnGone` (already terminated this tick; benign no-op). Any non-`WouldBlock`
-    /// write error folds into `Terminate`; a re-register failure on the queue-empty edge does the
-    /// same (the conn's fd is somehow gone, which means the next read-or-write would fail anyway;
-    /// close it now).
-    pub(in crate::driver) fn drain_writable(&mut self, token: Token) -> DrainWritableOutcome {
-        use std::io::Write;
-        let Some(conn) = self.conns.get_mut(&token) else {
-            return DrainWritableOutcome::ConnGone;
-        };
-        while !conn.write_queue.is_empty() {
-            // `as_slices().0` is the contiguous front slice — no need to defragment for the write.
-            // `VecDeque::drain(..written)` peels off the consumed prefix in O(n) (the tail shifts
-            // forward); under steady-state the queue is small and the shift is negligible.
-            let front = conn.write_queue.as_slices().0;
-            match conn.stream.write(front) {
-                Ok(0) => break,
-                Ok(written) => {
-                    conn.write_queue.drain(..written);
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => {
-                    tracing::debug!(?token, ?error, "ipc write failed; closing conn");
-                    return DrainWritableOutcome::Terminate;
-                }
-            }
-        }
-        if conn.write_queue.is_empty() {
-            // Close-after-flush short-circuits the reregister: the caller terminates the conn on
-            // `Terminate`, which deregisters the stream entirely — re-registering with READABLE-only
-            // first would be a wasted syscall on the close-after-flush edge.
-            if conn.close_after_flush {
-                return DrainWritableOutcome::Terminate;
-            }
-            if let Err(error) =
-                self.registry.reregister(&mut conn.stream, token, Interest::READABLE)
-            {
-                tracing::debug!(?token, ?error, "ipc reregister-to-READABLE failed; closing");
-                return DrainWritableOutcome::Terminate;
-            }
-        }
-        DrainWritableOutcome::Continue
-    }
-
-    /// Remove a conn from the map, deregistering its mio source first so no straggler event for this
-    /// Token reaches the dispatch loop after teardown.
-    ///
-    /// The deregister-before-drop discipline matches mio's "deregister explicitly before drop"
-    /// contract — a `ConnState::stream` that drops without going through this function would strand
-    /// a registration, and the next `poll` would fire events against a Token whose conn has gone
-    /// (silent miss; harmless in practice but technically a programmer-error).
-    ///
-    /// Deregister errors are logged at debug — the most common cause is "fd already closed" (a write
-    /// failure earlier in the tick); the path is best-effort, the next `terminate_conn` for the same
-    /// Token would be a `None` on the map.
-    ///
-    /// Audit grep: `conns.remove\|conns.drain` returns only this function — the single removal path
-    /// keeps the deregister-before-drop discipline structurally enforced.
-    pub(in crate::driver) fn terminate_conn(&mut self, token: Token) {
-        let Some(mut conn) = self.conns.remove(&token) else {
-            return;
-        };
-        if let Err(error) = self.registry.deregister(&mut conn.stream) {
-            tracing::debug!(?token, ?error, "ipc deregister failed (fd likely already closed)");
-        }
-        // `conn` drops here — `ConnState::stream`'s Drop closes the fd; the read/write buffers drop
-        // their allocations.
-    }
-
-    /// Walk every conn and re-register the mio interest to include `WRITABLE` for any conn with
-    /// pending bytes.
-    ///
-    /// Called once at the end of the tick's drain pass — see [`Self::dispatch_to_subscribers`] for
-    /// the "amortize one rearm across the whole tick" rationale. A conn whose queue is empty stays
-    /// at `READABLE` only (the disarm happens in `drain_writable` when the queue empties via a
-    /// successful write).
-    ///
-    /// # Per-conn failure isolation
-    ///
-    /// A failed `reregister` on a single conn (the conn's fd is gone or an out-of-band deregister
-    /// beat us to it) terminates that conn and continues the walk; the daemon stays alive. The
-    /// per-tick failure footprint is therefore at most one conn per failing reregister, never the
-    /// whole reactor.
-    ///
-    /// Failures are deferred to a post-loop drain so the inner walk can mutate per-conn fields
-    /// (`reregister` borrows `&mut conn.stream`) without conflicting with the
-    /// [`Self::terminate_conn`] removal it would otherwise need to fire inline. Same shape as
-    /// [`Self::drain_writable`]'s `DrainWritableOutcome::Terminate` arm — single-conn failure ⇒
-    /// single-conn termination, not daemon shutdown.
-    pub(in crate::driver) fn arm_writable_interests(&mut self) {
-        // Collect the tokens that failed; `Vec::new()` doesn't allocate until the first `push`, so
-        // the steady-state cost is zero for the happy path.
-        let mut to_terminate: Vec<Token> = Vec::new();
-        for conn in self.conns.values_mut() {
-            if conn.write_queue.is_empty() {
-                continue;
-            }
-            if let Err(error) = self.registry.reregister(
-                &mut conn.stream,
-                conn.token,
-                Interest::READABLE | Interest::WRITABLE,
-            ) {
-                tracing::debug!(
-                    token = ?conn.token,
-                    ?error,
-                    "ipc writable-interest rearm failed; terminating conn",
-                );
-                to_terminate.push(conn.token);
-            }
-        }
-        for token in to_terminate {
-            self.terminate_conn(token);
-        }
+            conn.deregister(registry);
+            false
+        });
     }
 }
 
@@ -695,7 +309,7 @@ fn spare() -> Option<File> {
 /// Refuse a client the daemon cannot take: one non-blocking write of a [`WireErrorCode::Busy`] line
 /// saying why — `WouldBlock` against a peer whose receive buffer is full leaves it no bytes, and
 /// the reactor never blocks — then the connection closes.
-fn refuse(mut stream: mio::net::UnixStream, why: &str) {
+fn refuse(mut stream: UnixStream, why: &str) {
     use std::io::Write;
     let refusal = ResponsePayload::Err { code: WireErrorCode::Busy, error: why.into() };
     let _ = stream.write(&encode_line(&refusal));
@@ -711,15 +325,13 @@ impl Drop for Hub {
     /// field order places `ipc` before `reactor`), so the deregister calls reach the same kernel-side
     /// state the registrations created.
     ///
-    /// Errors are best-effort. `NotFound` is benign on a stream whose fd was already closed by a
-    /// prior `terminate_conn`. A non-`NotFound` error here is a programmer-error worth knowing about
-    /// but not worth panicking — Drop must not unwind. The log channel may already be gone at this
+    /// Errors are best-effort: Drop must not unwind, and the log channel may already be gone at this
     /// teardown phase, which is fine: the next process boot re-creates everything against a fresh
     /// selector regardless.
     fn drop(&mut self) {
         let _ = self.registry.deregister(&mut self.listener);
         for conn in self.conns.values_mut() {
-            let _ = self.registry.deregister(&mut conn.stream);
+            conn.deregister(&self.registry);
         }
         // Field-order drop (listener → conns → registry → counter) runs after this method returns.
     }

@@ -52,15 +52,7 @@ fn open(socket: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-/// Serialise a [`WireRequest`] to a single LF-delimited line and write it in one [`Write::write_all`]
-/// call.
-///
-/// The atomic single-write matters for framing correctness: a partial write would leave the daemon
-/// parsing half a JSON object next time the conn is readable, and serde's compact serializer (used
-/// by [`encode_line`]) emits the object without internal newlines so the daemon's LF-splitter only
-/// ever sees the trailing frame delimiter. The wrapper's [`crate::ipc::framing::InfallibleSerialize`]
-/// bound asserts the `Vec<u8>`-build cannot fail for [`WireRequest`] (audited at the impl site in
-/// [`crate::ipc::protocol`]), so the only fallible step here is [`Write::write_all`].
+/// Write `request` whole, as one line ([`encode_line`]).
 pub(crate) fn write_request(stream: &mut UnixStream, request: &WireRequest) -> io::Result<()> {
     stream.write_all(&encode_line(request))
 }

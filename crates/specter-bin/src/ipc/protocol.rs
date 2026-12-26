@@ -159,17 +159,6 @@ pub(crate) enum WireErrorCode {
     /// The daemon cannot take the connection: its cap of concurrent operator clients is reached, or
     /// it has no descriptor free.
     Busy,
-    /// Daemon refused a response whose serialized bytes would exceed the per-conn write-queue accept
-    /// cap. Symmetric with [`Self::Busy`]: both are cap-class failures, both close the conn after
-    /// the structured Err line flushes, both let operator scripts branch on a single
-    /// closed-vocabulary token rather than parsing an `UnexpectedEof`.
-    ///
-    /// Emitted by [`crate::driver::Hub::enqueue_response`]'s Refused arm; the structured line is
-    /// queued into the per-conn reserve (sized so the Err always fits regardless of queue state)
-    /// and `close_after_flush` is armed by the upstream `push_response`. The `error` field carries
-    /// the byte counts as `response of N bytes exceeds per-conn cap of M bytes`, renderable verbatim
-    /// by the operator client.
-    ResponseTooBig,
     /// Request line failed JSON parse, or carries an unknown `op`.
     Malformed,
     /// `subscribe` on a connection whose client had subscribed: the first subscription stands.
@@ -195,7 +184,6 @@ specter_core::words!(WireErrorCode {
     TomlDisabled: "toml_disabled",
     ReloadRefused: "reload_refused",
     Busy: "busy",
-    ResponseTooBig: "response_too_big",
     Malformed: "malformed",
     AlreadySubscribed: "already_subscribed",
     ShuttingDown: "shutting_down"

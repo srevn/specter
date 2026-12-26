@@ -51,9 +51,20 @@ next one starts.
 ## Wire format
 
 JSONL over the UNIX socket: one request per line, one response per line,
-newline-delimited. Every parse is strict — unknown fields and unknown
-verb tags are rejected (`malformed` error code) rather than silently
-ignored. The `specter` client's own verbs are the reference consumer.
+newline-delimited; a client's last request needs no newline. Every parse
+is strict — unknown fields and unknown verb tags are rejected (`malformed`
+error code) rather than silently ignored. The `specter` client's own verbs
+are the reference consumer.
+
+A connection may ask more than once. Its requests are done and answered in
+turn, each once the response before it is written, so read what you ask
+for: a client that does not read waits, and keeps its place, one of eight,
+until it reads or closes. It may send 256 KiB of requests ahead of what it
+reads, and its own write blocks past that. One that closes before it has
+read may leave every request behind its first undone. A client that has
+asked its last may shut its write side, as macOS's `nc -U` does where its
+input ends: it reads its responses, and then the end. A request longer than
+256 KiB ends its connection with no answer.
 
 ## Verbs
 
@@ -487,7 +498,6 @@ A failed verb returns a structured error:
 | `toml_disabled`      | `enable` cleared the override but the watch is TOML-disabled.    |
 | `reload_refused`     | `reload` found a config the daemon refuses; `error` says why, and the running config stays. |
 | `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
-| `response_too_big`   | Serialized response exceeds the per-conn write cap.              |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |
 | `already_subscribed` | A connection that had subscribed asked to subscribe again.      |
 | `shutting_down`      | Daemon is winding down; mutating verbs refused, reads still work.|
@@ -499,9 +509,10 @@ during graceful shutdown so operators can observe the daemon's exit.
 
 `tail` and `wait` each turn their connection into a subscription: from
 its answer on, the daemon writes each line the subscription takes to the
-connection. A connection subscribes once: a second subscribe on it
-answers `already_subscribed`. A subscribe may name a watch (`name`) and
-tags (`tags`); its answer carries the watch's number where it named one
+connection, until the client closes it or shuts its write side. A
+connection subscribes once: a second subscribe on it answers
+`already_subscribed`. A subscribe may name a watch (`name`) and tags
+(`tags`); its answer carries the watch's number where it named one
 (`{"kind":"subscribe_ack","id":<id>}`).
 
 A subscription that names a watch receives the lines about that watch

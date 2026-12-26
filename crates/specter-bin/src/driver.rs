@@ -277,8 +277,7 @@ mod tests {
     //! a real bound socket on a tempdir path.
 
     use super::WakingSink;
-    use super::ipc::conns::ACCEPT_CAP;
-    use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
+    use super::ipc::hub::MAX_IPC_CONNS;
     use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
@@ -741,6 +740,31 @@ settle    = "50ms"
         }
     }
 
+    /// `Subscribe` stays accessible after the driver observes shutdown — its mutation is bin-local
+    /// (flipping `conn.role`) and does not touch engine state. Operators can `specter tail` a
+    /// wind-down to observe the actuator's grace + reap-drain diagnostics.
+    #[test]
+    fn ipc_subscribe_allowed_mid_shutdown() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_started(config, config_path);
+
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        assert!(rig.driver.first_termination.is_some());
+
+        let mut client = ipc_connect(&rig);
+        let reply = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Subscribe { name: None, tags: Vec::new() },
+        );
+        match reply {
+            ResponsePayload::SubscribeAck { id: None } => {}
+            other => panic!("expected SubscribeAck(None) mid-shutdown, got {other:?}"),
+        }
+    }
+
     /// The actuator's end once a termination has begun the stop is the stop asked for: the tick
     /// stops, and says nothing of it.
     #[test]
@@ -803,219 +827,379 @@ settle    = "50ms"
         );
     }
 
-    // ============================================================
-    // Bounded accept loop — cap-hit re-arm under EPOLLET
-    // ============================================================
+    mod clients {
+        //! Whom the hub takes, and how each is served: a request at a time, in the order asked.
 
-    /// A burst of clients past the accepts of one tick is drained across ticks, though no client
-    /// connects after it to report the listener again: the cap's worth are answered, and each past
-    /// it is told it is refused. Once they have gone, as many more are answered.
-    #[test]
-    fn a_burst_of_clients_past_a_ticks_accepts_is_drained_across_ticks() {
-        // The first tick takes the cap's worth and refuses as many, its bound; the listener it
-        // registers again brings the rest, who are refused.
-        const CLIENTS: usize = 3 * MAX_IPC_CONNS;
+        use super::*;
+        use crate::ipc::framing::{MAX_LINE_BYTES, encode_line};
+        use crossbeam::channel::TryRecvError;
+        use std::net::Shutdown;
 
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut clients: Vec<_> = (0..CLIENTS).map(|_| ipc_connect(&rig)).collect();
+        /// How long a client waits on the daemon before it calls it deaf.
+        const PATIENCE: Duration = Duration::from_secs(5);
 
-        // A listener queues its clients first in, first out (xnu `bsd/kern/uipc_socket2.c` and
-        // FreeBSD `sys/kern/uipc_socket.c` `soisconnected`, Linux `net/unix/af_unix.c`
-        // `unix_stream_connect`), so the first to connect are the ones taken.
-        let (taken, refused) = clients.split_at_mut(MAX_IPC_CONNS);
-        for client in taken {
-            let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
+        /// The most ticks a client's few requests and the wake that ends a span come to
+        /// ([`ticks_within`]): a daemon that spins takes thousands.
+        const AT_REST: usize = 5;
+
+        /// Set the soft open-file limit to `soft`, the hard one kept. A test process is its own:
+        /// nextest runs each test in a process of its own, and the limit is the process's.
+        fn set_open_file_limit(soft: rlim_t) {
+            let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+            setrlimit(Resource::RLIMIT_NOFILE, soft, hard).expect("setrlimit");
+        }
+
+        /// A client of the rig's that writes `requests` in one go and has read no answer yet.
+        fn ask(rig: &TestRig, requests: &[WireRequest]) -> UnixStream {
+            let mut client = ipc_connect(rig);
+            let lines: Vec<u8> = requests.iter().flat_map(encode_line).collect();
+            client.write_all(&lines).expect("write the requests");
+            client
+        }
+
+        /// The kind of each line in `sent`, a response's or a stream's.
+        fn kinds(sent: &[u8]) -> Vec<String> {
+            let kind = |line: &[u8]| {
+                let line: serde_json::Value = serde_json::from_slice(line).expect("a line is JSON");
+                let kind =
+                    line.get("kind").or_else(|| line.get("diag")).expect("a line says its kind");
+                kind.as_str().expect("a kind is a word").to_owned()
+            };
+            sent.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()).map(kind).collect()
+        }
+
+        /// The kinds of the lines `client` has been sent and not read.
+        fn read_kinds(client: &mut UnixStream) -> Vec<String> {
+            let mut sent = Vec::new();
+            let _ = client.read_to_end(&mut sent);
+            kinds(&sent)
+        }
+
+        /// How often the rig ticks within `span`, by the wakes that come of themselves: once, by
+        /// the wake that ends it, where the daemon is at rest.
+        fn ticks_within(rig: &mut TestRig, span: Duration) -> usize {
+            let start = Instant::now();
+            let waker = rig.driver.reactor.wake_handle();
+            let bound = std::thread::spawn(move || {
+                std::thread::sleep(span);
+                waker.wake().expect("the reactor wakes");
+            });
+            let mut ticks = 0;
+            while start.elapsed() < span {
+                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
+                ticks += 1;
+            }
+            bound.join().expect("the bound's thread ends");
+            ticks
+        }
+
+        /// Run `act`, a client's part, on a thread of its own, the rig ticking meanwhile by the wakes
+        /// that brings and by no other, and hand back its answer. Where the daemon is deaf to the
+        /// client, the client's own timeout ends it ([`PATIENCE`]).
+        fn play<T: Send + 'static>(
+            rig: &mut TestRig, act: impl FnOnce() -> T + Send + 'static,
+        ) -> T {
+            let (tx, rx) = crossbeam::channel::bounded(1);
+            let sink = WakingSink::new(tx, rig.driver.reactor.wake_handle());
+            std::thread::spawn(move || sink.send(act()));
+            loop {
+                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
+                match rx.try_recv() {
+                    Ok(answer) => return answer,
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => panic!("the client's thread has panicked"),
+                }
+            }
+        }
+
+        /// What `client` reads to its end, the rig ticking by the wakes its reads bring.
+        fn read_to_end(rig: &mut TestRig, mut client: UnixStream) -> Vec<u8> {
+            play(rig, move || {
+                client.set_read_timeout(Some(PATIENCE)).expect("set read timeout");
+                let mut sent = Vec::new();
+                client.read_to_end(&mut sent).expect("the daemon hears its client read");
+                sent
+            })
+        }
+
+        /// A config whose `list` is longer than any socket holds: the watch `w`, and a row for each
+        /// of many the file holds off.
+        fn config_with_a_long_list() -> Config {
+            let names: Vec<String> = (0..2000).map(|row| format!("held-off-{row:04}")).collect();
+            let held_off = names.iter().map(|name| (name.as_str(), "/w", false));
+            config_from_watches(&held_off.chain([("w", "/w", true)]).collect::<Vec<_>>())
+        }
+
+        /// A burst of clients past the accepts of one tick is drained across ticks, though no client
+        /// connects after it to report the listener again: the cap's worth are answered, and each
+        /// past it is told it is refused. Once they have gone, as many more are answered.
+        #[test]
+        fn a_burst_of_clients_past_a_ticks_accepts_is_drained_across_ticks() {
+            // The first tick takes the cap's worth and refuses as many, its bound; the listener it
+            // registers again brings the rest, who are refused.
+            const CLIENTS: usize = 3 * MAX_IPC_CONNS;
+
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, config_path);
+            let mut clients: Vec<_> = (0..CLIENTS).map(|_| ipc_connect(&rig)).collect();
+
+            // A listener queues its clients first in, first out (xnu `bsd/kern/uipc_socket2.c` and
+            // FreeBSD `sys/kern/uipc_socket.c` `soisconnected`, Linux `net/unix/af_unix.c`
+            // `unix_stream_connect`), so the first to connect are the ones taken.
+            let (taken, refused) = clients.split_at_mut(MAX_IPC_CONNS);
+            for client in taken {
+                let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
+                assert!(
+                    matches!(reply, ResponsePayload::Status(_)),
+                    "one taken is answered: {reply:?}"
+                );
+            }
+            for client in refused {
+                let reply = run_until_response(&mut rig, client);
+                assert!(
+                    matches!(reply, Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })),
+                    "a client past the cap is refused busy: {reply:?}",
+                );
+            }
+
+            // A tick reads that they have gone, after its accepts.
+            drop(clients);
+            wake_reactor(&rig);
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            let mut clients: Vec<_> = (0..MAX_IPC_CONNS).map(|_| ipc_connect(&rig)).collect();
+            for client in &mut clients {
+                let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
+                assert!(
+                    matches!(reply, ResponsePayload::Status(_)),
+                    "each place is free: {reply:?}"
+                );
+            }
+        }
+
+        /// A client that connects when no descriptor is free is refused with a busy line, and the
+        /// daemon lives to answer the next.
+        #[test]
+        fn a_client_with_no_descriptor_free_is_refused_busy_and_the_next_answered() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, config_path);
+
+            let mut refused = ipc_connect(&rig);
+            set_open_file_limit(256);
+            let held: Vec<std::fs::File> =
+                std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+            wake_reactor(&rig);
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
+            assert!(
+                matches!(
+                    run_until_response(&mut rig, &mut refused),
+                    Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })
+                ),
+                "the client is told it was refused",
+            );
+            assert_eq!(
+                refused.read(&mut [0]).expect("the refused client reads on"),
+                0,
+                "then the end"
+            );
+
+            drop(held);
+            let mut next = ipc_connect(&rig);
+            let reply = ipc_round_trip(&mut rig, &mut next, &WireRequest::Status);
             assert!(
                 matches!(reply, ResponsePayload::Status(_)),
-                "one taken is answered: {reply:?}"
+                "the next client is answered: {reply:?}"
             );
         }
-        for client in refused {
-            let reply = run_until_response(&mut rig, client);
+
+        /// An accept that goes on failing holds the listener back a pause at a time, where reading
+        /// it at once would spin the driver; once the error clears, the client still queued is taken
+        /// and answered. Not on macOS, where an accept that finds no descriptor drops its connection,
+        /// so none is left queued.
+        #[cfg(not(target_os = "macos"))]
+        #[test]
+        fn an_accept_error_that_stands_is_waited_out_a_pause_at_a_time() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, config_path);
+
+            let mut queued = ipc_connect(&rig);
+            let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+            // Below what the rig holds, so no open succeeds, the spare's given up or not.
+            set_open_file_limit(8);
+            let ticks = ticks_within(&mut rig, Duration::from_millis(600));
+            assert!((3..=12).contains(&ticks), "{ticks} ticks in 600 ms, for one a pause");
+
+            set_open_file_limit(soft);
+            let reply = ipc_round_trip(&mut rig, &mut queued, &WireRequest::Status);
             assert!(
-                matches!(reply, Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })),
-                "a client past the cap is refused busy: {reply:?}",
+                matches!(reply, ResponsePayload::Status(_)),
+                "the queued client is answered: {reply:?}"
             );
         }
 
-        // A tick reads that they have gone, after its accepts.
-        drop(clients);
-        wake_reactor(&rig);
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
-        let mut clients: Vec<_> = (0..MAX_IPC_CONNS).map(|_| ipc_connect(&rig)).collect();
-        for client in &mut clients {
-            let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
-            assert!(matches!(reply, ResponsePayload::Status(_)), "each place is free: {reply:?}");
+        /// A client that has asked its last and reads nothing costs the daemon nothing: its answer,
+        /// longer than its socket holds, waits with no tick, is sent whole as it reads, and then
+        /// the connection ends. Its request needs no newline.
+        #[test]
+        fn an_answer_nobody_reads_yet_waits_with_no_tick_and_comes_whole() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let mut rig = rig_for(config_with_a_long_list(), temp_dir.path().join("specter.toml"));
+            let mut client = ipc_connect(&rig);
+            client.write_all(br#"{"op":"list"}"#).expect("write the request");
+            client.shutdown(Shutdown::Write).expect("ask no more");
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+
+            assert!(ticks_within(&mut rig, Duration::from_millis(300)) <= AT_REST);
+
+            let sent = read_to_end(&mut rig, client);
+            assert_eq!(kinds(&sent), ["list"]);
+            assert!(sent.ends_with(b"\n") && sent.len() > 300_000, "whole: {} bytes", sent.len());
         }
-    }
 
-    /// Set the soft open-file limit to `soft`, the hard one kept. A test process is its own: nextest
-    /// runs each test in a process of its own, and the limit is the process's.
-    fn set_open_file_limit(soft: rlim_t) {
-        let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
-        setrlimit(Resource::RLIMIT_NOFILE, soft, hard).expect("setrlimit");
-    }
+        /// What a client asks is done in its turn, once the response before it is written: a watch
+        /// it disables behind a `list` it has not read stands until it has. Each request is answered,
+        /// in the order asked.
+        #[test]
+        fn what_a_client_asks_behind_an_answer_it_has_not_read_is_done_in_its_turn() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_started(config_with_a_long_list(), config_path);
+            let disable = WireRequest::Disable { name: CompactString::const_new("w") };
+            let client = ask(&rig, &[WireRequest::List, disable, WireRequest::Status]);
+            client.shutdown(Shutdown::Write).expect("ask no more");
 
-    /// A client that connects when no descriptor is free is refused with a busy line, and the daemon
-    /// lives to answer the next.
-    #[test]
-    fn a_client_with_no_descriptor_free_is_refused_busy_and_the_next_answered() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
+            assert!(ticks_within(&mut rig, Duration::from_millis(300)) <= AT_REST);
+            assert!(rig.driver.engine.watch("w").is_some(), "its turn has not come");
 
-        let mut refused = ipc_connect(&rig);
-        set_open_file_limit(256);
-        let held: Vec<std::fs::File> =
-            std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
-        wake_reactor(&rig);
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
-        assert!(
-            matches!(
-                run_until_response(&mut rig, &mut refused),
-                Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })
-            ),
-            "the client is told it was refused",
-        );
-        assert_eq!(refused.read(&mut [0]).expect("the refused client reads on"), 0, "then the end");
+            assert_eq!(kinds(&read_to_end(&mut rig, client)), ["list", "ok", "status"]);
+            assert!(rig.driver.engine.watch("w").is_none(), "its turn came");
+        }
 
-        drop(held);
-        let mut next = ipc_connect(&rig);
-        let reply = ipc_round_trip(&mut rig, &mut next, &WireRequest::Status);
-        assert!(
-            matches!(reply, ResponsePayload::Status(_)),
-            "the next client is answered: {reply:?}"
-        );
-    }
+        /// A client may write thousands of requests before it reads an answer: they are read as they
+        /// come, so its write ends though its socket holds a fraction of them, and each is answered.
+        #[test]
+        fn a_batch_written_before_any_answer_is_read_is_answered_whole() {
+            const REQUESTS: usize = 2000;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            let mut client = ipc_connect(&rig);
 
-    /// An accept that goes on failing holds the listener back a pause at a time, where reading it
-    /// at once would spin the driver; once the error clears, the client still queued is taken and
-    /// answered. Not on macOS, where an accept that finds no descriptor drops its connection, so
-    /// none is left queued.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn an_accept_error_that_stands_is_waited_out_a_pause_at_a_time() {
-        use std::sync::mpsc::{self, RecvTimeoutError};
+            let sent = play(&mut rig, move || {
+                client.set_write_timeout(Some(PATIENCE)).expect("set write timeout");
+                client.set_read_timeout(Some(PATIENCE)).expect("set read timeout");
+                let batch = encode_line(&WireRequest::Status).repeat(REQUESTS);
+                client.write_all(&batch).expect("its write ends");
+                client.shutdown(Shutdown::Write).expect("ask no more");
+                let mut sent = Vec::new();
+                client.read_to_end(&mut sent).expect("the daemon hears its client read");
+                sent
+            });
 
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
+            assert_eq!(kinds(&sent), vec!["status"; REQUESTS]);
+        }
 
-        let mut queued = ipc_connect(&rig);
-        // A bound of its own, so a tick returns though nothing else is due: a wake 300 ms on, until
-        // the ticks are done.
-        let waker = rig.driver.reactor.wake_handle();
-        let (done, until_done) = mpsc::channel::<()>();
-        let bound = std::thread::spawn(move || {
-            while until_done.recv_timeout(Duration::from_millis(300))
-                == Err(RecvTimeoutError::Timeout)
-            {
-                waker.wake().expect("the reactor wakes");
+        /// Requests that come in one write are answered one a tick, the next tick at once while one
+        /// stands read, though nothing more comes to wake it; once the last is answered nothing is
+        /// due.
+        #[test]
+        fn requests_of_one_write_are_answered_one_a_tick() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            let mut client = ask(&rig, &[WireRequest::Status, WireRequest::List]);
+            for (answer, due) in [("status", Some(Duration::ZERO)), ("list", None)] {
+                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                assert_eq!(read_kinds(&mut client), [answer]);
+                assert_eq!(rig.driver.block_timeout(Instant::now()), due, "past the {answer}");
             }
-        });
-        let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
-        // Below what the rig holds, so no open succeeds, the spare's given up or not.
-        set_open_file_limit(8);
-        let start = Instant::now();
-        let mut ticks = 0;
-        while start.elapsed() < Duration::from_millis(600) {
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
-            ticks += 1;
         }
-        drop(done);
-        bound.join().expect("the bound's thread ends");
-        assert!(ticks <= 12, "{ticks} ticks in 600 ms: the driver spins on the listener");
 
-        set_open_file_limit(soft);
-        let reply = ipc_round_trip(&mut rig, &mut queued, &WireRequest::Status);
-        assert!(
-            matches!(reply, ResponsePayload::Status(_)),
-            "the queued client is answered: {reply:?}"
-        );
-    }
+        /// What a client asked behind a response it never read is not done once it has gone: of two
+        /// watches it disables in one write, and closes, the first alone is.
+        #[test]
+        fn what_a_client_that_has_gone_asked_after_its_first_request_is_not_done() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = config_from_watches(&[("a", "/a", true), ("b", "/b", true)]);
+            let mut rig = rig_started(config, temp_dir.path().join("specter.toml"));
+            let disable = |name| WireRequest::Disable { name: CompactString::const_new(name) };
+            drop(ask(&rig, &[disable("a"), disable("b")]));
 
-    // ============================================================
-    // arm_writable_interests per-conn failure isolation
-    // ============================================================
+            assert!(ticks_within(&mut rig, Duration::from_millis(300)) <= AT_REST);
+            assert!(rig.driver.engine.watch("a").is_none(), "the first is done");
+            assert!(rig.driver.engine.watch("b").is_some(), "the second is not");
+        }
 
-    #[test]
-    fn arm_writable_interests_signature_returns_unit_not_io_result() {
-        // Structural contract: the type system enforces that per-conn rearm failures CANNOT propagate
-        // as daemon shutdown. A regression that restored `-> io::Result<()>` would fail to type-check
-        // at the assignment below.
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
+        /// A client that subscribes is sent its ack before any line, though another's request, met
+        /// in the same tick, has the engine say one.
+        #[test]
+        fn a_subscriber_reads_its_ack_before_a_line_said_in_the_same_tick() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = config_from_watches(&[("w", "/w", true)]);
+            let mut rig = rig_started(config, temp_dir.path().join("specter.toml"));
+            let subscribe = WireRequest::Subscribe { name: None, tags: Vec::new() };
+            let mut subscriber = ask(&rig, &[subscribe]);
+            let disable = WireRequest::Disable { name: CompactString::const_new("w") };
+            let mut other = ask(&rig, &[disable]);
 
-        let _: () = rig.driver.ipc.arm_writable_interests();
-    }
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn arm_writable_interests_per_conn_failure_terminates_only_failing_conn() {
-        // Linux-only: there the kernel fails the rearm in any build, `EPOLL_CTL_MOD` answering ENOENT
-        // for a descriptor no longer registered (`fs/eventpoll.c do_epoll_ctl_file`). kqueue's
-        // `EV_ADD` registers it again, so on macOS only mio's debug-build association check would
-        // fail it. The cross-platform contract is the signature pinned by
-        // `arm_writable_interests_signature_returns_unit_not_io_result`.
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
+            assert_eq!(read_kinds(&mut other), ["ok"], "both are answered in the one tick");
+            assert_eq!(read_kinds(&mut subscriber), ["subscribe_ack", "watch_detached"]);
+        }
 
-        let _client_a = ipc_connect(&rig);
-        let _client_b = ipc_connect(&rig);
-        wake_reactor(&rig);
-        let _ = rig.driver.tick();
+        /// A line said to a subscriber holds up nothing it asks: a request that stands read is
+        /// answered in the tick that says the line, behind it.
+        #[test]
+        fn a_subscriber_is_answered_in_a_tick_that_says_it_a_line() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            let subscribe = WireRequest::Subscribe { name: None, tags: Vec::new() };
+            let mut client = ask(&rig, &[subscribe, WireRequest::Status]);
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            assert_eq!(read_kinds(&mut client), ["subscribe_ack"]);
 
-        let token_a = mio::Token(TOKEN_CONN_BASE);
-        let token_b = mio::Token(TOKEN_CONN_BASE + 1);
+            rig.driver.reactor.watcher_mut().inject_overflow();
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
-        // Push bytes so both conns are eligible for the rearm pass.
-        rig.driver.ipc.conn_mut(token_a).expect("A accepted").write_queue.push_back(b'x');
-        rig.driver.ipc.conn_mut(token_b).expect("B accepted").write_queue.push_back(b'x');
+            assert_eq!(read_kinds(&mut client), ["sensor_overflow", "status"]);
+        }
 
-        // Force a registry inconsistency on conn A: deregister its stream out-of-band, through a
-        // registry on the reactor's selector, leaving the conn entry in the map. The next
-        // `reregister` fails, exercising the defer-terminate path.
-        let registry = rig.driver.reactor.registry_clone().expect("registry clone");
-        let stream_a = &mut rig.driver.ipc.conn_mut(token_a).expect("A accepted").stream;
-        registry.deregister(stream_a).expect("deregister A");
-
-        rig.driver.ipc.arm_writable_interests();
-
-        assert!(rig.driver.ipc.conn_mut(token_a).is_none(), "conn A terminated on rearm failure");
-        assert!(rig.driver.ipc.conn_mut(token_b).is_some(), "conn B unaffected by A's failure");
-    }
-
-    /// `Subscribe` stays accessible after the driver observes shutdown — its mutation is bin-local
-    /// (flipping `conn.role`) and does not touch engine state. Operators can `specter tail` a
-    /// wind-down to observe the actuator's grace + reap-drain diagnostics.
-    #[test]
-    fn ipc_subscribe_allowed_mid_shutdown() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
-        assert!(rig.driver.first_termination.is_some());
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe { name: None, tags: Vec::new() },
-        );
-        match reply {
-            ResponsePayload::SubscribeAck { id: None } => {}
-            other => panic!("expected SubscribeAck(None) mid-shutdown, got {other:?}"),
+        /// A line longer than a request may be ends its connection with no answer, and the log warns
+        /// of it. A client that has asked its last ends its own with no word in the log.
+        #[test]
+        fn a_line_too_long_ends_its_connection_and_the_log_says_so() {
+            let too_long =
+                format!("ipc request line exceeds {MAX_LINE_BYTES} bytes; connection closed");
+            for (sent, warned) in [
+                (vec![b'x'; MAX_LINE_BYTES + 1], vec![(tracing::Level::WARN, too_long)]),
+                (encode_line(&WireRequest::Status), Vec::new()),
+            ] {
+                let temp_dir = tempfile::TempDir::new().unwrap();
+                let config = Config::from_str("").expect("empty config parses");
+                let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+                let mut client = ipc_connect(&rig);
+                client.set_nonblocking(true).expect("set nonblocking");
+                let log = MockLog::default();
+                tracing::subscriber::with_default(log.clone(), || {
+                    // A socket holds a part of it, and each tick reads what it holds.
+                    let mut left = sent.as_slice();
+                    while !left.is_empty() {
+                        left = &left[client.write(left).expect("the last tick read it empty")..];
+                        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                    }
+                    let _ = client.shutdown(Shutdown::Write);
+                    wake_reactor(&rig);
+                    assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                });
+                assert_eq!(log.take_lines(), warned, "{} bytes", sent.len());
+            }
         }
     }
 
@@ -1983,149 +2167,6 @@ actions   = [{{ exec = ["true"] }}]
         );
     }
 
-    /// An oversize response refused against a previously-empty queue queues the structured
-    /// [`WireErrorCode::ResponseTooBig`] Err line into the per-conn reserve, arms
-    /// `close_after_flush`, and then flushes-then-terminates on the next WRITABLE drain — the
-    /// cap-class signal lands on the wire ahead of the close.
-    ///
-    /// The convergence: with the Err line in the queue, `try_terminate_if_idle`'s queue-empty
-    /// precondition does not hold even when the prior queue was empty, so the empty-queue refusal
-    /// case takes the same flush-then-terminate path as the non-empty-queue case
-    /// ([`oversize_response_arms_close_then_flushes_then_terminates`]).
-    ///
-    /// Synthesises the oversize payload via a `ResponsePayload::Err` whose `error: String` is padded
-    /// past the cap; the serialized JSON envelope adds ~50 bytes of
-    /// `{"kind":"err","code":"…","error":"…"}` framing, so the padded payload comfortably exceeds
-    /// the cap with no need for a custom carrier or a `cfg(test)` constant override. The pre-padding
-    /// code value [`WireErrorCode::Busy`] is incidental — the test pins the cap-refusal mechanism,
-    /// not the inner Err vocabulary; the structured signal the Refused arm emits is a separate
-    /// `WireErrorCode::ResponseTooBig` line, asserted at the wire below.
-    #[test]
-    fn oversize_response_emits_response_too_big_then_flushes_then_terminates() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        let mut client = ipc_connect(&rig);
-        // The client is in blocking mode by default (50ms read timeout). Tests below want to read
-        // the structured Err line from the wire, so leave blocking but tighten the deadline through
-        // the run_until_response polling loop.
-        wake_reactor(&rig);
-        let _ = rig.driver.tick();
-        let token = mio::Token(TOKEN_CONN_BASE);
-        assert!(rig.driver.ipc.conn_mut(token).is_some(), "client accepted on the first tick");
-
-        let padding = "x".repeat(ACCEPT_CAP + 1);
-        let huge = ResponsePayload::Err { code: WireErrorCode::Busy, error: padding };
-        let outcome = rig.driver.ipc.enqueue_response(token, &huge);
-        assert_eq!(
-            outcome,
-            EnqueueOutcome::Refused,
-            "oversize response is refused by the capacity gate",
-        );
-
-        // Convergence: conn lives, queue holds the structured ResponseTooBig Err line,
-        // close_after_flush is armed.
-        {
-            let conn = rig.driver.ipc.conn_mut(token).expect(
-                "conn lives — the Err line populates the reserve so the queue is not empty when \
-                 try_terminate_if_idle runs",
-            );
-            assert!(conn.close_after_flush, "close armed by the Refused arm");
-            assert!(
-                !conn.write_queue.is_empty(),
-                "ResponseTooBig Err line queued into the reserve"
-            );
-        }
-
-        // Read the Err line off the wire — drives ticks until the bytes surface on the client end.
-        // The response is the structured Err the Refused arm built; assert on `code` so a rename of
-        // the wire token would fail loudly here.
-        let reply = run_until_response(&mut rig, &mut client)
-            .expect("ResponseTooBig Err line within test deadline");
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(
-                    code,
-                    WireErrorCode::ResponseTooBig,
-                    "structured cap-class signal precedes the close",
-                );
-                assert!(
-                    error.contains("exceeds per-conn cap"),
-                    "error string carries the byte counts: got {error}",
-                );
-            }
-            other => panic!("expected Err(ResponseTooBig), got {other:?}"),
-        }
-
-        // Drive ticks: the flush completes, close_after_flush observed, conn terminates.
-        for _ in 0..5 {
-            wake_reactor(&rig);
-            let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_mut(token).is_none() {
-                break;
-            }
-        }
-        assert!(
-            rig.driver.ipc.conn_mut(token).is_none(),
-            "flushed-then-terminated within a handful of ticks",
-        );
-    }
-
-    /// An oversize response refused against a queue that already holds bytes (a normal response from
-    /// a prior verb) takes the flush-then-terminate path: the queue holds the prior bytes plus the
-    /// structured [`WireErrorCode::ResponseTooBig`] Err line the Refused arm appended,
-    /// `close_after_flush` is armed, and the next WRITABLE drain flushes both lines before observing
-    /// the close.
-    ///
-    /// Together with [`oversize_response_emits_response_too_big_then_flushes_then_terminates`] the
-    /// two tests cover both starting-queue shapes (queue-empty-at-arm and queue-non-empty-at-arm);
-    /// both shapes converge on the same flush-then-terminate teardown.
-    #[test]
-    fn oversize_response_arms_close_then_flushes_then_terminates() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        let _client = ipc_connect(&rig);
-        wake_reactor(&rig);
-        let _ = rig.driver.tick();
-        let token = mio::Token(TOKEN_CONN_BASE);
-
-        // Queue a normal-sized response first so the write_queue is non-empty when the oversize one
-        // is refused.
-        let small = ResponsePayload::Ok;
-        assert_eq!(rig.driver.ipc.enqueue_response(token, &small), EnqueueOutcome::Accepted);
-
-        let padding = "x".repeat(ACCEPT_CAP + 1);
-        let huge = ResponsePayload::Err { code: WireErrorCode::Busy, error: padding };
-        assert_eq!(rig.driver.ipc.enqueue_response(token, &huge), EnqueueOutcome::Refused);
-
-        // Inline-terminate did NOT fire — queue still holds the small response. close_after_flush
-        // is armed for the next drain.
-        {
-            let conn = rig.driver.ipc.conn_mut(token).expect("conn lives, queue non-empty");
-            assert!(conn.close_after_flush, "armed");
-            assert!(!conn.write_queue.is_empty(), "small response queued");
-        }
-
-        // Drive ticks: arm_writable_interests adds WRITABLE; drain_writable flushes the small
-        // response; queue empties; close_after_flush observed; terminate fires.
-        for _ in 0..5 {
-            wake_reactor(&rig);
-            let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_mut(token).is_none() {
-                break;
-            }
-        }
-        assert!(
-            rig.driver.ipc.conn_mut(token).is_none(),
-            "flushed-then-terminated within a handful of ticks",
-        );
-    }
-
     /// IPC `Reload` routes through the driver-side reload pipeline and records `last_reload_via =
     /// Ipc`.
     #[test]
@@ -2536,113 +2577,6 @@ actions = [{ exec = ["true"] }]
                 other => panic!("expected Err(UnknownWatch) for {request:?}, got {other:?}"),
             }
         }
-    }
-
-    // ============================================================
-    // Subscribe ack-ordering on the wire
-    // ============================================================
-
-    /// Subscribe → diagnostic emission → ack-before-diagnostic on the wire. The handler enqueues
-    /// ack bytes BEFORE flipping the conn role, so a same-tick diagnostic pushed via `forward` AFTER
-    /// the role flip lands AFTER the ack on the wire.
-    ///
-    /// Sequencing:
-    /// 1. Client writes Subscribe.
-    /// 2. Drive ticks until the client's `read` returns the ack bytes: the handler enqueues them
-    ///    before it flips the role to Sub, so their arrival proves the flip.
-    /// 3. Once the ack is on the wire (so the role HAS flipped), `forward` the diagnostic. The
-    ///    diagnostic's bytes land after the ack bytes that were just consumed; they enter the conn's
-    ///    empty `write_queue`.
-    /// 4. Drive ticks to flush the diagnostic.
-    /// 5. Assert both lines parsed, ack first, diagnostic second.
-    #[test]
-    fn subscribe_ack_precedes_diagnostic_on_wire() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        let build = rig.driver.engine.watch("build").expect("attached").reference();
-
-        let mut client = ipc_connect(&rig);
-        client.set_read_timeout(Some(Duration::from_millis(50))).expect("set read timeout");
-        write_request(&mut client, &WireRequest::Subscribe { name: None, tags: Vec::new() });
-
-        // Drive ticks until the ack lands on the wire. The presence of the ack proves the role
-        // flipped to Sub — only then can the diagnostic enqueue against this conn.
-        let mut ack_bytes: Vec<u8> = Vec::new();
-        let deadline_ack = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline_ack {
-            wake_reactor(&rig);
-            let _ = rig.driver.tick();
-            let mut chunk = [0u8; 1024];
-            match client.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => {
-                    ack_bytes.extend_from_slice(&chunk[..count]);
-                    if ack_bytes.contains(&b'\n') {
-                        break;
-                    }
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        || error.kind() == std::io::ErrorKind::TimedOut => {}
-                Err(_) => break,
-            }
-        }
-        assert!(
-            ack_bytes.contains(&b'\n'),
-            "ack must arrive within deadline; got {:?}",
-            String::from_utf8_lossy(&ack_bytes),
-        );
-        let reply: ResponsePayload =
-            serde_json::from_slice(ack_bytes.split(|&b| b == b'\n').next().unwrap())
-                .expect("ack line parses as ResponsePayload");
-        assert!(
-            matches!(reply, ResponsePayload::SubscribeAck { .. }),
-            "first wire line is the SubscribeAck; got {reply:?}",
-        );
-
-        // Role has flipped to Sub by now (ack proved it). Synthesize a diagnostic and route it
-        // through `forward` — production fan-out path sees role=Sub and pushes the diagnostic bytes
-        // into write_queue.
-        let mut out = StepOutput::default();
-        out.diagnostics.push(specter_core::Diagnostic::WatchAttached { watch: build });
-        rig.driver.forward(out, Instant::now());
-
-        // Drive ticks to flush the diagnostic.
-        let deadline_diagnostic = Instant::now() + Duration::from_secs(2);
-        let mut diagnostic_bytes: Vec<u8> = Vec::new();
-        while Instant::now() < deadline_diagnostic {
-            wake_reactor(&rig);
-            let _ = rig.driver.tick();
-            let mut chunk = [0u8; 1024];
-            match client.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => {
-                    diagnostic_bytes.extend_from_slice(&chunk[..count]);
-                    if diagnostic_bytes.contains(&b'\n') {
-                        break;
-                    }
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        || error.kind() == std::io::ErrorKind::TimedOut => {}
-                Err(_) => break,
-            }
-        }
-        assert!(
-            diagnostic_bytes.contains(&b'\n'),
-            "diagnostic must arrive within deadline; got {:?}",
-            String::from_utf8_lossy(&diagnostic_bytes),
-        );
-        let diagnostic: serde_json::Value =
-            serde_json::from_slice(diagnostic_bytes.split(|&b| b == b'\n').next().unwrap())
-                .expect("diagnostic line parses as JSON");
-        assert_eq!(
-            diagnostic.get("diag").and_then(|v| v.as_str()),
-            Some("watch_attached"),
-            "second wire line is the diagnostic; got {diagnostic:?}",
-        );
     }
 
     // ============================================================

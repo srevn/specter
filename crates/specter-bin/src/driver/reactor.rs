@@ -73,10 +73,8 @@ use std::time::{Duration, Instant};
 
 use crate::signals::SignalPipe;
 
-/// Static token assignments for the always-present Sources. Per-conn tokens (allocated on
-/// [`super::Hub`]) start at [`super::ipc::hub::TOKEN_CONN_BASE`]; the gap between `0..=3` (static)
-/// and `0x100..` (per-conn) makes the dispatch arm `token if token.0 >= TOKEN_CONN_BASE` an
-/// unambiguous catch-all without colliding with the static set.
+/// The tokens of the sources that are always there. A connection's is past them, minted by
+/// [`super::Hub`].
 pub(super) const TOKEN_WATCHER: Token = Token(0);
 pub(super) const TOKEN_SIGNAL: Token = Token(1);
 pub(super) const TOKEN_WAKER: Token = Token(2);
@@ -186,12 +184,6 @@ pub(super) struct DrainedTick {
     /// completions FIRST (Ok arm) and only sets this flag when the Disconnected variant lands, so a
     /// healthy pulse-with-completions tick never trips the flag.
     pub(super) actuator_gone: bool,
-    /// Per-conn tokens whose readiness this tick included WRITABLE. The tick's drain pass walks these
-    /// calling [`super::Hub::drain_writable`] on each.
-    pub(super) ready_writes: Vec<Token>,
-    /// Per-conn tokens whose readiness this tick included READABLE. The tick's drain pass walks these
-    /// calling [`super::Hub::read_conn_into_lines`] on each.
-    pub(super) ready_reads: Vec<Token>,
 }
 
 impl<W: FsWatcher> Reactor<W> {
@@ -277,8 +269,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// Each source is drained of all it held as the poll returned: registered edge-triggered, it
     /// wakes the poll for what comes and not for what a drain left there.
     ///
-    /// Listener and per-conn readiness are surfaced as flags / token vectors on the returned
-    /// [`DrainedTick`]; the caller delegates to [`super::Hub`] for accept / per-conn drain.
+    /// The listener's readiness is a flag of the [`DrainedTick`], for [`super::Hub`] to accept by.
+    /// A connection's is none: the tick serves them all.
     ///
     /// # Errors
     ///
@@ -303,30 +295,14 @@ impl<W: FsWatcher> Reactor<W> {
         // Borrowed as they are read, so each arm reaches its source by its field.
         for event in &self.events {
             match event.token() {
-                // Drained after the loop, ready or not.
-                TOKEN_WATCHER => {}
                 TOKEN_SIGNAL => out.signals.extend(self.signals.pending()),
                 TOKEN_WAKER => {
                     out.probe_responses.extend(self.prober_response_rx.try_iter());
                     self.drain_effect_completions(&mut out);
                 }
                 TOKEN_LISTENER => out.listener_ready = true,
-                token if token.0 >= super::ipc::hub::TOKEN_CONN_BASE => {
-                    // Per-conn readiness — collect tokens here, defer the actual byte shoveling to
-                    // the Hub's post-drain pass (read_conn_into_lines / drain_writable).
-                    if event.is_readable() {
-                        out.ready_reads.push(token);
-                    }
-                    if event.is_writable() {
-                        out.ready_writes.push(token);
-                    }
-                }
-                _ => {
-                    // Unknown token — defensive. Shouldn't fire under any production registration;
-                    // a future registration that forgot to add a dispatch arm would surface here as
-                    // a silent no-op. The structural fix is "add the arm"; logging here would
-                    // noise-spam on a real bug.
-                }
+                // The watcher and the clients: each is read at every tick, whichever woke the poll.
+                _ => {}
             }
         }
         // The watcher last, ready or not. A command's notes are queued by the time its process can
@@ -499,8 +475,6 @@ mod tests {
         assert_eq!(drained.signals, [] as [i32; 0]);
         assert!(!drained.listener_ready);
         assert!(!drained.actuator_gone);
-        assert_eq!(drained.ready_reads, [] as [Token; 0]);
-        assert_eq!(drained.ready_writes, [] as [Token; 0]);
     }
 
     /// Dropping the effect-completion channel's last sender clone surfaces as

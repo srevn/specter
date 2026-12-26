@@ -7,11 +7,8 @@
 //!   allocator) plus the fan-out path that ships diagnostics to live subscribers. Registers against
 //!   the same Poll selector as [`super::reactor::Reactor`] via a [`mio::Registry::try_clone()`]
 //!   handle.
-//! - [`conns`] — per-conn state (`ConnState` + `ConnRole` + `MissedWindow`) stored in the
-//!   [`hub::Hub`]'s conn map.
-//! - [`dispatch`] — drains the per-conn read events the tick collected, parses each LF-delimited
-//!   [`crate::ipc::protocol::WireRequest`], and routes through the [`project`] helpers, the reload
-//!   pipeline, or the per-conn role flip.
+//! - [`conns`] — one client's connection: what it has sent, what is queued for it, what it waits for.
+//! - [`dispatch`] — serves the clients for a tick: the next request of each parsed and answered.
 //! - [`project`] — pure free-function projections of [`specter_engine::Engine`] +
 //!   [`super::DriverState`] into the wire response carriers (`StatusResponse`, `ListResponse`,
 //!   `ShowResponse`). No I/O, no engine mutation; called from [`dispatch`].

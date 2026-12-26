@@ -3,18 +3,15 @@
 //!
 //! [`EngineDriver::tick`] consults the [`super::Reactor`] for the multi-source mio poll, then drains
 //! the partitioned [`super::reactor::DrainedTick`] in canonical order: listener accept → sensor
-//! inputs → what is due → signals → effect completions → actuator-gone gate → operator-IPC verbs →
-//! WRITABLE drain / interest rearm. `reload` itself lives in [`super::reload`]; downstream dispatch,
-//! and the config file's own watch's run, in [`super::forward`]; IPC dispatch in [`super::ipc`];
-//! per-conn state machinery on [`super::Hub`].
+//! inputs → what is due → signals → effect completions → actuator-gone gate → the clients. `reload`
+//! itself lives in [`super::reload`]; downstream dispatch, and the config file's own watch's run,
+//! in [`super::forward`]; IPC dispatch in [`super::ipc`].
 //!
-//! # IPC drain placement
+//! # The clients come last
 //!
-//! IPC verb dispatch sits LAST in the engine-input drain order (immediately before the writable
-//! drain). Every read verb projects engine state, so draining IPC after sensor / what is due /
-//! signals / effects guarantees each projection observes the freshest engine state for this tick —
-//! `status.watch_active` reflects every in-flight burst, including those that transitioned to/from
-//! Idle in this same tick's drains.
+//! What a client is answered is the engine as this tick's own steps left it: `status.watch_active`
+//! counts a burst that one of them began, and none that one ended. And what the steps said to a
+//! stream leaves with the responses, in one write a client.
 //!
 //! # Drain order rationale
 //!
@@ -34,10 +31,6 @@
 //! - **Signal dispatch AFTER what is due.** A SIGHUP arriving as a burst falls due reloads after
 //!   what fell takes effect: the reload's apply runs on the same tick, *after* the due step's
 //!   emission, and waits on that one step alone.
-//! - **WRITABLE drain LAST.** Every engine-input drain above can push bytes into per-conn write
-//!   queues (via `forward()`'s diagnostic fan-out or the IPC handler's response enqueue). The
-//!   per-tick WRITABLE pass then flushes both pre-existing residue (conns whose WRITABLE fired this
-//!   tick) and any newly-armed interest (conns whose queue just gained bytes).
 //!
 //! # Disconnect policy
 //!
@@ -59,7 +52,6 @@
 //!   send, once the actuator's run is over and before its sink drops: the step's later Effects go
 //!   unsent, its lines are said, and the tick goes on to the gate above, this one or the next.
 
-use super::ipc::hub;
 use super::{EngineDriver, Stop};
 use specter_engine::Input;
 use specter_sensor::{FsWatcher, Prober};
@@ -92,12 +84,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         // step downstream is taken at this value.
         let now = Instant::now();
 
-        // 0. Listener accept — runs BEFORE every engine-input drain so a freshly accepted conn
-        //    observes the same engine state this tick's projections will return. The dispatch loop
-        //    in `poll_and_drain` only sets `drained.listener_ready`; the actual `accept(2)` loop
-        //    lives on [`super::Hub`], and is read again once a pause it took has passed.
-        //    Operator-perception of "ack happens before any streamed line" is preserved by the
-        //    per-conn role-gate, independent of accept ordering.
+        // 0. The listener — first, so that a client whose request came with it is answered in this
+        //    very tick (5). Read again once a pause it took has passed.
         if drained.listener_ready || self.ipc.paused_until().is_some_and(|until| until <= now) {
             self.ipc.drain_accept(now);
         }
@@ -145,28 +133,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             return ControlFlow::Break(Stop::Unasked);
         }
 
-        // 5. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
-        //    line, enqueue responses. Sits last in the engine-input drain order so every projection
-        //    observes the freshest engine state.
-        self.drain_ipc_lines(&drained.ready_reads, now);
-
-        // 6. WRITABLE drain — flush write_queue residue for conns whose WRITABLE fired this tick. A
-        //    conn whose drain reaches `Terminate` (close-after-flush or peer-gone) is closed
-        //    immediately so the next tick's poll has no stale registration. `ConnGone` is the benign
-        //    "read drain earlier this tick already terminated this conn" arm.
-        for &token in &drained.ready_writes {
-            match self.ipc.drain_writable(token) {
-                hub::DrainWritableOutcome::Continue => {}
-                hub::DrainWritableOutcome::Terminate => self.ipc.terminate_conn(token),
-                hub::DrainWritableOutcome::ConnGone => {}
-            }
-        }
-        // 7. Arm WRITABLE interest on any conn whose queue gained bytes this tick (via forward()'s
-        //    fan-out or the IPC handler's response enqueue). One re-register pass at end-of-tick
-        //    amortizes a per-conn syscall across the whole tick. Per-conn rearm failures terminate
-        //    the failing conn in place ([`Hub::arm_writable_interests`] defer-terminates); the daemon
-        //    stays alive.
-        self.ipc.arm_writable_interests();
+        // 5. The clients: the next request of each answered, then what is queued for each written.
+        self.serve_clients(now);
 
         ControlFlow::Continue(())
     }
@@ -175,12 +143,12 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     ///
     /// Two cases:
     /// - **No deadline armed**: `None` — mio blocks until any Source readies.
-    /// - **Deadline armed (what the engine is next due at, the listener's pause, a drain the watcher
-    ///   is due)**: the `min` of the active deadlines, clamped to a non-negative duration from `now`.
+    /// - **Deadline armed (what the engine and the hub are next due at, a drain the watcher is
+    ///   due)**: the `min` of the active deadlines, clamped to a non-negative duration from `now`.
     ///   `saturating_duration_since` returns `ZERO` if the deadline already elapsed — the next poll
     ///   is non-blocking, and the body's drain pass acts on it immediately.
     pub(super) fn block_timeout(&self, now: Instant) -> Option<Duration> {
-        [self.engine.next_due(), self.ipc.paused_until(), self.reactor.watcher_due(now)]
+        [self.engine.next_due(), self.ipc.next_due(now), self.reactor.watcher_due(now)]
             .into_iter()
             .flatten()
             .min()

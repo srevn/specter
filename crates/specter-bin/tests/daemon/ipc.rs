@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 /// Headline test: spawn the daemon, send `{"op":"status"}` over the socket, parse a `StatusResponse`.
 /// Proves the whole path a request takes end to end: read off its connection, dispatched in the
-/// driver's tick (`drain_ipc_lines`), projected (`project::status`) and answered on the connection.
+/// driver's tick (`serve_clients`), projected (`project::status`) and answered on the connection.
 /// Read once the config file's own watch has read the file, the one tree at work at a start.
 #[test]
 fn status_round_trip() {
@@ -525,8 +525,7 @@ fn subscribe_arm_shares_dial_connect_seam() {
 // ---------- tail sees a WatchFired arrive end-to-end ------------------
 
 /// `tail --filter watch_fired` over an attached watch + an operator file touch streams one matching
-/// line to stdout. Proves the streaming surface end-to-end: engine emits Diagnostic ⇒ broker fans
-/// out ⇒ per-conn thread writes wire JSON ⇒ tail client reads + renders.
+/// line to stdout: a line the engine says reaches a subscribed client, which renders it.
 #[test]
 fn tail_streams_watch_fired_after_touch() {
     let sb = Sandbox::new();
@@ -536,7 +535,7 @@ fn tail_streams_watch_fired_after_touch() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
-    // tail must subscribe BEFORE the touch lands or the broker dispatches into thin air. A short
+    // tail must subscribe BEFORE the touch lands, for a line said earlier is sent to nobody. A short
     // sleep covers the spawn → write Subscribe → ack round trip; the wait_for_line deadline is the
     // structural backstop if subscribe slips.
     let (mut tail, rx) =
@@ -561,7 +560,7 @@ fn tail_streams_watch_fired_after_touch() {
 
 /// `tail -o json` emits the wire shape losslessly. The streamed line parses as a JSON object carrying
 /// its envelope (its time and its level), the `diag` tag and the expected fields of a watch's line:
-/// the wire's line survives the broker → wire → stdout round-trip.
+/// the wire's line survives the daemon → wire → stdout round-trip.
 #[test]
 fn tail_json_output_round_trips_via_serde() {
     let sb = Sandbox::new();
@@ -613,7 +612,7 @@ fn tail_json_output_round_trips_via_serde() {
 
 /// `subscribe_ack` MUST be the first JSON line on the wire after a Subscribe verb, even when a
 /// fire-triggering touch races concurrently with the subscribe write: the ack is queued before
-/// anything says a line (`EngineDriver::drain_ipc_lines`).
+/// anything says a line (`EngineDriver::serve_clients`).
 ///
 /// **Fence, not fuzzer.** One thread queues both, so no race can turn them; the test bounds that
 /// against a refactor that queues a response later than the work behind it.
@@ -988,7 +987,7 @@ fn disable_suppresses_fires_enable_restores_them() {
     ));
 
     // Touch while disabled. The watch is gone from the engine, and reaped, and its kernel watch let
-    // go in the step that detached it. No fire path can reach the broker.
+    // go in the step that detached it. No fire can reach a stream.
     touch_unique(&anchor, "while-disabled");
     // Settle window is 50ms; a fire — were one to occur — would surface well inside one second. The
     // deadline is the upper bound on "we waited long enough for a real fire to land", not a tight
@@ -1330,36 +1329,19 @@ fn wait_kind_detach_happy_path_exits_zero() {
 
 // ---------- bounded shutdown under wedged subscribers ----------------
 
-/// SIGTERM-driven shutdown completes within a bounded window even when every IPC connection slot is
-/// occupied by a wedged subscriber — a client that finished its Subscribe handshake and then stopped
-/// reading the socket. Pins two structural exits the teardown path depends on:
-///
-/// - Per-conn worker threads are detached. The accept loop is the only IPC thread the daemon joins;
-///   it polls `shutdown_flag` between non-blocking accepts and exits within `ACCEPT_IDLE_SLEEP` of
-///   the flag store.
-/// - The broker drops with the engine driver. Every per-subscriber `event_rx` disconnects in
-///   lockstep, releasing every blocked worker `recv` cleanly without dependence on event traffic.
-///
-/// The chosen deadline (`MAX_IPC_CONNS × PER_CONN_WRITE_TIMEOUT + 4s headroom`, mirroring the bin's
-/// `server.rs` constants) is the conservative structural ceiling assuming a hypothetical sequential
-/// per-worker write-block; the observed latency under the broker-drop path is sub-second.
+/// A SIGTERM ends the daemon within a bound though every place for a client is held by a subscriber
+/// that has stopped reading: the daemon writes what a client takes at once, and waits on none.
 #[test]
 fn shutdown_with_wedged_subscribers_is_bounded() {
-    // Mirror of `ipc::server::MAX_IPC_CONNS`. The bin's constant is `pub(crate)`; this test lives
-    // at the integration boundary and pins the contract from the outside, so duplication is the
-    // honest seam.
+    // The bin's own `MAX_IPC_CONNS`, which is `pub(crate)`.
     const WEDGED_CLIENTS: usize = 8;
-    // Mirror of `MAX_IPC_CONNS × PER_CONN_WRITE_TIMEOUT` plus 4s headroom. Same reasoning as
-    // `WEDGED_CLIENTS`.
-    const SHUTDOWN_BUDGET: Duration = Duration::from_secs(8 * 2 + 4);
 
     let sb = Sandbox::new();
-    let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE));
 
-    // Saturate the connection cap with subscribers that finish their handshake and then stop reading.
-    // The `Vec` keeps every stream alive across the SIGTERM: dropping one would close the socket
-    // and unblock the daemon's worker on EOF, defeating the wedged-subscriber premise.
+    // Subscribers that finish their handshake and then stop reading take every place. The `Vec` keeps
+    // every stream alive across the SIGTERM: one dropped would give its place back.
     let mut wedged: Vec<UnixStream> = Vec::with_capacity(WEDGED_CLIENTS);
     for index in 0..WEDGED_CLIENTS {
         let stream = UnixStream::connect(&sb.socket)
@@ -1384,31 +1366,8 @@ fn shutdown_with_wedged_subscribers_is_bounded() {
         wedged.push(stream);
     }
 
-    let child = daemon.child_mut();
-    let pid = Pid::from_raw(child.id().cast_signed());
-    let start = Instant::now();
-    kill(pid, Signal::SIGTERM).expect("SIGTERM");
-
-    let exit = loop {
-        match child.try_wait().expect("try_wait") {
-            Some(s) => break s,
-            None => {
-                if start.elapsed() >= SHUTDOWN_BUDGET {
-                    let _ = kill(pid, Signal::SIGKILL);
-                    let _ = child.wait();
-                    panic!(
-                        "daemon did not exit within {SHUTDOWN_BUDGET:?} with \
-                         {WEDGED_CLIENTS} wedged subscribers — bounded \
-                         shutdown contract violated",
-                    );
-                }
-                thread::sleep(POLL);
-            }
-        }
-    };
+    let exit = terminate(daemon);
     assert!(exit.success(), "clean daemon exit; got {exit:?}");
 
-    // Holding `wedged` until here guarantees the subscriber sockets were live across the entire
-    // SIGTERM teardown; explicit drop documents the lifetime contract.
     drop(wedged);
 }

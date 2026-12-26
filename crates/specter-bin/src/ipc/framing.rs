@@ -3,14 +3,10 @@
 //!
 //! # Framing contract
 //!
-//! One JSON object per line, terminated by `\n`. Per-line length cap is [`MAX_LINE_BYTES`] — a line
-//! past that is structurally hostile and the reader path terminates the conn. Every send path on
-//! both client and server converges on this shape: the daemon's response writer, the diagnostic
-//! fan-out, the back-pressure marker flush, the structured-busy reply on the accept cap, the client's
-//! request shipping, and the operator-side `tail -o json` echo. This module owns the envelope
-//! contract — the cap, the "build the wire-ready bytes" step, and the strict-parse gate on incoming
-//! object lines — so a future change to the framing discipline (length-prefix, batching, larger cap,
-//! etc.) lands here once.
+//! One JSON object per line, terminated by `\n`, which a client's last request alone may lack. A
+//! request is at most [`MAX_LINE_BYTES`] long; a response is as long as what it answers. This module
+//! owns the envelope contract: the cap, the step that builds a line's bytes, and the strict parse
+//! of one that comes in.
 //!
 //! # Boundary strictness
 //!
@@ -36,21 +32,15 @@
 //!
 //! # Visibility
 //!
-//! `pub(crate)` on the wrappers and constants; the fallible primitive stays private. Both the
-//! server-side mio reactor ([`crate::driver::Hub`]) and the client-side verb handlers
-//! ([`super::client`]) consume [`encode_line`] / [`parse_strict`] and read [`MAX_LINE_BYTES`] for
-//! envelope enforcement.
+//! `pub(crate)` on the wrappers and constants; the fallible primitive stays private.
 
 use std::io;
 
-/// Per-line byte cap. A line past this is structurally hostile — an operator IPC verb is a name and
-/// a few words, so 256 KiB is far past any legitimate use — and the conn gets terminated rather than
-/// allowed to monopolise the driver thread on a malformed line.
+/// The longest a request may be, its newline counted. An operator's verb is a name and a few words,
+/// so a line past this is no request, and ends its connection.
 ///
-/// The cap lives here so envelope enforcement is single-source:
-/// [`crate::driver::Hub::read_conn_into_lines`] checks it on incoming bytes, and the per-conn
-/// write-queue high-water mark in `crate::driver::ipc::conns` is set to this value so an oversize
-/// response has the same backpressure footprint as a hostile read.
+/// It is as far as a client may ask ahead of the answers it has read, too: thousands of requests,
+/// and a bound on what the daemon holds for one that never reads.
 pub(crate) const MAX_LINE_BYTES: usize = 256 * 1024;
 
 /// Serialize `value` as JSON and append a trailing `\n` so the bytes are wire-ready for the operator
@@ -210,9 +200,8 @@ mod tests {
     use std::io::ErrorKind;
 
     /// Happy path: a `T: Serialize` carrier renders as `<json>\n` — the trailing LF is the
-    /// load-bearing framing delimiter, not part of the JSON object itself. Any future change that
-    /// dropped the LF would break every line-oriented reader on the wire (the daemon's
-    /// `read_conn_into_lines` LF-splitter, the client's `BufReader::read_line` ack drain).
+    /// load-bearing framing delimiter, not part of the JSON object itself: without it every reader
+    /// of lines on the wire waits for more.
     #[test]
     fn appends_trailing_newline_to_serialized_bytes() {
         #[derive(Serialize)]
