@@ -1,33 +1,12 @@
-//! Operator-IPC verb dispatch — drains per-conn read events the mio tick collected, parses each
-//! LF-delimited [`WireRequest`], and routes through the projection helpers, the reload pipeline, or
-//! the per-conn role flip.
-//!
-//! Lives between [`EngineDriver::tick`](crate::driver::EngineDriver::tick) (which collects per-conn
-//! readiness into the [`crate::driver::reactor::DrainedTick`]) and the downstream sinks
-//! ([`super::Hub::dispatch_to_subscribers`] for fan-out, [`crate::driver::EngineDriver::reload`]
-//! for the reload pipeline, and the [`super::project`] free functions for status / list / show
-//! projections).
-//!
-//! # Visibility
-//!
-//! `pub(in crate::driver)` — the only caller is
-//! [`EngineDriver::tick`](crate::driver::EngineDriver::tick). The per-verb handlers are private to
-//! this module; `drain_ipc_lines` is the single seam.
-//!
-//! # No envelope, no reply channel, no worker thread
-//!
-//! The IPC pipeline is single-threaded: the mio reactor drains per-conn bytes inline, parses one
-//! [`WireRequest`] per line, and writes the response into the conn's `write_queue`. There is no
-//! [`crossbeam::channel`] envelope, no `bounded(1)` reply channel (the same thread that parsed the
-//! line also writes the response), and no per-request `Arc<AtomicBool>` shutdown gate (a mutating
-//! verb is gated on the driver's own `first_termination`).
+//! Operator-IPC verb dispatch: each request parsed, and answered by its verb, which hands its
+//! response back to the one loop that queues it.
 
-use super::conns::{ConnRole, StreamFilter};
-use super::hub::{EnqueueOutcome, ReadOutcome};
+use super::conns::StreamFilter;
+use super::hub::ReadOutcome;
 use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
-use crate::ipc::framing::{InfallibleSerialize, parse_strict};
+use crate::ipc::framing::parse_strict;
 use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
 use compact_str::CompactString;
 use mio::Token;
@@ -36,12 +15,45 @@ use specter_engine::{Input, WatchAccount};
 use specter_sensor::{FsWatcher, Prober};
 use std::time::{Duration, Instant};
 
+/// Why a request was refused, as its client is told.
+struct RequestRefusal {
+    code: WireErrorCode,
+    error: String,
+}
+
+impl RequestRefusal {
+    /// What each verb that moves the engine is refused with once a stop has begun.
+    fn shutting_down() -> Self {
+        Self {
+            code: WireErrorCode::ShuttingDown,
+            error: "daemon shutting down; mutating verbs refused".into(),
+        }
+    }
+}
+
+impl From<ReloadRefusal> for RequestRefusal {
+    fn from(refusal: ReloadRefusal) -> Self {
+        match refusal {
+            ReloadRefusal::ShuttingDown => Self::shutting_down(),
+            ReloadRefusal::Config(error) => {
+                Self { code: WireErrorCode::ReloadRefused, error: error.to_string() }
+            }
+        }
+    }
+}
+
+impl From<RequestRefusal> for ResponsePayload {
+    fn from(RequestRefusal { code, error }: RequestRefusal) -> Self {
+        Self::Err { code, error }
+    }
+}
+
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Drain the per-conn readiness this tick into IPC verb dispatches.
     ///
     /// Walks every per-conn Token in `read_tokens`, asks the [`super::Hub`] to pull bytes off the
     /// kernel buffer into LF-delimited line chunks, and dispatches each line through
-    /// [`Self::on_ipc_line`]. The two termination semantics are distinguished by the [`ReadOutcome`]
+    /// [`Self::on_request`]. The two termination semantics are distinguished by the [`ReadOutcome`]
     /// return:
     ///
     /// - [`ReadOutcome::PeerGone`] (EOF or unrecoverable read error) ⇒ unconditional
@@ -75,7 +87,11 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 }
             };
             for line in lines {
-                self.on_ipc_line(token, &line, now);
+                let response =
+                    self.on_request(token, &line, now).unwrap_or_else(ResponsePayload::from);
+                // Queued before anything more is said: a client this request subscribed is sent its
+                // ack first.
+                let _ = self.ipc.enqueue_response(token, &response);
             }
             match outcome {
                 ReadOutcome::Continue => {
@@ -91,83 +107,23 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
     }
 
-    /// Enqueue an infallible response to `token`'s `write_queue`, swallowing the [`EnqueueOutcome`].
+    /// Do what the client of `token` asks in `line`, and hand its response back.
     ///
-    /// Every verb handler outside the Subscribe ack flow discards the outcome benignly:
+    /// The parse is strict ([`parse_strict`]): a misspelt key (`{"op":"subscribe","names":"build"}`)
+    /// is refused as a line that is no JSON is.
     ///
-    /// - [`EnqueueOutcome::Accepted`] is the happy path.
-    /// - [`EnqueueOutcome::Refused`] is already on the close-after-flush teardown path — the
-    ///   over-water response armed the close, and the Hub either inline-terminated via
-    ///   `try_terminate_if_idle` (queue-empty arm) or queued bytes for the next flush edge to
-    ///   drain-and-terminate. Re-acking would be a no-op against a conn the next pass tears down.
-    /// - [`EnqueueOutcome::ConnGone`] means the read drain observed EOF between the line drain and
-    ///   this dispatch (or a write failure removed the entry mid-tick). Re-acking is impossible —
-    ///   the conn is gone.
-    ///
-    /// The Subscribe ack flow is the lone exception: [`Self::on_subscribe`] gates the
-    /// [`super::conns::ConnState::transition_to_sub`] role flip on the `Accepted` discriminant and
-    /// therefore reaches [`super::Hub::enqueue_response`] directly.
-    fn respond<T: InfallibleSerialize>(&mut self, token: Token, payload: &T) {
-        let _ = self.ipc.enqueue_response(token, payload);
-    }
-
-    /// Answer `token` what every mutating verb is answered once a stop has begun.
-    fn respond_shutting_down(&mut self, token: Token) {
-        self.respond(
-            token,
-            &ResponsePayload::Err {
-                code: WireErrorCode::ShuttingDown,
-                error: "daemon shutting down; mutating verbs refused".into(),
-            },
-        );
-    }
-
-    /// Parse and dispatch one LF-delimited line as a [`WireRequest`].
-    ///
-    /// Strict parse via [`parse_strict`]: a typoed operator JSON
-    /// (`{"op":"subscribe","names":"build"}`) is rejected with the unknown-field surface rather than
-    /// silently dropping the typo'd key — the gate uses the derived [`serde::Serialize`] as the
-    /// schema and round-trip-validates the input against it. Either kind of parse failure (malformed
-    /// JSON or unknown field) enqueues a [`ResponsePayload::Err`] with `code =
-    /// WireErrorCode::Malformed` and continues; the client gets one structured error frame and the
-    /// conn stays open for the next line.
-    ///
-    /// The trailing `\n` is stripped before serde sees the bytes — mirror of the standard
-    /// `BufRead::read_line` convention; the JSON parser would reject a trailing newline as a
-    /// structural token. The [`Option::expect`] is the framing invariant:
-    /// [`super::Hub::read_conn_into_lines`] produces every line via `drain(..=newline)` (LF
-    /// inclusive), so a missing trailing LF would mean an upstream framing breach. A loud panic at
-    /// this seam beats a misleading "json parse" surfacing one frame later.
-    ///
-    /// # Mutating-verb shutdown gate
-    ///
-    /// Once a stop has begun (`first_termination` holds an instant), `Disable`, `Enable` and `Absorb`
-    /// are refused here with [`WireErrorCode::ShuttingDown`], and `Reload` by the reload itself,
-    /// whatever asked for it ([`Self::reload`]). The actuator is in the middle of its grace pipeline;
-    /// admitting a fresh `engine.step` from `Disable` / `Enable` (which mutate engine state) or
-    /// `Absorb` (which arms a window, and has a burst in flight fold) would invalidate the shutdown's
-    /// premise that the engine is winding down. Read-only verbs (`Status`, `List`, `Show`) and
-    /// `Subscribe` (bin-local mutation only — flips `conn.role` without touching engine state) stay
-    /// accessible so operators can `tail` the wind-down.
-    fn on_ipc_line(&mut self, token: Token, line: &[u8], now: Instant) {
-        let trimmed =
-            line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
-        let request: WireRequest = match parse_strict(trimmed) {
-            Ok(r) => r,
-            Err(error) => {
-                self.respond(
-                    token,
-                    &ResponsePayload::Err {
-                        code: WireErrorCode::Malformed,
-                        error: format!("json parse: {error}"),
-                    },
-                );
-                return;
-            }
-        };
-        // Mutating-verb shutdown gate — see the rustdoc above. Lives at this seam (not on each
-        // handler) so the three arms it gates stay focused on their happy path; the refusal carries
-        // the structured `ShuttingDown` code so operator scripts can branch deterministically.
+    /// Once a stop has begun `disable`, `enable` and `absorb` are refused here, and a reload by the
+    /// reload itself, whatever asked for it ([`Self::reload`]): the engine is winding down with the
+    /// actuator. The verbs that read, and a subscribe, which moves nothing of the engine's, are
+    /// answered still, so a client can follow the stop.
+    fn on_request(
+        &mut self, token: Token, line: &[u8], now: Instant,
+    ) -> Result<ResponsePayload, RequestRefusal> {
+        let line = line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
+        let request = parse_strict(line).map_err(|error| RequestRefusal {
+            code: WireErrorCode::Malformed,
+            error: format!("json parse: {error}"),
+        })?;
         if self.first_termination.is_some()
             && matches!(
                 request,
@@ -176,247 +132,143 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                     | WireRequest::Absorb { .. }
             )
         {
-            self.respond_shutting_down(token);
-            return;
+            return Err(RequestRefusal::shutting_down());
         }
         match request {
-            WireRequest::Status => {
-                let response = project::status(
-                    &self.engine,
-                    &self.driver_state,
-                    &self.loader,
-                    self.reactor.watcher().count(),
-                    now,
-                );
-                self.respond(token, &ResponsePayload::Status(response));
-            }
-            WireRequest::List => {
-                let response = project::list(&self.engine, &self.driver_state, &self.loader);
-                self.respond(token, &ResponsePayload::List(response));
-            }
-            WireRequest::Show { name } => {
-                let response = project::show(
-                    &self.engine,
-                    &self.driver_state,
-                    &self.loader,
-                    name.as_str(),
-                    now,
-                );
-                self.respond(token, &ResponsePayload::Show(response));
-            }
+            WireRequest::Status => Ok(ResponsePayload::Status(project::status(
+                &self.engine,
+                &self.driver_state,
+                &self.loader,
+                self.reactor.watcher().count(),
+                now,
+            ))),
+            WireRequest::List => Ok(ResponsePayload::List(project::list(
+                &self.engine,
+                &self.driver_state,
+                &self.loader,
+            ))),
+            WireRequest::Show { name } => Ok(ResponsePayload::Show(project::show(
+                &self.engine,
+                &self.driver_state,
+                &self.loader,
+                &name,
+                now,
+            ))),
             WireRequest::Subscribe { name, tags } => {
-                self.on_subscribe(token, name.as_deref(), tags);
+                self.on_subscribe(token, name.as_deref(), tags)
             }
-            WireRequest::Reload => self.on_reload(token, now),
-            WireRequest::Disable { name } => self.on_disable(token, name, now),
-            WireRequest::Enable { name } => self.on_enable(token, name.as_str(), now),
-            WireRequest::Absorb { name, duration_ms } => {
-                self.on_absorb(token, name.as_str(), duration_ms, now);
-            }
+            WireRequest::Reload => self.on_reload(now),
+            WireRequest::Disable { name } => self.on_disable(name, now),
+            WireRequest::Enable { name } => self.on_enable(&name, now),
+            WireRequest::Absorb { name, duration_ms } => self.on_absorb(&name, duration_ms, now),
         }
     }
 
-    /// Subscribe arm — three precondition gates, then ack-before-fanout ordering; the stream is held
-    /// to the resolved watch and the request's tags ([`StreamFilter`]).
-    ///
-    /// 1. **Already-subscribed gate.** A repeat Subscribe on a conn that already flipped to
-    ///    [`ConnRole::Sub`] is a client-side bug; left ungated it silently overwrites the prior
-    ///    filter and drops the accumulated `missed` window. The handler refuses with
-    ///    [`WireErrorCode::AlreadySubscribed`] so the operator sees a deterministic failure rather
-    ///    than an invisible state mutation.
-    /// 2. **Unknown-name gate.** A `Some(name)` that names none of the operator's watches
-    ///    ([`project::watch`]) returns [`WireErrorCode::UnknownWatch`]. The conn stays in `Requests`
-    ///    (no role flip), so it may subscribe again.
-    /// 3. **Ack-then-flip.** With `conn.role` still in `Requests`, any concurrent
-    ///    `dispatch_to_subscribers` call skips this conn — no diagnostic can interleave between the
-    ///    ack enqueue and the role flip. The ack bytes are already in the `write_queue` when
-    ///    [`ConnRole::Sub`] takes effect, so the wire-order contract (`SubscribeAck` precedes every
-    ///    future diagnostic) holds structurally. Pinned by the
-    ///    `subscribe_ack_precedes_first_diagnostic_on_wire` regression test.
-    fn on_subscribe(&mut self, token: Token, name: Option<&str>, tags: Vec<DiagnosticTag>) {
-        // Gate 1: refuse a second Subscribe with a structured error. `is_some_and` consumes the
-        // conn_ref borrow before the following `respond`'s `&mut self` reach.
-        let already_subscribed =
-            self.ipc.conn_ref(token).is_some_and(|c| matches!(c.role, ConnRole::Sub { .. }));
-        if already_subscribed {
-            self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::AlreadySubscribed,
-                    error: "conn already in subscribe mode".into(),
-                },
-            );
-            return;
-        }
-        // Gate 2: refuse Some(name) that doesn't resolve. None (unfiltered tail) always resolves.
-        let resolved = name.and_then(|n| project::watch(&self.engine, n)).map(WatchAccount::id);
-        if let Some(requested) = name
-            && resolved.is_none()
-        {
-            self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::UnknownWatch,
-                    error: format!("no watch named {requested}"),
-                },
-            );
-            return;
-        }
-        // Ack-then-flip: enqueue the ack while `conn.role == Requests` (fan-out skips this conn);
-        // flip iff the ack landed (a Refused or ConnGone outcome means the conn is already on its
-        // way out and the role flip would be a no-op against a gone conn or a flush-in-progress one).
-        let ack = ResponsePayload::SubscribeAck { id: resolved };
-        if matches!(self.ipc.enqueue_response(token, &ack), EnqueueOutcome::Accepted) {
-            // Structural invariant: an `Accepted` outcome means the conn was in the map at enqueue
-            // time, and the same `&mut self.ipc` borrow continues here — nothing between the two
-            // reaches has had the opportunity to remove the entry. A `None` from `conn_mut` here
-            // would be a Hub-internal lifecycle bug; the `expect` documents the load-bearing reason
-            // a defensive Option-branch is not appropriate at this seam.
-            self.ipc
-                .conn_mut(token)
-                .expect("just-Accepted conn must remain in map — same &mut self.ipc borrow")
-                .transition_to_sub(StreamFilter { watch: resolved, tags });
-        }
+    /// The watch `name` names, or that no watch of the operator's holds it ([`project::watch`]).
+    fn find_watch(&self, name: &str) -> Result<WatchAccount<'_>, RequestRefusal> {
+        project::watch(&self.engine, name).ok_or_else(|| RequestRefusal {
+            code: WireErrorCode::UnknownWatch,
+            error: format!("no watch named {name}"),
+        })
     }
 
-    /// Operator-requested reload, attributed to `ipc` ([`Self::reload`]): `Ok` once the loader took
-    /// the file, acked after the work as [`Self::on_disable`] is; a file it refused answers
-    /// [`WireErrorCode::ReloadRefused`] with the loader's message, the running config kept; a stop
-    /// begun, [`WireErrorCode::ShuttingDown`], as every mutating verb is answered then.
-    fn on_reload(&mut self, token: Token, now: Instant) {
-        match self.reload(ReloadTrigger::Ipc, now) {
-            Ok(()) => self.respond(token, &ResponsePayload::Ok),
-            Err(ReloadRefusal::ShuttingDown) => self.respond_shutting_down(token),
-            Err(ReloadRefusal::Config(refusal)) => self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::ReloadRefused,
-                    error: refusal.to_string(),
-                },
-            ),
-        }
-    }
-
-    /// The watch a mutating verb addresses by `name`, by its number — a declared watch or a dynamic
-    /// one — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownWatch`] for
-    /// a name none of the operator's watches holds ([`project::watch`]),
-    /// [`WireErrorCode::MintedWatchNoOp`] naming the dynamic watch for one of its matches.
-    fn admit_watch(&mut self, token: Token, name: &str) -> Option<WatchId> {
-        let (code, error) = match project::watch(&self.engine, name) {
-            None => (WireErrorCode::UnknownWatch, format!("no watch named {name}")),
-            Some(watch) => {
-                let Some(template) = watch.template() else {
-                    return Some(watch.id());
-                };
-                (
-                    WireErrorCode::MintedWatchNoOp,
-                    format!(
-                        "{name} is a match of the dynamic watch {}; \
-                         address the watch by its own name",
-                        template.name(),
-                    ),
-                )
-            }
+    /// The number of the declared watch `name` names, a dynamic one among them, for a verb that moves
+    /// it. A match is not declared: its refusal names the dynamic watch it is of.
+    fn admit_watch(&self, name: &str) -> Result<WatchId, RequestRefusal> {
+        let watch = self.find_watch(name)?;
+        let Some(template) = watch.template() else {
+            return Ok(watch.id());
         };
-        self.respond(token, &ResponsePayload::Err { code, error });
-        None
+        Err(RequestRefusal {
+            code: WireErrorCode::MintedWatchNoOp,
+            error: format!(
+                "{name} is a match of the dynamic watch {}; address the watch by its own name",
+                template.name(),
+            ),
+        })
     }
 
-    /// Operator-requested runtime disable of a watch by name.
-    ///
-    /// Two precondition gates ahead of the apply, in this order:
-    ///
-    /// 1. A name the loader holds off already is refused with [`WireErrorCode::NotDisabled`] — the
-    ///    verb's precondition (the watch is runtime-enabled) is violated. It goes first: a watch
-    ///    held off is detached, so the engine holds no watch by its name, and the admission would
-    ///    answer that no watch holds it.
-    /// 2. [`Self::admit_watch`] admits a watch.
-    ///
-    /// The loader then holds the name off, and the engine is stepped to the watches it wants, which
+    /// Subscribe the client of `token` to the lines about the watch `name`, or to every line where
+    /// it names none, under `tags` ([`StreamFilter`]). Its ack carries the watch's number.
+    fn on_subscribe(
+        &mut self, token: Token, name: Option<&str>, tags: Vec<DiagnosticTag>,
+    ) -> Result<ResponsePayload, RequestRefusal> {
+        let watch = name.map(|name| self.find_watch(name).map(WatchAccount::id)).transpose()?;
+        self.ipc
+            .conn_mut(token)
+            .expect("a connection stands while its lines are answered")
+            .subscribe(StreamFilter { watch, tags })
+            .map_err(|_| RequestRefusal {
+                code: WireErrorCode::AlreadySubscribed,
+                error: "conn already in subscribe mode".into(),
+            })?;
+        Ok(ResponsePayload::SubscribeAck { id: watch })
+    }
+
+    /// Reload the config file, for an operator ([`Self::reload`]).
+    fn on_reload(&mut self, now: Instant) -> Result<ResponsePayload, RequestRefusal> {
+        self.reload(ReloadTrigger::Ipc, now)?;
+        Ok(ResponsePayload::Ok)
+    }
+
+    /// Have the loader hold the watch `name` off, and step the engine to the watches it wants, which
     /// lack it.
     ///
-    /// The reply is acked after the work.
-    fn on_disable(&mut self, token: Token, name: CompactString, now: Instant) {
+    /// Whether the loader holds the name off already is asked before [`Self::admit_watch`]: the
+    /// engine holds no watch by such a name, so the admission would answer that none has it.
+    fn on_disable(
+        &mut self, name: CompactString, now: Instant,
+    ) -> Result<ResponsePayload, RequestRefusal> {
         if self.loader.disabled_runtime().contains(name.as_str()) {
-            self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::NotDisabled,
-                    error: "already disabled at runtime".into(),
-                },
-            );
-            return;
+            return Err(RequestRefusal {
+                code: WireErrorCode::NotDisabled,
+                error: "already disabled at runtime".into(),
+            });
         }
-        if self.admit_watch(token, &name).is_none() {
-            return;
-        }
+        self.admit_watch(&name)?;
         self.loader.disable(name);
         self.step_watches(now);
-        self.respond(token, &ResponsePayload::Ok);
+        Ok(ResponsePayload::Ok)
     }
 
-    /// Operator-requested clear of a runtime disable, the watch attached again.
+    /// Have the loader hold the watch `name` off no longer, and step the engine to the watches it
+    /// wants, which hold it again. What comes of that (a watch waiting for its path) is the stream's
+    /// to say, and not the response's.
     ///
-    /// 1. **Clear the override.** [`Loader::enable`](crate::loader::Loader::enable) answers whether
-    ///    one held the name off; where none did, [`WireErrorCode::NotDisabled`]. It is cleared before
-    ///    step 2, so the operator's "no longer disabled" is honoured whether or not the file lets
-    ///    the watch attach.
-    /// 2. **Step the watches wanted**, which hold the name again: the watch attaches, and what comes
-    ///    of it (a watch waiting for its path) is said on the stream
-    ///    ([`super::Hub::dispatch_to_subscribers`]), not in the ack. Where the file holds the block
-    ///    off (`enabled = false`), the set is as it was: nothing is stepped, and
-    ///    [`WireErrorCode::TomlDisabled`] says why.
-    ///
-    /// The reply is acked after the work, as [`Self::on_disable`]'s is.
-    fn on_enable(&mut self, token: Token, name: &str, now: Instant) {
+    /// The override goes though the file holds the block off as well (`enabled = false`): the watches
+    /// wanted are then as they were, and nothing is stepped.
+    fn on_enable(&mut self, name: &str, now: Instant) -> Result<ResponsePayload, RequestRefusal> {
         if !self.loader.enable(name) {
-            self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::NotDisabled,
-                    error: "not disabled at runtime".into(),
-                },
-            );
-            return;
+            return Err(RequestRefusal {
+                code: WireErrorCode::NotDisabled,
+                error: "not disabled at runtime".into(),
+            });
         }
         if self.loader.current_config().disabled().contains(name) {
-            self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::TomlDisabled,
-                    error: "runtime override cleared, but the watch is not active in the \
-                            current TOML (enabled = false); edit config and reload to \
-                            re-attach"
-                        .into(),
-                },
-            );
-            return;
+            return Err(RequestRefusal {
+                code: WireErrorCode::TomlDisabled,
+                error: "runtime override cleared, but the watch is not active in the current TOML \
+                        (enabled = false); edit config and reload to re-attach"
+                    .into(),
+            });
         }
         self.step_watches(now);
-        self.respond(token, &ResponsePayload::Ok);
+        Ok(ResponsePayload::Ok)
     }
 
-    /// Operator-requested `absorb` — the runtime fold-without-fire signal. Arms a window on each
-    /// tree the watch fires on, its own or each one its template minted onto, so the next fireable
-    /// burst there, or one in flight, advances the baseline silently instead of firing, folding an
-    /// expected replication into the settled reference rather than echoing it.
+    /// Arm a window on each tree the watch `name` runs on, its own or that of each match a dynamic
+    /// watch holds: the next change that would run it there, one already settling among them, is
+    /// taken in and does not run it. The window stands for `duration_millis`, however long, or for
+    /// one `settle` and one change where that is none.
     ///
-    /// [`Self::admit_watch`] admits a watch, as for [`Self::on_disable`]. A dynamic watch that holds
-    /// no match arms nothing and is acked all the same: the verb reaches the matches the watch holds
-    /// when it is asked, and refusing would stop an `absorb && rsync` exactly where the rsync is
-    /// what creates them.
-    ///
-    /// The operator's `duration_ms` is rebuilt into a [`Duration`] as it stands: the most a `u64`
-    /// of milliseconds says, an instant still holds added. A `None` duration threads through as the
-    /// engine's consume-on-first default (one `settle` interval).
-    ///
-    /// The reply is acked after the work, as [`Self::on_disable`]'s is.
-    fn on_absorb(&mut self, token: Token, name: &str, duration_millis: Option<u64>, now: Instant) {
-        let Some(watch) = self.admit_watch(token, name) else {
-            return;
-        };
+    /// A dynamic watch that holds no match arms nothing and is answered as one that does: refused,
+    /// it would stop an `absorb && rsync` where the rsync is what makes the matches.
+    fn on_absorb(
+        &mut self, name: &str, duration_millis: Option<u64>, now: Instant,
+    ) -> Result<ResponsePayload, RequestRefusal> {
+        let watch = self.admit_watch(name)?;
         let duration = duration_millis.map(Duration::from_millis);
         self.step(Input::ArmAbsorb { watch, duration }, now);
-        self.respond(token, &ResponsePayload::Ok);
+        Ok(ResponsePayload::Ok)
     }
 }

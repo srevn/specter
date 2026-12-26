@@ -172,11 +172,7 @@ pub(crate) enum WireErrorCode {
     ResponseTooBig,
     /// Request line failed JSON parse, or carries an unknown `op`.
     Malformed,
-    /// `Subscribe` invoked on a conn that already flipped to subscriber role. Subscribe is one-shot
-    /// per conn — a repeat call would silently overwrite the prior `name` filter and drop any pending
-    /// back-pressure accounting. The handler refuses with this structured error so the operator sees
-    /// a deterministic failure instead of an invisible state mutation. The handler-side gate that
-    /// reaches this variant lives on [`crate::driver::EngineDriver`]'s Subscribe arm.
+    /// `subscribe` on a connection whose client had subscribed: the first subscription stands.
     AlreadySubscribed,
     /// Daemon is winding down — mutating verbs (`Reload`, `Disable`, `Enable`, `Absorb`) refused.
     /// The gate fires iff `EngineDriver::first_termination.is_some()` — the operator pulsed SIGINT

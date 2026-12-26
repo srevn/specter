@@ -612,16 +612,11 @@ fn tail_json_output_round_trips_via_serde() {
 // ---------- ack-ordering: subscribe_ack precedes every diagnostic ----
 
 /// `subscribe_ack` MUST be the first JSON line on the wire after a Subscribe verb, even when a
-/// fire-triggering touch races concurrently with the subscribe write. Pins the ack-before-fanout
-/// ordering in the driver's Subscribe arm: the ack bytes are pushed into the conn's `write_queue`
-/// while the conn is still in [`ConnRole::Requests`], and only then does
-/// [`ConnState::transition_to_sub`] flip the role to `Sub`. The diagnostic fan-out
-/// (`Hub::dispatch_to_subscribers`) skips `Requests` conns, so no diag can interleave between the
-/// ack enqueue and the role flip.
+/// fire-triggering touch races concurrently with the subscribe write: the ack is queued before
+/// anything says a line (`EngineDriver::drain_ipc_lines`).
 ///
-/// **Fence, not fuzzer.** The invariant holds structurally — the fan-out's `Requests`-skip gate is
-/// the proof — but this test bounds it against any future refactor that reorders the ack push and
-/// the role flip, or that lets the fan-out path observe a partially-transitioned conn.
+/// **Fence, not fuzzer.** One thread queues both, so no race can turn them; the test bounds that
+/// against a refactor that queues a response later than the work behind it.
 ///
 /// The subscribe names one watch and one tag (`name = "orderwatch"`, `tags = ["watch_fired"]`), so
 /// the post-ack wire carries that watch's fires alone: no other line about it, nor any about another

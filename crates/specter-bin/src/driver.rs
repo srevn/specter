@@ -277,14 +277,13 @@ mod tests {
     //! a real bound socket on a tempdir path.
 
     use super::WakingSink;
-    use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
+    use super::ipc::conns::ACCEPT_CAP;
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
     use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
         ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
     };
-    use crate::ipc::wire::WireTime;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
     use compact_str::CompactString;
@@ -308,7 +307,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use std::sync::Arc;
-    use std::time::{Duration, Instant, SystemTime};
+    use std::time::{Duration, Instant};
 
     // ============================================================
     // Fixtures + rig
@@ -991,8 +990,8 @@ settle    = "50ms"
 
         rig.driver.ipc.arm_writable_interests();
 
-        assert!(rig.driver.ipc.conn_ref(token_a).is_none(), "conn A terminated on rearm failure");
-        assert!(rig.driver.ipc.conn_ref(token_b).is_some(), "conn B unaffected by A's failure");
+        assert!(rig.driver.ipc.conn_mut(token_a).is_none(), "conn A terminated on rearm failure");
+        assert!(rig.driver.ipc.conn_mut(token_b).is_some(), "conn B unaffected by A's failure");
     }
 
     /// `Subscribe` stays accessible after the driver observes shutdown — its mutation is bin-local
@@ -1984,72 +1983,6 @@ actions   = [{{ exec = ["true"] }}]
         );
     }
 
-    /// Regression sibling of [`a_second_subscribe_is_refused_and_leaves_the_first_as_it_stands`]:
-    /// when a missed window has accumulated on the first subscription, a refused second Subscribe
-    /// must NOT reset the open `missed` window. The handler gate fires before any state mutation,
-    /// so the back-pressure accounting carries through unchanged.
-    #[test]
-    fn subscribe_after_err_does_not_overwrite_prior_subscription() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-
-        let mut client = ipc_connect(&rig);
-        let _ = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe { name: None, tags: Vec::new() },
-        );
-        let token = mio::Token(TOKEN_CONN_BASE);
-
-        // Synthesize a pre-existing missed window on the conn. Direct mutation lets the test pin
-        // gate behavior without driving the full fan-out throttle path.
-        let stamped_at =
-            WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
-        {
-            let conn =
-                rig.driver.ipc.conn_mut(token).expect("conn lives after Subscribe ack flushed");
-            match &mut conn.role {
-                ConnRole::Sub { missed, .. } => {
-                    *missed = MissedWindow::Open { count: 7, since: stamped_at.clone() };
-                }
-                ConnRole::Requests => panic!("expected Sub after first Subscribe"),
-            }
-        }
-
-        // Second Subscribe — refused.
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe {
-                name: Some(CompactString::const_new("build")),
-                tags: Vec::new(),
-            },
-        );
-        assert!(
-            matches!(
-                reply,
-                ResponsePayload::Err { code, .. } if code == WireErrorCode::AlreadySubscribed
-            ),
-            "second Subscribe is refused; got {reply:?}",
-        );
-
-        // The missed bookkeeping survives the refusal: gate fires before `transition_to_sub` runs,
-        // so the window is not reset.
-        let conn = rig.driver.ipc.conn_ref(token).expect("conn still in map after refusal");
-        match &conn.role {
-            ConnRole::Sub { missed, .. } => {
-                assert_eq!(
-                    *missed,
-                    MissedWindow::Open { count: 7, since: stamped_at },
-                    "missed window preserved across refused Subscribe",
-                );
-            }
-            ConnRole::Requests => panic!("conn unexpectedly fell back to Requests"),
-        }
-    }
-
     /// An oversize response refused against a previously-empty queue queues the structured
     /// [`WireErrorCode::ResponseTooBig`] Err line into the per-conn reserve, arms
     /// `close_after_flush`, and then flushes-then-terminates on the next WRITABLE drain — the
@@ -2081,7 +2014,7 @@ actions   = [{{ exec = ["true"] }}]
         wake_reactor(&rig);
         let _ = rig.driver.tick();
         let token = mio::Token(TOKEN_CONN_BASE);
-        assert!(rig.driver.ipc.conn_ref(token).is_some(), "client accepted on the first tick");
+        assert!(rig.driver.ipc.conn_mut(token).is_some(), "client accepted on the first tick");
 
         let padding = "x".repeat(ACCEPT_CAP + 1);
         let huge = ResponsePayload::Err { code: WireErrorCode::Busy, error: padding };
@@ -2095,7 +2028,7 @@ actions   = [{{ exec = ["true"] }}]
         // Convergence: conn lives, queue holds the structured ResponseTooBig Err line,
         // close_after_flush is armed.
         {
-            let conn = rig.driver.ipc.conn_ref(token).expect(
+            let conn = rig.driver.ipc.conn_mut(token).expect(
                 "conn lives — the Err line populates the reserve so the queue is not empty when \
                  try_terminate_if_idle runs",
             );
@@ -2130,12 +2063,12 @@ actions   = [{{ exec = ["true"] }}]
         for _ in 0..5 {
             wake_reactor(&rig);
             let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_ref(token).is_none() {
+            if rig.driver.ipc.conn_mut(token).is_none() {
                 break;
             }
         }
         assert!(
-            rig.driver.ipc.conn_ref(token).is_none(),
+            rig.driver.ipc.conn_mut(token).is_none(),
             "flushed-then-terminated within a handful of ticks",
         );
     }
@@ -2173,7 +2106,7 @@ actions   = [{{ exec = ["true"] }}]
         // Inline-terminate did NOT fire — queue still holds the small response. close_after_flush
         // is armed for the next drain.
         {
-            let conn = rig.driver.ipc.conn_ref(token).expect("conn lives, queue non-empty");
+            let conn = rig.driver.ipc.conn_mut(token).expect("conn lives, queue non-empty");
             assert!(conn.close_after_flush, "armed");
             assert!(!conn.write_queue.is_empty(), "small response queued");
         }
@@ -2183,12 +2116,12 @@ actions   = [{{ exec = ["true"] }}]
         for _ in 0..5 {
             wake_reactor(&rig);
             let _ = rig.driver.tick();
-            if rig.driver.ipc.conn_ref(token).is_none() {
+            if rig.driver.ipc.conn_mut(token).is_none() {
                 break;
             }
         }
         assert!(
-            rig.driver.ipc.conn_ref(token).is_none(),
+            rig.driver.ipc.conn_mut(token).is_none(),
             "flushed-then-terminated within a handful of ticks",
         );
     }

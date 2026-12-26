@@ -94,11 +94,7 @@ pub(crate) struct Hub {
 /// Outcome of one [`Hub::enqueue_response`] call.
 ///
 /// The Hub-side wrapper around [`super::conns::ConnState::push_response`] threads the per-conn
-/// capacity verdict back to the caller along with a "conn-not-in-map" signal — the IPC handler's
-/// Subscribe arm needs to know whether the ack actually landed before flipping the role. Other
-/// handlers (`Reload`, `Disable`, `Enable`, `Absorb`, projection paths) `let _ = ...` the outcome
-/// benignly: a refused or gone conn is already on the path to termination, and re-acking is
-/// pointless.
+/// capacity verdict back along with a "conn-not-in-map" signal.
 #[must_use]
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::driver) enum EnqueueOutcome {
@@ -111,8 +107,7 @@ pub(in crate::driver) enum EnqueueOutcome {
     Refused,
     /// `token` is not in the conn map — the caller addressed a conn that closed between an earlier
     /// point in this tick and the enqueue (a read drain that observed EOF terminated it, or a write
-    /// failure removed it). Discriminated from `Refused` so the Subscribe handler can avoid a no-op
-    /// role flip on a gone conn.
+    /// failure removed it).
     ConnGone,
 }
 
@@ -370,23 +365,9 @@ impl Hub {
     /// tick's drain and the caller's reach (e.g., an oversize line set `close_after_flush`, the flush
     /// completed, and `terminate_conn` ran).
     ///
-    /// Used by the IPC dispatcher's `Subscribe` arm to flip the conn's role *after* the ack bytes
-    /// have been enqueued — the ack-before-fanout ordering pinned by the wire-side regression test.
+    /// Used by the IPC dispatcher's `Subscribe` arm ([`ConnState::subscribe`]).
     pub(in crate::driver) fn conn_mut(&mut self, token: Token) -> Option<&mut ConnState> {
         self.conns.get_mut(&token)
-    }
-
-    /// Borrow a per-conn state immutably by [`Token`]. Returns `None` when the conn is no longer in
-    /// the map — same lifecycle as [`Self::conn_mut`] (`terminate_conn` between tick boundaries can
-    /// remove the entry).
-    ///
-    /// Read-only complement to `conn_mut` for handler-side predicates that need to inspect the conn's
-    /// role / `close_after_flush` / queue state without mutating, and for test introspection of the
-    /// post-tick per-conn shape. The Subscribe handler gates on the conn's existing role here before
-    /// deciding whether to flip via [`super::conns::ConnState::transition_to_sub`] or refuse with
-    /// [`crate::ipc::protocol::WireErrorCode::AlreadySubscribed`].
-    pub(in crate::driver) fn conn_ref(&self, token: Token) -> Option<&ConnState> {
-        self.conns.get(&token)
     }
 
     /// Drain the per-conn read end into LF-delimited lines.
