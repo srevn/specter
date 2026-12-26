@@ -504,10 +504,10 @@ impl HeldAnchor {
         burst.verdict(spec.settle)
     }
 
-    /// The walk in flight found nothing at its root, `root`, below the anchor: it is finished
-    /// ([`PreFireBurst::finish_walk`]), and that departure is said, the window opening at it at
-    /// `now`. The burst is not judged, its bound reached or not: the view holds `root` still, and
-    /// the listing that held it is yet to be read.
+    /// The walk in flight found the directory at its root, `root`, below the anchor, gone from its
+    /// name: it is finished ([`PreFireBurst::finish_walk`]), and that departure is said, the window
+    /// opening at it at `now`. The burst is not judged, its bound reached or not: the view holds
+    /// `root` still, and the listing that held it is yet to be read.
     pub(in crate::watch) fn note_walk_gone(&mut self, root: Arc<Path>, now: Instant) {
         if let Some((debt, burst)) = self.pre_fire_mut() {
             let note = &EntryNote::Gone(root);

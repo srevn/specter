@@ -152,11 +152,11 @@ pub trait FsWatcher: Watcher + AsFd {
     ///
     /// # One event a slot
     ///
-    /// Each kernel backend reads its whole queue before it makes an event: a slot's records make at
-    /// most one [`Fs`](WatcherEvent::Fs) event a drain, judged once against what the drain finds of
-    /// its object, whatever order the kernel queued them in. The slots' events come in the order
-    /// the slots were first named, and an [`Overflow`](WatcherEvent::Overflow) after them, once. A
-    /// slot whose event ends its watch holds none once it is told
+    /// Each kernel backend is done reading before it makes an event: a slot's records make at most
+    /// one [`Fs`](WatcherEvent::Fs) event a drain, judged once against what the drain finds of its
+    /// object, whatever order the kernel queued them in. The slots' events come in the order the
+    /// slots were first named, and an [`Overflow`](WatcherEvent::Overflow) after them, once. A slot
+    /// whose event ends its watch holds none once it is told
     /// ([`FsEvent::ends_watch`](specter_core::FsEvent::ends_watch)).
     ///
     /// # Errors
@@ -174,19 +174,19 @@ pub trait FsWatcher: Watcher + AsFd {
 /// per-owner expectation are skipped silently at worker-recv time. In-flight probes complete; the
 /// engine discards their responses via stale-correlation discipline.
 ///
-/// One holder makes every call, in the order the steps emitted them: `submit` and `cancel` for the
+/// Its one owner makes each call in the order the steps emitted them: `submit` and `cancel` for the
 /// same owner do not commute (reordering loses the cancel and runs the stale correlation).
 pub trait Prober {
     /// Queue a probe request. Returns immediately. The work item runs on a worker thread; the
     /// resulting [`ProbeResponse`] ships to the [`ProberResponseSender`] wired in at constructor
     /// time.
-    fn submit(&self, request: ProbeRequest);
+    fn submit(&mut self, request: ProbeRequest);
 
     /// Best-effort cancel of any *queued* probe for `owner`. In-flight probes are not interrupted;
     /// the engine drops their responses via stale-correlation discipline. `cancel` clears the owner's
     /// currently-expected correlation rather than blacklisting the owner: a subsequent `submit` for
     /// the same owner re-arms the expectation and runs normally.
-    fn cancel(&self, owner: WatchId);
+    fn cancel(&mut self, owner: WatchId);
 }
 
 /// Sink for probe responses produced by a [`Prober`] implementation.

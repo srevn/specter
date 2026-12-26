@@ -130,10 +130,9 @@ impl WorkerProber {
     /// spawned before it end with the queue, which closes here.
     pub fn new(out: impl ProberResponseSender, concurrency: NonZeroUsize) -> io::Result<Self> {
         let (queue_tx, queue_rx) = crossbeam::channel::unbounded();
-        let expected = ExpectedMap::default();
-        // `repeat_n` hands out clones and the original last: an `Arc` a worker, none left over.
-        for (index, out) in std::iter::repeat_n(Arc::new(out), concurrency.get()).enumerate() {
-            let (rx, expected) = (queue_rx.clone(), Arc::clone(&expected));
+        let (out, expected) = (Arc::new(out), ExpectedMap::default());
+        for index in 0..concurrency.get() {
+            let (rx, out, expected) = (queue_rx.clone(), Arc::clone(&out), Arc::clone(&expected));
             thread::Builder::new()
                 .name(format!("sp-prober-{index}"))
                 .stack_size(PROBER_WORKER_STACK)
@@ -144,7 +143,7 @@ impl WorkerProber {
 }
 
 impl Prober for WorkerProber {
-    fn submit(&self, request: ProbeRequest) {
+    fn submit(&mut self, request: ProbeRequest) {
         let (owner, correlation) = (request.owner, request.correlation);
         // Lock-then-send: the map insert commits before the channel send, so the worker that races
         // to `recv` cannot observe the request without also observing the expectation. The lock is
@@ -152,14 +151,14 @@ impl Prober for WorkerProber {
         // the lock release.
         lock_expected(&self.expected).insert(owner, correlation);
         // The queue closes once every worker has returned, each on a closed sink: whoever submits
-        // here let the sink's receiver go first, a controller bug worth a `debug!`, as a worker's
-        // exit there is, rather than a panic.
+        // past that let the sink's receiver go first. A controller bug, said at `debug!` as each
+        // worker's exit was, and no reason to panic.
         if self.queue_tx.send(request).is_err() {
             tracing::debug!(%owner, %correlation, "prober queue closed; submit dropped");
         }
     }
 
-    fn cancel(&self, owner: WatchId) {
+    fn cancel(&mut self, owner: WatchId) {
         lock_expected(&self.expected).remove(&owner);
     }
 }
@@ -491,7 +490,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded();
-        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         prober.submit(anchor_file_request(watch, &path, 42));
 
@@ -509,7 +508,7 @@ mod tests {
     fn worker_prober_cancel_removes_expectation() {
         let watch = key(1);
         let (out_tx, _out_rx) = unbounded();
-        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         // Cancel without submit is a no-op — verify no panic.
         prober.cancel(watch);
@@ -524,7 +523,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded();
-        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
@@ -545,50 +544,6 @@ mod tests {
             }
         }
         assert!(got_c2, "expected c2's response (got {total} total)");
-    }
-
-    #[test]
-    fn worker_prober_concurrent_submit_is_safe() {
-        let (out_tx, out_rx) = unbounded();
-        let prober = Arc::new(WorkerProber::new(EngineIn(out_tx), non_zero(2)).unwrap());
-        let temp_dir = Arc::new(TempDir::new().unwrap());
-        let path = temp_dir.path().join("f.c");
-        std::fs::write(&path, b"x").unwrap();
-
-        // Three sender threads × 5 submits each = 15 total, each for a watch of its own, so each
-        // request takes an expectation slot of its own.
-        let watches: Vec<WatchId> = (1..=15).map(key).collect();
-        let watch_chunks: Vec<Vec<WatchId>> = watches.chunks(5).map(<[WatchId]>::to_vec).collect();
-
-        let mut senders = Vec::new();
-        let counter = Arc::new(Mutex::new(0u64));
-        for chunk in watch_chunks {
-            let prober = Arc::clone(&prober);
-            let path = path.clone();
-            let counter = Arc::clone(&counter);
-            senders.push(std::thread::spawn(move || {
-                for watch in chunk {
-                    let correlation = {
-                        let mut guard = counter.lock().unwrap();
-                        *guard += 1;
-                        *guard
-                    };
-                    prober.submit(anchor_file_request(watch, &path, correlation));
-                }
-            }));
-        }
-        for handle in senders {
-            handle.join().unwrap();
-        }
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        let mut received = 0;
-        while std::time::Instant::now() < deadline && received < 15 {
-            if out_rx.recv_timeout(Duration::from_millis(200)).is_ok() {
-                received += 1;
-            }
-        }
-        assert_eq!(received, 15, "all submits delivered");
     }
 
     // ---------------------------------------------------------------- deep-tree worker stack
@@ -628,7 +583,7 @@ mod tests {
         );
 
         let (out_tx, out_rx) = unbounded();
-        let prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
         let watch = key(1);
         prober.submit(ProbeRequest {
             owner: watch,

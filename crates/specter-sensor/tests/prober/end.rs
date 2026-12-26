@@ -20,7 +20,7 @@ fn a_prober_let_go_waits_for_no_worker_and_each_ends_by_itself() {
     std::fs::write(&path, b"x").unwrap();
     // A channel that holds nothing: a worker waits at its answer until the test takes it.
     let (tx, rx) = bounded(0);
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(2)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(2)).unwrap();
     prober.submit(anchor_file_request(key(1), &path, 1));
 
     // On a thread of its own, so that a drop that waits fails the test and does not hang it.

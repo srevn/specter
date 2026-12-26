@@ -14,7 +14,7 @@ use tempfile::TempDir;
 #[test]
 fn cancel_without_prior_submit_is_noop() {
     let (tx, _rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
 
     // No panic; subsequent submits unaffected.
@@ -28,7 +28,7 @@ fn cancel_after_completion_is_noop() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
 
     prober.submit(anchor_file_request(watch, &path, 1));
@@ -47,7 +47,7 @@ fn resubmit_after_cancel_runs_with_new_correlation() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
 
     prober.submit(anchor_file_request(watch, &path, 1));

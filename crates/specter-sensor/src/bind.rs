@@ -82,8 +82,7 @@ pub(crate) fn note_vanished(resource: ResourceId, path: &Path, outcome: &WatchOu
 
 /// What a bind answers where a read of its name, or of the object it opened there, failed with
 /// `error`: nothing at the name where every read finds none ([`ProbeFailureExt::from_io`]), a want
-/// of a resource, or a path that refused the read, which no watch is put on. The slot keeps whatever
-/// it held.
+/// of a resource, or a path that refused the read, which no watch is put on.
 fn unbound(error: &io::Error) -> WatchOutcome {
     match ProbeFailure::from_io(error) {
         None => WatchOutcome::Vanished,

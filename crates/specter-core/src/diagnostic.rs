@@ -237,8 +237,8 @@ pub enum Diagnostic {
     },
     /// A burst's walk found nothing at the watch's anchor: the watch looks down its path for what
     /// the name holds now, to hold it, or to wait for it. A walk rooted below the anchor that finds
-    /// its root gone narrates nothing: the burst, or the one a rebase restarts, reads the listing
-    /// that held it.
+    /// its root gone narrates nothing: the read goes on at the listing that held it, past a fire as
+    /// before one.
     ProbeVanished {
         #[serde(flatten)]
         watch: WatchRef,

@@ -22,7 +22,6 @@ use specter_core::{
     ClassSet, DirMetadata, EntryKind, EntryStat, FsEvent, FsIdentity, LookOutcome, ProbeRequest,
     ProbeResponse, ResourceId, WatchId, WatchOutcome,
 };
-use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, Permissions};
 use std::io::{self, Read, Write};
@@ -324,8 +323,8 @@ impl AsFd for PacedMockFsWatcher {
 /// a `tempfile::TempDir`. Real-fs round-trip tests use `WorkerProber`.
 #[derive(Debug, Default)]
 pub struct MockProber {
-    submitted: RefCell<Vec<ProbeRequest>>,
-    cancelled: RefCell<Vec<WatchId>>,
+    submitted: Vec<ProbeRequest>,
+    cancelled: Vec<WatchId>,
 }
 
 impl MockProber {
@@ -336,24 +335,24 @@ impl MockProber {
 
     /// Drain the recorded `submit` calls.
     #[must_use]
-    pub fn take_submitted(&self) -> Vec<ProbeRequest> {
-        self.submitted.take()
+    pub fn take_submitted(&mut self) -> Vec<ProbeRequest> {
+        std::mem::take(&mut self.submitted)
     }
 
     /// Drain the recorded `cancel` calls.
     #[must_use]
-    pub fn take_cancelled(&self) -> Vec<WatchId> {
-        self.cancelled.take()
+    pub fn take_cancelled(&mut self) -> Vec<WatchId> {
+        std::mem::take(&mut self.cancelled)
     }
 }
 
 impl Prober for MockProber {
-    fn submit(&self, request: ProbeRequest) {
-        self.submitted.borrow_mut().push(request);
+    fn submit(&mut self, request: ProbeRequest) {
+        self.submitted.push(request);
     }
 
-    fn cancel(&self, owner: WatchId) {
-        self.cancelled.borrow_mut().push(owner);
+    fn cancel(&mut self, owner: WatchId) {
+        self.cancelled.push(owner);
     }
 }
 

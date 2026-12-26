@@ -77,7 +77,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             code: WireErrorCode::Malformed,
             error: format!("json parse: {error}"),
         })?;
-        if self.first_termination.is_some()
+        if self.is_stopping()
             && matches!(
                 request,
                 WireRequest::Disable { .. }

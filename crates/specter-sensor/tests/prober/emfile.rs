@@ -23,14 +23,14 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
     std::fs::create_dir_all(temp_dir.path().join("a/b")).unwrap();
     std::fs::write(temp_dir.path().join("a/b/f"), b"x").unwrap();
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let owner = key(1);
     let root: Arc<Path> = Arc::from(temp_dir.path());
 
     // Lower the soft limit; each walk is made with every descriptor it leaves held but `free`.
     let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
     setrlimit(Resource::RLIMIT_NOFILE, 64, hard).expect("setrlimit");
-    let walk_with_free = |free: usize, correlation: u64| {
+    let mut walk_with_free = |free: usize, correlation: u64| {
         let mut held: Vec<File> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
         held.truncate(held.len() - free);
         prober.submit(ProbeRequest {

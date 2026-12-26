@@ -2,8 +2,8 @@
 //!
 //! Single-threaded: one thread owns the `KqueueWatcher` value and drives every `watch` / `unwatch`
 //! / `look` / `drain_ready` call. The kqueue fd is exposed via [`AsFd`] so a reactor can register
-//! it for edge-triggered readiness; `drain_ready` is non-blocking and drains the kqueue to empty on
-//! every call (satisfying the edge-triggered contract without caller discipline).
+//! it for edge-triggered readiness; `drain_ready` waits for no note, and reads until the kernel has
+//! no more to give, the edge-triggered contract's part of it.
 //!
 //! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a slot whose
 //! object is renamed away holds its descriptor until it is let go of or bound to another. So a bind
@@ -31,9 +31,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Maximum events drained per `kevent` syscall. Excess sit in the kernel queue until the next
-/// iteration of the drain-to-empty loop inside `drain_ready`. 64 mirrors notify-rs and is well above
-/// the per-iteration burst the engine produces.
+/// Maximum events drained per `kevent` syscall. Excess sit in the kernel queue until the next call
+/// of `drain_ready`'s loop. 64 mirrors notify-rs and is well above the per-iteration burst the engine
+/// produces.
 const EVENT_BATCH: usize = 64;
 
 /// The flags a bind opens what it watches by. macOS's `O_EVTONLY` asks for event notifications alone,

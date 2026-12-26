@@ -33,7 +33,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         self.log_handle.reopen_file();
 
         // A watch attached from here would never be read: no walk's answer is taken any more.
-        if self.first_termination.is_some() {
+        if self.is_stopping() {
             tracing::info!("config reload refused; shutting down");
             return Err(ReloadRefusal::ShuttingDown);
         }

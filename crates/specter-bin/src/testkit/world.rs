@@ -151,7 +151,7 @@ impl Walker {
         Self { prober, answers }
     }
 
-    fn walk(&self, request: ProbeRequest) -> ProbeResponse {
+    fn walk(&mut self, request: ProbeRequest) -> ProbeResponse {
         let correlation = request.correlation;
         self.prober.submit(request);
         let response = self.answers.recv_timeout(WALK_PATIENCE).expect("the walker answers");
@@ -768,7 +768,7 @@ impl World {
             .tracked
             .iter()
             .filter_map(|tracked| match tracked.hold {
-                Hold::Held => Some(self.end(tracked)),
+                Hold::Held => Some(Self::end(&self.engine, &mut self.walker, tracked)),
                 Hold::Leaving(_) => panic!(
                     "{} ends leaving: a run it started is still out, which the answer \
                      has no word for",
@@ -787,9 +787,8 @@ impl World {
         Answer { lines, trace: std::mem::take(&mut self.trace) }
     }
 
-    fn end(&self, tracked: &Tracked) -> End {
-        let watch =
-            self.engine.watch(&tracked.watch_name).expect("a held watch is found by its name");
+    fn end(engine: &Engine, walker: &mut Walker, tracked: &Tracked) -> End {
+        let watch = engine.watch(&tracked.watch_name).expect("a held watch is found by its name");
         let view = watch.view();
         let reference = match watch.baseline() {
             Baseline::Snapshot(tree) => Some(tree),
@@ -808,7 +807,7 @@ impl World {
                     TreeSnapshot::File(_) => ProbeRead::AnchorFile,
                 },
             };
-            match self.walker.walk(request).outcome {
+            match walker.walk(request).outcome {
                 ProbeOutcome::SubtreeProven { snapshot, .. } => Some(TreeSnapshot::Dir(snapshot)),
                 ProbeOutcome::AnchorOk(leaf) => Some(TreeSnapshot::File(leaf)),
                 ProbeOutcome::Vanished => None,

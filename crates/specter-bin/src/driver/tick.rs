@@ -99,7 +99,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         //    starts none. The rest is stepped still: what falls due (2), left due, would have each
         //    poll wait for nothing.
         self.step(Input::WatcherEvents(drained.watcher_events), now);
-        if self.first_termination.is_none() {
+        if !self.is_stopping() {
             for response in drained.probe_responses {
                 self.step(Input::ProbeResponse(response), now);
             }
@@ -129,7 +129,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         //    completions queued ahead of it are stepped, and what they said is sent. The stop is
         //    the one asked for where a termination began it; an end with none is said here.
         if drained.actuator_gone {
-            if self.first_termination.is_some() {
+            if self.is_stopping() {
                 return ControlFlow::Break(Stop::Asked);
             }
             tracing::error!("the actuator ended unasked; shutting down");

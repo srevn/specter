@@ -157,18 +157,16 @@ impl HeldAnchor {
         if root.is_base() && self.view().is_some_and(|view| view.fs_id() != tree.fs_id()) {
             turn.doubt_path();
         }
-        Ok(match (authority, turn.seat().scan_config.denial()) {
+        let unread = match (authority, turn.seat().scan_config.denial()) {
             (ProofAuthority::Undischarged { denied }, Denial::Hole) => {
-                WalkAnswer::Unread(Some(denied))
+                return Ok(WalkAnswer::Unread(Some(denied)));
             }
             (ProofAuthority::Undischarged { denied }, Denial::Bound) => {
-                let unread = denied.iter().map(Arc::clone).collect();
-                WalkAnswer::Read { root: root.clone(), tree, unread }
+                denied.iter().map(Arc::clone).collect()
             }
-            (ProofAuthority::Authoritative, _) => {
-                WalkAnswer::Read { root: root.clone(), tree, unread: PathSet::default() }
-            }
-        })
+            (ProofAuthority::Authoritative, _) => PathSet::default(),
+        };
+        Ok(WalkAnswer::Read { root: root.clone(), tree, unread })
     }
 
     /// The walk its burst waits for before its fire answered `answer`: what that says is taken in,

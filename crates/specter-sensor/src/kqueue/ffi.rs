@@ -15,9 +15,8 @@
 //! ## Non-blocking discipline
 //!
 //! [`kevent_drain`] passes a zero `timespec` so `kevent(2)` returns immediately whether or not events
-//! are queued. The trait surface ([`crate::FsWatcher::drain_ready`]) wraps this in a drain-to-empty
-//! loop; callers block at the reactor level on [`std::os::fd::AsFd::as_fd`] of the watcher, never
-//! inside the FFI.
+//! are queued; callers block at the reactor level on [`std::os::fd::AsFd::as_fd`] of the watcher,
+//! never inside the FFI.
 
 #![expect(unsafe_code, reason = "the kqueue backend makes its syscalls here, behind safe fns")]
 

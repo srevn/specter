@@ -23,10 +23,10 @@ fn whole_subtree_reads_find_an_in_place_write() {
     std::fs::create_dir(root.join("incoming")).unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let anchor_path: Arc<Path> = Arc::from(root);
     // The walker's answer to a read of the whole subtree over `prior`, the answer before it.
-    let read = |correlation: u64, prior: Option<Arc<DirSnapshot>>| {
+    let mut read = |correlation: u64, prior: Option<Arc<DirSnapshot>>| {
         prober.submit(ProbeRequest {
             owner: key(1),
             correlation: ProbeCorrelation::from(correlation),

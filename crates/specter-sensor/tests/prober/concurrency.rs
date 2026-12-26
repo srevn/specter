@@ -17,7 +17,7 @@ fn single_worker_drains_more_than_concurrency_serially() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     for number in 1..=5 {
         prober.submit(anchor_file_request(key(number), &path, number));
@@ -51,7 +51,7 @@ fn pool_with_four_workers_handles_burst() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(4)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(4)).unwrap();
 
     for number in 1..=20 {
         prober.submit(anchor_file_request(key(number), &path, number));

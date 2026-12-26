@@ -1,29 +1,5 @@
-//! Multi-threaded probe worker pool.
-//!
-//! `WorkerProber` owns N worker threads consuming `ProbeRequest`s from a single crossbeam unbounded
-//! channel. Each worker performs a recursive walk against the filesystem and sends the resulting
-//! `ProbeResponse` to the pool's [`crate::ProberResponseSender`].
-//!
-//! Layered:
-//! - [`pool`]: `WorkerProber` lifecycle, the cancellation expectation map, and the shared
-//!   `run_worker` loop.
-//! - [`walk`]: the pure-IO walkers, one per [`specter_core::ProbeRead`].
-//!
-//! # Cancellation
-//!
-//! Best-effort. The pool tracks the *latest* per-watch correlation in an `Arc<Mutex<BTreeMap<WatchId,
-//! ProbeCorrelation>>>`. `submit` writes; `cancel` removes; the worker checks before running a popped
-//! request. A stale correlation (a `cancel` raced ahead of the worker's `recv`, or a fresh `submit`
-//! overwrote with a new correlation) causes the worker to skip the syscall and discard the request
-//! silently. In-flight probes are *not* interrupted — the engine drops late responses via
-//! stale-correlation discipline.
-//!
-//! # Panic recovery
-//!
-//! Each `run_probe` call is wrapped in `catch_unwind`. A panic converts to
-//! [`specter_core::ProbeOutcome::Failed`] carrying [`PROBER_FAULT`] and the worker continues on the
-//! next request. Aborts (`panic = "abort"` profile) bypass this and kill the worker — the workspace
-//! builds with the default unwind profile.
+//! What reads the disk for the engine: a pool of worker threads ([`pool`]), and the walks they make,
+//! one per [`specter_core::ProbeRead`] ([`walk`]).
 
 use specter_core::ProbeFailure;
 

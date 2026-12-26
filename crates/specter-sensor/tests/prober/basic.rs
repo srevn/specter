@@ -34,7 +34,7 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     std::fs::write(&path, b"hello").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     let watch = key(1);
     prober.submit(anchor_file_request(watch, &path, 1));
@@ -57,7 +57,7 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     std::fs::write(temp_dir.path().join("sub/b.c"), b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     let watch = key(1);
     prober.submit(subtree_request(watch, temp_dir.path(), 7));
@@ -81,7 +81,7 @@ fn anchor_file_missing_yields_vanished() {
     let path = temp_dir.path().join("nope");
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(anchor_file_request(watch, &path, 1));
 
@@ -95,7 +95,7 @@ fn subtree_missing_yields_vanished() {
     let path = temp_dir.path().join("nope");
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(subtree_request(watch, &path, 1));
 
@@ -108,7 +108,7 @@ fn anchor_file_on_directory_yields_vanished() {
     let temp_dir = TempDir::new().unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(anchor_file_request(watch, temp_dir.path(), 1));
 
@@ -123,7 +123,7 @@ fn subtree_on_file_yields_vanished() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(subtree_request(watch, &path, 1));
 
@@ -138,7 +138,7 @@ fn correlation_is_echoed_unchanged() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded();
-    let prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let watch = key(1);
     prober.submit(anchor_file_request(watch, &path, 99));
 

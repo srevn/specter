@@ -88,7 +88,7 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     /// the hard-exit path. Outside the window, the field re-arms with the new timestamp.
     ///
     /// **Dual role.** `Some` from the first termination on, never `None` again: it is the one record
-    /// that a stop has begun, and no flag beside it repeats it.
+    /// that a stop has begun ([`Self::is_stopping`]), and no flag beside it repeats it.
     first_termination: Option<Instant>,
     /// The operator-IPC kernel surface — bound listener + per-conn map + per-conn Token allocator +
     /// a [`mio::Registry::try_clone()`] handle pointing at the [`reactor::Reactor`]'s Poll selector.
@@ -154,6 +154,11 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             ipc,
             reactor,
         }
+    }
+
+    /// Whether a stop has begun: from the first SIGINT or SIGTERM on.
+    const fn is_stopping(&self) -> bool {
+        self.first_termination.is_some()
     }
 
     /// Step the engine to the watches the loader wants.
