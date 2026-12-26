@@ -1,3 +1,6 @@
+//! An argv slot's grammar: each `${specter.<name>}`, `${env.<NAME>}` and `$$` of one read into the
+//! parts of its [`ArgTemplate`], every other `$` left as it is written, and each refusal in words.
+
 use compact_str::CompactString;
 use smallvec::smallvec;
 use specter_core::{ArgPart, ArgTemplate, Placeholder};

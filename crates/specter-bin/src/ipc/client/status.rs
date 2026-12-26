@@ -1,12 +1,11 @@
 //! `specter status` client handler.
 //!
 //! Resolves the daemon's socket path (CLI override or per-platform default), connects, ships a
-//! [`WireRequest::Status`], parses the [`ResponsePayload::Status`], and dispatches to
-//! [`crate::ipc::render::status`] (default `-o human`) or serialises the response verbatim (`-o
-//! json`).
+//! [`WireRequest::Status`], parses the [`ResponsePayload::Status`], and prints it by
+//! [`crate::ipc::render::status`] (default `-o human`) or as JSON (`-o json`).
 //!
-//! Exit codes mirror the daemon convention: `0` success, `1` connect/protocol failure, `2` reserved
-//! for the stub (unreachable once this verb is dispatched here).
+//! Exit codes match the rest of the client surface: `0` success, `1` connect / protocol /
+//! unexpected-response failure.
 
 use specter_config::StatusArgs;
 use std::process::ExitCode;

@@ -270,8 +270,8 @@ impl<'a> Verb<'a> {
     ///
     /// `Human` resolves the stdout [`Styler`] once ([`Self::stdout_styler`]) and threads it into
     /// `render` — a pure writer that appends into a fresh buffer — then writes the buffer to a locked
-    /// stdout in one pass. `Json` re-serialises `value` through its wire carrier so the bytes match
-    /// the daemon's own emission, and never consults the Styler.
+    /// stdout in one pass. `Json` writes `value` as the daemon wrote it, less the `kind` that tags
+    /// a response, and never consults the Styler.
     ///
     /// Returns `Ok(())` once the response is delivered — *or* once a downstream consumer closes the
     /// pipe (`head -1`, `grep -q`, …): a broken pipe is the operator's reader stopping, not a daemon
@@ -294,6 +294,7 @@ impl<'a> Verb<'a> {
                 stdout.write_all(buf.as_bytes())
             }
             OutputFormat::Json => {
+                // A verb renders a payload of `ResponsePayload`, whose marker says none can fail.
                 let json = serde_json::to_string(value).expect("response always serializes");
                 stdout.write_all(json.as_bytes()).and_then(|()| stdout.write_all(b"\n"))
             }
