@@ -187,7 +187,7 @@ impl WatchState {
                     .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
                 held.read_whole_subtree(asked, turn);
             }
-            AnchorState::Pending(_) => turn.look_again(),
+            AnchorState::Pending(_) => turn.look_for_anchor(),
         }
     }
 
@@ -237,8 +237,8 @@ impl HeldAnchor {
     }
 
     /// Nothing read vouches for the tree — none of it is read, an overflow lost word of it, or it
-    /// is a dynamic watch's, whose paths an operator asks after ([`WatchState::on_look_again`]) —
-    /// so the watch reads the whole subtree at once, and at every later closing read
+    /// is a dynamic watch's, which may have moved unheard ([`WatchState::on_look_again`]) — so the
+    /// watch reads the whole subtree at once, and at every later closing read
     /// ([`Self::renew_burst`]): silence before that read proves nothing, so a `settle` spent waiting
     /// for it is a wait no reader needs. `asked` is what asks for quiet, where anything does.
     ///

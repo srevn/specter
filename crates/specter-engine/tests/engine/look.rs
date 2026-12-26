@@ -167,11 +167,11 @@ fn a_watch_parked_by_a_closed_directory_is_found_once_it_opens() {
     }
 }
 
-/// Where nothing moved a look says, reads and runs nothing: each directory a watch leans on is asked
-/// for once, and each anchor, a watch parked on its refusal keeps the refusal, which is no news,
-/// and one whose first read is out keeps that read.
+/// Where nothing moved a look says, reads and runs nothing, and asks once for each directory a watch
+/// leans on and for each anchor. A watch parked on a refusal keeps it, which is no news, and one
+/// whose first read is out keeps that read.
 #[test]
-fn a_look_where_nothing_moved_asks_and_says_nothing() {
+fn a_look_where_nothing_moved_asks_once_and_says_nothing() {
     let mut harness = Harness::new(["/p/rests/f", "/p/reads/", "/p/shut/"]);
     harness.watcher_mut().refuse("/p/shut", PRESSURE);
     for name in ["rests", "waits", "shut", "reads"] {

@@ -43,8 +43,9 @@ impl ProbeOp {
 /// hands on, which its own methods alone write.
 ///
 /// What it owes is levels, each raised wherever it is caused, however often, and settled in one
-/// place: the round puts the asks and takes the looks ([`crate::Engine::answer_watches`]), and the
-/// step's end rests what drains ([`crate::Engine::step`]).
+/// place: the round puts the asks and has the watches sent down their paths look
+/// ([`crate::Engine::answer_watches`]), and the step's end rests what drains
+/// ([`crate::Engine::step`]).
 #[derive(Debug)]
 pub(crate) struct Step {
     pub(crate) now: Instant,
@@ -54,14 +55,14 @@ pub(crate) struct Step {
     pub(crate) origin: NoteOrigin,
     /// The slots the sensor is owed a word on, each beside the claims that asked for its watch.
     pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>,
-    /// The watches without their anchor that look down their paths once no ask is left.
-    pub(crate) descents: BTreeSet<WatchId>,
+    /// The watches that look down their paths once no ask is left, with nothing said of those. The
+    /// input sends them, and nothing in the round does.
+    pub(crate) looks: BTreeSet<WatchId>,
     /// The watches that hold their anchor, in doubt that they still do, that look down their paths
     /// once no ask is left.
     pub(crate) doubts: BTreeSet<WatchId>,
-    /// The watches an operator has look down their paths, of which nothing else was said: one whose
-    /// path the disk will not look up is left as it is.
-    pub(crate) looks: BTreeSet<WatchId>,
+    /// The watches without their anchor that look down their paths once no ask is left.
+    pub(crate) descents: BTreeSet<WatchId>,
     /// Whether a hold may have dropped: a watch that held another's run back, or stood between the
     /// two, may do so no longer, or a run kept past its watch has ended. As the step ends what drains
     /// is then asked again what holds it ([`crate::Engine::sweep_draining`]).
@@ -77,9 +78,9 @@ impl Step {
             now,
             origin: NoteOrigin::Other,
             asks: BTreeMap::new(),
-            descents: BTreeSet::new(),
-            doubts: BTreeSet::new(),
             looks: BTreeSet::new(),
+            doubts: BTreeSet::new(),
+            descents: BTreeSet::new(),
             hold_dropped: false,
             out: StepOutput::default(),
         }

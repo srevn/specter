@@ -1,7 +1,7 @@
 //! The reload pipeline — until a stop has begun, the config file read again, and refused whole or
 //! taken, the engine then stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter
-//! reload` or a run of the config file's own watch. The two an operator asks for then have each watch
-//! look at its path again.
+//! reload` or a run of the config file's own watch. After either of the first two, which an operator
+//! asks for, each watch looks down its path again.
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
@@ -21,9 +21,9 @@ pub(super) enum ReloadRefusal {
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Read the config file again, and step the engine to the watches it wants, and, where an
-    /// operator asks for the reload, to look at each one's path again ([`Input::LookAgain`]): `Ok`
-    /// once the loader took the file, an unchanged one too, counted under `trigger`; `Err` where
+    /// Read the config file again, and step the engine to the watches it wants; then, where an
+    /// operator asked for the reload, have each look down its path again ([`Input::LookAgain`]).
+    /// `Ok` once the loader took the file, an unchanged one too, counted under `trigger`; `Err` where
     /// the reload takes nothing, said here, the running config kept.
     pub(super) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,

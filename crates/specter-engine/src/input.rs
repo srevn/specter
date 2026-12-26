@@ -50,8 +50,9 @@ pub enum Input {
 
 impl Engine {
     /// The pure step: `input` at `now`, deterministic and total, with no call out. What it owes is
-    /// left owed ([`Step`]): its asks and its looks for the round ([`Self::answer_watches`]), and
-    /// whether a hold may have dropped for the step's end ([`Self::step`]).
+    /// left owed ([`Step`]): its asks, and the watches it sends down their paths, for the round
+    /// ([`Self::answer_watches`]), and whether a hold may have dropped for the step's end
+    /// ([`Self::step`]).
     #[must_use]
     pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> Step {
         let mut step = Step::new(now);
@@ -74,23 +75,23 @@ impl Engine {
     /// a watch holds past a drain nor what it runs on turns on the order the kernel queued the events
     /// in.
     ///
-    /// The looks an event sends are the step's alone while it is told: by them it is known whether
-    /// the event reached a watch ([`Self::on_fs_event`]).
+    /// The doubts and the descents an event sends are the step's alone while it is told: by them it
+    /// is known whether the event reached a watch ([`Self::on_fs_event`]).
     fn on_watcher_events(&mut self, events: Vec<WatcherEvent>, step: &mut Step) {
         step.origin = NoteOrigin::Event;
-        let (mut descents, mut doubts) = (BTreeSet::new(), BTreeSet::new());
+        let (mut doubts, mut descents) = (BTreeSet::new(), BTreeSet::new());
         for event in events {
             match event {
                 WatcherEvent::Fs { resource, event } => self.on_fs_event(resource, event, step),
                 WatcherEvent::Overflow => self.on_sensor_overflow(step),
             }
-            descents.append(&mut step.descents);
             doubts.append(&mut step.doubts);
+            descents.append(&mut step.descents);
         }
-        (step.descents, step.doubts) = (descents, doubts);
+        (step.doubts, step.descents) = (doubts, descents);
     }
 
-    /// Dispatch an [`FsEvent`] for `id`, to a step that holds no other event's looks.
+    /// Dispatch an [`FsEvent`] for `id`, to a step that holds no other event's doubts or descents.
     ///
     /// Routing:
     /// 1. Guard — a slot that is gone, or that no claim leans on ⇒ `EventOnUnwatchedResource` + drop.
@@ -120,7 +121,7 @@ impl Engine {
 
         let covering =
             covering_watches(&self.tree, &self.watches, id, kind, &mut self.coverage_scratch);
-        if covering.is_empty() && step.descents.is_empty() && step.doubts.is_empty() {
+        if covering.is_empty() && step.doubts.is_empty() && step.descents.is_empty() {
             // No consumer: no watch covers the slot, and the note sent no watch down its path, to
             // find its anchor or to say whether it still holds it — a claim that does nothing with
             // a note is no consumer of it, as a held watch's on its anchor's directory is of an entry
@@ -247,8 +248,8 @@ impl Engine {
     }
 
     /// Dispatch an [`Input::LookAgain`]: each watch the engine holds, a match among them, looks down
-    /// its path in the step's round, and is told of it there where the disk answers for that path
-    /// ([`Self::descend`]).
+    /// its path in the step's round ([`Self::descend`]), and is told there what stopped it
+    /// ([`WatchState::on_look_again`]).
     fn on_look_again(&self, step: &mut Step) {
         step.looks.extend(self.watches.iter().map(|(id, _)| id));
     }

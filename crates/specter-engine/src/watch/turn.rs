@@ -152,9 +152,9 @@ impl<'s> Turn<'s> {
         path
     }
 
-    /// The watch, which holds no anchor, looks down its path again once no ask is left
+    /// The watch, which holds no anchor, looks down its path for it once no ask is left
     /// ([`Step::descents`]).
-    pub(super) fn look_again(&mut self) {
+    pub(super) fn look_for_anchor(&mut self) {
         self.step.descents.insert(self.id);
     }
 
@@ -165,8 +165,8 @@ impl<'s> Turn<'s> {
     }
 
     /// The path of the watch, which holds its anchor, is in doubt: a read found the anchor's object
-    /// gone from its name, nothing there or another, or an operator asks after it. It is asked for
-    /// again ([`Self::reask_path`]), and the hold is in doubt ([`Self::doubt_hold`]).
+    /// gone from its name, nothing there or another. The path is asked for again
+    /// ([`Self::reask_path`]), and the hold is in doubt ([`Self::doubt_hold`]).
     pub(super) fn doubt_path(&mut self) {
         self.reask_path();
         self.doubt_hold();

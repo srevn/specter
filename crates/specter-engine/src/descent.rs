@@ -5,47 +5,47 @@
 //! a descriptor or raises a note. What the watch then does is its turn's: claims its anchor, asks
 //! for it again, loses it, or waits where its path stopped ([`crate::watch::WatchState::on_look`]).
 //!
-//! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
-//! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
-//! when it starts. So does an operator's word, for each watch whose path the disk answers for. It
-//! converges from wherever the watch stands, so nothing of a look is kept between steps: only where
-//! the watch stands ([`crate::watch::WatchState::prefix`]), what it came to rest on
+//! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow, a hold in
+//! doubt and, where the disk answers for the path, a word to look again ([`crate::Input::LookAgain`])
+//! all run that one procedure, and differ in what the watch has seen of its path, or holds, when it
+//! starts. It converges from wherever the watch stands, so nothing of a look is kept between steps:
+//! only where the watch stands ([`crate::watch::WatchState::prefix`]), what it came to rest on
 //! ([`DescentFinding`]) and whether it has seen its path incomplete
 //! ([`specter_core::DescentWitness`]).
 
 use crate::Engine;
 use crate::step::Step;
-use crate::watch::{DescentFinding, WatchState};
+use crate::watch::DescentFinding;
 use smallvec::SmallVec;
 use specter_core::{EntryKind, LookOutcome, ResourceId, ResourceKind, Watcher};
 use std::collections::BTreeMap;
 
 impl Engine {
-    /// One batch: each watch `step` holds in doubt ([`Step::doubts`]) that still lives and holds
-    /// its anchor looks down its path to say whether it still does, then each it sends down for its
-    /// anchor ([`Step::descents`]) that still lives and holds none looks down its path for it
-    /// ([`Self::look_down`]). A name is looked at once a batch, whichever watches' paths run through
-    /// it: a batch's looks are microseconds apart, so the one answer is each watch's.
+    /// One batch: each living watch `step` sends down its path looks down it ([`Self::look_down`]),
+    /// and is told what stopped it there. The batch takes them by why they look:
     ///
-    /// An absence that stops the path of a watch that holds its anchor is the anchor slot's departure
-    /// too, told as its note is ([`Self::depart`]), where a refusal says nothing of what the name
-    /// holds and is this watch's alone.
+    /// 1. With nothing said of the path ([`Step::looks`]), to say whether the disk answers for it.
+    ///    Where it does the watch looks in the next batch too, as one of the two below, once what
+    ///    it then asks for is answered ([`crate::watch::WatchState::on_look_again`]).
+    /// 2. In doubt that it still holds its anchor ([`Step::doubts`]), to say whether it does. An
+    ///    absence that stops its path is the anchor slot's departure too, told as its note is
+    ///    ([`Self::depart`]), where a refusal says nothing of what the name holds and is this watch's
+    ///    alone.
+    /// 3. For its anchor, which it does not hold ([`Step::descents`]).
     ///
-    /// A send outlives the state it was made in, so each set is read for the one its watches were
-    /// sent in, and a watch an answer has moved since looks at nothing there: one held since it was
-    /// sent down for its anchor, and one whose anchor was lost since its hold was put in doubt, which
-    /// rests on the finding that lost it.
+    /// A send outlives the state it was made in, so the last two are each read for the state their
+    /// watches were sent in, and a watch an answer has moved since looks at nothing there: one whose
+    /// anchor was lost since its hold was put in doubt, which rests on the finding that lost it,
+    /// and one held since it was sent down for its anchor.
     ///
-    /// Before either, each watch an operator has look again ([`Step::looks`]) looks down its path
-    /// to say whether the disk answers for it at all. Where it does the watch is told so
-    /// ([`WatchState::on_look_again`]), and looks in the next batch as any other, once what it asks
-    /// for is answered; where it does not, the watch is left as it is.
+    /// A name is looked at once a batch, whichever watches' paths run through it: a batch's looks
+    /// are microseconds apart, so the one answer is each watch's.
     ///
     /// The round runs a batch only where no ask is left ([`Self::answer_watches`]): every look
-    /// follows every bind asked before it, and what a batch claims is asked after it.
+    /// follows every bind asked before it, and what a batch asks for is put after it.
     pub(crate) fn descend(&mut self, watcher: &mut impl Watcher, step: &mut Step) {
         // Each taken before the first look: a watch this batch sends down looks in the next, once
-        // what the batch claims is bound.
+        // what the batch asks for is answered.
         let looks = std::mem::take(&mut step.looks);
         let doubts = std::mem::take(&mut step.doubts);
         let descents = std::mem::take(&mut step.descents);
@@ -55,12 +55,7 @@ impl Engine {
                 continue;
             };
             let stopped = self.look_down(watch.seat.anchor, watcher, &mut seen);
-            // Nothing says that the path moved, so a refusal is no reason to give anything up. An
-            // ask goes by the same path: refused too, it would take the anchor from a watch that
-            // runs, and from one that waits the directory it hears.
-            if stopped.is_none_or(|finding| !finding.is_refusal()) {
-                self.lend(id, step, WatchState::on_look_again);
-            }
+            self.lend(id, step, |state, turn| state.on_look_again(stopped, turn));
         }
         for id in doubts {
             let Some(watch) = self.watches.get(id).filter(|watch| watch.state.holds_anchor())

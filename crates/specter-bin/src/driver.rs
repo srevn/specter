@@ -7,7 +7,8 @@
 //! lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives next to it:
 //!
 //! - [`tick`] — one pass of the drain order. The hot loop; new inbound-path work lands there.
-//! - [`reload`] — the config read again and taken, whatever asked for it.
+//! - [`reload`] — the config read again and taken, whatever asked for it, and each watch's path
+//!   looked at again where an operator did.
 //! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; maps a
 //!   `Diagnostic` to tracing, fans diagnostics out to live IPC subscribers via
 //!   [`ipc::Hub::dispatch_to_subscribers`], and performs the config file's own watch's run.
@@ -1443,8 +1444,8 @@ actions = [{{ exec = ["{exec}"] }}]
         }
 
         /// A reload an operator asks for finds another directory at the path of a watch at rest,
-        /// which no event told of, by a SIGHUP and by `specter reload` alike. One the config file's
-        /// own run is leaves the watch as it was: an edit of the file touches none it does not name.
+        /// which no event told of, by a SIGHUP and by `specter reload` alike. The config file's own
+        /// run leaves the watch as it was: an edit of the file touches none it does not name.
         #[test]
         fn a_reload_an_operator_asks_for_looks_at_each_watched_path_again() {
             for (trigger, label) in [

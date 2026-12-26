@@ -11,10 +11,11 @@
 //! some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
 //! the directory it stands on by whichever claim bound that, puts the hold in doubt at most, and
 //! the watch looks down its path in the same step ([`crate::Engine::descend`]). So does a read that
-//! finds the anchor's object gone from its name, and an operator's word, with nothing said of the
-//! path ([`Turn::doubt_path`]). A look says what a name holds, and a bind that its watch is on it:
-//! the anchor is held at the answer that finds another object there, and lost at the one that finds
-//! none or is refused ([`WatchState::hold_anchor`], [`WatchState::lose_anchor`]).
+//! finds the anchor's object gone from its name ([`Turn::doubt_path`]), and a word to look again,
+//! where the disk answers for the path ([`WatchState::on_look_again`]). A look says what a name
+//! holds, and a bind that its watch is on it: the anchor is held at the answer that finds another
+//! object there, and lost at the one that finds none or is refused ([`WatchState::hold_anchor`],
+//! [`WatchState::lose_anchor`]).
 //!
 //! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile, to
 //! hold it anew or to lose it, waits for the read after the run. So does another object found there
@@ -149,23 +150,29 @@ impl WatchState {
         }
     }
 
-    /// An operator has the watch look again, and the disk answers for its path
-    /// ([`crate::Engine::descend`]): whatever the watch stands by there may have left it, with
-    /// nothing said. The path is asked for again, and then the watch looks down it: for its anchor,
-    /// or to say whether it still holds it.
+    /// The watch has looked down its path with nothing said of that ([`crate::step::Step::looks`]):
+    /// `stopped` is what stopped it, as at [`Self::on_look`].
     ///
-    /// It asks after paths, and reads no tree but a dynamic watch's, which is paths: a directory of
-    /// its chain opened, or a volume mounted on one, is told by no kernel either. Nothing asks that
-    /// read for quiet.
-    pub(crate) fn on_look_again(&mut self, turn: &mut Turn<'_>) {
+    /// - Where the disk refused the look, the watch is left as it is.
+    /// - Where it answered, by an absence too, what the watch stands by there may have left it
+    ///   unheard. The path is asked for again ([`Turn::reask_path`]), and then the watch looks down
+    ///   it as any does: for its anchor, or to say whether it still holds it. No tree is read but a
+    ///   dynamic watch's, asked for no quiet ([`HeldAnchor::read_whole_subtree`]).
+    pub(crate) fn on_look_again(&mut self, stopped: Option<DescentFinding>, turn: &mut Turn<'_>) {
+        // Nothing says that the path moved, so a refusal is no reason to give anything up. An ask
+        // goes by the same path: refused too, it would take the anchor from a watch that runs, and
+        // from one that waits the directory it hears.
+        if stopped.is_some_and(DescentFinding::is_refusal) {
+            return;
+        }
+        turn.reask_path();
         match &mut self.anchor {
-            AnchorState::Pending(_) => {
-                turn.reask_path();
-                turn.look_again();
-            }
+            AnchorState::Pending(_) => turn.look_for_anchor(),
             AnchorState::Held(held) => {
-                turn.doubt_path();
-                if let Reaction::Mint { .. } = self.reaction {
+                turn.doubt_hold();
+                // A dynamic watch's tree is paths too: a directory of its chain opened, or a volume
+                // mounted on one, is told by no kernel either.
+                if matches!(self.reaction, Reaction::Mint { .. }) {
                     held.read_whole_subtree(None, turn);
                 }
             }
@@ -237,7 +244,7 @@ impl WatchState {
             SlotNews::Kept(_) | SlotNews::Placed(_) if self.prefix.dir() != Some(dir) => {
                 self.prefix.move_to(dir, turn);
                 if !self.holds_anchor() {
-                    turn.look_again();
+                    turn.look_for_anchor();
                 }
             }
             // It stood there, and was told all that was said since.
@@ -249,7 +256,7 @@ impl WatchState {
                 AnchorState::Held(_) => turn.doubt_hold(),
                 AnchorState::Pending(descent) => {
                     if descent.finding().is_some_and(|finding| !finding.is_refusal()) {
-                        turn.look_again();
+                        turn.look_for_anchor();
                     }
                 }
             },
@@ -282,7 +289,7 @@ impl WatchState {
                     AnchorState::Held(_) => turn.doubt_hold(),
                     AnchorState::Pending(descent) => {
                         descent.note_incomplete();
-                        turn.look_again();
+                        turn.look_for_anchor();
                     }
                 }
             }
@@ -401,7 +408,7 @@ impl WatchState {
     /// refused the directory it would stand on, or told nothing is there, stands on the one above,
     /// and where it ends does not turn on where it stood. Where no directory is above, `/` having
     /// refused its watch, it waits standing where it stood, deaf to its path until an overflow, its
-    /// anchor's slot bound anew ([`SlotNews::Placed`]), or an operator's look
+    /// anchor's slot bound anew ([`SlotNews::Placed`]), or a word to look again
     /// ([`Self::on_look_again`]).
     ///
     /// A watch that holds its anchor rests on nothing: where it stands moves, and no more.
