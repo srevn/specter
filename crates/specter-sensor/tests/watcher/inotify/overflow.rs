@@ -14,9 +14,11 @@
 //! Where the cap is too high for a burst to reach, they skip cleanly.
 
 use super::kept::{append, made_again};
-use crate::drain_for;
+use crate::{drain_for, queued};
 use specter_core::testkit::key;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchFailure, WatchOutcome};
+use specter_core::{
+    ClassSet, EntryKind, FsEvent, LookOutcome, ResourceId, WatchFailure, WatchOutcome,
+};
 use specter_sensor::testkit::ModeGuard;
 use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
 use std::path::Path;
@@ -99,21 +101,31 @@ fn massive_event_burst_emits_overflow() {
     );
 }
 
-/// An overflow a read inside a run of asks meets is told by the next drain, after the events of the
-/// records read with it, and by no drain after.
+/// An overflow a read inside a run of calls meets is told by the next drain, after the events of
+/// the records read with it, and by no drain after; what is queued since, no call reads before that
+/// drain.
 #[test]
-fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
+fn an_overflow_read_inside_a_run_of_calls_ends_their_reads_and_is_told_once() {
     let Some(queue_cap) = read_max_queued_events() else {
         return;
     };
     let mut watcher = InotifyWatcher::new().unwrap();
-    let Some(_flooded) = overflow(&mut watcher, key(1), queue_cap) else {
+    let Some(flooded) = overflow(&mut watcher, key(1), queue_cap) else {
         return;
     };
     let other = TempDir::new().unwrap();
-    let outcome = watcher.watch(key(2), &Arc::from(other.path()), ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(other.path());
+    let outcome = watcher.watch(key(2), &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch other: {outcome:?}");
     assert!(watcher.owes(), "the ask read the queue, its overflow with it");
+    assert!(!queued(&watcher, Duration::ZERO), "all of it");
+
+    std::fs::write(flooded.path().join("since"), "x").unwrap();
+    std::thread::sleep(InotifyWatcher::PACE);
+    let outcome = watcher.watch(key(2), &dir, ClassSet::STRUCTURE);
+    assert!(matches!(outcome, WatchOutcome::Kept(_)), "by the add made since: {outcome:?}");
+    assert_eq!(watcher.look(&dir), LookOutcome::Found(EntryKind::Dir));
+    assert!(queued(&watcher, Duration::ZERO), "neither the ask nor the look read on");
 
     let mut buf: Vec<WatcherEvent> = Vec::new();
     watcher.drain_ready(&mut buf).expect("drain");

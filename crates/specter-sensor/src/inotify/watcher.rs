@@ -122,7 +122,11 @@ impl InotifyWatcher {
         // And before the add, with nothing let go of between the two. The kernel hands a descriptor
         // out again once its counter wraps: no record of the watch it was is left here to be read
         // as the next one's.
-        self.read_queue().map_err(|e| bind::failed(&e))?;
+        //
+        // An overflow ends the reads, and both proofs with them ([`Self::read_ahead`]): a watch is
+        // known to stand then by an add made since alone, and what that leaves wrong is asked for
+        // again, as every watch is, once the drain has told the overflow.
+        self.read_ahead().map_err(|e| bind::failed(&e))?;
         let found = found?;
         let mask = translate::class_set_to_mask(events, WatchKind::from_stat(found));
         if let Some(held) = self.watches.standing(resource, found.fs_id(), mask) {
@@ -187,14 +191,29 @@ impl InotifyWatcher {
     /// Read the queue where its pace has passed since it was last read, so that a run of calls longer
     /// than the queue's fill time loses no record: the let-gos of a large watch, which queue an
     /// `IN_IGNORED` each, or the looks of many watches down their paths; a bind reads it each time.
-    /// What the read takes waits for the next drain. A read that fails leaves the rest of the queue
-    /// to that drain, which meets the failure again and reports it.
+    /// A read that fails leaves the rest of the queue to the next drain, which meets the failure
+    /// again and reports it.
     fn read_when_due(&mut self) {
         if self.read_at.elapsed() >= Self::PACE
-            && let Err(error) = self.read_queue()
+            && let Err(error) = self.read_ahead()
         {
             tracing::debug!(?error, "inotify read inside a call failed; the drain reads again");
         }
+    }
+
+    /// Read the queue for a call between two drains ([`Self::read_queue`]): what it takes waits for
+    /// the next one.
+    ///
+    /// None once one of them has read an overflow. The drain tells it, and on that word the engine
+    /// asks for each watch again and reads each tree afresh, so what is queued since is owed to
+    /// nobody; and writers that fill the queue about as fast as it is read have each call read what
+    /// came during the one before, by which a commit that asks for a large tree held the daemon's
+    /// one thread for seconds.
+    fn read_ahead(&mut self) -> io::Result<()> {
+        if self.overflowed {
+            return Ok(());
+        }
+        self.read_queue().map(drop)
     }
 
     /// Read what the queue holds as it is called, each record noted under its watch's slots
@@ -251,7 +270,8 @@ impl FsWatcher for InotifyWatcher {
     /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
     /// milliseconds, and read once a millisecond, never do. An ask reads the queue itself
     /// (`InotifyWatcher::bind`), and a let-go or a look does where a pace has passed since its last
-    /// read (`InotifyWatcher::read_when_due`), so no run of them leaves it unread for longer.
+    /// read (`InotifyWatcher::read_when_due`), so no run of them leaves it unread for longer, until
+    /// one has read that it overflowed (`InotifyWatcher::read_ahead`).
     const PACE: Duration = Duration::from_millis(1);
 
     /// The records a read inside a call took off the queue wait for a drain, with none left there
