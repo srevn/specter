@@ -117,12 +117,13 @@ pub(in crate::watch) enum Reach {
 /// parts on it: what is said while its commands run may be the commands' own write.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum NoteOrigin {
-    /// An event: the kernel said it, as it is stepped, or a bind found it in that step's round, which
-    /// nothing but an event leads there ([`crate::step::Step::origin`]).
+    /// An event: the kernel said it, or a bind found it in the round of a drain's step
+    /// ([`crate::step::Step::origin`]).
     Event,
     /// What the watch's own walk, or a bind its own claim asked for, found against its view.
     Own,
-    /// What a bind another claim asked for, or none, found against the watch's view.
+    /// What a bind another claim asked for, or none, found against the watch's view in any other
+    /// step.
     Other,
 }
 

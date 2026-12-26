@@ -49,11 +49,11 @@ impl Engine {
     }
 
     /// `input` stepped at `now`; then every watch the step asks for is put to `watcher` and its
-    /// answer handled, and every watch without its anchor looks down its path through it, until
-    /// neither is left. So no later input is stepped by an engine that holds a watch the sensor
-    /// refused, and a walk a step sends beside a held anchor's ask the sensor then refuses never
-    /// leaves: the refusal's cancel leaves in its place. Last, where a hold may have dropped in it,
-    /// each draining watch that nothing holds any more is rested for its reconfirm read.
+    /// answer handled, and every watch it sends down its path looks through it, until neither is
+    /// left. So no later input is stepped by an engine that holds a watch the sensor refused, and a
+    /// walk a step sends beside a held anchor's ask the sensor then refuses never leaves: the
+    /// refusal's cancel leaves in its place. Last, where a hold may have dropped in it, each draining
+    /// watch that nothing holds any more is rested for its reconfirm read.
     #[must_use]
     pub fn step(&mut self, input: Input, now: Instant, watcher: &mut impl Watcher) -> StepOutput {
         let mut step = self.dispatch(input, now);

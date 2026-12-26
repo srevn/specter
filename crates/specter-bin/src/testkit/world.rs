@@ -1013,6 +1013,9 @@ mod tests {
         assert_eq!(near.trace(), far.trace());
     }
 
+    /// A change after the drain makes the next instant due, though nothing else is: by the watcher's
+    /// descriptor, or, where a bind of its own instant read its note off the queue, as inotify's
+    /// does, by what the watcher owes. The last world's bind is of `d`, at the look's commit.
     #[test]
     fn a_change_after_the_drain_is_stepped_an_instant_later() {
         append().run().pins(
@@ -1035,6 +1038,22 @@ mod tests {
             2 idle
             2003 #1 held {log=2} diff m:[log]
             2303 idle
+            end: idle; view = disk; reference = disk
+            ",
+            );
+        Scenario::new()
+            .with(Op::mkdir("w"))
+            .with(Op::write("w/log", 1))
+            .watch(Watch::at("w"))
+            .at(1000, Op::mkdir("w/d"))
+            .after_drain(1002, Op::append("w/log", 1))
+            .until(4000)
+            .run()
+            .pins(
+                "
+            2 idle
+            2005 #1 held {d/{} log=2} diff c:[d] m:[log]
+            2305 idle
             end: idle; view = disk; reference = disk
             ",
             );

@@ -409,9 +409,8 @@ pub enum Diagnostic {
         unread: LossyPath,
     },
     /// The kernel's event queue dropped records, so the engine reads again what each watch stands
-    /// on. Said once an overflow, it is the engine's only "we missed events" signal, so an operator
-    /// seeing it should tune the load condition (`max_queued_events` saturation, a slow actuator
-    /// blocking the watcher's drain).
+    /// on. Said once an overflow, it is the engine's only "we missed events" signal: more came
+    /// between two drains than the queue holds, which the kernel's `max_queued_events` says.
     SensorOverflow,
     /// A watch entered the registry, a declared watch or a match: the first line about it. Narration
     /// alone: hot reload resolves a name through the registry's `by_name` index.

@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 /// What one step is handed: what a watch or an actor says, what is due, or an operator's command.
 #[derive(Debug)]
 pub enum Input {
-    /// What a drain of the watcher handed over, whole and in its order: one observation of the disk.
+    /// What a drain of the watcher handed over, whole: one observation of the disk, which names a
+    /// slot once at most and tells an overflow last.
     WatcherEvents(Vec<WatcherEvent>),
     ProbeResponse(ProbeResponse),
     /// What is due is taken: each burst due at the step's `now` ([`Engine::next_due`]).
@@ -63,10 +64,11 @@ impl Engine {
     }
 
     /// Dispatch a drain of the watcher: each of `events` is told in its turn, and the step's round
-    /// asks and looks for them all after the last. So the order the kernel queued them in decides
-    /// no more than which is said first, and at which entry a window opened last. Asks put between
-    /// two could let go of the slot the second names, which would then reach nobody, or place another
-    /// watch there, which never raised it.
+    /// asks and looks for them all after the last, what it finds an event's to say
+    /// ([`Step::origin`]). Asks put between two could let go of the slot the second names, which
+    /// would then reach nobody, or place another watch there, which never raised it. So neither what
+    /// a watch holds past a drain nor what it runs on turns on the order the kernel queued the events
+    /// in.
     ///
     /// The looks an event sends are the step's alone while it is told: by them it is known whether
     /// the event reached a watch ([`Self::on_fs_event`]).
@@ -89,7 +91,8 @@ impl Engine {
     /// Routing:
     /// 1. Guard — a slot that is gone, or that no claim leans on ⇒ `EventOnUnwatchedResource` + drop.
     ///    No watcher tells of one: a watch let go tells nothing after
-    ///    ([`specter_core::Watcher::unwatch`]), and a step lets none go before its events are told.
+    ///    ([`specter_core::Watcher::unwatch`]), a step lets none go before its events are told, and
+    ///    a slot whose own departure leaves it unclaimed is named no more in its drain.
     /// 2. The watches that stand or wait at the slot: a departure is the slot's object leaving its
     ///    name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads
     ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
@@ -212,8 +215,8 @@ impl Engine {
     /// the reseed schedules carry no per-watch annotation that they were triggered by overflow.
     fn on_sensor_overflow(&mut self, step: &mut Step) {
         // Taken from the Tree as the overflow found it. A slot the Tree holds unbound is not asked:
-        // a refused one waits for a claim to arrive, a departed one for the commit that still shows
-        // its entry.
+        // a refused one waits for a claim to arrive, a departed one for the look its departure sent,
+        // where it is an anchor's, or for the commit that still shows its entry.
         let bound: Vec<ResourceId> = self.tree.bound().collect();
         // Collected before the first is told, which takes a watch of the registry they are read from.
         let watches: SmallVec<[WatchId; 8]> = self.watches.iter().map(|(id, _)| id).collect();

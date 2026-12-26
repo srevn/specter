@@ -131,7 +131,8 @@ impl Engine {
     /// bound that is the going of a directory between, heard by a watch that stands above the
     /// anchor's own: of the anchor's going its own watch says. While the slot is unbound it is the
     /// anchor's return, wherever the watch stands, for as long as the run that keeps it held is
-    /// awaited: the read after that run says what the name holds.
+    /// awaited: the read after that run says what the name holds. A hold no run kept is in doubt
+    /// already, by the departure the same drain told.
     pub(crate) fn reobserve(&self, resource: ResourceId, step: &mut Step) {
         step.descents.extend(self.anchored_without_claim(resource));
         for claim in self.claims(resource) {
