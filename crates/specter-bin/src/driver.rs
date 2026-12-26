@@ -292,10 +292,10 @@ mod tests {
     use specter_config::{Config, LogArgs, LogConfig};
     use specter_core::testkit::{key, true_program};
     use specter_core::{
-        ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
-        EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRead, ProbeRequest,
-        ProbeResponse, ResourceId, SettleSpec, SpawnSpec, StateLabel, WatchFailure, WatchId,
-        WatchOutcome, WatchParameters, WatchRequest, WatcherEvent,
+        ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
+        EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
+        ResourceId, SettleSpec, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome,
+        WatchParameters, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -2885,100 +2885,88 @@ actions = [{ exec = ["true"] }]
     }
 
     // ============================================================
-    // Channel wake-after-send: prober + effect senders
+    // Drain order: the watcher's drain, the walks' answers, what is due, the completions
     // ============================================================
 
-    /// A send on the prober's sink fires the `TOKEN_WAKER` edge, and the next tick drains it.
-    #[test]
-    fn prober_response_send_then_wake_drains_through_token_waker() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        rig.prober_sink
-            .send(ProbeResponse {
-                owner: WatchId::default(),
-                correlation: ProbeCorrelation::default(),
-                outcome: ProbeOutcome::Vanished,
-            })
-            .expect("send into wake'd channel");
-
-        let start = Instant::now();
-        wake_reactor(&rig);
-        let _ = rig.driver.tick();
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "wake should unblock immediately, took {elapsed:?}",
-        );
-        // The message is consumed by `tick`'s drain pass; the rig's sink keeps the channel alive.
+    /// `w` on `/w`, timed by `settle`, the closing read of a write to its one file in flight.
+    fn closing(settle: SettleSpec) -> Harness {
+        let request = request("w", "/w");
+        let mut harness = Harness::new(["/w/a"]);
+        harness.attach(WatchRequest {
+            parameters: WatchParameters { settle, ..request.parameters },
+            ..request
+        });
+        harness.read("w");
+        harness.disk_mut().write("/w/a", 1);
+        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.advance_to_read("w");
+        harness
     }
 
-    /// The effect-complete sink mirrors the prober's. Pin the channel routing — send-then-wake
-    /// delivers a completion through the Reactor's `TOKEN_WAKER` arm.
+    /// The watcher's drain is stepped before the answers its poll took: a write heard in the tick
+    /// that takes a closing read's answer opens the window that answer finds, and nothing runs. Taken
+    /// first, the answer runs a command on the tree as it was before the write, as it does where
+    /// none is heard.
     #[test]
-    fn effect_complete_send_then_wake_drains_through_token_waker() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
+    fn the_tick_steps_a_drain_before_a_walks_answer() {
+        let ms = Duration::from_millis;
+        for (heard, runs) in [(false, 1), (true, 0)] {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let mut rig = rig_for(
+                Config::from_str("").expect("empty config"),
+                temp_dir.path().join("c.toml"),
+            );
+            let mut harness = closing(SettleSpec { settle: ms(1), max_settle: ms(60_000) });
+            let read = harness.request("w").clone();
+            let outcome = harness.disk().probe(&read);
+            let written = harness.raise("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+            // The harness's clock starts at the wall's, and is a millisecond on: the window closes
+            // inside the sleep.
+            std::thread::sleep(ms(10));
+            rig.driver.engine = harness.into_engine();
+            if heard {
+                queue(&mut rig, written);
+            }
+            let ProbeRequest { owner, correlation, .. } = read;
+            rig.prober_sink
+                .send(ProbeResponse { owner, correlation, outcome })
+                .expect("send into wake'd channel");
 
-        rig.effect_sink()
-            .send(EffectCompletion {
-                watch: WatchId::default(),
-                correlation: specter_core::CorrelationId::default(),
-                outcome: specter_core::EffectOutcome::Ok,
-            })
-            .expect("send into wake'd channel");
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
-        wake_reactor(&rig);
-        let _ = rig.driver.tick();
-        // No panic / no hang ⇒ the tick consumed the EffectComplete via the Reactor's TOKEN_WAKER
-        // arm.
+            assert_eq!(take_effects(&rig).len(), runs, "a write heard: {heard}");
+        }
     }
 
-    // ============================================================
-    // Drain order: sensor inputs precede what is due and effect completions
-    // ============================================================
-
-    /// Sensor inputs drain BEFORE effect completions: pre-arm the fs-event queue + the
-    /// effect-complete channel, drive one tick, and observe that the `FsEvent` reached engine.step
-    /// first (via the `MockProber` recording — an unknown `FsEvent` produces no probe; an
-    /// `EffectComplete` for an unknown watch emits no probe either; the drain order itself is what
-    /// we pin via the routing pattern).
-    ///
-    /// We can't directly observe step ordering from the engine surface (no per-tick `last_input`
-    /// accessor), but we CAN observe that neither input crashes the engine and the tick returns
-    /// Continue — any drain-order regression that tried to handle `effect_complete` first against
-    /// an FsEvent-bearing resource would surface as a state-machine routing bug. The structural
-    /// ordering is enforced in `tick.rs`; this test is a regression smoke that the wiring reaches
-    /// both inputs.
+    /// The watcher's drain is stepped before the completions its poll took: what a command wrote,
+    /// heard in the tick that takes its end, is the run's, and the read after the run takes it in.
+    /// Taken first, the end leaves nothing to read, and the write opens a burst that runs again.
     #[test]
-    fn fs_event_and_effect_complete_both_drain_in_one_tick() {
+    fn the_tick_steps_a_drain_before_a_completion() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        // Inject an FsEvent via the MockFsWatcher (sets a readable edge on the watcher fd;
-        // drain_watcher reads it on the next poll).
-        let resource = ResourceId::default();
-        rig.driver.reactor.watcher_mut().inject(resource, FsEvent::Changed(ClassSet::CONTENT));
-        // Queue an EffectComplete via the wake'd channel.
+        let mut rig =
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(request("w", "/w"));
+        harness.read("w");
+        harness.disk_mut().create("/w/a");
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        let fired = harness.conclude("w");
+        let [effect] = &fired.effects[..] else { panic!("w runs once: {:?}", fired.effects) };
+        let made = harness.raise("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        rig.driver.engine = harness.into_engine();
+        queue(&mut rig, made);
         rig.effect_sink()
-            .send(EffectCompletion {
-                watch: WatchId::default(),
-                correlation: specter_core::CorrelationId::default(),
-                outcome: specter_core::EffectOutcome::Ok,
-            })
-            .expect("queue effect complete");
+            .send(EffectCompletion::new(effect, EffectOutcome::Ok))
+            .expect("send into wake'd channel");
 
-        // Both inputs reach the engine in one tick. The drain order (sensor before effects) is
-        // enforced inside `tick`; observation is the absence of a panic / hang and the tick returning
-        // Continue.
-        wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+
+        assert_eq!(
+            rig.driver.engine.watch("w").map(WatchAccount::label),
+            Some(StateLabel::Rebasing),
+            "what the command made is read after its run"
+        );
     }
 
     /// A walk's answer is stepped before what is due in its tick, so it meets its burst's deadline
@@ -2990,18 +2978,8 @@ actions = [{ exec = ["true"] }]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let request = request("w", "/w");
         let ms = Duration::from_millis;
-        let settle = SettleSpec { settle: ms(1), max_settle: ms(5) };
-        let mut harness = Harness::new(["/w/a"]);
-        harness.attach(WatchRequest {
-            parameters: WatchParameters { settle, ..request.parameters },
-            ..request
-        });
-        harness.read("w");
-        harness.disk_mut().write("/w/a", 1);
-        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
-        harness.advance_to_read("w");
+        let mut harness = closing(SettleSpec { settle: ms(1), max_settle: ms(5) });
         harness.disk_mut().write("/w/a", 2);
         harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
         let read = harness.request("w");
