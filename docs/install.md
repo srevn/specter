@@ -28,7 +28,7 @@ Standard GNU-style overrides honored throughout:
 |-------------------|------------------------------------------------------|
 | `PREFIX`          | `/usr/local`                                         |
 | `BINDIR`          | `$(PREFIX)/bin`                                      |
-| `SYSCONFDIR`      | `$(PREFIX)/etc` (Linux/BSD) · `~/.config/specter` (macOS) |
+| `SYSCONFDIR`      | `$(PREFIX)/etc` (Linux, FreeBSD) · `~/.config/specter` (macOS) |
 | `SYSTEMD_DIR`     | `$(PREFIX)/lib/systemd/system` (Linux) · set `/etc/systemd/system` for admin-owned |
 | `LAUNCHD_DIR`     | `~/Library/LaunchAgents` (macOS user) · `/Library/LaunchDaemons` (macOS system) |
 | `LAUNCHD_DOMAIN`  | `gui/$(id -u)` (macOS user) · `system` (macOS system) |
@@ -73,7 +73,7 @@ they share a common reload contract:
   script runs the daemon under `daemon(8)` without its restart flag.
 - **A daemon killed outright** — a crash or `kill -9` skips the daemon's
   own stop of its commands: systemd stops them with the service; under
-  launchd each runs on to its own end.
+  launchd and on FreeBSD each runs on to its own end.
 - **Logs** — go to the supervisor's journal (systemd), the configured
   `StandardErrorPath` (launchd), or the file in `command_args -o ...`
   (FreeBSD). Where the config's [`[log]`](configuration.md#log) names a

@@ -27,8 +27,8 @@ inverts that contract:
   (`status`, `list`, `show`, `disable`, `enable`, `absorb`, `reload`,
   `tail`, `wait`) for live inspection and runtime overrides.
 
-Under the hood, a pure engine drives a kqueue/inotify sensor (BSD,
-macOS, Linux) and a subprocess actuator over channels.
+Under the hood, a pure engine drives a kqueue/inotify sensor (macOS,
+FreeBSD, Linux) and a subprocess actuator over channels.
 
 ## Quick start
 
@@ -104,7 +104,7 @@ crates/
   specter-engine    # Engine::step and its model — pure, depends only on core
   specter-sensor    # kqueue/inotify watcher + worker prober pool
   specter-actuator  # subprocess pool, a queue a watch, env vars
-  specter-config    # TOML + CLI parse / validate / diff
+  specter-config    # TOML + CLI parse / validate
   specter-bin       # wiring, signals, hot reload, IPC surface
 etc/                # sample config; systemd / launchd / FreeBSD rc.d templates
 docs/               # operator-facing reference

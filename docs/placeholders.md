@@ -3,9 +3,11 @@
 `exec` argv slots reference Specter's substitution catalog through two
 namespaces: `${specter.<name>}` for runtime-derived values and
 `${env.<NAME>}` for operator environment variables. Anything else
-`$`-shaped — bare `$NAME`, `${VAR}`, `$5`, or an unrecognised namespace
-like `${capture.foo}` — passes through to the spawned process verbatim,
-so shell, awk, perl, or make idioms inside an `sh -c` slot keep working.
+`$`-shaped — bare `$NAME`, `${VAR}`, `$5`, an unrecognised namespace like
+`${capture.foo}`, `${SPECTER.path}` in capitals — passes through to the
+spawned process verbatim, so shell, awk, perl, or make idioms inside an
+`sh -c` slot keep working. `$$` alone is taken, for a literal `$`
+([Escape rules](#escape-rules)).
 
 ## `${specter.*}`
 
@@ -61,11 +63,12 @@ use a wrapper script.
 
 ## `${env.*}`
 
-Substitutes the operator's own environment (sampled **once at startup**,
-not per spawn). The reference is **strict**: a missing variable with no
-default fails the run, and the log's error line names the watch and the
-variable — Specter never silently renders the empty string for a
-misconfigured TOML. Opt into lenient explicitly with a `:-` default.
+Substitutes the operator's own environment, read **once, as the daemon
+starts**: a reload does not read it again. The reference is **strict**: a
+missing variable with no default fails the run, and the log's error line
+names the watch and the variable — Specter never silently renders the empty
+string for a misconfigured TOML. Opt into lenient explicitly with a `:-`
+default.
 
 | Form                          | Behaviour                                                 |
 |-------------------------------|-----------------------------------------------------------|
@@ -74,9 +77,7 @@ misconfigured TOML. Opt into lenient explicitly with a `:-` default.
 | `${env.HOME:-}`               | unset ⇒ render empty string (explicit lenient opt-in)     |
 
 Names must match `[A-Za-z_][A-Za-z0-9_]*`; defaults are frozen literals
-(no nested placeholders). The daemon reads its environment once, at
-start — a reload does **not** read it again. Use `${env.<NAME>}` only when
-the operator-side env genuinely doesn't change at runtime.
+(no nested placeholders).
 
 ## Child environment
 
@@ -121,11 +122,5 @@ that long.
 - `${specter.<unknown>}` and `${env.<INVALID>}` — typo guards fire
   (fail-loud) only inside the explicit namespaces. `${specter.PATH}`,
   `${specter.}`, `${env.1FOO}` (digit-first), and unterminated
-  `${specter.path` error during config validation.
-
-## Pass-through
-
-Anything that doesn't match `${specter.<name>}` or `${env.<NAME>}`
-exactly — `$path`, `${specter}` (no dot), `${SPECTER.path}` (uppercase
-prefix), `${HOME}` (no namespace) — is literal pass-through. The shell,
-if any, sees those bytes unchanged.
+  `${specter.path` error during config validation. `${specter}`, with no
+  dot, is no placeholder, and passes through.

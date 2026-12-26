@@ -115,11 +115,11 @@ pub struct DaemonArgs {
 #[derive(Debug, Default, Args)]
 #[must_use]
 pub struct LogArgs {
-    /// Override log level from config.
+    /// How much the log says, over the config's `level`.
     #[arg(long = "log-level", value_name = "LOG_LEVEL", value_enum, ignore_case = true)]
     pub level: Option<LogLevel>,
 
-    /// Override log file path from config (must be absolute).
+    /// File the log goes to, over the config's `path`; must be absolute.
     ///
     /// `/dev/stderr` brings the log to the terminal.
     #[arg(
