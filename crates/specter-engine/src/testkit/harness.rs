@@ -723,8 +723,9 @@ impl Disk {
 
     /// What a walk of the disk answers `request`, as the walker answers it: a subtree by its root's
     /// listing under the request's scan, each entry's place counted from the anchor, `Vanished` where
-    /// the root is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
-    /// A read whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
+    /// the root is no directory, or, below the anchor, another than the walk's earlier listing is
+    /// of; a file anchor by its leaf, `Vanished` where it is no regular file. A read whose way
+    /// crosses a symbolic link is `Vanished`, where the walker follows the link.
     ///
     /// A directory the walk owes no read is its earlier listing, as the walker leaves it, so a test
     /// of what a read finds is a test of what it asked for. One closed to it is its earlier listing
@@ -741,11 +742,14 @@ impl Disk {
                     Ok(Some(Object::Leaf(_)) | None) => return ProbeOutcome::Vanished,
                     Err(failure) => return ProbeOutcome::Failed(failure),
                 };
+                let prior = PriorDir::root(walk.prior.as_ref(), dir.fs_id);
+                if !walk.root.is_base() && prior.listing().is_none() {
+                    return ProbeOutcome::Vanished;
+                }
                 let mut relative = ScanPath::default();
                 for segment in walk.root.segments() {
                     relative.push(segment);
                 }
-                let prior = PriorDir::root(walk.prior.as_ref(), dir.fs_id);
                 let mut denied = BTreeSet::new();
                 match dir.answer(walk, &root, &mut relative, prior, &mut denied) {
                     Some(snapshot) => ProbeOutcome::SubtreeProven {

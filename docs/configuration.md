@@ -148,16 +148,16 @@ time set by hand wakes no watch, nor, on macOS, space preallocated in a
 file or a hole punched in it (`F_PREALLOCATE`, `F_PUNCHHOLE`), nor, on
 FreeBSD, a write through a memory mapping on ZFS or tmpfs, a hole
 punched in a file on ZFS (`fspacectl`) or a range copied into one where
-ZFS clones its blocks (`copy_file_range`), nor, on Linux, a file system
-mounted under the tree, nor another host's writes on a network or FUSE
-mount. Such a change waits for the next one the watch hears in the same
-directory, and goes with it; on a mask that leaves out `structure` or
-`content`, for the next one it hears anywhere. A mapped write on tmpfs
-goes only with a change heard some 30 seconds or more after it. On
-Linux, a write through a memory mapping wakes the watch only when the
-last process holding the file lets it go: where a process a command left
-behind holds it past the command's exit, the watch runs again on its own
-command's write.
+ZFS clones its blocks (`copy_file_range`), nor, on Linux and FreeBSD, a
+file system mounted under the tree, nor another host's writes on a
+network or FUSE mount. Such a change waits for the next one the watch
+hears in the same directory, and goes with it; on a mask that leaves out
+`structure` or `content`, for the next one it hears anywhere. A mapped
+write on tmpfs goes only with a change heard some 30 seconds or more
+after it. On Linux, a write through a memory mapping wakes the watch
+only when the last process holding the file lets it go: where a process
+a command left behind holds it past the command's exit, the watch runs
+again on its own command's write.
 
 **A change of attributes alone runs nothing.** What a read compares is a
 file's size, its modification time and which file it is: a change of

@@ -454,6 +454,21 @@ fn a_command_that_remakes_its_path_without_the_directory_it_wrote_in() {
     );
 }
 
+/// The path made again with `sub` in it: the read after the run finds another directory where the
+/// one it is sent for was, and the command never runs on its own work.
+#[test]
+fn a_command_that_remakes_its_path_with_the_directory_it_wrote_in() {
+    let sub = [Op::mkdir("app/x/w/sub"), Op::write("app/x/w/sub/s", 1)];
+    remaking_its_path(&sub).run().pins(
+        "
+        2 idle
+        2004 #1 held {f=1 sub/{s=1} trig=1} diff c:[trig]
+        2308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
 /// A second watch of `w` attaches 500 ms into the run, its mask adding `metadata`: a second name
 /// made for `b/g` outside the tree half a second later moves the file's link count, which that class
 /// alone hears, and opens its burst, whose closing read is sent in the first watch's exit instant.

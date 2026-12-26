@@ -20,8 +20,8 @@ pub(in crate::watch) enum EntryNote {
     Listing(Arc<Path>),
     /// A file changed.
     File(Arc<Path>),
-    /// An entry left its name: its object was removed or renamed, a bind found another there or none,
-    /// or a walk found none at its root.
+    /// An entry left its name: its object was removed or renamed, or a bind there, or a walk rooted
+    /// there, found another or none.
     Gone(Arc<Path>),
 }
 

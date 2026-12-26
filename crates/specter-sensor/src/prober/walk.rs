@@ -89,7 +89,8 @@ struct WalkContext<'a> {
     anchor_path: &'a Path,
     scan_config: &'a ScanConfig,
     obligation: &'a ProofObligation,
-    /// The walk root's device, which a subtree watch does not leave.
+    /// The walk root's device, which a subtree watch does not leave: its anchor's too, for a root
+    /// below the anchor is a directory the watch listed.
     root_dev: u64,
 }
 
@@ -228,6 +229,10 @@ pub(super) fn probe_anchor_file(anchor_path: &Path) -> ProbeOutcome {
 
 /// The answer to `walk`, a walk of the tree of the anchor at `anchor_path`, which every dirent's
 /// place is measured from.
+///
+/// The anchor is a name, and the directory it holds is read, whichever that is. Below it the walk
+/// is of the directory its earlier listing is of: another under the name, a volume mounted on it
+/// among them, says that one left, as nothing there does, and the listing above says what came.
 pub(super) fn probe_subtree(anchor_path: &Path, walk: &SubtreeWalk) -> ProbeOutcome {
     let mut frame = Frame::new(anchor_path, &walk.root);
     let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(&frame.path))
@@ -237,13 +242,16 @@ pub(super) fn probe_subtree(anchor_path: &Path, walk: &SubtreeWalk) -> ProbeOutc
         Ok(_) | Err(None) => return ProbeOutcome::Vanished,
         Err(Some(failure)) => return ProbeOutcome::Failed(failure),
     };
+    let prior = PriorDir::root(walk.prior.as_ref(), root_metadata.fs_id());
+    if !walk.root.is_base() && prior.listing().is_none() {
+        return ProbeOutcome::Vanished;
+    }
     let context = WalkContext {
         anchor_path,
         scan_config: &walk.scan_config,
         obligation: &walk.obligation,
         root_dev: root_metadata.fs_id().device(),
     };
-    let prior = PriorDir::root(walk.prior.as_ref(), root_metadata.fs_id());
     let mut denied = BTreeSet::new();
     let reached = match context.mtime_skip(&frame.path, root_metadata, prior) {
         Some(listing) => Ok(ReachedDir::Listed(Arc::clone(listing))),
@@ -650,6 +658,17 @@ mod tests {
         chain(Path::new("/elsewhere"))
     }
 
+    /// An earlier listing of the directory `fs_id`, which held nothing then.
+    fn listed_empty(fs_id: FsIdentity) -> Arc<DirSnapshot> {
+        let stamp = DirMetadata::synthetic(SystemTime::UNIX_EPOCH, fs_id);
+        Arc::new(DirSnapshot::new(stamp, [].into()))
+    }
+
+    /// The identity of the directory at `path`.
+    fn identity(path: &Path) -> FsIdentity {
+        FsIdentity::from_metadata(&std::fs::symlink_metadata(path).unwrap())
+    }
+
     /// A walk of its anchor's whole tree under `scan_config`, over no earlier listing, that no chain
     /// runs through: the walk a test writes what it varies over.
     fn first_walk(scan_config: ScanConfig) -> SubtreeWalk {
@@ -775,6 +794,35 @@ mod tests {
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         assert!(matches!(probe_subtree(&path, &first_walk(scan_config)), ProbeOutcome::Vanished));
+    }
+
+    /// A walk rooted below its anchor reads the directory its earlier listing is of, and answers
+    /// another under the name as that one's departure: one of another number, or of another device,
+    /// as a volume mounted there is. Rooted at the anchor it reads whichever is there.
+    #[test]
+    fn a_walk_below_its_anchor_reads_no_directory_but_the_one_it_was_sent_for() {
+        let temp_dir = TempDir::new().unwrap();
+        let sub = temp_dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("f"), b"x").unwrap();
+        let there = identity(&sub);
+        let scan_config = ScanConfig::from(SubtreeScan::builder().build());
+        let walk = |root, listed| SubtreeWalk {
+            root,
+            prior: Some(listed_empty(listed)),
+            ..first_walk(scan_config.clone())
+        };
+        let below = |listed| probe_subtree(temp_dir.path(), &walk(entry_path("sub"), listed));
+
+        assert_eq!(relative_paths(&below(there)), ["f"]);
+        let (inode, device) = (there.inode(), there.device());
+        for (inode, device) in [(inode.wrapping_add(1), device), (inode, device.wrapping_add(1))] {
+            let another = FsIdentity::synthetic(inode, device);
+            let read = below(another);
+            assert!(matches!(read, ProbeOutcome::Vanished), "{another:?}: {read:?}");
+            let at_the_anchor = probe_subtree(&sub, &walk(EntryPath::BASE, another));
+            assert_eq!(relative_paths(&at_the_anchor), ["f"], "{another:?}");
+        }
     }
 
     #[test]
@@ -1493,10 +1541,10 @@ mod tests {
     // (`exclude` / `pattern`), over-inclusion for the depth bound.
 
     /// `<temp_dir>/sub/secret/a`, and the path `<temp_dir>/sub` with the walk rooted at `sub` under
-    /// the *true* anchor, `<temp_dir>`, by an `exclude=["secret/**"]` config with the obligation
-    /// chain through the nested leaf. Shared by the keeps-it pin, which hands the true anchor, and
-    /// the drops-it pins, which hand that path as the anchor with the walk rooted at its own entry:
-    /// the basis set to the LCA.
+    /// the *true* anchor, `<temp_dir>`, over an earlier listing of it, by an `exclude=["secret/**"]`
+    /// config with the obligation chain through the nested leaf. Shared by the keeps-it pin, which
+    /// hands the true anchor, and the drops-it pins, which hand that path as the anchor with the
+    /// walk rooted at its own entry: the basis set to the LCA.
     fn nested_secret_fixture(temp_dir: &TempDir) -> (PathBuf, SubtreeWalk) {
         let sub = temp_dir.path().join("sub");
         std::fs::create_dir_all(sub.join("secret")).unwrap();
@@ -1505,7 +1553,12 @@ mod tests {
             SubtreeScan::builder().exclude(GlobPattern::compile("secret/**").unwrap()).build(),
         );
         let obligation = chain(&sub.join("secret/a"));
-        let walk = SubtreeWalk { root: entry_path("sub"), obligation, ..first_walk(scan_config) };
+        let walk = SubtreeWalk {
+            root: entry_path("sub"),
+            prior: Some(listed_empty(identity(&sub))),
+            obligation,
+            ..first_walk(scan_config)
+        };
         (sub, walk)
     }
 
@@ -1551,7 +1604,8 @@ mod tests {
         let listed = |depth| {
             let scan_config =
                 ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(depth)).build());
-            let walk = SubtreeWalk { root: entry_path("d"), ..first_walk(scan_config) };
+            let prior = Some(listed_empty(identity(&d)));
+            let walk = SubtreeWalk { root: entry_path("d"), prior, ..first_walk(scan_config) };
             relative_paths(&probe_subtree(temp_dir.path(), &walk))
         };
         let paths = listed(1);
@@ -2025,7 +2079,8 @@ mod tests {
         std::fs::write(data.join("box1/log"), b"x").unwrap();
         std::fs::write(data.join("box1/current"), b"x").unwrap();
         let scan_config = chain_scan_config("/srv/*/data/*/log");
-        let walk = SubtreeWalk { root: entry_path("app1/data"), ..first_walk(scan_config) };
+        let prior = Some(listed_empty(identity(&data)));
+        let walk = SubtreeWalk { root: entry_path("app1/data"), prior, ..first_walk(scan_config) };
         let paths = relative_paths(&probe_subtree(temp_dir.path(), &walk));
         assert_eq!(
             paths,

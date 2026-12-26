@@ -506,6 +506,23 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     }
 }
 
+/// A read whose root below the anchor is another directory by now, which no event said, climbs as
+/// from one gone; and the read of the listing that held it asks for the new one's watch.
+#[test]
+fn a_directory_below_the_anchor_swapped_unheard_is_watched_once_the_listing_above_is_read() {
+    let mut harness = walking_below_the_anchor();
+    harness.disk_mut().remove("/w/d/e");
+    harness.disk_mut().create("/w/d/e/");
+
+    harness.read("w");
+
+    harness.advance_to_read("w");
+    assert_eq!(root_path(harness.request("w")), Path::new("/w/d"), "the listing that held it");
+    let asked = harness.watcher().asks().len();
+    harness.read("w");
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/d/e"]);
+}
+
 /// A closing read in flight as its deadline falls, its root below the anchor gone, is no answer the
 /// burst can end on: the next closing read goes in that step, with no rest before it, and its answer
 /// is the burst's last.

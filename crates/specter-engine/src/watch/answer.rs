@@ -27,7 +27,8 @@ enum WalkAnswer {
     /// The walk had cause to read these directories and could not; none, where it lacked a resource.
     /// Nothing of its answer is the view: a region no read saw must never become the baseline.
     Unread(Option<NonEmptyPathSet>),
-    /// Nothing is at the walk's root, this directory below the anchor.
+    /// The directory at the walk's root, this one below the anchor, left its name: nothing is there,
+    /// or another directory is.
     Gone(Arc<Path>),
     /// Nothing is at the anchor.
     Vanished,
@@ -107,14 +108,15 @@ impl HeldAnchor {
                 turn.doubt_hold();
                 return Ok(WalkAnswer::Vanished);
             }
-            // An `rm -rf` racing the walk: the anchor stands, and no line is said.
+            // An `rm -rf` racing the walk, or a swap no note told: it says nothing of the anchor,
+            // and no line is said.
             ProbeOutcome::Vanished => {
                 return Ok(WalkAnswer::Gone(Arc::from(root.under(&turn.seat().path))));
             }
-            // The root is a directory the walk had cause to read and could not, as one its
-            // certificate names is, and what the view holds of it stands in for it, as the walker
-            // has the earlier listing of any other. Taken for the anchor's, a refusal there would
-            // give up a healthy view.
+            // The root could not be looked up: a directory the walk had cause to read and could not,
+            // as one its certificate names is, and what the view holds of it stands in for it, as
+            // the walker has the earlier listing of any other. Taken for the anchor's, a refusal
+            // there would give up a healthy view.
             ProbeOutcome::Failed(ProbeFailure::Denied { .. }) if !root.is_base() => {
                 let denied = BTreeSet::from([Arc::from(root.under(&turn.seat().path))]);
                 let held = self.view_dir().and_then(|view| listing_at(view, root.segments()));

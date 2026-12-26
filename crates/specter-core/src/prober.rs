@@ -104,7 +104,9 @@ pub enum ProbeRead {
 /// listing, and what it must read afresh.
 #[derive(Debug, Clone)]
 pub struct SubtreeWalk {
-    /// The directory the walk reads, by its path under the request's `anchor_path`.
+    /// The directory the walk reads, by its path under the request's `anchor_path`: at the anchor,
+    /// a name, whichever it holds; below it the one `prior` lists, and another under its name is
+    /// that one's departure.
     pub root: EntryPath,
     /// The scan the walk honours, its watch's own.
     pub scan_config: Arc<ScanConfig>,
@@ -182,7 +184,8 @@ pub enum ProbeOutcome {
     AnchorOk(LeafEntry),
     /// A walk ([`ProbeRead::Subtree`]) answered: its listing of its root, and its certificate.
     SubtreeProven { snapshot: Arc<DirSnapshot>, authority: ProofAuthority },
-    /// Nothing at the path, or a kind mismatch (file probe found dir, dir probe found file).
+    /// What the read was sent for is not at the path: nothing is, or an object of the other kind,
+    /// or, below the anchor, another directory than the one the walk is of ([`SubtreeWalk::root`]).
     Vanished,
     /// The probe could not answer. A walk stops at the first read that wants a resource, and fails
     /// at a root it can neither read whole nor stand on an earlier listing for; a refusal below the
