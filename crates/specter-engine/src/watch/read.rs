@@ -275,7 +275,8 @@ impl HeldAnchor {
     /// the run left to read ([`Self::take_rebase`]), rooted as a closing read is ([`walk`]), for at
     /// the anchor a run that wrote one file at depth would list every level above it at each exit.
     /// Where the run left nothing to read the burst ends there ([`Self::end_burst`]), another born
-    /// on what the fire's own binds found.
+    /// on what the fire's own binds found. A walk that finds its root gone reads nothing, and the
+    /// read is sent again for the listing that held the root.
     pub(super) fn read_after_run(&mut self, turn: &mut Turn<'_>) {
         let Some(read) = self.take_rebase(|| turn.unwatched()) else {
             return;

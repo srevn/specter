@@ -5,7 +5,7 @@
 //! next change.
 
 use super::{chains, reads_whole, request, said, unreadable};
-use specter_core::testkit::true_program;
+use specter_core::testkit::{root_path, true_program};
 use specter_core::{
     ClassSet, Departure, Diagnostic, DiagnosticTag, EffectOutcome, EffectScope, EntryPath, FsEvent,
     LossyPath, SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin,
@@ -209,6 +209,26 @@ fn what_a_forced_runs_commands_wrote_forces_no_run_after_it() {
         assert_eq!(files(&next), ["d/log", "out"], "{events:?} {refused:?}");
         assert!(!next.effects[0].forced, "{events:?} {refused:?}: nothing moved since the run");
     }
+}
+
+/// A read after a forced run whose root is gone goes on a level up, as any run's does, and folds
+/// nothing: here the command wrote `d/log` and took `d` away with no word of it, and the burst the
+/// read restarts reads the listing that held it.
+#[test]
+fn a_read_after_a_forced_run_whose_root_is_gone_is_taken_a_level_up() {
+    let mut harness = forced(DEFAULT_EVENTS, None);
+    harness.disk_mut().write("/src/d/log", 1);
+    harness.inject("/src/d/log", FsEvent::Changed(ClassSet::CONTENT));
+    harness.disk_mut().remove("/src/d");
+    harness.end_run("test", EffectOutcome::Ok);
+    assert_eq!(root_path(harness.request("test")), Path::new("/src/d"), "fixture: rooted there");
+
+    harness.read("test");
+
+    assert_eq!(harness.watch("test").label(), StateLabel::Rebasing);
+    assert_eq!(root_path(harness.request("test")), Path::new("/src"));
+    harness.read("test");
+    assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
 }
 
 /// What an overflow loses word of while a forced run's commands run, and what is found of its anchor

@@ -236,8 +236,8 @@ impl HeldAnchor {
     }
 
     /// [`Self::on_read_answer`]'s twin past the fire: the read after the run answered `answer`, and
-    /// the burst ends, whatever that says. It is a cut of the post-command tree, which proves
-    /// nothing, so no other read is taken for it.
+    /// the burst ends, but where the walk's root was gone, and no read taken. One taken is a cut of
+    /// the post-command tree, which proves nothing, so none is taken again.
     fn on_rebase_answer(
         &mut self, answer: WalkAnswer, baseline: &mut Baseline, turn: &mut Turn<'_>,
     ) {
@@ -268,13 +268,13 @@ impl HeldAnchor {
                 self.name_unread(unread.as_ref(), turn);
                 self.abandon_burst(turn.now(), turn.spec());
             }
-            // The root left its name after the walk was sent: a removal while the command ran names
-            // the listing that held it, at or above which the walk would have been rooted. What the
-            // run absorbed is not left owed: all the walk was sent for was at or under the root,
-            // and went with it.
+            // The run's own, as all its read finds is: the read goes on at the listing that held
+            // the root, and climbs as one before a fire does. The next burst's, it would run the
+            // command on its own work, without end where each run takes the root away unheard. What
+            // an event has said since the run ended is the next burst's all the same.
             WalkAnswer::Gone(root) => {
                 self.note(&EntryNote::Gone(root), NoteOrigin::Own, turn);
-                self.end_burst(turn.now(), turn.spec());
+                self.read_after_run(turn);
             }
             // What the look finds is measured against the baseline the run's end left.
             WalkAnswer::Vanished => self.abandon_burst(turn.now(), turn.spec()),

@@ -420,6 +420,40 @@ fn the_branch_the_run_wrote_removed_before_the_exits_read() {
     );
 }
 
+/// `app/x/w` watched, holding `f` and `sub/s`, and `trig` made at 1000. The command of each run
+/// writes `sub/out` alone, then renames `app` away and makes the path again, holding `remade`. No
+/// watch says so: what one hears of its path is its own directory and the one above it.
+fn remaking_its_path(remade: &[Op]) -> Scenario {
+    let path = ["app", "app/x", "app/x/w"].map(Op::mkdir);
+    let held = [Op::write("app/x/w/f", 1), Op::mkdir("app/x/w/sub"), Op::write("app/x/w/sub/s", 1)];
+    let watched = path
+        .iter()
+        .chain(&held)
+        .cloned()
+        .fold(Scenario::new(), Scenario::with)
+        .watch(Watch::at("app/x/w"))
+        .at(1000, Op::write("app/x/w/trig", 1));
+    (1..=3).fold(watched, |scenario, nth| {
+        let left = scenario
+            .at(At::fire(nth, 50), Op::write("app/x/w/sub/out", 1))
+            .at(At::fire(nth, 100), Op::rename("app", format!("app.{nth}")));
+        path.iter().chain(remade).cloned().fold(left, |s, op| s.at(At::fire(nth, 100), op))
+    })
+}
+
+/// The path made again without `sub`, the directory the command wrote in.
+#[test]
+fn a_command_that_remakes_its_path_without_the_directory_it_wrote_in() {
+    remaking_its_path(&[Op::write("app/x/w/f", 1)]).run().pins(
+        "
+        2 idle
+        2004 #1 held {f=1 sub/{s=1} trig=1} diff c:[trig]
+        2308 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
 /// A second watch of `w` attaches 500 ms into the run, its mask adding `metadata`: a second name
 /// made for `b/g` outside the tree half a second later moves the file's link count, which that class
 /// alone hears, and opens its burst, whose closing read is sent in the first watch's exit instant.

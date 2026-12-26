@@ -300,8 +300,8 @@ impl HeldAnchor {
     ///
     /// | said by | |
     /// |---|---|
-    /// | an event while the commands run, or another claim's bind until the read after them answers | The commands may have written it, so the run folds it where it absorbs ([`PostFireBurst::absorbed`]). Under one the deadline forced it is owed, and wakes the next burst. |
-    /// | the fire's own binds, or the read after the run | The next burst's, which it neither wakes nor opens a window for: those binds were answered before the commands spawned, and no window crosses a run. |
+    /// | an event while the commands run, the read after them, or, until that answers, another claim's bind | The commands may have written it, so the run folds it where it absorbs ([`PostFireBurst::absorbed`]). Under one the deadline forced it is owed, and wakes the next burst. |
+    /// | the fire's own binds | The next burst's, which it neither wakes nor opens a window for: they were answered before the commands spawned, and no window crosses a run. |
     /// | an event once the run is over | The next burst's, which it wakes, its window opening there: nothing is the commands' by then. |
     pub(in crate::watch) fn take_note(
         &mut self, note: &EntryNote, origin: NoteOrigin, now: Instant, spec: SettleSpec,
@@ -323,8 +323,9 @@ impl HeldAnchor {
                     PreFirePhase::Verifying { .. } => {}
                 }
             }
-            Some(ActiveBurst::PostFire(burst)) => match (origin, &mut burst.phase) {
-                (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
+            Some(ActiveBurst::PostFire(burst)) => match (&mut burst.phase, origin) {
+                (PostFirePhase::Awaiting(_), NoteOrigin::Event | NoteOrigin::Other)
+                | (PostFirePhase::Rebasing { .. }, NoteOrigin::Own | NoteOrigin::Other) => {
                     if let Some(absorbed) = &mut burst.absorbed {
                         absorbed.insert(note.chain());
                     } else {
@@ -332,8 +333,8 @@ impl HeldAnchor {
                         burst.woken.get_or_insert(now);
                     }
                 }
-                (NoteOrigin::Own, _) => self.debt.note(note),
-                (NoteOrigin::Event, PostFirePhase::Rebasing { opened, .. }) => {
+                (PostFirePhase::Awaiting(_), NoteOrigin::Own) => self.debt.note(note),
+                (PostFirePhase::Rebasing { opened, .. }, NoteOrigin::Event) => {
                     self.debt.note(note);
                     *opened = Some(WindowOpening { at: now, origin: note.into() });
                     burst.woken.get_or_insert(now);
@@ -608,7 +609,8 @@ impl HeldAnchor {
         Some(self.debt.rebase(burst.absorbed(), unwatched))
     }
 
-    /// The burst past its fire waits for `walk`, the read after its run ([`Self::take_rebase`]).
+    /// The burst past its fire waits for `walk`, the read after its run ([`Self::take_rebase`]), in
+    /// place of one that found its root gone, if any: where the next burst's window opens stands.
     /// The run, counted out, drops here.
     pub(in crate::watch) fn wait_for_rebase(&mut self, walk: Walk) {
         if self.awaits_run() {
@@ -616,7 +618,11 @@ impl HeldAnchor {
             return;
         }
         if let Some(ActiveBurst::PostFire(burst)) = &mut self.burst {
-            burst.phase = PostFirePhase::Rebasing { walk, opened: None };
+            let opened = match &mut burst.phase {
+                PostFirePhase::Awaiting(_) => None,
+                PostFirePhase::Rebasing { opened, .. } => opened.take(),
+            };
+            burst.phase = PostFirePhase::Rebasing { walk, opened };
         } else {
             debug_assert!(false, "wait_for_rebase: no burst past its fire: {:?}", self.burst);
         }

@@ -622,29 +622,48 @@ fn rebasing_below_the_anchor() -> Harness {
     harness
 }
 
-/// A read after a run whose root below the anchor is gone, an `rm -rf` racing it, found a departure,
-/// not the anchor's loss: nothing is said, and the burst it restarts is told the root left its name,
-/// its first read a look at the listing that held it. What the run absorbed went with the root: were
-/// it owed, the window would open by a surprise.
+/// A read after a run whose root below the anchor is gone took nothing of the tree, and is no loss
+/// of the anchor: nothing is said, and it goes on at the listing that held the root, the run's still.
+/// A removal no event has said by then is the run's own, folded, and the watch rests; one an event
+/// said since the run ended is run on, its window open since that event.
 #[test]
-fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
-    let mut harness = rebasing_below_the_anchor();
-    harness.disk_mut().remove("/w/d");
+fn a_rebase_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
+    for told in [false, true] {
+        let mut harness = rebasing_below_the_anchor();
+        harness.disk_mut().remove("/w/d");
+        if told {
+            harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+            harness.delay(SETTLE / 2);
+        }
 
-    let gone = harness.read("w");
+        let gone = harness.read("w");
 
-    assert!(
-        !gone.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
-        "a root below the anchor gone is no loss: {:?}",
-        gone.diagnostics,
-    );
-    let StateAccount::Batching { burst, .. } = harness.watch("w").state(harness.now()) else {
-        panic!("a burst restarts on it: {:?}", harness.watch("w").state(harness.now()))
-    };
-    let told = WindowAccount { quiet_ms: 0, opened_by: WindowTrigger::Event, opened_path: None };
-    assert_eq!(burst.opened, Some(told));
-    harness.advance_to_read("w");
-    assert_eq!(root_path(harness.request("w")), Path::new("/w"), "the listing that held it");
+        assert!(
+            !gone.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
+            "a root below the anchor gone is no loss: {:?}",
+            gone.diagnostics,
+        );
+        assert_eq!(harness.watch("w").label(), StateLabel::Rebasing, "told {told}");
+        assert_eq!(root_path(harness.request("w")), Path::new("/w"), "the listing that held it");
+        harness.read("w");
+        if told {
+            let state = harness.watch("w").state(harness.now());
+            let StateAccount::Batching { burst, .. } = state else {
+                panic!("a burst restarts on it: {state:?}")
+            };
+            let opened_path = Some(path("/w/d"));
+            let opened =
+                WindowAccount { quiet_ms: 50, opened_by: WindowTrigger::Event, opened_path };
+            assert_eq!(burst.opened, Some(opened));
+            assert_eq!(harness.conclude("w").effects.len(), 1, "it is run on");
+        } else {
+            let rested = harness.watch("w");
+            let rests = StateAccount::Idle { left_unread: None };
+            assert_eq!(rested.state(harness.now()), rests);
+            let view = rested.view().expect("read");
+            assert_eq!(rested.baseline(), &Baseline::Snapshot(view), "folded");
+        }
+    }
 }
 
 /// A read after a run whose root below the anchor refuses its own `lstat` could not read: the root
