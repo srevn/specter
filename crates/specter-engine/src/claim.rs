@@ -1,21 +1,21 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what became of it,
 //! told to each claim there by its role.
 //!
-//! A claim's arrival or release, an overflow, and a hold in doubt found whole owe the sensor a word
-//! of the slot where the Tree's edge says so ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]),
-//! and what the kernel says of it moves it: an answer binds it ([`Tree::bind`]), and a departure or
-//! a refusal unbinds it ([`Tree::depart`], [`Tree::refuse`]). A step's asks are the slots it owes a
-//! word on, each beside the claims that asked: the step's round puts each to the watcher the engine
-//! is lent once, as the Tree holds the slot at its turn, and handles its answer where it is put;
-//! where no ask is left, the watches the step sent down their paths look, a batch at a time
-//! ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a failure; a
-//! failure routes one way, whatever the install met; and a watch that binds answers with the stat
-//! taken once its registration stood, which the engine compares with the views the registration
-//! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
-//! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
-//! has just asked, and — where the registration is new, or stood through a refusal of the slot's
-//! last ask — every view on the slot, and every read in flight there, which may have read the object
-//! the registration left.
+//! A claim's arrival or release, an overflow, a path in doubt, and a hold in doubt found whole owe
+//! the sensor a word of the slot where the Tree's edge says so ([`Tree::claim`], [`Tree::release`],
+//! [`Tree::reask`]), and what the kernel says of it moves it: an answer binds it ([`Tree::bind`]),
+//! and a departure or a refusal unbinds it ([`Tree::depart`], [`Tree::refuse`]). A step's asks are
+//! the slots it owes a word on, each beside the claims that asked: the step's round puts each to
+//! the watcher the engine is lent once, as the Tree holds the slot at its turn, and handles its
+//! answer where it is put; where no ask is left, the watches the step sent down their paths look, a
+//! batch at a time ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a
+//! failure; a failure routes one way, whatever the install met; and a watch that binds answers with
+//! the stat taken once its registration stood, which the engine compares with the views the
+//! registration cannot vouch for. A watch that stood vouches for every change after it was
+//! registered, so what it cannot vouch for is a read taken before: the view of a claim that read
+//! its entry first and has just asked, and — where the registration is new, or stood through a
+//! refusal of the slot's last ask — every view on the slot, and every read in flight there, which
+//! may have read the object the registration left.
 //!
 //! What became of the watch is one word ([`SlotNews`]), written on the Tree and then told to each
 //! claim there ([`Engine::tell`]). The engine says who hears it, and in what order; what a watch
@@ -58,9 +58,9 @@ pub(crate) fn release_watch(tree: &mut Tree, resource: ResourceId, key: ClaimKey
     }
 }
 
-/// What `resource`'s watch said is in doubt — an overflow lost some of it, or a watch that holds
-/// its anchor there, or stands there, is in doubt that it still does — and the sensor is owed a word
-/// of the slot again, by no claim, where [`Tree::reask`] says so.
+/// What `resource`'s watch said is in doubt — an overflow lost some of it, or a watch is in doubt
+/// of its path, which ends there or leads through it — and the sensor is owed a word of the slot
+/// again, by no claim, where [`Tree::reask`] says so.
 pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, step: &mut Step) {
     if tree.reask(resource) {
         step.asks.entry(resource).or_default();

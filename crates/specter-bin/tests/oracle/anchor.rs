@@ -554,6 +554,49 @@ fn a_watched_path_swapped_two_names_up_for_one_that_lacks_its_end() {
         );
 }
 
+/// A pattern over `d/e/a`, which matches `f` and `keep`. At 1000 `d` is renamed away and `d/e` made
+/// again without `a`; no watch hears it, and the write at 2000 to the `f` that left sends its match
+/// to read a name that holds nothing. The pattern, whose anchor that match stands on, waits for `a`
+/// in the `d/e` that is there: `a` is made at 4000, holding `keep`, and `g` at 6000.
+#[test]
+fn a_patterns_directory_swapped_two_names_up_for_a_path_that_lacks_it() {
+    ["d", "d/e", "d/e/a"]
+        .map(Op::mkdir)
+        .into_iter()
+        .chain(["d/e/a/f", "d/e/a/keep"].map(|file| Op::write(file, 1)))
+        .fold(Scenario::new(), Scenario::with)
+        .watch(Watch::pattern("d/e/a/*"))
+        .at(1000, Op::rename("d", "gone"))
+        .at(1000, Op::mkdir("d"))
+        .at(1000, Op::mkdir("d/e"))
+        .at(2000, Op::append("gone/e/a/f", 1))
+        .at(4000, Op::mkdir("d/e/a"))
+        .at(4000, Op::write("d/e/a/keep", 2))
+        .at(6000, Op::write("d/e/a/g", 1))
+        .until(12_000)
+        .run()
+        .pins(
+            "
+            2 d/e/a/* idle
+            4 d/e/a/*@d/e/a/f idle
+            4 d/e/a/*@d/e/a/keep idle
+            3002 d/e/a/* pending
+            3002 d/e/a/*@d/e/a/f pending
+            3002 d/e/a/*@d/e/a/keep pending
+            4154 d/e/a/* idle
+            4154 d/e/a/*@d/e/a/f gone
+            5004 d/e/a/*@d/e/a/keep #1 held file=2 diff c:[.] d:[.]
+            5304 d/e/a/*@d/e/a/keep idle
+            6154 d/e/a/* idle
+            7158 d/e/a/*@d/e/a/g #1 held file=1 diff c:[.]
+            7458 d/e/a/*@d/e/a/g idle
+            end d/e/a/*: idle; view = disk; reference = disk
+            end d/e/a/*@d/e/a/keep: idle; view = disk; reference = disk
+            end d/e/a/*@d/e/a/g: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A watch on `d/e/a`. Its parent `d/e` is renamed away at 1000, and a file is made in the moved
 /// anchor at 2000. The path is made again at 4000, and a file in it at 6000.
 #[test]

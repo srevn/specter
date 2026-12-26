@@ -211,12 +211,12 @@ impl Tree {
     }
 
     /// What `id`'s watch said is in doubt, its object's departure maybe among it: an overflow lost
-    /// some of it, or a watch that holds its anchor there, or stands there, is in doubt that it still
-    /// does. Returns whether the sensor is owed a word of the slot again, by no claim: where a claim
-    /// there reads its entry after its watch, no read asks for that watch again, on a slot unbound
-    /// as on a bound one. A slot whose claims all read first is left to the commit that still shows
-    /// its entry, which asks after its read: a bound one is unbound for it, and a refusal stands. A
-    /// stale `id`, or a slot no claim holds, owes nothing.
+    /// some of it, or a watch is in doubt of its path, which ends there or leads through it. Returns
+    /// whether the sensor is owed a word of the slot again, by no claim: where a claim there reads
+    /// its entry after its watch, no read asks for that watch again, on a slot unbound as on a bound
+    /// one. A slot whose claims all read first is left to the commit that still shows its entry,
+    /// which asks after its read: a bound one is unbound for it, and a refusal stands. A stale `id`,
+    /// or a slot no claim holds, owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self.resources.get(id).filter(|resource| resource.is_claimed()) else {

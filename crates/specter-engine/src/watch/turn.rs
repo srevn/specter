@@ -9,6 +9,7 @@ use crate::tree::{ClaimKey, Tree};
 use crate::watch::read::walk;
 use crate::watch::state::{Baseline, HeldAnchor, PathScope, Walk};
 use crate::watch::{Seat, Watch, WatchOrigin, WatchState};
+use smallvec::SmallVec;
 use specter_core::{
     ClassSet, Diagnostic, PriorDir, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId,
     ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
@@ -161,6 +162,28 @@ impl<'s> Turn<'s> {
     /// to say whether it still does ([`Step::doubts`]).
     pub(super) fn doubt_hold(&mut self) {
         self.step.doubts.insert(self.id);
+    }
+
+    /// The path of the watch is in doubt: a read found its anchor's object gone from its name,
+    /// nothing there or another, which no note need have told, for it may have left by any directory
+    /// above. Each of those that a watch stands on or is anchored at is asked for again, and answered
+    /// before the look this one then takes ([`Self::doubt_hold`]): a look is believed where the watch
+    /// of the directory it stops in stood before it ([`crate::watch::path::Prefix::stand`]). Not
+    /// this watch's stand alone: whoever is told by these asks that its anchor is another, or gone,
+    /// stands on a directory of the same path.
+    pub(super) fn doubt_path(&mut self) {
+        let on_a_path = |key: &ClaimKey| matches!(key, ClaimKey::Anchor(_) | ClaimKey::Prefix(_));
+        let dirs: SmallVec<[ResourceId; 4]> = self
+            .tree
+            .ancestors(self.seat.anchor)
+            .filter(|&dir| {
+                self.tree.get(dir).is_some_and(|slot| slot.claims().keys().any(on_a_path))
+            })
+            .collect();
+        for dir in dirs {
+            self.reask(dir);
+        }
+        self.doubt_hold();
     }
 
     /// What a read takes of the watch's view because no kernel watch speaks for it

@@ -496,6 +496,27 @@ fn another_directory_at_the_anchors_name_is_held_though_the_answer_is_not_taken(
     assert!(reads_whole(&harness, "w"), "{:?}", harness.request("w"));
 }
 
+/// A read that finds no anchor at its name has each directory of its path asked for again that a
+/// watch stands on or is anchored at, whichever watch: here `inner`'s own stand, the anchor of
+/// `outer` and its stand, and not `/a/b`, which `outer`'s view alone lists.
+#[test]
+fn a_path_in_doubt_is_asked_for_at_each_directory_a_watch_leans_on() {
+    let mut harness = Harness::new(["/a/b/w/f"]);
+    for (name, anchor) in [("outer", "/a"), ("inner", "/a/b/w/f")] {
+        harness.attach(request(name, anchor, DEFAULT_EVENTS));
+        harness.read(name);
+    }
+    harness.disk_mut().write("/a/b/w/f", 1);
+    harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("inner");
+    let asked = harness.watcher().asks().len();
+
+    harness.answer("inner", ProbeOutcome::Vanished);
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/", "/a", "/a/b/w", "/a/b/w/f"]);
+    assert_eq!(harness.watch("outer").unwatched().entries.count, 0, "nor put in doubt");
+}
+
 /// `w` on `/w`, whose view lists `d/e/f`: a write at `f` heard, and the closing read it rests for
 /// in flight, rooted at `f`'s listing.
 fn walking_below_the_anchor() -> Harness {

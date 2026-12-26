@@ -11,7 +11,7 @@
 //! some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
 //! the directory it stands on by whichever claim bound that, puts the hold in doubt at most, and
 //! the watch looks down its path in the same step ([`crate::Engine::descend`]). So does a read that
-//! finds the anchor's object gone from its name ([`Prefix::doubt_path`]). A look says what a name
+//! finds the anchor's object gone from its name ([`Turn::doubt_path`]). A look says what a name
 //! holds, and a bind that its watch is on it: the anchor is held at the answer that finds another
 //! object there, and lost at the one that finds none or is refused ([`WatchState::hold_anchor`],
 //! [`WatchState::lose_anchor`]).
@@ -98,18 +98,6 @@ impl Prefix {
         if let Some(dir) = nearest {
             self.stand(dir, turn);
         }
-    }
-
-    /// A read found the anchor's object gone from its name, nothing there or another, which no note
-    /// need have told: it may have left by a directory above, and the one the watch stands on with
-    /// it. So that one's watch is asked for again, and answered before the look the watch then takes
-    /// ([`Turn::doubt_hold`]): a look is believed where the watch of the directory it stops in stood
-    /// before it ([`Self::stand`]).
-    pub(super) fn doubt_path(&self, turn: &mut Turn<'_>) {
-        if let Some(dir) = self.0 {
-            turn.reask(dir);
-        }
-        turn.doubt_hold();
     }
 
     /// The watch comes to stand on `dir`, which its claim holds and an answer bound: its claim on
