@@ -49,8 +49,8 @@ impl ProbeOp {
 pub(crate) struct Step {
     pub(crate) now: Instant,
     /// Who says what the round finds, to a claim that did not ask for it ([`crate::Engine::tell`]):
-    /// an event, in the step of a drain, for nothing else leads that round anywhere; another claim's
-    /// bind, in any other.
+    /// an event, in the step of a drain, for nothing else leads that round anywhere; a bind another
+    /// claim asked for, or none, in any other.
     pub(crate) origin: NoteOrigin,
     /// The slots the sensor is owed a word on, each beside the claims that asked for its watch.
     pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>,
@@ -59,6 +59,9 @@ pub(crate) struct Step {
     /// The watches that hold their anchor, in doubt that they still do, that look down their paths
     /// once no ask is left.
     pub(crate) doubts: BTreeSet<WatchId>,
+    /// The watches an operator has look down their paths, of which nothing else was said: one whose
+    /// path the disk will not look up is left as it is.
+    pub(crate) looks: BTreeSet<WatchId>,
     /// Whether a hold may have dropped: a watch that held another's run back, or stood between the
     /// two, may do so no longer, or a run kept past its watch has ended. As the step ends what drains
     /// is then asked again what holds it ([`crate::Engine::sweep_draining`]).
@@ -76,6 +79,7 @@ impl Step {
             asks: BTreeMap::new(),
             descents: BTreeSet::new(),
             doubts: BTreeSet::new(),
+            looks: BTreeSet::new(),
             hold_dropped: false,
             out: StepOutput::default(),
         }

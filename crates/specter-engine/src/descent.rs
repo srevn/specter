@@ -7,14 +7,15 @@
 //!
 //! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
 //! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
-//! when it starts. It converges from wherever the watch stands, so nothing of a look is kept between
-//! steps: only where the watch stands ([`crate::watch::WatchState::prefix`]), what it came to rest
-//! on ([`DescentFinding`]) and whether it has seen its path incomplete
+//! when it starts. So does an operator's word, for each watch whose path the disk answers for. It
+//! converges from wherever the watch stands, so nothing of a look is kept between steps: only where
+//! the watch stands ([`crate::watch::WatchState::prefix`]), what it came to rest on
+//! ([`DescentFinding`]) and whether it has seen its path incomplete
 //! ([`specter_core::DescentWitness`]).
 
 use crate::Engine;
 use crate::step::Step;
-use crate::watch::DescentFinding;
+use crate::watch::{DescentFinding, WatchState};
 use smallvec::SmallVec;
 use specter_core::{EntryKind, LookOutcome, ResourceId, ResourceKind, Watcher};
 use std::collections::BTreeMap;
@@ -35,14 +36,32 @@ impl Engine {
     /// sent down for its anchor, and one whose anchor was lost since its hold was put in doubt, which
     /// rests on the finding that lost it.
     ///
+    /// Before either, each watch an operator has look again ([`Step::looks`]) looks down its path
+    /// to say whether the disk answers for it at all. Where it does the watch is told so
+    /// ([`WatchState::on_look_again`]), and looks in the next batch as any other, once what it asks
+    /// for is answered; where it does not, the watch is left as it is.
+    ///
     /// The round runs a batch only where no ask is left ([`Self::answer_watches`]): every look
     /// follows every bind asked before it, and what a batch claims is asked after it.
     pub(crate) fn descend(&mut self, watcher: &mut impl Watcher, step: &mut Step) {
-        // Both taken before the first look: a watch this batch sends down looks in the next, once
+        // Each taken before the first look: a watch this batch sends down looks in the next, once
         // what the batch claims is bound.
+        let looks = std::mem::take(&mut step.looks);
         let doubts = std::mem::take(&mut step.doubts);
         let descents = std::mem::take(&mut step.descents);
         let mut seen = BTreeMap::new();
+        for id in looks {
+            let Some(watch) = self.watches.get(id) else {
+                continue;
+            };
+            let stopped = self.look_down(watch.seat.anchor, watcher, &mut seen);
+            // Nothing says that the path moved, so a refusal is no reason to give anything up. An
+            // ask goes by the same path: refused too, it would take the anchor from a watch that
+            // runs, and from one that waits the directory it hears.
+            if stopped.is_none_or(|finding| !finding.is_refusal()) {
+                self.lend(id, step, WatchState::on_look_again);
+            }
+        }
         for id in doubts {
             let Some(watch) = self.watches.get(id).filter(|watch| watch.state.holds_anchor())
             else {

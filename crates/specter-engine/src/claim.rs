@@ -179,12 +179,12 @@ impl Engine {
 
     /// Put each slot `step` owes the sensor a word on to `watcher`, and handle its answer; then,
     /// where none is owed, have the watches `step` sends down their paths look, a batch
-    /// ([`Self::descend`]): those that look for their anchor, and those that say whether they still
-    /// hold it; until neither is left. The least slot owed is always next, one an answer has just
-    /// owed among them, and is put once however many edges owed it, as the Tree holds it then: its
-    /// watch asked for its union where a claim holds it, let go where none does. A batch runs only
-    /// where no ask is left, so every look follows every bind asked before it, and no claim awaits
-    /// an answer as a batch starts.
+    /// ([`Self::descend`]): those an operator has look again, those that say whether they still hold
+    /// their anchor, and those that look for it; until none is left. The least slot owed is always
+    /// next, one an answer has just owed among them, and is put once however many edges owed it, as
+    /// the Tree holds it then: its watch asked for its union where a claim holds it, let go where
+    /// none does. A batch runs only where no ask is left, so every look follows every bind asked
+    /// before it, and no claim awaits an answer as a batch starts.
     ///
     /// It ends. Between two batches the asks drain: an answer owes a word only by letting a claim
     /// go, which removes one of the claims that exist, or by a climb, a directory toward `/`. No
@@ -196,13 +196,14 @@ impl Engine {
     /// to move between a bind and the look after it, or the sensor to refuse what it bound and bind
     /// it again. A hold is put in doubt inside a round by a claim its watch stood on going, once a
     /// claim, by a watch placed anew on the directory it stands on, once a slot on a disk that stands
-    /// still, or by its anchor's slot departing, told once until an answer binds that slot again.
-    /// Its look then owes two asks at most, its anchor's and its stand's, whose answers hold the
-    /// anchor, lose it, or wait for its run's end, and none puts the hold in doubt again. No answer
-    /// commits a view or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots
-    /// owed as the round starts, whatever the step reaped, and two asks of every slot for every
-    /// watch, between two batches; and as many batches. A writer that moves a watched path under
-    /// its looks that many times inside one step reaches it too.
+    /// still, by its anchor's slot departing, told once until an answer binds that slot again, or
+    /// by an operator's look, which a step takes once and nothing in a round sends. Its look then
+    /// owes two asks at most, its anchor's and its stand's, whose answers hold the anchor, lose it,
+    /// or wait for its run's end, and none puts the hold in doubt again. No answer commits a view
+    /// or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots owed as the
+    /// round starts, whatever the step reaped, and two asks of every slot for every watch, between
+    /// two batches; and as many batches. A writer that moves a watched path under its looks that
+    /// many times inside one step reaches it too.
     pub(crate) fn answer_watches(&mut self, watcher: &mut impl Watcher, step: &mut Step) {
         let bound = step.asks.len() + 2 * (self.tree.len() + 1) * (self.watches.len() + 1);
         let (mut asked, mut batches) = (0, 0);
@@ -217,7 +218,7 @@ impl Engine {
                     }
                     None => watcher.unwatch(id),
                 }
-            } else if step.descents.is_empty() && step.doubts.is_empty() {
+            } else if step.looks.is_empty() && step.doubts.is_empty() && step.descents.is_empty() {
                 break;
             } else {
                 batches += 1;

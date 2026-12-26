@@ -4,7 +4,7 @@
 //! is gone. A match's watch runs as any watch does; it outlives its match's loss, and finds its
 //! anchor again itself.
 
-use super::{detached, path, request, said};
+use super::{detached, path, reads_whole, request, said};
 use specter_core::testkit::{root_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
@@ -1658,4 +1658,109 @@ fn overflow_reseed_recovers_missed_mints() {
 
     let fired = harness.conclude("disc@/data/z");
     assert_eq!(fired.effects.len(), 1, "a match made in the blind window runs on the reseed");
+}
+
+/// A dynamic watch's tree is paths, which a look an operator asks for reads whole; where all is well
+/// it says nothing, and mints and reaps none. Each match is asked after too: here another directory
+/// stands at the name of one, as where a volume was mounted on it, and it is held in that step, and
+/// run on.
+#[test]
+fn a_look_reads_a_patterns_tree_and_asks_after_each_match() {
+    let mut harness = Harness::new(["/data/x/", "/data/y/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    for name in ["disc", "disc@/data/x", "disc@/data/y"] {
+        harness.read(name);
+    }
+
+    let looked = harness.step(Input::LookAgain);
+
+    assert!(looked.diagnostics.is_empty(), "{:?}", looked.diagnostics);
+    assert!(reads_whole(&harness, "disc"), "{:?}", harness.request("disc"));
+    let read = harness.read("disc");
+    assert!(read.diagnostics.is_empty() && read.probe_ops.is_empty(), "{read:?}");
+    assert_eq!(minted(&harness, "disc"), ["disc@/data/x", "disc@/data/y"]);
+    for name in ["disc", "disc@/data/x", "disc@/data/y"] {
+        assert_eq!(harness.watch(name).label(), StateLabel::Idle, "{name}");
+    }
+
+    harness.disk_mut().rename("/data/x", "/covered");
+    for made in ["/data/x/", "/data/x/f"] {
+        harness.disk_mut().create(made);
+    }
+    harness.step(Input::LookAgain);
+    assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Verifying);
+    let fired = harness.conclude("disc@/data/x");
+    assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
+}
+
+/// A directory a pattern named at its ceiling and went on without is told by nothing as it opens,
+/// and a look reads it, and has it watched: what stood there as the watch attached is cold; what a
+/// directory that came closed holds appeared, and so did what was made, and heard, in one before it
+/// closed.
+#[test]
+fn a_directory_opened_since_a_patterns_ceiling_is_read_at_a_look() {
+    let stood: fn(&mut Harness) = |harness| {
+        harness.disk_mut().create("/srv/o/");
+        harness.disk_mut().create("/srv/o/log/");
+        harness.disk_mut().close("/srv/o");
+        harness.attach(discovery_request("disc", "/srv/*/log"));
+    };
+    let came: fn(&mut Harness) = |harness| {
+        harness.attach(discovery_request("disc", "/srv/*/log"));
+        harness.read("disc");
+        harness.disk_mut().create("/srv/o/");
+        harness.disk_mut().create("/srv/o/log/");
+        harness.disk_mut().close("/srv/o");
+        harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    };
+    let heard: fn(&mut Harness) = |harness| {
+        harness.disk_mut().create("/srv/o/");
+        harness.attach(discovery_request("disc", "/srv/*/log"));
+        harness.read("disc");
+        harness.disk_mut().create("/srv/o/log/");
+        harness.disk_mut().close("/srv/o");
+        harness.inject("/srv/o", FsEvent::Changed(ClassSet::STRUCTURE));
+    };
+    for (close, entry) in
+        [(stood, MintEntry::Enumerated), (came, MintEntry::Appeared), (heard, MintEntry::Appeared)]
+    {
+        let mut harness = Harness::new(["/srv/"]);
+        close(&mut harness);
+        let named = conclude_by_the_deadline(&mut harness, "disc");
+        assert_eq!(said_of_reads(&named), ["discovery_denied"], "fixture: gone on without");
+        harness.disk_mut().open("/srv/o");
+
+        harness.step(Input::LookAgain);
+
+        let opened = conclude_by_the_deadline(&mut harness, "disc");
+        let template = harness.watch("disc").id();
+        let minted: Vec<_> = opened.iter().flat_map(mints).collect();
+        assert_eq!(minted, [(template, path("/srv/o/log"), entry)]);
+        assert!(harness.watcher().watched("/srv/o").is_some(), "{entry:?}: heard from now on");
+        let ran = harness.conclude("disc@/srv/o/log").effects.len();
+        assert_eq!(ran, usize::from(entry == MintEntry::Appeared), "{entry:?}");
+    }
+}
+
+/// A look over a pattern whose directory closed since it was read asks for that directory until the
+/// ceiling, and names it, once a look. The match beneath it, whose own path the disk will not look
+/// up, is left as it is: asked for, it would park, and be deaf once the directory opened.
+#[test]
+fn a_match_below_a_directory_closed_since_runs_on_through_a_look() {
+    let mut harness = Harness::new(["/srv/o/log/"]);
+    harness.attach(discovery_request("disc", "/srv/*/log"));
+    for name in ["disc", "disc@/srv/o/log"] {
+        harness.read(name);
+    }
+    harness.disk_mut().close("/srv/o");
+
+    for _ in 0..2 {
+        let asked = harness.watcher().asks().len();
+        harness.step(Input::LookAgain);
+        assert_eq!(harness.watcher().asks()[asked..], ["/", "/srv"]);
+        let steps = conclude_by_the_deadline(&mut harness, "disc");
+
+        assert_eq!(said_of_reads(&steps), ["discovery_denied"]);
+        assert_eq!(harness.watch("disc@/srv/o/log").label(), StateLabel::Idle);
+    }
 }

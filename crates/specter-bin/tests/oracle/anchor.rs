@@ -554,6 +554,80 @@ fn a_watched_path_swapped_two_names_up_for_one_that_lacks_its_end() {
         );
 }
 
+/// A watch on `d/e/a`, which holds `f`. `d` is renamed away at 1000 and again at 5000, and the path
+/// made again holding `g`, then `h`: no watch hears it, and an operator has the watch look at 2000
+/// and at 6000. At 10000 `d/e`, which the watch stands on, is renamed away, and the path made again
+/// holding `i`.
+#[test]
+fn a_watched_path_swapped_two_names_up_is_found_at_each_look() {
+    let path = ["d", "d/e", "d/e/a"];
+    let swap = |scenario: Scenario, at: u64, from: &str, holding: &str| {
+        path.into_iter()
+            .filter(|dir| dir.starts_with(from))
+            .map(Op::mkdir)
+            .chain([Op::write(format!("d/e/a/{holding}"), 1)])
+            .fold(scenario.at(at, Op::rename(from, format!("d{at}"))), |s, op| s.at(at, op))
+    };
+    let mut scenario = path
+        .into_iter()
+        .map(Op::mkdir)
+        .chain([Op::write("d/e/a/f", 1)])
+        .fold(Scenario::new(), Scenario::with)
+        .watch(Watch::at("d/e/a"));
+    scenario = swap(scenario, 1000, "d", "g").look_again(2000);
+    scenario = swap(scenario, 5000, "d", "h").look_again(6000);
+    scenario = swap(scenario, 10_000, "d/e", "i");
+    scenario.run().pins(
+        "
+        2 idle
+        3004 #1 held {g=1} diff c:[g] d:[f]
+        3304 idle
+        7004 #2 held {h=1} diff c:[h] d:[g]
+        7304 idle
+        11004 #3 held {i=1} diff c:[i] d:[h]
+        11304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// `w` on the directory `w`, and `file` on `x/f`. At 1000 the daemon may read none of `w`, `x/f`
+/// and `x`, which it may search still, and at 2000 an operator has each watch look: the kernel keeps
+/// what stands. `x/f` is written at 3000, a file made in `w`, open again, at 5000, and `x` renamed
+/// away at 9000.
+#[test]
+fn a_watched_path_closed_as_a_look_comes_is_heard_on() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("x"))
+        .with(Op::write("x/f", 1))
+        .watch(Watch::at("w"))
+        .watch(Watch::at("x/f").named("file"))
+        .at(1000, Op::chmod("w", 0o000))
+        .at(1000, Op::chmod("x/f", 0o200))
+        .at(1000, Op::chmod("x", 0o311))
+        .look_again(2000)
+        .at(3000, Op::append("x/f", 1))
+        .at(5000, Op::chmod("w", 0o755))
+        .at(5000, Op::write("w/g", 1))
+        .at(9000, Op::chmod("x", 0o755))
+        .at(9000, Op::rename("x", "y"))
+        .run()
+        .pins(
+            "
+            2 file idle
+            2 w idle
+            4002 file #1 held file=2 diff m:[.]
+            4302 file idle
+            6004 w #1 held {g=1} diff c:[g]
+            6304 w idle
+            9000 file pending
+            end w: idle; view = disk; reference = disk
+            end file: pending; view unset; reference file=2
+            ",
+        );
+}
+
 /// A pattern over `d/e/a`, which matches `f` and `keep`. At 1000 `d` is renamed away and `d/e` made
 /// again without `a`; no watch hears it, and the write at 2000 to the `f` that left sends its match
 /// to read a name that holds nothing. The pattern, whose anchor that match stands on, waits for `a`

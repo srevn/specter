@@ -1,6 +1,6 @@
 //! What a step is handed ([`Input`]), and which watches that reaches, in what order: each event of
-//! a drain, an overflow among them, a walk's answer, what falls due, a command's end and an `absorb`,
-//! each told to a watch in its turn.
+//! a drain, an overflow among them, a walk's answer, what falls due, a command's end, an `absorb`
+//! and an operator's look, each told to a watch in its turn.
 
 use crate::Engine;
 use crate::claim::reask_watch;
@@ -43,6 +43,9 @@ pub enum Input {
         watch: WatchId,
         duration: Option<Duration>,
     },
+    /// Each watch looks down its path again, as an operator asks, for what no kernel tells of a path:
+    /// a directory further up swapped, a volume mounted over it, leave to search one given back.
+    LookAgain,
 }
 
 impl Engine {
@@ -59,6 +62,7 @@ impl Engine {
             Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
             Input::Watches(wanted) => self.on_watches(&wanted, &mut step),
             Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(watch, duration, &mut step),
+            Input::LookAgain => self.on_look_again(&mut step),
         }
         step
     }
@@ -240,6 +244,13 @@ impl Engine {
         for id in firing {
             self.lend(id, step, |state, turn| state.on_absorb(duration, turn));
         }
+    }
+
+    /// Dispatch an [`Input::LookAgain`]: each watch the engine holds, a match among them, looks down
+    /// its path in the step's round, and is told of it there where the disk answers for that path
+    /// ([`Self::descend`]).
+    fn on_look_again(&self, step: &mut Step) {
+        step.looks.extend(self.watches.iter().map(|(id, _)| id));
     }
 }
 

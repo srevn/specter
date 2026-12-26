@@ -164,14 +164,21 @@ impl<'s> Turn<'s> {
         self.step.doubts.insert(self.id);
     }
 
-    /// The path of the watch is in doubt: a read found its anchor's object gone from its name,
-    /// nothing there or another, which no note need have told, for it may have left by any directory
-    /// above. Each of those that a watch stands on or is anchored at is asked for again, and answered
-    /// before the look this one then takes ([`Self::doubt_hold`]): a look is believed where the watch
-    /// of the directory it stops in stood before it ([`crate::watch::path::Prefix::stand`]). Not
-    /// this watch's stand alone: whoever is told by these asks that its anchor is another, or gone,
-    /// stands on a directory of the same path.
+    /// The path of the watch, which holds its anchor, is in doubt: a read found the anchor's object
+    /// gone from its name, nothing there or another, or an operator asks after it. It is asked for
+    /// again ([`Self::reask_path`]), and the hold is in doubt ([`Self::doubt_hold`]).
     pub(super) fn doubt_path(&mut self) {
+        self.reask_path();
+        self.doubt_hold();
+    }
+
+    /// Each directory above the watch's anchor that a watch stands on or is anchored at is asked
+    /// for again, for any may have left its name with no note told: answered before the look this
+    /// one then takes, since a look is believed where the watch of the directory it stops in stood
+    /// before it ([`crate::watch::path::Prefix::stand`]). Not this watch's stand alone: whoever is
+    /// told by these asks that its anchor is another, or gone, stands on a directory of the same
+    /// path.
+    pub(super) fn reask_path(&mut self) {
         let on_a_path = |key: &ClaimKey| matches!(key, ClaimKey::Anchor(_) | ClaimKey::Prefix(_));
         let dirs: SmallVec<[ResourceId; 4]> = self
             .tree
@@ -183,7 +190,6 @@ impl<'s> Turn<'s> {
         for dir in dirs {
             self.reask(dir);
         }
-        self.doubt_hold();
     }
 
     /// What a read takes of the watch's view because no kernel watch speaks for it

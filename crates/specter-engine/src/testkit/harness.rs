@@ -126,7 +126,7 @@ impl Harness {
             Input::EffectComplete(completion) => {
                 self.effects.retain(|effect| effect.correlation != completion.correlation);
             }
-            Input::WatcherEvents(_) | Input::Due | Input::ArmAbsorb { .. } => {}
+            Input::WatcherEvents(_) | Input::Due | Input::ArmAbsorb { .. } | Input::LookAgain => {}
         }
         let out = self.engine.step(input, self.now, &mut self.watcher);
         assert_invariants(&self.engine);

@@ -23,6 +23,7 @@ pub struct Scenario {
     pub(super) changes: Vec<Change>,
     pub(super) commands: Vec<(Option<CompactString>, u32, Command)>,
     pub(super) overflows: Vec<At>,
+    pub(super) looks: Vec<At>,
     pub(super) until: u64,
     pub(super) under: Option<PathBuf>,
 }
@@ -35,6 +36,7 @@ impl Default for Scenario {
             changes: Vec::new(),
             commands: Vec::new(),
             overflows: Vec::new(),
+            looks: Vec::new(),
             until: 14_000,
             under: None,
         }
@@ -97,6 +99,14 @@ impl Scenario {
     #[must_use]
     pub fn overflow(mut self, at: impl Into<At>) -> Self {
         self.overflows.push(at.into());
+        self
+    }
+
+    /// At `at` an operator has each watch look down its path again, where the driver's reload does:
+    /// after the instant's attaches.
+    #[must_use]
+    pub fn look_again(mut self, at: impl Into<At>) -> Self {
+        self.looks.push(at.into());
         self
     }
 

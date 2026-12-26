@@ -253,18 +253,20 @@ enum Hold {
     Gone,
 }
 
-/// What the scenario has still to make, attach or detach, and the overflows still to come.
+/// What the scenario has still to make, attach or detach, and the overflows and looks still to come.
 struct Schedule {
     changes: Vec<Change>,
     attaches: Vec<Watch>,
     /// Each watch to detach, by name, and when.
     detaches: Vec<(CompactString, At)>,
     overflows: Vec<At>,
+    looks: Vec<At>,
 }
 
 impl World {
     fn run(scenario: Scenario) -> Answer {
-        let Scenario { tree, watches, changes, commands, overflows, until, under } = scenario;
+        let Scenario { tree, watches, changes, commands, overflows, looks, until, under } =
+            scenario;
         let names: Vec<CompactString> = watches.iter().map(|watch| watch.name.clone()).collect();
         let first = names.first().expect("a scenario holds a watch");
         let commands = commands
@@ -284,7 +286,7 @@ impl World {
         // The start: the first watches, one set stepped once, as the daemon's.
         let wanted = initial.iter().map(|watch| Arc::new(world.request(watch))).collect();
         world.step("the start", Input::Watches(wanted));
-        let mut ahead = Schedule { changes, attaches, detaches, overflows };
+        let mut ahead = Schedule { changes, attaches, detaches, overflows, looks };
         while let Some(due) = world.next(&ahead, until) {
             world.instant(due, &mut ahead);
         }
@@ -335,6 +337,7 @@ impl World {
             .chain(ahead.attaches.iter().filter_map(|watch| watch.attached.as_ref()))
             .chain(ahead.detaches.iter().map(|(_, at)| at))
             .chain(&ahead.overflows)
+            .chain(&ahead.looks)
             .filter_map(|at| self.resolve(at))
             .inspect(|&t| assert!(t >= earliest, "something came due at {t}, an instant stepped"));
         let due = self
@@ -352,8 +355,8 @@ impl World {
 
     /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
     /// its inputs: the watcher's notes; the walks' answers; what is due; a reload's detach and
-    /// attach; the completions. A change is made before the drain or after it, and the walker reads
-    /// between the drain and the answers.
+    /// attach, and then its look; the completions. A change is made before the drain or after it,
+    /// and the walker reads between the drain and the answers.
     fn instant(&mut self, now: u64, ahead: &mut Schedule) {
         self.clock.now = now;
         self.make_due(ahead, Placed::BeforeDrain);
@@ -384,6 +387,9 @@ impl World {
             .collect();
         for watch in &attaches {
             self.attach(watch);
+        }
+        if ahead.looks.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0 {
+            self.step("look again", Input::LookAgain);
         }
         let completions: Vec<Completion> =
             self.completions.extract_if(.., |completion| completion.at == now).collect();

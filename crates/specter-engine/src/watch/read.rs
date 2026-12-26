@@ -236,8 +236,9 @@ impl HeldAnchor {
         self.view()?.compare(&names, bound)
     }
 
-    /// Nothing read vouches for the tree — none of it is read, or an overflow lost word of it — so
-    /// the watch reads the whole subtree at once, and at every later closing read
+    /// Nothing read vouches for the tree — none of it is read, an overflow lost word of it, or it
+    /// is a dynamic watch's, whose paths an operator asks after ([`WatchState::on_look_again`]) —
+    /// so the watch reads the whole subtree at once, and at every later closing read
     /// ([`Self::renew_burst`]): silence before that read proves nothing, so a `settle` spent waiting
     /// for it is a wait no reader needs. `asked` is what asks for quiet, where anything does.
     ///

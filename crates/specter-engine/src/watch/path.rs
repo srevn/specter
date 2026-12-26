@@ -11,10 +11,10 @@
 //! some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
 //! the directory it stands on by whichever claim bound that, puts the hold in doubt at most, and
 //! the watch looks down its path in the same step ([`crate::Engine::descend`]). So does a read that
-//! finds the anchor's object gone from its name ([`Turn::doubt_path`]). A look says what a name
-//! holds, and a bind that its watch is on it: the anchor is held at the answer that finds another
-//! object there, and lost at the one that finds none or is refused ([`WatchState::hold_anchor`],
-//! [`WatchState::lose_anchor`]).
+//! finds the anchor's object gone from its name, and an operator's word, with nothing said of the
+//! path ([`Turn::doubt_path`]). A look says what a name holds, and a bind that its watch is on it:
+//! the anchor is held at the answer that finds another object there, and lost at the one that finds
+//! none or is refused ([`WatchState::hold_anchor`], [`WatchState::lose_anchor`]).
 //!
 //! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile, to
 //! hold it anew or to lose it, waits for the read after the run. So does another object found there
@@ -24,7 +24,7 @@ use crate::claim::SlotNews;
 use crate::tree::ClaimKey;
 use crate::watch::WatchState;
 use crate::watch::state::{
-    AnchorState, DescentFinding, DescentState, HeldAnchor, NoteOrigin, ViewVerdict,
+    AnchorState, DescentFinding, DescentState, HeldAnchor, NoteOrigin, Reaction, ViewVerdict,
 };
 use crate::watch::turn::Turn;
 use specter_core::{
@@ -146,6 +146,29 @@ impl WatchState {
                 turn.claim(turn.seat().anchor, ClaimKey::Anchor, turn.seat().events);
             }
             (AnchorState::Pending(_), Some(finding)) => self.stop(finding, turn),
+        }
+    }
+
+    /// An operator has the watch look again, and the disk answers for its path
+    /// ([`crate::Engine::descend`]): whatever the watch stands by there may have left it, with
+    /// nothing said. The path is asked for again, and then the watch looks down it: for its anchor,
+    /// or to say whether it still holds it.
+    ///
+    /// It asks after paths, and reads no tree but a dynamic watch's, which is paths: a directory of
+    /// its chain opened, or a volume mounted on one, is told by no kernel either. Nothing asks that
+    /// read for quiet.
+    pub(crate) fn on_look_again(&mut self, turn: &mut Turn<'_>) {
+        match &mut self.anchor {
+            AnchorState::Pending(_) => {
+                turn.reask_path();
+                turn.look_again();
+            }
+            AnchorState::Held(held) => {
+                turn.doubt_path();
+                if let Reaction::Mint { .. } = self.reaction {
+                    held.read_whole_subtree(None, turn);
+                }
+            }
         }
     }
 
@@ -378,7 +401,8 @@ impl WatchState {
     /// refused the directory it would stand on, or told nothing is there, stands on the one above,
     /// and where it ends does not turn on where it stood. Where no directory is above, `/` having
     /// refused its watch, it waits standing where it stood, deaf to its path until an overflow, its
-    /// anchor's slot bound anew ([`SlotNews::Placed`]), or a reload that replaces it.
+    /// anchor's slot bound anew ([`SlotNews::Placed`]), or an operator's look
+    /// ([`Self::on_look_again`]).
     ///
     /// A watch that holds its anchor rests on nothing: where it stands moves, and no more.
     fn stop(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {

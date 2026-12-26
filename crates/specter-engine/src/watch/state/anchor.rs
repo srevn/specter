@@ -727,9 +727,8 @@ impl HeldAnchor {
     /// the region it names would be taken from the view, its mtime unmoved, at every read after:
     /// loud once, then never read again.
     ///
-    /// Nothing polls for what is owed at rest: it waits for the next change the watch hears, as a
-    /// watch that rests on a refusal does ([`DescentFinding::is_refusal`]), so a region that stays
-    /// unreadable is asked for once a change.
+    /// Nothing polls for what is owed at rest: it waits for the next change the watch hears, so a
+    /// region that stays unreadable is asked for once a change.
     fn finish_burst(&mut self) {
         self.debt.owe_covered();
         self.debt.owe_named();

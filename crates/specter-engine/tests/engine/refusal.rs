@@ -12,7 +12,7 @@ use specter_core::{
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Disk, Harness, MAX_SETTLE, PRESSURE, SETTLE, anchor_request, watches,
 };
-use specter_engine::{StepOutput, TreeSnapshot};
+use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;
 
 /// The watches whose `claim` the refusal of `refused` purges, as `out` says them after it, each at
@@ -323,8 +323,8 @@ fn a_watch_whose_next_directory_refuses_keeps_where_it_stood() {
 }
 
 /// A watch refused every directory up to `/` stands nowhere: each refusal is said, and it rests on
-/// the last, deaf to its path until an overflow, its anchor bound anew for another watch, or a reload
-/// that replaces it.
+/// the last, deaf to its path until an overflow, its anchor bound anew for another watch, or a look
+/// an operator asks for.
 #[test]
 fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
     let mut harness = Harness::new(["/w/"]);
@@ -337,6 +337,13 @@ fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
     assert_eq!(said(&attached), ["kernel_watch_refused", "kernel_watch_refused", "watch_parked"]);
     assert_eq!(harness.watch("a").state(harness.now()), StateAccount::Parked { resumes_at: None });
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
+
+    for opened in ["/w", "/"] {
+        harness.watcher_mut().accept(opened);
+    }
+    harness.disk_mut().create("/w/a");
+    harness.step(Input::LookAgain);
+    assert_eq!(harness.watcher().held(), ["/w", "/w/a"]);
 }
 
 /// A watch waiting under two directories of its path that both refuse rests where the upper one stops
