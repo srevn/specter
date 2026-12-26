@@ -361,8 +361,8 @@ mod tests {
         ])
         .unwrap();
         let args = run_args(cli);
-        assert_eq!(args.config, std::path::Path::new("/etc/specter.toml"));
-        assert_eq!(args.socket.as_deref(), Some(std::path::Path::new("/run/specter/specter.sock")));
+        assert_eq!(args.config, Path::new("/etc/specter.toml"));
+        assert_eq!(args.socket.as_deref(), Some(Path::new("/run/specter/specter.sock")));
         assert_eq!(args.log.level, Some(LogLevel::Debug));
         assert_eq!(args.log.path.as_deref(), Some(Path::new("/var/log/specter.log")));
         assert_eq!(args.concurrency, NonZeroUsize::new(8));
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn run_short_config_flag_works() {
         let cli = parse(&["specter", "run", "-c", "/bar"]).unwrap();
-        assert_eq!(run_args(cli).config, std::path::Path::new("/bar"));
+        assert_eq!(run_args(cli).config, Path::new("/bar"));
     }
 
     #[test]
@@ -455,10 +455,7 @@ mod tests {
             .unwrap();
         match cli.command {
             Command::Status(args) => {
-                assert_eq!(
-                    args.client.socket.as_deref(),
-                    Some(std::path::Path::new("/tmp/s.sock"))
-                );
+                assert_eq!(args.client.socket.as_deref(), Some(Path::new("/tmp/s.sock")));
                 assert_eq!(args.output, OutputFormat::Json);
                 assert!(args.wide);
             }
@@ -472,10 +469,7 @@ mod tests {
             parse(&["specter", "list", "--socket", "/tmp/s.sock", "-o", "json", "--wide"]).unwrap();
         match cli.command {
             Command::List(args) => {
-                assert_eq!(
-                    args.client.socket.as_deref(),
-                    Some(std::path::Path::new("/tmp/s.sock"))
-                );
+                assert_eq!(args.client.socket.as_deref(), Some(Path::new("/tmp/s.sock")));
                 assert_eq!(args.output, OutputFormat::Json);
                 assert!(args.wide);
             }

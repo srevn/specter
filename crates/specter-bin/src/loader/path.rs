@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 /// What the disk refused of a path as it was looked up ([`resolve`]).
 #[derive(Debug)]
 pub(super) struct PathRefusal {
-    /// The name it stopped at, the first from `/` that does not resolve, below its directory as that
-    /// does.
+    /// The first name from `/` that does not resolve, below its directory as that one resolves.
     pub(super) at: PathBuf,
     pub(super) source: io::Error,
     /// The path as far as it was resolved, each name below that as written: where a watch can wait
@@ -43,24 +42,30 @@ pub(super) fn resolve(path: &Path) -> Result<AttachPath, PathRefusal> {
         source,
         anchor: None,
     })?;
+    let mut source = match canonicalize(path) {
+        Ok(resolved) => return Ok(resolved),
+        Err(source) => source,
+    };
     // Up to the deepest ancestor that resolves: `source` is why the name below it does not.
-    let (mut head, mut source) = (path.as_path(), None);
+    let mut head = path.as_path();
     let resolved = loop {
+        head = head.parent().expect("`/` resolves");
         match canonicalize(head) {
             Ok(resolved) => break resolved,
-            Err(error) => source = Some(error),
+            Err(error) => source = error,
         }
-        head = head.parent().expect("`/` resolves");
     };
     let mut below = path.strip_prefix(head).expect("`head` is an ancestor of it").components();
-    let (Some(source), Some(name)) = (source, below.next()) else { return Ok(resolved) };
+    let name = below.next().expect("a name below `head` does not resolve");
     let at = resolved.as_path().join(name);
-    // A link leads the path on, whatever the disk says of what it names, but in a loop. That is
-    // answered `ELOOP`, as more links than the kernel follows are, so this recursion ends where the
-    // kernel does. std has no stable name for it: the answers a link is followed past are listed.
-    if let ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::NotADirectory =
-        source.kind()
-        && let Ok(target) = fs::read_link(&at)
+    // A link is followed past the answers that say where it ends: at a name not there, in a directory
+    // the daemon may not search, or below a file. A loop ends nowhere, and past its answer neither
+    // would this recursion: that is `ELOOP`, or, where the names the loop adds pile up, macOS's
+    // `ENAMETOOLONG`. So what is followed past is listed here, and not what stops it.
+    if matches!(
+        source.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::NotADirectory
+    ) && let Ok(target) = fs::read_link(&at)
     {
         // Name by name: a `/` at the target's end would have the disk refuse a file named before it.
         let target = resolved.as_path().join(target);
@@ -133,11 +138,13 @@ mod tests {
         let root = fs::canonicalize(temp_dir.path()).unwrap();
         fs::create_dir_all(root.join("real/closed/in")).unwrap();
         fs::write(root.join("real/file"), "").unwrap();
+        let piling = format!("piling/{}", "n".repeat(255));
         for (target, link) in [
             ("real", "link"),
             ("real/closed/in", "into"),
             ("real/file/x", "through"),
             ("loop", "loop"),
+            (&piling, "piling"),
             ("missing/../real", "nowhere"),
         ] {
             symlink(target, root.join(link)).unwrap();
@@ -150,6 +157,8 @@ mod tests {
             ("through/y", "real/file/x", Some("real/file/x/y")),
             ("link/a\0b/x", "real/a\0b", Some("real/a\0b/x")),
             ("loop/x", "loop", Some("loop/x")),
+            // A loop that adds a name each time round, which macOS answers by the path's length.
+            ("piling/x", "piling", Some("piling/x")),
             // Below a name not there a `..` leads nowhere.
             ("nowhere", "missing", None),
         ] {

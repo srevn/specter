@@ -36,8 +36,8 @@ pub(crate) struct Loader {
     path: PathBuf,
     /// What the file last taken says, each path as it writes it.
     current_config: Config,
-    /// Where each path `current_config`'s watches write leads, as the start or the last take asked
-    /// the disk ([`resolve_paths`]).
+    /// Where each path of `current_config`'s watches leads, by the path as written, as the start or
+    /// the last take asked the disk ([`resolve_paths`]).
     anchors: BTreeMap<AttachPath, AttachPath>,
     /// The file's own watch, as the start or the last take resolved its path.
     config_watch: ConfigWatch,
@@ -52,11 +52,11 @@ pub(crate) struct Loader {
 pub(crate) enum ConfigWatch {
     /// `--no-config-watch`: no take asks for one.
     Off,
-    /// One of the set's own, where the file's path last led.
+    /// The request that asks for it, where the file's path last led.
     Wanted(Arc<WatchRequest>),
-    /// The disk refused the file's path, and why, in words; the next take looks it up again. No watch
-    /// is left where the path last led, as a `[[watch]]`'s is: `status` would call the file watched,
-    /// and it may be another by now.
+    /// Why the disk refused the file's path, in words; the next take looks it up again. Unlike a
+    /// `[[watch]]`, the file's own is not left where its path last led: the daemon may read another
+    /// file by now, and `status` would call it watched.
     Unresolved(String),
 }
 
@@ -82,7 +82,7 @@ impl Loader {
         &self.path
     }
 
-    /// Borrow the currently-applied [`Config`].
+    /// What the file last taken says.
     pub(crate) const fn current_config(&self) -> &Config {
         &self.current_config
     }
@@ -149,9 +149,9 @@ impl Loader {
     }
 }
 
-/// Where the path each of `watches` writes leads, asked of the disk now ([`path::resolve`]). One
-/// the disk refuses leads where it did in `last`, or, new to it, as far as it was resolved; and why
-/// is said at `warn`, a line a watch.
+/// Where each path of `watches` leads, by the path as written, asked of the disk now
+/// ([`path::resolve`]). One the disk refuses leads where it did in `last`, or, new to it, as far as
+/// it was resolved; and why is said at `warn`, a line a watch.
 fn resolve_paths(
     watches: &WatchSet, last: &BTreeMap<AttachPath, AttachPath>,
 ) -> BTreeMap<AttachPath, AttachPath> {
@@ -159,21 +159,24 @@ fn resolve_paths(
         .iter()
         .map(|request| {
             let written = request.target.path();
-            let anchor = path::resolve(written.as_path()).unwrap_or_else(|refusal| {
-                // The disk said nothing of where the path leads now, and a refusal met for a moment
-                // takes no watch down. `last` is by the path as written, and not by the watch's name:
-                // one renamed in the file stays where it stood, and one whose path was edited moves.
-                let PathRefusal { at, source, anchor } = refusal;
-                let anchor = last.get(written).or(anchor.as_ref()).unwrap_or(written).clone();
-                tracing::warn!(
-                    watch = %request.name,
-                    path = %at.display(),
-                    error = %source,
-                    anchor = %anchor.as_str(),
-                    "watched path could not be looked up",
-                );
-                anchor
-            });
+            let anchor = match path::resolve(written.as_path()) {
+                Ok(anchor) => anchor,
+                Err(PathRefusal { at, source, anchor }) => {
+                    // The disk said nothing of where the path leads now, and a refusal met for a
+                    // moment takes no watch down. `last` is by the path as written, and not by the
+                    // watch's name: one renamed in the file stays where it stood, and one whose path
+                    // was edited moves.
+                    let anchor = last.get(written).or(anchor.as_ref()).unwrap_or(written).clone();
+                    tracing::warn!(
+                        watch = %request.name,
+                        path = %at.display(),
+                        error = %source,
+                        anchor = %anchor.as_str(),
+                        "watched path could not be looked up",
+                    );
+                    anchor
+                }
+            };
             (written.clone(), anchor)
         })
         .collect()
@@ -219,11 +222,11 @@ impl ConfigWatch {
 fn read_file(path: &Path) -> io::Result<String> {
     // An open of a FIFO waits for a writer, on the thread that answers everything: what is no regular
     // file is refused before it is opened.
-    regular(fs::metadata(path)?)?;
+    refuse_irregular(&fs::metadata(path)?)?;
     let mut file = File::open(path)?;
     // The handle's own stat: the name may have come to hold another file since the stat above, and
     // what is read is a regular file's.
-    regular(file.metadata()?)?;
+    refuse_irregular(&file.metadata()?)?;
     // A handle can share its offset with a descriptor an earlier read left at the end — an open of
     // a name under /dev/fd duplicates its descriptor on macOS — so the read starts at the first byte.
     file.rewind()?;
@@ -232,10 +235,10 @@ fn read_file(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-/// `metadata`, where it is a regular file's.
-fn regular(metadata: Metadata) -> io::Result<Metadata> {
+/// Refuse `metadata` where it is no regular file's.
+fn refuse_irregular(metadata: &Metadata) -> io::Result<()> {
     if metadata.is_file() {
-        Ok(metadata)
+        Ok(())
     } else {
         Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"))
     }
@@ -359,8 +362,9 @@ mod tests {
     #[test]
     fn a_path_the_disk_refuses_is_said_and_an_absent_one_is_not() {
         let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("file"), "").unwrap();
-        let at = |path: &str| temp_dir.path().join(path).to_str().unwrap().to_owned();
+        let root = fs::canonicalize(temp_dir.path()).unwrap();
+        fs::write(root.join("file"), "").unwrap();
+        let at = |path: &str| root.join(path).to_str().unwrap().to_owned();
         let config = config_from_watches(&[
             ("a", &at("file/x"), true),
             ("b", &at("file/x/*"), true),
@@ -376,9 +380,7 @@ mod tests {
 
         let refused = (Level::WARN, "watched path could not be looked up".to_owned());
         assert_eq!(log.take_lines(), vec![refused; 4], "`a` and `b`, at the start and at the take");
-        let wanted = loader.wanted();
-        let place = |name| wanted.get(name).expect("the file enables each").target.path();
-        assert_eq!(place("a"), place("b"));
+        assert_eq!(anchors(&loader, &root), ["a at file/x", "b at file/x", "c at missing/x"]);
     }
 
     /// A pattern's prefix leads where a static path does, so the two over one tree through a link

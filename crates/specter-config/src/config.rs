@@ -73,12 +73,6 @@ pub enum LogLevel {
     Error,
 }
 
-/// `path`, refused where it is relative: it would lead from the directory the daemon starts in, which
-/// is its supervisor's to pick.
-pub(crate) fn refuse_relative(path: PathBuf) -> Result<PathBuf, &'static str> {
-    if path.is_absolute() { Ok(path) } else { Err("must be absolute") }
-}
-
 impl Config {
     /// Each `[[watch]]` the file enables, as the request it makes, its path as the file writes it.
     #[must_use]
@@ -124,24 +118,15 @@ impl std::str::FromStr for Config {
 }
 
 fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError> {
-    let mut errors: Vec<ValidationIssue> = Vec::new();
+    let log_result = validate_log(&raw.log);
 
-    // Log errors land first in the output (operator-facing ordering). On the failure path the default
-    // `LogConfig` is irrelevant — `errors.is_empty()` below short-circuits to `Err`.
-    let log = match validate_log(&raw.log) {
-        Ok(log) => log,
-        Err(mut issues) => {
-            errors.append(&mut issues);
-            LogConfig::default()
-        }
-    };
-
+    let mut watch_errors: Vec<ValidationIssue> = Vec::new();
     let mut requests: Vec<WatchRequest> = Vec::new();
     let mut disabled = BTreeSet::new();
     let mut seen_names: BTreeMap<&str, usize> = BTreeMap::new();
     for (watch_index, raw_watch) in raw.watches.iter().enumerate() {
         if let Some(previous) = seen_names.get(raw_watch.name.as_str()) {
-            errors.push(ValidationIssue::new(
+            watch_errors.push(ValidationIssue::new(
                 Some(watch_index),
                 "name",
                 IssueKind::DuplicateName,
@@ -158,14 +143,20 @@ fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError>
             Ok(request) => {
                 disabled.insert(request.name);
             }
-            Err(mut issues) => errors.append(&mut issues),
+            Err(mut issues) => watch_errors.append(&mut issues),
         }
     }
 
-    if errors.is_empty() {
-        Ok(Config { log, watches: requests.into_iter().map(Arc::new).collect(), disabled })
-    } else {
-        Err(ConfigError::Validate { path: path.map(Path::to_owned), errors })
+    match log_result {
+        Ok(log) if watch_errors.is_empty() => {
+            Ok(Config { log, watches: requests.into_iter().map(Arc::new).collect(), disabled })
+        }
+        // The log's errors first, wherever its table stands in the file.
+        log_result => {
+            let mut errors = log_result.err().unwrap_or_default();
+            errors.extend(watch_errors);
+            Err(ConfigError::Validate { path: path.map(Path::to_owned), errors })
+        }
     }
 }
 
@@ -198,9 +189,18 @@ fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
     match (level_result, path_result) {
         (Ok(level), Ok(path)) => Ok(LogConfig { level, path }),
         (level_result, path_result) => {
-            Err(level_result.err().into_iter().chain(path_result.err()).collect())
+            let mut errors: Vec<ValidationIssue> = Vec::new();
+            errors.extend(level_result.err());
+            errors.extend(path_result.err());
+            Err(errors)
         }
     }
+}
+
+/// `path`, refused where it is relative: it would lead from the directory the daemon starts in, which
+/// is its supervisor's to pick.
+pub(crate) fn refuse_relative(path: PathBuf) -> Result<PathBuf, &'static str> {
+    if path.is_absolute() { Ok(path) } else { Err("must be absolute") }
 }
 
 /// Validate the `name` field. Two failures are mutually exclusive: empty (rejected as
@@ -945,15 +945,18 @@ mod tests {
         assert!(config.watches().is_empty() && config.disabled().is_empty(), "{config:?}");
     }
 
-    /// Each key of `[log]` is refused by itself, the level's first.
+    /// Each key of `[log]` is refused by itself, the level's first and both before any watch's,
+    /// wherever the table stands in the file.
     #[test]
     fn an_unknown_log_level_and_a_relative_log_path_are_each_refused() {
-        let toml = "[log]\nlevel = \"verbose\"\npath = \"specter.log\"";
-        let errors = validation_errors(Config::from_str(toml).unwrap_err());
+        let log = "[log]\nlevel = \"verbose\"\npath = \"specter.log\"";
+        let toml = [&minimal_toml("settle = \"0ms\"\n"), log].concat();
+        let errors = validation_errors(Config::from_str(&toml).unwrap_err());
         assert!(
             errors.iter().map(|issue| (issue.watch_index, issue.field, issue.kind)).eq([
                 (None, "log.level", IssueKind::InvalidEnum),
                 (None, "log.path", IssueKind::NonAbsolute),
+                (Some(0), "settle", IssueKind::SettleTooSmall),
             ]),
             "{errors:?}",
         );

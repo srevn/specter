@@ -3,7 +3,7 @@
 
 use super::{
     DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
-    ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, one_shot, one_watch_config,
+    ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config,
     poll_status_until, spawn_specter, status, terminate, wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
@@ -244,20 +244,14 @@ enabled   = false
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let line = one_shot(&sb.socket, r#"{"op":"list"}"#).expect("list request");
-    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
-    match response {
-        ResponseSnapshot::List(list) => {
-            assert_eq!(list.rows.len(), 2, "two rows declared");
-            // BTreeMap-backed projection ⇒ alphabetic order: `alpha_off` (Toml-disabled) before
-            // `zebra` (engine-attached).
-            assert_eq!(list.rows[0].name, "alpha_off");
-            assert_eq!(list.rows[0].disabled, Some(DisabledSourceSnapshot::Toml));
-            assert_eq!(list.rows[1].name, "zebra");
-            assert!(list.rows[1].disabled.is_none(), "attached row carries no disabled tag");
-        }
-        other => panic!("expected List, got {other:?}"),
-    }
+    let rows = list(&sb.socket);
+    assert_eq!(rows.len(), 2, "two rows declared");
+    // BTreeMap-backed projection ⇒ alphabetic order: `alpha_off` (Toml-disabled) before `zebra`
+    // (engine-attached).
+    assert_eq!(rows[0].name, "alpha_off");
+    assert_eq!(rows[0].disabled, Some(DisabledSourceSnapshot::Toml));
+    assert_eq!(rows[1].name, "zebra");
+    assert!(rows[1].disabled.is_none(), "attached row carries no disabled tag");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -896,7 +890,8 @@ actions = [{{ exec = ["true"] }}]
 // observable state changes through subsequent `status` snapshots.
 
 /// Helper: poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches
-/// through its own ticks, such as a match's Seed pinning.
+/// through its own ticks, such as a match's Seed pinning. A request that fails is sent again, so it
+/// waits for a daemon just spawned to bind its socket too.
 fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
     socket: &Path, predicate: F, deadline: Duration,
 ) -> Option<Vec<ListRowSnapshot>> {

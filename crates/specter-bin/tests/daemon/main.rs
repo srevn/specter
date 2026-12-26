@@ -218,6 +218,14 @@ fn status(socket: &Path) -> StatusResponseSnapshot {
     }
 }
 
+fn list(socket: &Path) -> Vec<ListRowSnapshot> {
+    let line = one_shot(socket, r#"{"op":"list"}"#).expect("list request");
+    match serde_json::from_str(line.trim_end()).expect("parse list") {
+        ResponseSnapshot::List(ListResponseSnapshot { rows }) => rows,
+        other => panic!("expected List, got {other:?}"),
+    }
+}
+
 /// Poll `status` until its answer holds `predicate`, or `deadline` elapses. Returns the answer that
 /// held, `None` on timeout.
 fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(

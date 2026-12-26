@@ -12,9 +12,9 @@
 //!   the config the start and a reload each took, read once the daemon has exited.
 
 use super::{
-    ListResponseSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
-    StatusResponseSnapshot, one_shot, one_watch_config, poll_status_until, spawn_specter, status,
-    terminate, wait_for_socket, watched_anchor,
+    PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox, StatusResponseSnapshot, list,
+    one_shot, one_watch_config, poll_status_until, spawn_specter, status, terminate,
+    wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -616,14 +616,8 @@ fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
     symlink(&anchor, &link).expect("link the watched anchor");
     let blocks = [one_watch_config("a", &link, 50), one_watch_config("b", &anchor, 50)];
     fs::write(&sb.config, blocks.concat()).expect("write config");
-    let states = || {
-        let reply = one_shot(&sb.socket, r#"{"op":"list"}"#).expect("list request");
-        match serde_json::from_str(reply.trim_end()).expect("parse list") {
-            ResponseSnapshot::List(ListResponseSnapshot { rows }) => {
-                rows.into_iter().map(|row| row.state.expect("a watch")).collect::<Vec<_>>()
-            }
-            other => panic!("expected List, got {other:?}"),
-        }
+    let states = || -> Vec<String> {
+        list(&sb.socket).into_iter().map(|row| row.state.expect("a watch")).collect()
     };
 
     let closed = ModeGuard::set(&links, 0o000);

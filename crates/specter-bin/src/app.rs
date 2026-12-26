@@ -16,9 +16,9 @@
 //!    process death) and bypass orderly shutdown.
 //! 2. **Config + log** — a config that does not parse, or a log file that does not open, fails the
 //!    start; the subscriber installed here takes every later step's lines through `tracing::*` rather
-//!    than `eprintln!`. Where the config's paths lead, the file's own ([`ConfigWatch::resolve`])
-//!    and its watches' ([`Loader::new`]), is asked of the disk once the log stands, which says what
-//!    is refused.
+//!    than `eprintln!`. Once the log stands, to say what is refused, the disk is asked where the
+//!    config's paths lead: the file's own ([`ConfigWatch::resolve`]) and its watches'
+//!    ([`Loader::new`]).
 //! 3. **Sensor watcher** — a kernel fd handle that will register against the reactor's [`mio::Poll`];
 //!    constructed before the [`Reactor`] takes ownership.
 //! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and

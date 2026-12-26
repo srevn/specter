@@ -1,5 +1,5 @@
-//! A config's refusal: its file unreadable, its text no TOML, or each thing wrong with what the text
-//! says, gathered, of its own kind and in words.
+//! A config's refusal: its file unreadable, its text not TOML, or all that is wrong with what the
+//! text says, each issue by its kind and in words.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
