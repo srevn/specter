@@ -1,11 +1,13 @@
 //! The reload pipeline — until a stop has begun, the config file read again, and refused whole or
 //! taken, the engine then stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter
-//! reload` or a run of the config file's own watch.
+//! reload` or a run of the config file's own watch. The two an operator asks for then have each watch
+//! look at its path again.
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use specter_config::ConfigError;
+use specter_engine::Input;
 use specter_sensor::{FsWatcher, Prober};
 use std::time::Instant;
 
@@ -19,9 +21,10 @@ pub(super) enum ReloadRefusal {
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Read the config file again, and step the engine to the watches it wants: `Ok` once the loader
-    /// took the file, an unchanged one too, counted under `trigger`; `Err` where the reload takes
-    /// nothing, said here, the running config kept.
+    /// Read the config file again, and step the engine to the watches it wants, and, where an
+    /// operator asks for the reload, to look at each one's path again ([`Input::LookAgain`]): `Ok`
+    /// once the loader took the file, an unchanged one too, counted under `trigger`; `Err` where
+    /// the reload takes nothing, said here, the running config kept.
     pub(super) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
     ) -> Result<(), ReloadRefusal> {
@@ -57,6 +60,15 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         );
 
         self.step_watches(now);
+        match trigger {
+            // Last: a look at a path on a share whose server is gone holds the daemon, and by now a
+            // watch the file no longer names is let go.
+            ReloadTrigger::Sighup | ReloadTrigger::Ipc => self.step(Input::LookAgain, now),
+            // An edit asks that the file be taken, and runs no watch it leaves as it was. Nor may
+            // the file itself be asked for: its own watch awaits this very run, and a save found
+            // then would be folded as that run's.
+            ReloadTrigger::Auto => {}
+        }
         Ok(())
     }
 }

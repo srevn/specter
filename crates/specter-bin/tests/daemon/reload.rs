@@ -602,10 +602,10 @@ fn a_config_handed_by_a_relative_path_through_a_dot_dot_is_watched() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// A directory the daemon may not search on `a`'s path, a link in it, and `b` elsewhere. The daemon
-/// starts, `a` parked. The directory opened, a reload has `a` read its tree; closed again, the next
-/// is taken too and leaves `a` where it stood. The log says, at the start and at that reload, where
-/// the disk refused `a`'s path and where `a` stands.
+/// A directory the daemon may not search holds a link on `a`'s path, and `c`'s own; `b` is elsewhere.
+/// The daemon starts, `a` and `c` parked. The directory opened, a reload has each read its tree;
+/// closed again, the next is taken too and leaves each where it stood, at rest. The log says, at
+/// the start and at that reload, where the disk refused the two paths and where each watch stands.
 #[test]
 fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
     let sb = Sandbox::new();
@@ -614,7 +614,10 @@ fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
     fs::create_dir(&links).expect("mkdir the link's directory");
     let link = links.join("a");
     symlink(&anchor, &link).expect("link the watched anchor");
-    let blocks = [one_watch_config("a", &link, 50), one_watch_config("b", &anchor, 50)];
+    let inside = links.join("c");
+    fs::create_dir(&inside).expect("mkdir an anchor beside the link");
+    let blocks = [("a", &link), ("b", &anchor), ("c", &inside)]
+        .map(|(name, path)| one_watch_config(name, path, 50));
     fs::write(&sb.config, blocks.concat()).expect("write config");
     let states = || -> Vec<String> {
         list(&sb.socket).into_iter().map(|row| row.state.expect("a watch")).collect()
@@ -623,17 +626,17 @@ fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
     let closed = ModeGuard::set(&links, 0o000);
     let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
     wait_for_start(&sb.socket);
-    assert_eq!(states(), ["parked", "idle"]);
+    assert_eq!(states(), ["parked", "idle", "parked"]);
 
     drop(closed);
     send_sighup(daemon.child_mut());
-    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 2, 0));
-    assert_eq!(states(), ["idle", "idle"]);
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
+    assert_eq!(states(), ["idle"; 3]);
 
     let closed = ModeGuard::set(&links, 0o000);
     send_sighup(daemon.child_mut());
-    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 2, 0));
-    assert_eq!(states(), ["idle", "idle"]);
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
+    assert_eq!(states(), ["idle"; 3]);
     drop(closed);
 
     let exit = terminate(daemon);
@@ -642,17 +645,20 @@ fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
     let said: Vec<String> = sb
         .log_contents()
         .lines()
-        .filter_map(|line| line.split_once("watched path could not be looked up "))
+        .filter_map(|line| {
+            line.split_once("watched path could not be looked up; specter reload looks again ")
+        })
         .map(|(_, fields)| fields.to_owned())
         .collect();
-    let refused = |stands: &str| {
+    let refused = |watch: &str, stands: &str| {
         format!(
-            "watch=a path={} error=Permission denied (os error 13) anchor={}",
-            root.join("links/a").display(),
+            "watch={watch} path={} error=Permission denied (os error 13) anchor={}",
+            root.join("links").join(watch).display(),
             root.join(stands).display(),
         )
     };
-    assert_eq!(said, [refused("links/a"), refused("watched")]);
+    let (a, c) = (refused("a", "links/a"), refused("c", "links/c"));
+    assert_eq!(said, [a, c.clone(), refused("a", "watched"), c]);
 }
 
 /// A FIFO made at the config's name, then a SIGHUP: the read refuses it, and the daemon answers.

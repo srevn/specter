@@ -12,7 +12,7 @@ specter show <name>         # one watch in detail
 specter disable <name>      # runtime override; persists across reload
 specter enable <name>       # clear the runtime override
 specter absorb <name>       # take the next change in, don't run
-specter reload              # read the config file again, as SIGHUP does
+specter reload              # read the config file and look at every path again
 specter tail                # stream the daemon's lines
 specter wait <name>         # block until the named watch fires (or detaches)
 ```
@@ -251,12 +251,13 @@ graceful exit.
 
 ### `reload`
 
-Read the config file again and apply what changed, as `SIGHUP` does. The
-answer comes once the change is applied, so a `status` read after it sees
-the new state and counts the reload (`via ipc`). A file the daemon refuses —
-unreadable, not TOML, or invalid — answers `reload_refused` with why, and
-the client exits `1`; the running config stays, and `reloads` does not
-count it:
+Read the config file again and apply what changed, as `SIGHUP` does; then
+look at every watched path again, whatever the file changed, for
+[what only a reload finds](configuration.md#events). The answer comes once
+both are done, so a `status` read after it sees the new state and counts
+the reload (`via ipc`). A file the daemon refuses — unreadable, not TOML,
+or invalid — answers `reload_refused` with why, and the client exits `1`;
+the running config stays, and `reloads` does not count it:
 
 ```sh
 $ specter reload
@@ -369,10 +370,10 @@ it `show` says what the watch waits for.
   in the nearest directory above that takes a watch, which `show` names
   (`resumes at a change in <directory>`), and in none where every
   directory up to `/` refuses. An entry made or removed in that directory
-  resumes it, as do `disable` and `enable`, a reload that replaces the
-  watch, a kernel watch newly taken on the same path for another watch,
-  and the kernel dropping change notices; a repair of the path's
-  permissions alone is not heard.
+  resumes it, as do `specter reload` and a SIGHUP, `disable` and `enable`,
+  a kernel watch newly taken on the same path for another watch, and the
+  kernel dropping change notices. A repair of the path's permissions alone
+  is not heard: reload after it.
 - **`batching`** — a change woke the watch, and it rests before its next
   read. While the quiet window governs, `show` says `quiet 37s of 2m`: the
   tree has been quiet that long of the `settle` it waits for, and each
@@ -466,7 +467,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`anchor`), said once its commands have ended where they run, or the directory above it, where it hears its path come and go (`prefix`). |
 | `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
 | `watch_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
-| `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It starts again at a change in `prefix`, at a kernel watch newly taken on its own path for another watch, at an overflow, or when attached again. |
+| `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It starts again at a change in `prefix`, at a kernel watch newly taken on its own path for another watch, at an overflow, at `specter reload` or a SIGHUP, or when attached again. |
 | `watch_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. |
 | `watch_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 

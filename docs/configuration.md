@@ -64,8 +64,8 @@ A path that cannot be looked up — a directory on the way may not be
 searched, or a file or a looping symlink stands where a directory should —
 refuses no config: the other watches run, and the log says which watch,
 where and why. A watch that was running stays where its path last led. Any
-other waits ([States](control.md#states)): once the path is mended, reload,
-and `disable` and `enable` a watch that still reads `parked`.
+other waits ([States](control.md#states)): once the path is mended,
+`specter reload` finds it.
 
 ### `max_settle`
 
@@ -171,6 +171,24 @@ file. On a volume whose times are coarser than a create (HFS+, FAT, some
 network mounts), an entry made in a directory just after the watch read
 it can go unseen until something else changes there.
 
+**What only a reload finds.** A watch hears its own path, and the
+directory it is in. Some things move a path and wake no watch:
+
+- a directory further up renamed or replaced;
+- a disk or a network share mounted over the path, or over a directory on
+  the way, while the daemon runs;
+- the permissions of a directory on the way given back;
+- on Linux, an empty directory removed and made again while a process
+  sits in it.
+
+The watch goes on reading `idle`, `pending` or `parked` until a change it
+still hears has it look at its path, or until you ask: `specter reload`, or
+a SIGHUP, looks at every watched path again, and a watch runs on what
+changed there. An edit of the config file does not. A watch whose own
+command replaces a directory further up runs once more at each reload you
+ask for. Where a path is on a volume mounted at boot, start specter after
+it (systemd: `RequiresMountsFor=`).
+
 ## When a watch runs
 
 A watch runs its actions once its tree has been quiet for `settle` after
@@ -216,8 +234,10 @@ last successful run left.
 - **Two watches on one tree.** Each reads it, settles and runs for itself.
   Where the commands of both write into it, they run each other: list
   them as one watch's `actions` to run them as one, or `exclude` what
-  they write. One watch with several actions reads a large tree once,
-  where two watches read it once each.
+  they write. So may two on one path where the command of either replaces
+  a directory further up, without end: list those as one watch too. One
+  watch with several actions reads a large tree once, where two watches
+  read it once each.
 - **A failed run.** A run fails where one of its commands does
   (`run_failed`, and `show`'s `last run`). Nothing retries it; the next
   change runs the watch on everything since its last successful run, what
@@ -264,7 +284,8 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   has cause to read it — an event naming it, its parent listed after its own
   listing moved, or a walk of the whole pattern — and a match made below it
   while it was closed past the ceiling may stay unknown once it opens, until
-  something changes there again.
+  something changes there again. `specter reload` walks the whole pattern,
+  and finds what has opened.
 - **Matches come and go.** A match that vanishes leaves with its watch
   (`watch_detached`, `reason=match_vanished`); one replaced at its path keeps
   its watch, as a static watch keeps its own across a replace. Commands a
@@ -443,13 +464,15 @@ leaves the running config in place and says why in the log, and is read
 again at the next change to it, of its permissions too. `specter status`
 says whether the file is watched ([control.md](control.md#status)).
 
-A reload leaves each watch the file did not change as it was. An edit of
-`actions`, `settle`, `max_settle` or `scope` applies in place, the
-watch's history kept — but where `events` is left out, a `scope` edit
-moves the default mask, and so replaces the watch. An edit of `path`, a
-scan setting or `events` replaces the watch, which starts from the tree
-it finds. A watch disabled with `specter disable` stays disabled across
-reloads while its `[[watch]]` entry stays in the file.
+A reload leaves each watch the file did not change as it was; one you ask
+for, by SIGHUP or `specter reload`, also looks at every watched path
+again, for [what only a reload finds](#events). An edit of `actions`,
+`settle`, `max_settle` or `scope` applies in place, the watch's history
+kept — but where `events` is left out, a `scope` edit moves the default
+mask, and so replaces the watch. An edit of `path`, a scan setting or
+`events` replaces the watch, which starts from the tree it finds. A watch
+disabled with `specter disable` stays disabled across reloads while its
+`[[watch]]` entry stays in the file.
 
 A watch removed or edited while its commands run lets them run to their
 end, each stopped at its own timeout; `list` no longer shows a removed

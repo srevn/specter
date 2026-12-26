@@ -64,8 +64,9 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                     Ok(()) => EffectOutcome::Ok,
                     Err(_) => EffectOutcome::Failed(Termination::Internal),
                 };
-                // Completed in the forward that met it: no note is stepped while the run is awaited,
-                // so none is taken as the run's own.
+                // Completed in the forward that met it: no drain is stepped while the run is awaited,
+                // so no event is taken as the run's own, as what a watch this reload attaches at
+                // the file finds there is.
                 self.step(Input::EffectComplete(EffectCompletion::new(&effect, outcome)), now);
             } else if self.actuator_io.effects_tx.send(effect).is_err() {
                 // Each later send fails too: the actuator's run is over. Its sink drops next, closing

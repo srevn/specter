@@ -61,7 +61,7 @@ pub enum Command {
     Enable(NameTargetArgs),
     /// Absorb the next change on a watch instead of firing.
     Absorb(AbsorbArgs),
-    /// Reload the config file, as SIGHUP does.
+    /// Reload the config file and look at every watched path again, as SIGHUP does.
     Reload(ClientArgs),
     /// Stream diagnostics from the daemon.
     Tail(TailArgs),

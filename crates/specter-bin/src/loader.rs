@@ -172,7 +172,7 @@ fn resolve_paths(
                         path = %at.display(),
                         error = %source,
                         anchor = %anchor.as_str(),
-                        "watched path could not be looked up",
+                        "watched path could not be looked up; specter reload looks again",
                     );
                     anchor
                 }
@@ -378,7 +378,8 @@ mod tests {
             loader
         });
 
-        let refused = (Level::WARN, "watched path could not be looked up".to_owned());
+        let refused = "watched path could not be looked up; specter reload looks again";
+        let refused = (Level::WARN, refused.to_owned());
         assert_eq!(log.take_lines(), vec![refused; 4], "`a` and `b`, at the start and at the take");
         assert_eq!(anchors(&loader, &root), ["a at file/x", "b at file/x", "c at missing/x"]);
     }

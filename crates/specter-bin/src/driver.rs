@@ -1405,7 +1405,10 @@ actions = [{{ exec = ["{exec}"] }}]
                 said[..3],
                 [
                     (tracing::Level::INFO, "log level updated"),
-                    (tracing::Level::WARN, "watched path could not be looked up"),
+                    (
+                        tracing::Level::WARN,
+                        "watched path could not be looked up; specter reload looks again",
+                    ),
                     (tracing::Level::INFO, "config reload applied"),
                 ]
                 .map(|(level, line)| (level, line.to_owned())),
@@ -1437,6 +1440,43 @@ actions = [{{ exec = ["{exec}"] }}]
             );
             assert!(rig.driver.engine.watch("v").is_none(), "no watch is added");
             assert_eq!(rig.driver.driver_state.reload_count, 0, "and none is counted");
+        }
+
+        /// A reload an operator asks for finds another directory at the path of a watch at rest,
+        /// which no event told of, by a SIGHUP and by `specter reload` alike. One the config file's
+        /// own run is leaves the watch as it was: an edit of the file touches none it does not name.
+        #[test]
+        fn a_reload_an_operator_asks_for_looks_at_each_watched_path_again() {
+            for (trigger, label) in [
+                (ReloadTrigger::Sighup, StateLabel::Verifying),
+                (ReloadTrigger::Ipc, StateLabel::Verifying),
+                (ReloadTrigger::Auto, StateLabel::Idle),
+            ] {
+                let temp_dir = tempfile::TempDir::new().unwrap();
+                let config_path = temp_dir.path().join("specter.toml");
+                let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
+                rig.driver.reactor.watcher_mut().serve("/w", UNSERVED_STAT);
+
+                rig.driver.reload(trigger, Instant::now()).expect("the reload is taken");
+
+                assert_eq!(watch(&rig, "w").label(), label, "{trigger:?}");
+            }
+        }
+
+        /// The file's watches are taken before the look: the path of one the file no longer names,
+        /// which may be on a share that answers nobody, is asked after no more. Here another
+        /// directory stands at that path, and no read of it is sent.
+        #[test]
+        fn a_watch_the_file_no_longer_names_is_let_go_before_the_look() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
+            rig.driver.reactor.watcher_mut().serve("/w", UNSERVED_STAT);
+
+            reload_to(&mut rig, "");
+
+            assert!(rig.driver.engine.watch("w").is_none(), "let go");
+            assert!(rig.driver.prober.take_submitted().is_empty(), "nothing at its path is read");
         }
 
         /// A watch renamed at rest is another watch: the old name leaves, its tree with it, and the
