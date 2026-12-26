@@ -253,6 +253,9 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   refused, as is a `..` segment. The literal segments before the first glob
   are the prefix the watch anchors at (`/srv` above), symlinks resolved. A
   prefix that does not exist yet is waited for, as a pending static path is.
+  A character that is a name's own takes a `\` before it:
+  `path = '/srv/Show \[raw\]'`, in single quotes, is the one directory of
+  that name.
 - **What the knobs describe.** `actions`, `settle`, `max_settle`, `scope`,
   `events` and the scan knobs (`pattern`, `exclude`, `hidden`, `recursive`,
   `max_depth`) describe each match's watch, as they would a static watch at
