@@ -34,13 +34,16 @@ use crate::bind::{self, PressureWarning, WatchKind};
 use crate::held::{NoteSet, WatchedObject};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, WatchCount, Watcher, WatcherEvent};
+use crate::{FsWatcher, WatchCount, Watcher, WatcherEvent, uninterrupted};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, LookOutcome, ResourceId, WatchOutcome};
 use std::convert::identity;
+use std::ffi::OsStr;
+use std::fs::Metadata;
 use std::io;
 use std::mem;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,6 +102,11 @@ impl InotifyWatcher {
     /// another inode let go. Either stands where the name still holds the object once the add does
     /// ([`bind::placed`]). Where the bind places no watch, the slot keeps the one it held
     /// ([`WatchOutcome`]), and a descriptor no slot hears by goes.
+    ///
+    /// A limit: an unlink that said so before the add, its name going after that look, is told by
+    /// nothing where another name or a holder keeps the file: some 3 in 10,000 of files unlinked
+    /// under asks that never pause. Waited out at each new watch ([`wait_out_unlink`]), it would
+    /// make one two thirds dearer.
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
@@ -295,15 +303,15 @@ impl FsWatcher for InotifyWatcher {
 
 impl InotifyEntry {
     /// What the records read for this watch since the last drain, carrying `mask` between them, say
-    /// of its inode, where none is its unmount or its delete-self. A file is looked at by its name:
-    /// the drain's one stat of it, and the test of the name. An attribute record is the file's
-    /// removal where the look finds another object at its name, or none — the record a name unlinked
-    /// while another link or a holder keeps the inode raises alone. A move-self is the inode's
-    /// departure where the look does not find it there, a look that fails keeping the record's word;
-    /// where the name still holds it, another of its names was moved, and the record is a link note.
-    /// A file whose name holds it no more, and that drew neither, left it before and is still
-    /// written: its records are judged as though everything moved. A directory is looked at only at
-    /// a move-self.
+    /// of its inode, where none is its unmount or its delete-self. A file is looked at by its name
+    /// ([`Self::look`]): the stat its records are judged against, and the test of the name. An
+    /// attribute record is the file's removal where the look finds another object at its name, or
+    /// none — the record a name unlinked while another link or a holder keeps the inode raises alone.
+    /// A move-self is the inode's departure where the look does not find it there, a look that fails
+    /// keeping the record's word; where the name still holds it, another of its names was moved,
+    /// and the record is a link note. A file whose name holds it no more, and that drew neither,
+    /// left it before and is still written: its records are judged as though everything moved. A
+    /// directory is looked at only at a move-self.
     ///
     /// A file renamed and then removed drew both records, and so did one renamed and given another
     /// mode: no record tells the two apart, and a watch kept for the second would go on telling of
@@ -313,7 +321,7 @@ impl InotifyEntry {
         let moved = mask & IN_MOVE_SELF != 0;
         let notes = normalize::note_set(mask);
         let look = match self.held.watch_kind() {
-            WatchKind::File => Some(self.held.named()),
+            WatchKind::File => Some(self.look()),
             WatchKind::Dir => moved.then(|| self.held.named()),
         };
         let (notes, look) = match look {
@@ -328,7 +336,46 @@ impl InotifyEntry {
         };
         FsEvent::changed(self.held.classes(notes, || look))
     }
+
+    /// The look at a watched file's name, past any unlink of it that has said so.
+    ///
+    /// An unlink raises its file's attribute record before the name goes (`fs/namei.c vfs_unlink`),
+    /// and the thread that record wakes can run before the rest of the call does: on one processor,
+    /// under a kernel that preempts, it mostly will. It finds the file there still, a link fewer,
+    /// and where another name or a holder keeps the file no record says the rest. So a look that
+    /// finds a link gone is taken again once the unlink is over. A count of none would tell the last
+    /// name's removal by itself, and too soon: on that word the engine looks at the name and asks
+    /// for it, and would have the file it finds there watched again.
+    ///
+    /// Not at each attribute record: the wait is for a lock other programs hold, and in a storm of
+    /// unlinks it would keep the drain from the queue until that overflowed. A link found gone at a
+    /// name that stands is an unlink still under way, of which there are never more than there are
+    /// programs unlinking, or another name's.
+    fn look(&self) -> io::Result<Option<Metadata>> {
+        let found = self.held.named();
+        if let Ok(Some(metadata)) = &found
+            && self.held.has_lost_link(metadata)
+        {
+            wait_out_unlink(self.held.path());
+            return self.held.named();
+        }
+        found
+    }
 }
+
+/// Wait until an unlink under way in the directory that holds `path` is over.
+///
+/// It holds the directory's lock until its name has gone (`fs/namei.c filename_unlinkat`), and a
+/// lookup that no cached name answers takes that lock in its turn (`lookup_slow`). A name longer
+/// than any file system takes is cached by none, and its lookup wants no more than the look at `path`
+/// does: neither a descriptor nor leave to read the directory.
+fn wait_out_unlink(path: &Path) {
+    let overlong = path.with_file_name(OsStr::from_bytes(&[b'-'; OVERLONG]));
+    let _ = uninterrupted(|| std::fs::symlink_metadata(&overlong));
+}
+
+/// The length of a name longer than any file system takes: most take 255 bytes, ZFS 1023, FUSE 1024.
+const OVERLONG: usize = 1025;
 
 impl AsFd for InotifyWatcher {
     fn as_fd(&self) -> BorrowedFd<'_> {

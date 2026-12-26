@@ -68,17 +68,23 @@ impl WatchedObject {
         self.events = events;
     }
 
-    /// The stat of the watch's name where it still holds the watched object: one look. None, too,
-    /// where it holds a file whose last link went since it was last seen, and the name is going:
-    /// Linux raises an unlink's record before the name goes (`fs/namei.c vfs_unlink`), so a look
-    /// can fall between the two. A file that has another link reads as at its name there, and its
-    /// going is the next read's to find.
+    /// The stat of the watch's name where it still holds the watched object: one look.
     pub(crate) fn named(&self) -> io::Result<Option<Metadata>> {
-        let metadata = bind::named(&self.path, self.id)?;
-        Ok(metadata.filter(|metadata| match &self.kind {
-            ObjectKind::File(seen) => !seen.is_unlinked(metadata.nlink()),
-            ObjectKind::Dir => true,
-        }))
+        bind::named(&self.path, self.id)
+    }
+
+    /// The name the watch was put on. Asked by inotify alone, as [`Self::has_lost_link`] is: its
+    /// kernel says an unlink before the name goes.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether `metadata`, a look's at the watch's name, counts a link fewer than the file was last
+    /// seen with: one of its names went since, or is going.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_lost_link(&self, metadata: &Metadata) -> bool {
+        matches!(&self.kind, ObjectKind::File(seen) if metadata.nlink() < seen.links)
     }
 
     /// The classes `notes`, a drain's notes for this watch, stand for — of those its slot is
@@ -150,12 +156,6 @@ impl FileStat {
             owner: (metadata.uid(), metadata.gid()),
             links: metadata.nlink(),
         }
-    }
-
-    /// Whether a file so seen has no link left, `links` being its count now: a volume that counts
-    /// none counts none of a file that stands.
-    const fn is_unlinked(&self, links: u64) -> bool {
-        self.links != 0 && links == 0
     }
 
     /// What moved since `self`, which becomes `new`.
@@ -347,16 +347,6 @@ mod tests {
             ClassSet::EMPTY,
             "held stat stood"
         );
-    }
-
-    /// A file seen with a link and counted none has lost its last, and one with a link left has not;
-    /// nor has one on a volume that counted none from the first.
-    #[test]
-    fn a_file_is_unlinked_as_its_count_falls_to_none() {
-        let seen = |links| FileStat { links, ..seen() };
-        assert!(seen(1).is_unlinked(0));
-        assert!(!seen(2).is_unlinked(1));
-        assert!(!seen(0).is_unlinked(0));
     }
 
     /// A directory's notes are its listing's, and it is never stat'ed: a write or a link is

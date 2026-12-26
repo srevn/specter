@@ -22,7 +22,7 @@ libc.workspace = true
 specter-core       = { path = "../specter-core", features = ["testkit"] }
 specter-sensor     = { path = ".", features = ["testkit"] }
 mio.workspace      = true
-nix.workspace      = true
+nix                = { workspace = true, features = ["sched"] }
 tempfile.workspace = true
 
 [lints]
