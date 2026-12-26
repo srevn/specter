@@ -6,9 +6,9 @@
 //!    `IN_IGNORED` at once, for a descriptor that maps to no slot by then: it is dropped.
 //!
 //! 2. **Spontaneous** — the kernel reaps the watch because the watched inode was deleted or the
-//!    filesystem unmounted. The preceding `IN_DELETE_SELF` / `IN_UNMOUNT` already produced
-//!    [`Departure::Removed`] / [`Departure::Revoked`]; this `IN_IGNORED` takes the watch from its
-//!    slots.
+//!    filesystem unmounted, which the `IN_DELETE_SELF` / `IN_UNMOUNT` before it says
+//!    ([`Departure::Removed`] / [`Departure::Revoked`]); this `IN_IGNORED` takes the watch from its
+//!    slots, and says as much where an overflow took that word.
 //!
 //! These tests pin the spontaneous-reap path observationally: after a file's inode is destroyed and
 //! the watcher drains, a subsequent `watch(r, …)` places a watch anew.

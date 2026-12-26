@@ -116,18 +116,12 @@ impl Watches {
     }
 
     /// A record of `wd`, carrying `mask`, was read: it is noted under each slot that hears by it.
-    /// Its `IN_IGNORED` is noted under none: it takes the watch from each where the kernel removed
-    /// it unasked, its inode deleted or unmounted, the departure read before it. A record of a watch
-    /// let go or reaped is for none either: one queued before that `IN_IGNORED`, and one the kernel
-    /// queues after it, while another task's event on the inode races the removal.
+    /// An `IN_IGNORED` takes the watch from each besides: the kernel removed it unasked, its inode
+    /// deleted or unmounted. A record of a watch let go or reaped is for none: one queued before
+    /// that `IN_IGNORED`, the release's own, and one the kernel queues after it, while another task's
+    /// event on the inode races the removal.
     pub(super) fn gather(&mut self, wd: libc::c_int, mask: u32) {
-        if mask & libc::IN_IGNORED != 0 {
-            for id in self.by_wd.remove(&wd).into_iter().flat_map(|watch| watch.slots) {
-                self.by_resource.remove(id);
-            }
-            return;
-        }
-        let Some(watch) = self.by_wd.get(&wd) else {
+        let Entry::Occupied(watch) = self.by_wd.entry(wd) else {
             debug_assert!(wd <= self.highest_wd, "inotify record of a wd no add returned ({wd})");
             tracing::trace!(
                 wd,
@@ -136,8 +130,13 @@ impl Watches {
             );
             return;
         };
-        for &id in &watch.slots {
+        for &id in &watch.get().slots {
             self.notes.gather(id, mask);
+        }
+        if mask & libc::IN_IGNORED != 0 {
+            for id in watch.remove().slots {
+                self.by_resource.remove(id);
+            }
         }
     }
 
@@ -242,18 +241,16 @@ mod tests {
         assert_eq!(told(&mut watches), expected);
     }
 
-    /// The kernel's own removal of a watch takes it from each slot that hears by it, and leaves what
-    /// its records had said to the drain.
+    /// The kernel's own removal of a watch takes it from each slot that hears by it, and is the last
+    /// its records say there, beside what they had said.
     #[test]
     fn a_watch_the_kernel_reaps_leaves_each_slot_its_last_word() {
         let [a, b] = [key(1), key(2)];
         let mut watches = hearing([(a, 1), (b, 1)]);
-        watches.gather(1, libc::IN_DELETE_SELF);
+        watches.gather(1, libc::IN_ATTRIB);
         watches.gather(1, libc::IN_IGNORED);
         assert_eq!(watches.len(), 0);
-        assert_eq!(
-            told(&mut watches),
-            [(a, libc::IN_DELETE_SELF, None), (b, libc::IN_DELETE_SELF, None)]
-        );
+        let said = libc::IN_ATTRIB | libc::IN_IGNORED;
+        assert_eq!(told(&mut watches), [(a, said, None), (b, said, None)]);
     }
 }

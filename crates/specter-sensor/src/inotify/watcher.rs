@@ -284,8 +284,8 @@ impl FsWatcher for InotifyWatcher {
         }
         let before = out.len();
         for (resource, mask) in self.watches.take_notes() {
-            // Read off the mask before the slot's watch: the `IN_IGNORED` that follows a delete-self
-            // or an unmount took the watch from its slot as a read took it.
+            // Read off the mask before the slot's watch: where the kernel removed that, the read of
+            // its `IN_IGNORED` took it from the slot.
             let event = match normalize::departure(mask) {
                 Some(departure) => Some(FsEvent::Gone(departure)),
                 None => {
@@ -315,7 +315,7 @@ impl FsWatcher for InotifyWatcher {
 
 impl InotifyEntry {
     /// What the records read for this watch since the last drain, carrying `mask` between them, say
-    /// of its inode, where none is its unmount or its delete-self. A file is looked at by its name
+    /// of its inode, where none is a departure by itself. A file is looked at by its name
     /// ([`Self::look`]): the stat its records are judged against, and the test of the name. An
     /// attribute record is the file's removal where the look finds another object at its name, or
     /// none — the record a name unlinked while another link or a holder keeps the inode raises alone.
