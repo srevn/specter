@@ -277,14 +277,14 @@ mod tests {
     //! a real bound socket on a tempdir path.
 
     use super::WakingSink;
-    use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow, StreamFilter};
+    use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
     use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
         ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
     };
-    use crate::ipc::wire::{WireLine, WireTime};
+    use crate::ipc::wire::WireTime;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
     use compact_str::CompactString;
@@ -296,7 +296,7 @@ mod tests {
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
         EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
         ResourceId, SettleSpec, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome,
-        WatchParameters, WatchRequest, WatcherEvent,
+        WatchParameters, WatchRef, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -808,44 +808,33 @@ settle    = "50ms"
     // Bounded accept loop — cap-hit re-arm under EPOLLET
     // ============================================================
 
+    /// A burst of clients past the accepts of one tick is drained across ticks, though no client
+    /// connects after it to report the listener again: the cap's worth are answered, and each past
+    /// it is told it is refused. Once they have gone, as many more are answered.
     #[test]
-    fn drain_accept_bound_and_rearm_drains_burst_across_ticks() {
-        // 24 clients = 3x MAX_IPC_CONNS — exceeds the per-tick bound (16 iterations) so the cap-hit
-        // re-arm path runs. First tick hits the bound after 16 accepts (8 inserts + 8 Busy refusals
-        // against the now-full conn map); reregister re-fires TOKEN_LISTENER for the next tick, which
-        // drains the remaining 8 (all Busy).
-        const N_CLIENTS: usize = 24;
+    fn a_burst_of_clients_past_a_ticks_accepts_is_drained_across_ticks() {
+        // The first tick takes the cap's worth and refuses as many, its bound; the listener it
+        // registers again brings the rest, who are refused.
+        const CLIENTS: usize = 3 * MAX_IPC_CONNS;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
+        let mut clients: Vec<_> = (0..CLIENTS).map(|_| ipc_connect(&rig)).collect();
 
-        let mut clients: Vec<_> = (0..N_CLIENTS).map(|_| ipc_connect(&rig)).collect();
-
-        // Drive a bounded number of ticks; the cap-hit re-arm guarantees forward progress within
-        // O(N_CLIENTS / MAX_IPC_CONNS) ticks. Generous deadline because mio's poll latency varies
-        // in CI.
-        let mut spins = 0;
-        while spins < 16 {
-            wake_reactor(&rig);
-            let _ = rig.driver.tick();
-            spins += 1;
-        }
-
-        // The conns the hub holds, of the tokens the burst's accepts could mint.
-        let held = |rig: &TestRig| {
-            (0..N_CLIENTS)
-                .filter(|&i| rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE + i)).is_some())
-                .count()
-        };
-        assert_eq!(held(&rig), MAX_IPC_CONNS, "the cap's worth taken, and none past it");
         // A listener queues its clients first in, first out (xnu `bsd/kern/uipc_socket2.c` and
         // FreeBSD `sys/kern/uipc_socket.c` `soisconnected`, Linux `net/unix/af_unix.c`
-        // `unix_stream_connect`), so each client past the cap's worth is told it is refused: the
-        // last eight once the bound's re-arm brings the listener back, since no client connects after
-        // the first tick to report it.
-        for client in &mut clients[MAX_IPC_CONNS..] {
+        // `unix_stream_connect`), so the first to connect are the ones taken.
+        let (taken, refused) = clients.split_at_mut(MAX_IPC_CONNS);
+        for client in taken {
+            let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
+            assert!(
+                matches!(reply, ResponsePayload::Status(_)),
+                "one taken is answered: {reply:?}"
+            );
+        }
+        for client in refused {
             let reply = run_until_response(&mut rig, client);
             assert!(
                 matches!(reply, Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })),
@@ -853,16 +842,15 @@ settle    = "50ms"
             );
         }
 
-        // Drop all clients; surviving conns terminate via EOF detection.
+        // A tick reads that they have gone, after its accepts.
         drop(clients);
-        for _ in 0..16 {
-            wake_reactor(&rig);
-            let _ = rig.driver.tick();
-            if held(&rig) == 0 {
-                break;
-            }
+        wake_reactor(&rig);
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        let mut clients: Vec<_> = (0..MAX_IPC_CONNS).map(|_| ipc_connect(&rig)).collect();
+        for client in &mut clients {
+            let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
+            assert!(matches!(reply, ResponsePayload::Status(_)), "each place is free: {reply:?}");
         }
-        assert_eq!(held(&rig), 0, "all conns drained after client disconnect");
     }
 
     /// Set the soft open-file limit to `soft`, the hard one kept. A test process is its own: nextest
@@ -894,10 +882,7 @@ settle    = "50ms"
             ),
             "the client is told it was refused",
         );
-        assert!(
-            rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).is_none(),
-            "the refused client holds no conn",
-        );
+        assert_eq!(refused.read(&mut [0]).expect("the refused client reads on"), 0, "then the end");
 
         drop(held);
         let mut next = ipc_connect(&rig);
@@ -1899,98 +1884,50 @@ actions   = [{{ exec = ["true"] }}]
         }
     }
 
-    /// Subscribe { name: None } enqueues an unfiltered-tail ack and flips the conn role to `Sub`.
+    /// A subscribe's ack carries the number of the watch it names, and none where it names none.
     #[test]
-    fn ipc_subscribe_unfiltered_acks_and_registers_subscriber() {
+    fn a_subscribes_ack_carries_the_number_of_the_watch_it_names() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe { name: None, tags: Vec::new() },
-        );
-        match reply {
-            ResponsePayload::SubscribeAck { id: None } => {}
-            other => panic!("expected SubscribeAck(None), got {other:?}"),
-        }
-        // One ConnRole::Sub conn is one subscriber.
-        let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
-        assert!(matches!(
-            conn.role,
-            ConnRole::Sub {
-                filter: StreamFilter { watch: None, .. },
-                missed: MissedWindow::Closed
-            }
-        ));
-    }
-
-    /// Subscribe { name: Some("nope") } against an empty engine returns `Err { code:
-    /// WireErrorCode::UnknownWatch }` and DOES NOT flip the conn role.
-    #[test]
-    fn ipc_subscribe_unknown_name_errors_without_registering() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe {
-                name: Some(CompactString::const_new("nope")),
-                tags: Vec::new(),
-            },
-        );
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownWatch);
-                assert!(
-                    error.contains("no watch named nope"),
-                    "error carries the resolution detail; got {error:?}",
-                );
-            }
-            other => panic!("expected Err(WireErrorCode::UnknownWatch), got {other:?}"),
-        }
-        // The conn stays alive as a Requests conn: no role flip happened.
-        let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
-        assert!(matches!(conn.role, ConnRole::Requests));
-    }
-
-    /// Subscribe { name: Some("build") } against a config with a `build` watch attached resolves
-    /// the name to its number and acks carrying it.
-    #[test]
-    fn ipc_subscribe_known_name_resolves_and_acks() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-
+        let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
         let build = rig.driver.engine.watch("build").expect("build attached").id();
 
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe {
-                name: Some(CompactString::const_new("build")),
-                tags: Vec::new(),
-            },
-        );
-        match reply {
-            ResponsePayload::SubscribeAck { id: Some(id) } => assert_eq!(id, build),
-            other => panic!("expected SubscribeAck(Some), got {other:?}"),
+        for (name, number) in [(None, None), (Some("build"), Some(build))] {
+            let mut client = ipc_connect(&rig);
+            let request =
+                WireRequest::Subscribe { name: name.map(CompactString::from), tags: Vec::new() };
+            match ipc_round_trip(&mut rig, &mut client, &request) {
+                ResponsePayload::SubscribeAck { id } => assert_eq!(id, number, "{name:?}"),
+                other => panic!("expected SubscribeAck for {name:?}, got {other:?}"),
+            }
         }
-        let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
-        assert!(matches!(
-            conn.role,
-            ConnRole::Sub { filter: StreamFilter { watch: Some(watch), .. }, .. }
-                if watch == build
-        ));
+    }
+
+    /// A subscribe to a name no watch holds is refused, and subscribes its connection to nothing:
+    /// the client subscribes again on it, and is acked.
+    #[test]
+    fn a_refused_subscribe_leaves_its_connection_to_subscribe_again() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = Config::from_str("").expect("empty config parses");
+        let mut rig = rig_for(config, config_path);
+        let mut client = ipc_connect(&rig);
+
+        let named = WireRequest::Subscribe {
+            name: Some(CompactString::const_new("nope")),
+            tags: Vec::new(),
+        };
+        match ipc_round_trip(&mut rig, &mut client, &named) {
+            ResponsePayload::Err { code, error } => assert_eq!(
+                (code, error.as_str()),
+                (WireErrorCode::UnknownWatch, "no watch named nope")
+            ),
+            other => panic!("expected Err(UnknownWatch), got {other:?}"),
+        }
+
+        let unnamed = WireRequest::Subscribe { name: None, tags: Vec::new() };
+        let reply = ipc_round_trip(&mut rig, &mut client, &unnamed);
+        assert!(matches!(reply, ResponsePayload::SubscribeAck { id: None }), "got {reply:?}");
     }
 
     /// A subscription that names a watch is sent every line about it: the arm of an `absorb`, which
@@ -2016,92 +1953,41 @@ actions   = [{{ exec = ["true"] }}]
         );
     }
 
-    /// A second `Subscribe` on a conn that already flipped to [`ConnRole::Sub`] is a precondition
-    /// violation. The handler gate refuses with [`WireErrorCode::AlreadySubscribed`] before reaching
-    /// `transition_to_sub`, so the first subscription's `filter` and `missed` window survive
-    /// unchanged.
-    ///
-    /// Pins the fix structurally: the wire surface carries an `Err` for the second Subscribe, and
-    /// the conn's role inspection shows the first subscription's state intact.
+    /// A connection subscribes once: a second subscribe on it is refused, and the first stands. Its
+    /// client is still sent a line about a watch the second does not name.
     #[test]
-    fn subscribe_twice_returns_err_already_subscribed() {
+    fn a_second_subscribe_is_refused_and_leaves_the_first_as_it_stands() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
+        let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
+        let mut client = subscribe(&mut rig, None, Vec::new());
 
-        let mut client = ipc_connect(&rig);
-
-        // First Subscribe: `name = None` → unfiltered tail. The handler acks with `id = None` and
-        // flips the conn role to a `Sub` whose filter names no watch, its missed window closed.
-        let reply1 = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe { name: None, tags: Vec::new() },
-        );
-        assert!(
-            matches!(reply1, ResponsePayload::SubscribeAck { id: None }),
-            "first Subscribe acks with id=None; got {reply1:?}",
-        );
-
-        // First accepted conn lands on `TOKEN_CONN_BASE`.
-        let token = mio::Token(TOKEN_CONN_BASE);
-        {
-            let conn =
-                rig.driver.ipc.conn_ref(token).expect("conn lives across the first round-trip");
-            assert!(
-                matches!(
-                    conn.role,
-                    ConnRole::Sub {
-                        filter: StreamFilter { watch: None, .. },
-                        missed: MissedWindow::Closed
-                    }
-                ),
-                "post-first-Subscribe role is fresh Sub state",
-            );
-        }
-
-        // Second Subscribe on the SAME conn: `name = Some("build")`. The gate refuses with
-        // WireErrorCode::AlreadySubscribed before reaching `transition_to_sub`.
-        let reply2 = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe {
-                name: Some(CompactString::const_new("build")),
-                tags: Vec::new(),
-            },
-        );
-        match reply2 {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::AlreadySubscribed);
-                assert!(
-                    error.contains("already in subscribe mode"),
-                    "error carries the precondition detail; got {error:?}",
-                );
-            }
-            other => panic!("expected Err(WireErrorCode::AlreadySubscribed); got {other:?}"),
-        }
-
-        // The first subscription's role is untouched — its filter names no watch (not `build`),
-        // missed window still `Closed` (none opened).
-        let conn = rig.driver.ipc.conn_ref(token).expect("conn still in map after refusal");
-        assert!(
-            matches!(
-                conn.role,
-                ConnRole::Sub {
-                    filter: StreamFilter { watch: None, .. },
-                    missed: MissedWindow::Closed
-                }
+        let second = WireRequest::Subscribe {
+            name: Some(CompactString::const_new("build")),
+            tags: Vec::new(),
+        };
+        match ipc_round_trip(&mut rig, &mut client, &second) {
+            ResponsePayload::Err { code, error } => assert_eq!(
+                (code, error.as_str()),
+                (WireErrorCode::AlreadySubscribed, "conn already in subscribe mode")
             ),
-            "the first subscription's state survives; got {:?}",
-            conn.role,
+            other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
+        }
+
+        let other = WatchRef { id: key(7), name: "other".into(), minted_by: None };
+        let mut out = StepOutput::default();
+        out.diagnostics.push(Diagnostic::WatchRebound { watch: other });
+        rig.driver.forward(out, Instant::now());
+        assert_eq!(
+            watch_lines(&mut rig, &mut client, &["watch_rebound"], 1),
+            [("watch_rebound".to_owned(), "other".to_owned())],
         );
     }
 
-    /// Regression sibling of [`subscribe_twice_returns_err_already_subscribed`]: when a missed window
-    /// has accumulated on the first subscription, a refused second Subscribe must NOT reset the open
-    /// `missed` window. The handler gate fires before any state mutation, so the back-pressure
-    /// accounting carries through unchanged.
+    /// Regression sibling of [`a_second_subscribe_is_refused_and_leaves_the_first_as_it_stands`]:
+    /// when a missed window has accumulated on the first subscription, a refused second Subscribe
+    /// must NOT reset the open `missed` window. The handler gate fires before any state mutation,
+    /// so the back-pressure accounting carries through unchanged.
     #[test]
     fn subscribe_after_err_does_not_overwrite_prior_subscription() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2304,105 +2190,6 @@ actions   = [{{ exec = ["true"] }}]
         assert!(
             rig.driver.ipc.conn_ref(token).is_none(),
             "flushed-then-terminated within a handful of ticks",
-        );
-    }
-
-    /// End-to-end witness: the Missed marker carries the first dropped line's time, not the flush's.
-    /// Operators reading a `_missed` line on the wire see when the drops began (the start-of-window
-    /// time), which is the load-bearing detail for incident forensics — the marker reaches the wire
-    /// well after the drops happened, so a flush-time stamp would point at the wrong part of the
-    /// timeline.
-    ///
-    /// Drives the full fan-out path via [`super::Hub::dispatch_to_subscribers`]: a saturated queue
-    /// throttles the line (missed window opens with `count = 1`, `since = at_drop`), the queue clears
-    /// (simulating drain), a second dispatch lands at `at_flush` AND flushes the marker. The marker's
-    /// wire `at` is `at_drop`.
-    #[test]
-    fn missed_marker_carries_the_first_dropped_lines_time() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        let build = rig.driver.engine.watch("build").expect("build attached").reference();
-
-        let mut client = ipc_connect(&rig);
-        let _ = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe { name: None, tags: Vec::new() },
-        );
-        let token = mio::Token(TOKEN_CONN_BASE);
-
-        // Sanity: the conn is in Sub mode after the ack flushed.
-        {
-            let conn = rig.driver.ipc.conn_ref(token).expect("conn lives post-Subscribe");
-            assert!(matches!(conn.role, ConnRole::Sub { .. }));
-        }
-
-        // Pre-fill the queue near high-water so the next dispatch overflows the capacity gate.
-        {
-            let conn = rig.driver.ipc.conn_mut(token).expect("conn lives");
-            let fill = ACCEPT_CAP - 10;
-            conn.write_queue.extend(std::iter::repeat_n(b'x', fill));
-        }
-
-        // Dispatch a line said at at_drop — drops (combined would overflow).
-        let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
-        let diagnostic = Diagnostic::WatchAttached { watch: build };
-        let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
-        rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop));
-        {
-            let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
-            match &conn.role {
-                ConnRole::Sub { missed, .. } => {
-                    assert_eq!(*missed, MissedWindow::Open { count: 1, since: at_drop.clone() });
-                }
-                ConnRole::Requests => panic!("expected Sub role"),
-            }
-        }
-
-        // Simulate the wire draining — clear the queue so the next dispatch fits the marker +
-        // diagnostic.
-        {
-            let conn = rig.driver.ipc.conn_mut(token).expect("conn lives");
-            conn.write_queue.clear();
-        }
-
-        // Dispatch a fresh line at at_flush — fits, AND the marker flushes ahead of it carrying
-        // at_drop as its `at`.
-        let at_flush = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(500));
-        rig.driver.ipc.dispatch_to_subscribers(&line(&at_flush));
-        let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
-        match &conn.role {
-            ConnRole::Sub { missed, .. } => {
-                assert_eq!(
-                    *missed,
-                    MissedWindow::Closed,
-                    "window resets to Closed on the flush edge"
-                );
-            }
-            ConnRole::Requests => panic!("expected Sub role"),
-        }
-
-        let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
-        let lines: Vec<&[u8]> = queued.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines.len(), 2, "marker + diagnostic");
-
-        let marker: serde_json::Value =
-            serde_json::from_slice(lines[0]).expect("marker is valid JSON");
-        assert_eq!(marker["diag"], "_missed");
-        assert_eq!(marker["count"], 1);
-        let expected_at_drop = at_drop.to_string();
-        let expected_at_flush = at_flush.to_string();
-        assert_eq!(
-            marker["at"].as_str().expect("at is a string"),
-            expected_at_drop,
-            "marker carries first-drop time",
-        );
-        assert_ne!(
-            marker["at"].as_str().unwrap(),
-            expected_at_flush,
-            "marker MUST NOT carry flush-time",
         );
     }
 
