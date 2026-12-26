@@ -38,6 +38,15 @@ impl TreeSnapshot {
         }
     }
 
+    /// The identity of the object it was read of.
+    #[must_use]
+    pub(in crate::watch) fn fs_id(&self) -> FsIdentity {
+        match self {
+            Self::File(leaf) => leaf.fs_id(),
+            Self::Dir(listing) => listing.root_metadata().fs_id(),
+        }
+    }
+
     /// Whether it shows no entry: a directory that lists none. A file's own leaf is the one entry
     /// it shows.
     #[must_use]

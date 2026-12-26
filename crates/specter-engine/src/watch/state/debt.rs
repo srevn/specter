@@ -474,13 +474,14 @@ impl ViewDebt {
     /// | an entry for the first time | an event at its directory, or a departure at its own name | reopens, by an event | reopens, by a surprise; the directory owed |
     ///
     /// An entry seen for the first time always reopens the window: an event can say its directory's
-    /// listing moved, never what the entry held before it was read. An entry under a directory that
-    /// is itself gone, first seen, or renamed with it under its own name went, came or moved with
-    /// it, and is that directory's — but for a renamed file's own bytes. A rename into a directory
-    /// first seen is half that directory's: nothing watched where it arrived, so only its departure
-    /// is sorted; a rename out of a directory gone is sorted whole, that directory's watch having
-    /// held until it went. A directory renamed in this diff is heard under its old name, the watch
-    /// the kernel reports it by until a commit claims the new.
+    /// listing moved, never what the entry held before it was read. Another object at the anchor is
+    /// such an entry, though a diff of two directories lists what they hold and never themselves.
+    /// An entry under a directory that is itself gone, first seen, or renamed with it under its own
+    /// name went, came or moved with it, and is that directory's — but for a renamed file's own
+    /// bytes. A rename into a directory first seen is half that directory's: nothing watched where
+    /// it arrived, so only its departure is sorted; a rename out of a directory gone is sorted whole,
+    /// that directory's watch having held until it went. A directory renamed in this diff is heard
+    /// under its old name, the watch the kernel reports it by until a commit claims the new.
     #[must_use]
     pub(super) fn sort(
         &mut self, diff: &Diff, base: &Path, prior: &TreeSnapshot, answer: &TreeSnapshot,
@@ -498,6 +499,9 @@ impl ViewDebt {
         origin
     }
 }
+
+/// The own entry of the tree a sort reads, which no diff of two directories lists.
+static ROOT: EntryPath = EntryPath::BASE;
 
 /// [`ViewDebt::sort`]'s tally over one diff, its entries' relative paths read under `base`.
 struct Sort<'a> {
@@ -548,6 +552,9 @@ impl<'a> Sort<'a> {
         &mut self, diff: &'a Diff, prior: &TreeSnapshot, answer: &TreeSnapshot, proof: ClassSet,
     ) -> ControlFlow<()> {
         if proof.contains(ClassSet::STRUCTURE) {
+            if prior.fs_id() != answer.fs_id() {
+                self.check_first_seen(&ROOT)?;
+            }
             diff.deleted.iter().try_for_each(|entry| self.check_gone(&entry.relative))?;
             diff.created.iter().try_for_each(|entry| self.check_first_seen(&entry.relative))?;
             diff.renamed.iter().try_for_each(|rename| {
@@ -845,11 +852,12 @@ mod tests {
     mod sort {
         use super::super::{EntryNote, PathScope, Reach, WindowOrigin, WindowTrigger};
         use super::owing;
-        use crate::watch::state::snapshot::TreeSnapshot;
+        use crate::watch::state::snapshot::{TreeSnapshot, diff_tree};
         use compact_str::CompactString;
+        use specter_core::testkit::file_leaf;
         use specter_core::{
             ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity,
-            LeafEntry, diff_dir_pair,
+            LeafEntry,
         };
         use std::path::Path;
         use std::sync::Arc;
@@ -888,23 +896,31 @@ mod tests {
         /// What a sort hands back, and the paths it adds to what is owed.
         type Reopening = (WindowOrigin, Vec<Arc<Path>>);
 
-        /// What the sort makes of `/w` read as `prior` and then as `answer`, on a shape whose proof
-        /// holds `proof`, of a view owed `owed` and told `told`: before the walk was sent and while
-        /// it ran alike.
+        /// What the sort makes of `/w`, one directory read as holding `prior` and then `answer`, on
+        /// a shape whose proof holds `proof`, of a view owed `owed` and told `told`
+        /// ([`sorted_trees`]).
         fn sorted_on(
             proof: ClassSet, owed: &PathScope, prior: &[(&str, ChildEntry)],
             answer: &[(&str, ChildEntry)], told: impl IntoIterator<Item = EntryNote>,
         ) -> Option<Reopening> {
-            let (prior, answer) = (listing(1, prior), listing(1, answer));
-            let diff = diff_dir_pair(&prior, &answer);
-            let (prior, answer) = (TreeSnapshot::Dir(prior), TreeSnapshot::Dir(answer));
+            let [prior, answer] = [prior, answer].map(|held| TreeSnapshot::Dir(listing(1, held)));
+            sorted_trees(proof, owed, &prior, &answer, told)
+        }
+
+        /// What the sort makes of `/w` read as `prior` and then as `answer`: told before the walk
+        /// was sent and while it ran alike.
+        fn sorted_trees(
+            proof: ClassSet, owed: &PathScope, prior: &TreeSnapshot, answer: &TreeSnapshot,
+            told: impl IntoIterator<Item = EntryNote>,
+        ) -> Option<Reopening> {
+            let diff = diff_tree(prior, answer);
             let told: Vec<EntryNote> = told.into_iter().collect();
             let [before, during] = [true, false].map(|before| {
                 let mut debt = owing(owed.clone(), &told);
                 if before {
                     debt.cover(Reach::Close);
                 }
-                let origin = debt.sort(&diff, Path::new("/w"), &prior, &answer, proof);
+                let origin = debt.sort(&diff, Path::new("/w"), prior, answer, proof);
                 let added: Vec<_> = match debt.owed() {
                     PathScope::Paths(paths) => paths.iter().map(Arc::clone).collect(),
                     PathScope::Whole => Vec::new(),
@@ -1010,6 +1026,26 @@ mod tests {
                 Some(by_an_event("d/f"))
             );
             assert_eq!(sorted(&prior, &answer, []), Some(by_a_surprise("d/f", &["d"])));
+        }
+
+        /// Another object at the anchor, a directory that holds what the last one did or a file, is
+        /// seen for the first time: it reopens at the anchor's own entry, by a surprise, or by an
+        /// event where the last one's listing was heard to move.
+        #[test]
+        fn another_object_at_the_anchor_is_first_seen() {
+            let dir = |inode| TreeSnapshot::Dir(listing(inode, &[("f", file(2, 1))]));
+            let leaf = |inode| TreeSnapshot::File(file_leaf(EntryKind::File, inode));
+            let reopened = |prior: &TreeSnapshot, answer: &TreeSnapshot, told: &[EntryNote]| {
+                let owed = PathScope::default();
+                let told = told.iter().cloned();
+                sorted_trees(ClassSet::SUBTREE_CHANGES, &owed, prior, answer, told)
+            };
+            for (prior, answer) in [(dir(1), dir(9)), (leaf(1), leaf(9))] {
+                assert_eq!(reopened(&prior, &prior, &[]), None, "one object");
+                assert_eq!(reopened(&prior, &answer, &[]), Some(by_a_surprise("", &[""])));
+            }
+            let told = [EntryNote::Listing(at(""))];
+            assert_eq!(reopened(&dir(1), &dir(9), &told), Some(by_an_event("")));
         }
 
         /// The window reopens at the entry of the first difference of the kind the sort settles on:
