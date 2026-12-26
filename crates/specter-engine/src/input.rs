@@ -6,7 +6,7 @@ use crate::Engine;
 use crate::claim::reask_watch;
 use crate::coverage::covering_watches;
 use crate::step::Step;
-use crate::watch::{AnswerVerdict, OrphanVerdict, WatchState};
+use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet,
@@ -71,6 +71,7 @@ impl Engine {
     /// The looks an event sends are the step's alone while it is told: by them it is known whether
     /// the event reached a watch ([`Self::on_fs_event`]).
     fn on_watcher_events(&mut self, events: Vec<WatcherEvent>, step: &mut Step) {
+        step.origin = NoteOrigin::Event;
         let (mut descents, mut doubts) = (BTreeSet::new(), BTreeSet::new());
         for event in events {
             match event {

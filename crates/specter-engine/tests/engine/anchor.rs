@@ -709,6 +709,27 @@ fn a_rebase_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it()
     }
 }
 
+/// A read after a run that roots below the anchor says nothing of the name: another directory found
+/// there while it is in flight, by another watch's ask, has it sent again, of the whole subtree,
+/// and the watch rests on what that reads.
+#[test]
+fn a_rebase_below_an_anchor_another_watch_finds_replaced_is_sent_again() {
+    let mut harness = rebasing_below_the_anchor();
+    harness.disk_mut().rename("/w/d", "/d");
+    harness.disk_mut().rename("/w", "/old");
+    harness.disk_mut().create("/w/");
+    harness.disk_mut().rename("/d", "/w/d");
+
+    harness.attach(request("other", "/w", DEFAULT_EVENTS));
+
+    assert!(reads_whole(&harness, "w"), "{:?}", harness.request("w"));
+    harness.read("w");
+    let rested = harness.watch("w");
+    assert_eq!(rested.state(harness.now()), StateAccount::Idle { left_unread: None });
+    let view = rested.view().expect("read");
+    assert_eq!(rested.baseline(), &Baseline::Snapshot(view), "folded");
+}
+
 /// A read after a run whose root below the anchor refuses its own `lstat` could not read: the root
 /// is named, once, nothing is said of the anchor, which stands, and the watch rests, leaving what
 /// its run absorbed to the next change's burst.

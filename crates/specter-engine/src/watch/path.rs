@@ -17,12 +17,15 @@
 //! [`WatchState::lose_anchor`]).
 //!
 //! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile, to
-//! hold it anew or to lose it, waits for the read after the run.
+//! hold it anew or to lose it, waits for the read after the run. So does another object found there
+//! until that read has answered, where no event led to it.
 
 use crate::claim::SlotNews;
 use crate::tree::ClaimKey;
 use crate::watch::WatchState;
-use crate::watch::state::{AnchorState, DescentFinding, DescentState, HeldAnchor, ViewVerdict};
+use crate::watch::state::{
+    AnchorState, DescentFinding, DescentState, HeldAnchor, NoteOrigin, ViewVerdict,
+};
 use crate::watch::turn::Turn;
 use specter_core::{
     ClaimKind, ClassSet, DescentWitness, Diagnostic, LossyPath, ProbeFailure, ResourceId,
@@ -158,16 +161,18 @@ impl WatchState {
         }
     }
 
-    /// `news` of its anchor's watch, which it claims ([`crate::Engine::tell`]): a bind holds the
-    /// anchor where the watch waited for it, and where what it bound is not what the view holds
-    /// ([`Self::hold_anchor`]); an answer that finds nothing there, or refuses, loses it, held or
-    /// awaited ([`Self::lose_anchor`]); and a departure puts the hold in doubt.
-    pub(crate) fn on_anchor_news(&mut self, news: SlotNews, turn: &mut Turn<'_>) {
+    /// `news` of its anchor's watch, which it claims, as `origin` says ([`crate::Engine::tell`]): a
+    /// bind holds the anchor where the watch waited for it, and where what it bound is not what the
+    /// view holds ([`Self::hold_anchor`]); an answer that finds nothing there, or refuses, loses
+    /// it, held or awaited ([`Self::lose_anchor`]); and a departure puts the hold in doubt.
+    pub(crate) fn on_anchor_news(
+        &mut self, news: SlotNews, origin: NoteOrigin, turn: &mut Turn<'_>,
+    ) {
         let anchor = turn.seat().anchor;
         match (&self.anchor, news) {
             // Its claim awaited this answer.
             (AnchorState::Pending(_), SlotNews::Kept(bound) | SlotNews::Placed(bound)) => {
-                self.hold_anchor(bound.kind(), turn);
+                self.hold_anchor(bound.kind(), origin, turn);
             }
             // The view is of another object where a run replaced its anchor, whose watch moved at
             // once, and the read after it took nothing: the watch then holds what its anchor's watch
@@ -177,7 +182,7 @@ impl WatchState {
                 if !held.is_past_fire()
                     && held.compare(anchor, bound, turn) == Some(ViewVerdict::Other)
                 {
-                    self.hold_anchor(bound.kind(), turn);
+                    self.hold_anchor(bound.kind(), origin, turn);
                 }
             }
             // Held on where the view has it just as it was bound, and there alone. Unread, the read
@@ -185,7 +190,7 @@ impl WatchState {
             // unheard, or it is another object under a number the last one freed.
             (AnchorState::Held(held), SlotNews::Placed(bound)) => {
                 if held.compare(anchor, bound, turn) != Some(ViewVerdict::AsRead) {
-                    self.hold_anchor(bound.kind(), turn);
+                    self.hold_anchor(bound.kind(), origin, turn);
                 }
             }
             (_, SlotNews::Vanished) => self.lose_anchor(DescentFinding::Absent(anchor), turn),
@@ -285,12 +290,27 @@ impl WatchState {
     ///   its anchor's directory, where it has one ([`Prefix::stand`]), and where it had come to rest
     ///   [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read.
     ///
-    /// While its run is awaited the finding waits for the read after it, which is then of the whole
-    /// subtree ([`HeldAnchor::owe_whole`]), and none of this is done.
-    fn hold_anchor(&mut self, kind: ResourceKind, turn: &mut Turn<'_>) {
+    /// Past its fire the finding may be the run's, as one of an entry is ([`HeldAnchor::take_note`]):
+    /// while the run is awaited, whoever says it, and where no event does, until the read after the
+    /// run answers. None of this is done then. The whole subtree is the run's to fold
+    /// ([`HeldAnchor::absorb_whole`]), and the hold is in doubt until that read has answered
+    /// ([`HeldAnchor::is_in_doubt`]): it says what the name held once the run was over, and the ask
+    /// after it whether another has taken it since. One in flight that roots below the anchor says
+    /// nothing of the name, and is sent again.
+    fn hold_anchor(&mut self, kind: ResourceKind, origin: NoteOrigin, turn: &mut Turn<'_>) {
         let Self { anchor, prefix, baseline, .. } = self;
         match anchor {
-            AnchorState::Held(held) if held.awaits_run() => held.owe_whole(Some(turn.now())),
+            // The run's. Held anew, the watch would run its command on that command's own work:
+            // without end, where each run makes the path again unheard, and another watch's read
+            // finds it.
+            AnchorState::Held(held)
+                if held.awaits_run() || held.is_past_fire() && origin != NoteOrigin::Event =>
+            {
+                held.absorb_whole(Some(turn.now()));
+                if held.walk().is_some_and(|walk| !walk.root.is_base()) {
+                    held.read_after_run(turn);
+                }
+            }
             AnchorState::Held(held) => {
                 held.replace(kind).release_view(turn);
                 baseline.note_appeared();
@@ -328,7 +348,7 @@ impl WatchState {
     pub(super) fn lose_anchor(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {
         match &mut self.anchor {
             // It wakes no burst, under a run as at rest: that change begins at the anchor's return.
-            AnchorState::Held(held) if held.awaits_run() => held.owe_whole(None),
+            AnchorState::Held(held) if held.awaits_run() => held.absorb_whole(None),
             AnchorState::Held(held) => {
                 // A denial is the answer of the read it denied, which is out no more.
                 if held.walk().is_some() && !matches!(finding, DescentFinding::Denied(_)) {

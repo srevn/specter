@@ -472,6 +472,30 @@ fn a_command_that_remakes_its_path_with_the_directory_it_wrote_in() {
     );
 }
 
+/// A second watch on the path, whose closing read is sent in the first's exit instant and answered
+/// before the read after the run: it finds the path made again, and what it asks for tells the first
+/// so. The first's command runs once all the same.
+#[test]
+fn a_path_its_command_remakes_found_by_another_watch_inside_the_exits_read() {
+    let sub = [Op::mkdir("app/x/w/sub"), Op::write("app/x/w/sub/s", 1)];
+    let watched = remaking_its_path(&sub).watch(Watch::at("app/x/w").named("second").settle(1500));
+    (1..=3)
+        .fold(watched, |scenario, nth| scenario.command(nth, Command::lasting(1552)))
+        .run()
+        .pins(
+            "
+            2 app/x/w idle
+            2 second idle
+            2004 app/x/w #1 held {f=1 sub/{s=1} trig=1} diff c:[trig]
+            3560 app/x/w idle
+            5060 second #1 held {sub/{s=1}} diff c:[sub,sub/s] d:[f,sub,sub/s]
+            5360 second idle
+            end app/x/w: idle; view = disk; reference = disk
+            end second: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A second watch of `w` attaches 500 ms into the run, its mask adding `metadata`: a second name
 /// made for `b/g` outside the tree half a second later moves the file's link count, which that class
 /// alone hears, and opens its burst, whose closing read is sent in the first watch's exit instant.

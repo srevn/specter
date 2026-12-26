@@ -610,8 +610,8 @@ impl HeldAnchor {
     }
 
     /// The burst past its fire waits for `walk`, the read after its run ([`Self::take_rebase`]), in
-    /// place of one that found its root gone, if any: where the next burst's window opens stands.
-    /// The run, counted out, drops here.
+    /// place of any walk in flight: where the next burst's window opens stands. The run, counted
+    /// out, drops here.
     pub(in crate::watch) fn wait_for_rebase(&mut self, walk: Walk) {
         if self.awaits_run() {
             debug_assert!(false, "wait_for_rebase: the watch awaits its run");
@@ -628,26 +628,34 @@ impl HeldAnchor {
         }
     }
 
-    /// The whole subtree is in doubt, by an overflow or by what was found of the anchor. While a
-    /// run is awaited that is the run's to fold, where it absorbs what is said then
-    /// ([`PostFireBurst::absorbed`]). Otherwise it is owed: the read after a run may have read before
-    /// the loss, so what is lost as it is out is no run's. Past a fire it then wakes the next burst
-    /// at `woken`, where nothing said before did: `None` where it wakes no watch at rest.
-    pub(in crate::watch) fn owe_whole(&mut self, woken: Option<Instant>) {
-        match &mut self.burst {
-            Some(ActiveBurst::PostFire(burst)) => match (&burst.phase, &mut burst.absorbed) {
-                (PostFirePhase::Awaiting(_), Some(absorbed)) => *absorbed = PathScope::Whole,
-                (PostFirePhase::Awaiting(_), None) | (PostFirePhase::Rebasing { .. }, _) => {
-                    self.debt.owe(PathScope::Whole);
-                    burst.woken = burst.woken.or(woken);
-                }
-            },
-            Some(ActiveBurst::PreFire(_)) | None => self.debt.owe(PathScope::Whole),
+    /// The whole subtree is in doubt, by an overflow or by what was found of the anchor, and is the
+    /// run's, which folds it where it absorbs ([`PostFireBurst::absorbed`]). Under one the deadline
+    /// forced it is owed, and wakes the next burst at `woken`, where nothing said before did: `None`
+    /// where it wakes no watch at rest.
+    pub(in crate::watch) fn absorb_whole(&mut self, woken: Option<Instant>) {
+        let Some(ActiveBurst::PostFire(burst)) = &mut self.burst else {
+            debug_assert!(false, "absorb_whole: no burst past its fire: {:?}", self.burst);
+            return;
+        };
+        if let Some(absorbed) = &mut burst.absorbed {
+            *absorbed = PathScope::Whole;
+        } else {
+            self.debt.owe(PathScope::Whole);
+            burst.woken = burst.woken.or(woken);
         }
     }
 
-    /// Whether the hold is in doubt from while a run was awaited: what put the whole subtree in doubt
-    /// then ([`Self::owe_whole`]) may be of the anchor, and was left to the read after the run.
+    /// The whole subtree is in doubt, by an overflow, and is no run's: it is owed, and past a fire
+    /// wakes the next burst at `woken`, where nothing said before did.
+    pub(in crate::watch) fn owe_whole(&mut self, woken: Instant) {
+        self.debt.owe(PathScope::Whole);
+        if let Some(ActiveBurst::PostFire(burst)) = &mut self.burst {
+            burst.woken.get_or_insert(woken);
+        }
+    }
+
+    /// Whether the hold is in doubt until the read after a run has answered: what put the whole
+    /// subtree in doubt as the run's ([`Self::absorb_whole`]) may be of the anchor.
     #[must_use]
     pub(in crate::watch) fn is_in_doubt(&self) -> bool {
         match &self.burst {
@@ -1052,7 +1060,7 @@ mod tests {
                 assert_eq!(held.debt.is_empty(), absorbs, "{reason:?}");
                 assert!(!held.is_in_doubt(), "{reason:?}");
 
-                held.owe_whole(Some(now));
+                held.absorb_whole(Some(now));
                 held.take_note(&EntryNote::File(at("/w/f")), NoteOrigin::Event, now, SETTLE_SPEC);
 
                 assert!(held.is_in_doubt(), "{reason:?}");

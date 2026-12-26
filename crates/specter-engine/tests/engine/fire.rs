@@ -322,6 +322,98 @@ fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
     assert_eq!(harness.watch("test").label(), StateLabel::Idle, "no burst restarts");
 }
 
+/// What such a bind finds in the step of an event, once the run is over, is the next burst's, though
+/// the watch is not told the event: under a mask that hears no listing, a directory made at the name
+/// of a file its command removed is told to the watch that waits below it alone, whose ask then finds
+/// it. The read after the run met no such directory, and the watch runs on it.
+#[test]
+fn what_an_event_has_another_watch_bind_past_the_run_is_run_on() {
+    let mut harness = Harness::new(["/w/a", "/w/b"]);
+    harness.attach(WatchRequest { events: ClassSet::CONTENT, ..request("test", "/w") });
+    harness.read("test");
+    harness.attach(request("below", "/w/b/f"));
+    harness.disk_mut().write("/w/a", 1);
+    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.conclude("test");
+    harness.disk_mut().remove("/w/b");
+    harness.inject("/w/b", FsEvent::Gone(Departure::Removed));
+    harness.end_run("test", EffectOutcome::Ok);
+    let read = harness.disk().probe(harness.request("test"));
+
+    harness.disk_mut().create("/w/b/");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.answer("test", read);
+
+    let next = harness.conclude("test");
+    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+}
+
+/// Another directory at the anchor's name, which another watch's ask finds as the read after the
+/// run is in flight and no event led to, is whose that read says. Where it too met the new one the
+/// run may have made it, and the watch rests on what was read: held anew, it would run its command
+/// on that command's own work. Where it met the last one, another took the name since the run was
+/// over: the watch holds that one once the read has answered, and runs on it.
+#[test]
+fn an_anchor_another_watch_finds_replaced_past_the_run_is_whose_the_read_after_it_says() {
+    for read_before in [false, true] {
+        let mut harness = rebasing();
+        let last = harness.disk().probe(harness.request("test"));
+        harness.disk_mut().rename("/src", "/old");
+        harness.disk_mut().create("/src/");
+        let rebase = harness.request("test").correlation;
+
+        harness.attach(request("other", "/src"));
+
+        assert_eq!(harness.request("test").correlation, rebase, "the read after the run is kept");
+        if read_before {
+            harness.answer("test", last);
+            assert_eq!(harness.watch("test").label(), StateLabel::Verifying, "held anew");
+            let next = harness.conclude("test");
+            assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+        } else {
+            harness.read("test");
+            let rested = harness.watch("test");
+            assert_eq!(rested.label(), StateLabel::Idle);
+            let view = rested.view().expect("read");
+            assert_eq!(rested.baseline(), &Baseline::Snapshot(view), "folded");
+        }
+    }
+}
+
+/// An event once the run is over that leads to another anchor makes it the next burst's, wherever
+/// the kernel says it: at the directory the watch stands on, or two names above the anchor to an
+/// outer watch alone, whose asks are then all the inner one is told. It is held in that step and
+/// run on.
+#[test]
+fn an_anchor_an_event_finds_replaced_past_the_run_is_run_on() {
+    for left in ["/a/b", "/a"] {
+        let mut harness = Harness::new(["/a/b/w/"]);
+        for (name, anchor) in [("test", "/a/b/w"), ("outer", "/a")] {
+            harness.attach(request(name, anchor));
+            harness.read(name);
+        }
+        harness.disk_mut().create("/a/b/w/a.rs");
+        harness.inject("/a/b/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.conclude("test");
+        harness.disk_mut().create("/a/b/w/out");
+        harness.inject("/a/b/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.end_run("test", EffectOutcome::Ok);
+        assert_eq!(harness.watch("test").label(), StateLabel::Rebasing, "fixture");
+        harness.disk_mut().rename(left, "/old");
+        for made in ["/a/", "/a/b/", "/a/b/w/"] {
+            if made.trim_end_matches('/').starts_with(left) {
+                harness.disk_mut().create(made);
+            }
+        }
+
+        harness.inject(left, FsEvent::Gone(Departure::Renamed));
+
+        assert_eq!(harness.watch("test").label(), StateLabel::Verifying, "{left}: held anew");
+        let again = harness.conclude("test");
+        assert_eq!(again.effects.len(), 1, "{left}: {:?}", again.diagnostics);
+    }
+}
+
 /// The anchor's removal while its command runs is the run's: the burst waits for its run, whose
 /// completion sends the read after it, and that read, finding nothing at the anchor, loses it: the
 /// watch waits for it under `/`, and keeps the baseline the run's end left.

@@ -251,9 +251,9 @@ impl HeldAnchor {
     fn on_rebase_answer(
         &mut self, answer: WalkAnswer, baseline: &mut Baseline, turn: &mut Turn<'_>,
     ) {
-        // What was found of the anchor while the run was awaited was left to this read, and the watch
-        // may stand on an object that left the name. Asked before the answer ends the burst that
-        // says so.
+        // What was found of the anchor as the run's was left to this read, and the watch may stand
+        // on an object that left the name, or another have taken it since that was read. Asked before
+        // the answer ends the burst that says so.
         if self.is_in_doubt() {
             turn.doubt_hold();
         }

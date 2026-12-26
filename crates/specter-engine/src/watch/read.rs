@@ -165,10 +165,11 @@ impl WatchState {
     /// - **In a burst past its conclusion** ([`HeldAnchor::has_concluded`]) — it keeps its place
     ///   and owes the whole subtree ([`HeldAnchor::owe_whole`]). A draining burst holds its fire
     ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
-    ///   A run in flight is the run's to end: an overflow is told by the drain its notes were lost
-    ///   to, so one told while the command runs lost only what was said under it, and the read after
-    ///   the run takes the whole subtree, the read an overflow asks for. A rebase in flight may have
-    ///   read before the loss, so the burst it restarts reads the whole subtree.
+    ///   A rebase in flight may have read before the loss, so the burst it restarts reads the whole
+    ///   subtree. A run in flight takes the loss in ([`HeldAnchor::absorb_whole`]): an overflow is
+    ///   told by the drain its notes were lost to, so one told while the command runs lost only what
+    ///   was said under it, and the read after the run takes the whole subtree, the read an overflow
+    ///   asks for.
     /// - **At rest, or in a burst still proving its quiet** — it reads the whole subtree at once
     ///   ([`HeldAnchor::read_whole_subtree`]), an overflow asking it for no quiet: a burst that
     ///   stands waits its settle out whole. What a watch at rest owes does ask, at no one entry: it
@@ -179,7 +180,8 @@ impl WatchState {
     ///   on cannot leave it waiting for a name that is there.
     pub(crate) fn on_overflow(&mut self, turn: &mut Turn<'_>) {
         match &mut self.anchor {
-            AnchorState::Held(held) if held.has_concluded() => held.owe_whole(Some(turn.now())),
+            AnchorState::Held(held) if held.awaits_run() => held.absorb_whole(Some(turn.now())),
+            AnchorState::Held(held) if held.has_concluded() => held.owe_whole(turn.now()),
             AnchorState::Held(held) => {
                 let asked = (held.burst().is_none() && !held.debt().is_empty())
                     .then_some(WindowOrigin { by: WindowTrigger::Event, path: None });
@@ -275,8 +277,10 @@ impl HeldAnchor {
     /// the run left to read ([`Self::take_rebase`]), rooted as a closing read is ([`walk`]), for at
     /// the anchor a run that wrote one file at depth would list every level above it at each exit.
     /// Where the run left nothing to read the burst ends there ([`Self::end_burst`]), another born
-    /// on what the fire's own binds found. A walk that finds its root gone reads nothing, and the
-    /// read is sent again for the listing that held the root.
+    /// on what the fire's own binds found.
+    ///
+    /// It is sent again where its walk says nothing of what the run left: for the listing that held
+    /// a root found gone, and, from a root below an anchor found replaced, for the whole subtree.
     pub(super) fn read_after_run(&mut self, turn: &mut Turn<'_>) {
         let Some(read) = self.take_rebase(|| turn.unwatched()) else {
             return;

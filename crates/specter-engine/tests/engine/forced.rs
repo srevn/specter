@@ -267,6 +267,26 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
     }
 }
 
+/// Another anchor found past a forced run, by another watch's ask, is the next burst's, as all that
+/// is said of such a run is: where the read after the run had met the last one, the watch holds the
+/// one that took its name once that has answered, and reads it whole.
+#[test]
+fn another_anchor_found_past_a_forced_run_is_held_once_its_read_has_answered() {
+    let mut harness = forced(DEFAULT_EVENTS, None);
+    harness.disk_mut().create("/src/f5");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.end_run("test", EffectOutcome::Ok);
+    let last = harness.disk().probe(harness.request("test"));
+    harness.disk_mut().rename("/src", "/old");
+    harness.disk_mut().create("/src/");
+
+    harness.attach(request("other", "/src", DEFAULT_EVENTS));
+    harness.answer("test", last);
+
+    assert_eq!(harness.watch("test").label(), StateLabel::Verifying);
+    assert!(reads_whole(&harness, "test"), "{:?}", harness.request("test"));
+}
+
 /// What was said under a forced run outlives a read after it that could not read: the burst it
 /// restarts reads it again a settle on, as before a run, where what any other run absorbed waits
 /// for the next change. Here a directory made while its commands ran, which no walk may read.

@@ -271,20 +271,18 @@ impl Engine {
         self.tell(resource, news, askers, step);
     }
 
-    /// Each claim on `resource` is told `news` in a turn of its holder's, by its role: an entry's
-    /// beside whose ask it answers, its own where it is among `askers`. The Tree holds the news
-    /// already, so a claim that goes reads the slot as the news left it: its release asks no narrowed
-    /// union of a watch that was refused, or at a name that holds nothing.
+    /// Each claim on `resource` is told `news` in a turn of its holder's, by its role, beside who
+    /// says it: its own ask, where it is among `askers`, or whoever led the step there
+    /// ([`Step::origin`]). The Tree holds the news already, so a claim that goes reads the slot as
+    /// the news left it: its release asks no narrowed union of a watch that was refused, or at a
+    /// name that holds nothing.
     fn tell(&mut self, resource: ResourceId, news: SlotNews, askers: &[ClaimKey], step: &mut Step) {
         for claim in self.claims(resource) {
+            let origin = if askers.contains(&claim) { NoteOrigin::Own } else { step.origin };
             self.lend(claim.holder(), step, |state, turn| match claim {
-                ClaimKey::Anchor(_) => state.on_anchor_news(news, turn),
+                ClaimKey::Anchor(_) => state.on_anchor_news(news, origin, turn),
                 ClaimKey::Prefix(_) => state.on_prefix_news(resource, news, turn),
-                ClaimKey::Descendant(_) => {
-                    let origin =
-                        if askers.contains(&claim) { NoteOrigin::Own } else { NoteOrigin::Other };
-                    state.on_entry_news(resource, news, origin, turn);
-                }
+                ClaimKey::Descendant(_) => state.on_entry_news(resource, news, origin, turn),
             });
         }
     }

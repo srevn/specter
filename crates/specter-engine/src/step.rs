@@ -2,6 +2,7 @@
 //! ([`StepOutput`]), what it asks of the prober among it ([`ProbeOp`]).
 
 use crate::tree::ClaimKey;
+use crate::watch::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ProbeRequest, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +48,10 @@ impl ProbeOp {
 #[derive(Debug)]
 pub(crate) struct Step {
     pub(crate) now: Instant,
+    /// Who says what the round finds, to a claim that did not ask for it ([`crate::Engine::tell`]):
+    /// an event, in the step of a drain, for nothing else leads that round anywhere; another claim's
+    /// bind, in any other.
+    pub(crate) origin: NoteOrigin,
     /// The slots the sensor is owed a word on, each beside the claims that asked for its watch.
     pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>,
     /// The watches without their anchor that look down their paths once no ask is left.
@@ -67,6 +72,7 @@ impl Step {
     pub(crate) fn new(now: Instant) -> Self {
         Self {
             now,
+            origin: NoteOrigin::Other,
             asks: BTreeMap::new(),
             descents: BTreeSet::new(),
             doubts: BTreeSet::new(),

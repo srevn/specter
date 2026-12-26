@@ -117,7 +117,8 @@ pub(in crate::watch) enum Reach {
 /// parts on it: what is said while its commands run may be the commands' own write.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum NoteOrigin {
-    /// An event: the kernel said it, as it is stepped.
+    /// An event: the kernel said it, as it is stepped, or a bind found it in that step's round, which
+    /// nothing but an event leads there ([`crate::step::Step::origin`]).
     Event,
     /// What the watch's own walk, or a bind its own claim asked for, found against its view.
     Own,
@@ -129,8 +130,9 @@ pub(crate) enum NoteOrigin {
 ///
 /// The rebase, sent where the run left anything to read ([`ViewDebt::rebase`]), is one read: its
 /// answer is a cut, not a proof, and it is not read again. A walk that finds its root gone takes
-/// none, and is followed by one of the listing that held the root. What the pre-fire burst left
-/// unproven is owed through it. No window crosses the boundary — a read taken before the command
+/// none, and is followed by one of the listing that held the root; one rooted below an anchor found
+/// replaced says nothing of that, and gives way to one of the whole subtree. What the pre-fire burst
+/// left unproven is owed through it. No window crosses the boundary — a read taken before the command
 /// ran proves nothing of the tree after it — and no deadline: a post-fire burst is due at nothing.
 ///
 /// **What is said while its commands run** may be their own write. A run a quiet tree started absorbs
@@ -153,10 +155,10 @@ pub(in crate::watch) struct PostFireBurst {
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and, until the rebase answered, what a bind another claim asked for found against the
     /// fire-time view, or a root the rebase found gone — each as the chain a walk reads for it
-    /// ([`crate::watch::state::EntryNote`]); the whole subtree where an overflow met the run, or
-    /// its anchor left its name or refused it. Owed a fold: the rebase reads it, and the baseline
-    /// moves over it; where the rebase could not read, it is owed a read. `None` where the deadline
-    /// forced the run: what was said is owed one at once.
+    /// ([`crate::watch::state::EntryNote`]); the whole subtree where that was of its anchor, or an
+    /// overflow met the run ([`crate::watch::HeldAnchor::absorb_whole`]). Owed a fold: the rebase
+    /// reads it, and the baseline moves over it; where the rebase could not read, it is owed a read.
+    /// `None` where the deadline forced the run: what was said is owed one at once.
     pub(super) absorbed: Option<PathScope>,
     /// When the first change came that the run does not absorb, one that would have woken a watch
     /// at rest: it wakes the burst that follows ([`PreFireBurst::woken`]), however long the run and
