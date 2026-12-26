@@ -115,7 +115,7 @@ pub enum Termination {
     /// rendered.
     Unstarted { errno: Option<i32> },
     /// The daemon's own word, where no process's end says how: of a step it started and could not
-    /// wait on, or of a run it performs itself.
+    /// wait on or time, or of a run it performs itself.
     Internal,
     /// Exited with a non-zero `code`.
     Exit { code: i32 },

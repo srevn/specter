@@ -86,9 +86,9 @@ impl Stage {
     /// panics ends the stage `Internal`, told to stop or not: its process may be gone, so nothing
     /// is sent to its number after.
     ///
-    /// One caller a stage: its step's wait thread, or whoever could not start the thread that would
-    /// have waited on it. A second call breaches that: it asserts in a debug build, and answers
-    /// `Internal` without waiting on the number again.
+    /// One caller a stage: the thread that waits on it, or whoever killed it for want of one. A
+    /// second call breaches that: it asserts in a debug build, and answers `Internal` without waiting
+    /// on the number again.
     pub(crate) fn wait(&self) -> EffectOutcome {
         if *self.life() == Life::Ended {
             tracing::error!(pid = self.pid, "a stage was waited on after its end");

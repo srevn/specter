@@ -26,8 +26,8 @@
 //! - **Per plan**: a permit, carried by the [`Plan`] from [`ActuatorState::start_plan`] to
 //!   [`ActuatorState::finish`]: nothing gives it back between two steps, so a plan's steps run back
 //!   to back.
-//! - **Per step**: the processes and the wait thread, from [`ActuatorState::spawn_step`] to the
-//!   step's reap.
+//! - **Per step**: the processes, a timer each, and the wait thread, from
+//!   [`ActuatorState::spawn_step`] to the step's reap.
 //! - **One completion per Effect**, sent by [`ActuatorState::finish`], the one place a plan ends:
 //!   the engine counts Effects, not steps.
 
@@ -220,9 +220,9 @@ impl<'a> ActuatorState<'a> {
         Some((running.plan, outcome))
     }
 
-    /// Spawns `plan`'s step at its cursor. One that never started, or got no thread to wait on it,
-    /// ends the plan there, whatever edge its failure has: a predicate that gave no answer has said
-    /// neither yes nor no.
+    /// Spawns `plan`'s step at its cursor. One that never started, or got no thread to wait on it
+    /// or to time it, ends the plan there, whatever edge its failure has: a predicate that gave no
+    /// answer has said neither yes nor no.
     fn spawn(&mut self, plan: Plan) {
         match self.spawn_step(&plan) {
             Ok(step) => {
@@ -296,10 +296,10 @@ impl<'a> ActuatorState<'a> {
         self.spawn(plan);
     }
 
-    /// Spawns `plan`'s step at its cursor and starts the wait thread that reports its end. The caller
-    /// installs the plan as its slot's running one before the controller next reads its reap
-    /// receiver, so the thread's `ReapedStep` cannot arrive first. An error leaves nothing running,
-    /// and is how the step ended.
+    /// Spawns `plan`'s step at its cursor, arms its timers and starts the wait thread that reports
+    /// its end. The caller installs the plan as its slot's running one before the controller next
+    /// reads its reap receiver, so the thread's `ReapedStep` cannot arrive first. An error leaves
+    /// nothing running, and is how the step ended.
     ///
     /// Every stage of the op ([`SpawnBody::stages`](specter_core::program::SpawnBody::stages); an
     /// exec is one) resolves against one `now`, so a pipe's stages agree on `${specter.time}` — the
@@ -349,14 +349,22 @@ impl<'a> ActuatorState<'a> {
 
         // A pipe goes by its last stage's pid, the one a shell's `$!` names.
         let pid = step.stages.last().expect("a spawn hands back a process a stage").pid();
-        let wait_thread = thread::Builder::new()
-            // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid whole.
-            .name(format!("act-job-{pid}"))
-            .spawn({
-                let (step, watch, reap_tx) =
-                    (Arc::clone(&step), plan.effect.watch, self.reap_tx.clone());
-                move || wait_step(&step, watch, &reap_tx)
-            });
+        // The timers first, for each waits on its stage's life and wants no wait thread: a step that
+        // lacks a thread of either kind is killed and waited on here, and the timers it has end with
+        // it. A deadline is the one bound on a command, and it does not fail open for want of a
+        // thread.
+        let armed = execs.iter().enumerate().try_for_each(|(stage, exec)| {
+            timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&step), stage)
+        });
+        let wait_thread = armed.and_then(|()| {
+            let (step, watch, reap_tx) =
+                (Arc::clone(&step), plan.effect.watch, self.reap_tx.clone());
+            thread::Builder::new()
+                // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid
+                // whole.
+                .name(format!("act-job-{pid}"))
+                .spawn(move || wait_step(&step, watch, &reap_tx))
+        });
         if let Err(error) = wait_thread {
             tracing::error!(
                 watch = %name,
@@ -364,7 +372,7 @@ impl<'a> ActuatorState<'a> {
                 step = index,
                 pid,
                 ?error,
-                "wait thread spawn failed; killing the step"
+                "step thread spawn failed; killing the step"
             );
             for stage in &step.stages {
                 if let Err(kill_error) = stage.kill() {
@@ -380,31 +388,6 @@ impl<'a> ActuatorState<'a> {
             }
             // Its commands started, and ran until they were killed here.
             return Err(Termination::Internal);
-        }
-        // Each timer is armed once the wait thread stands, so a step whose timer cannot be armed is
-        // left to that thread: it is killed, and its reap fails it. A deadline is the one bound on
-        // a command, and it does not fail open for want of a thread.
-        let armed = execs.iter().enumerate().try_for_each(|(stage, exec)| {
-            timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&step), stage)
-        });
-        if let Err(error) = armed {
-            tracing::error!(
-                watch = %name,
-                file,
-                step = index,
-                pid,
-                ?error,
-                "timer thread spawn failed; killing the step"
-            );
-            for stage in &step.stages {
-                if let Err(kill_error) = stage.kill() {
-                    tracing::warn!(
-                        pid = stage.pid(),
-                        error = ?kill_error,
-                        "SIGKILL of an untimed step failed"
-                    );
-                }
-            }
         }
         tracing::debug!(
             watch = %name,
