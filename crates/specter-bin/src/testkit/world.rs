@@ -6,24 +6,24 @@
 //!
 //! # What it mirrors, and what it does not
 //!
-//! An instant steps its inputs in the driver's tick order (`World::instant`), its notes through the
-//! recency horizon of the driver's sensor drain (`World::drain`), and each input lent the world's
-//! watcher, as the driver lends its own (`Engine::step`). Its watches are handed as the daemon's
-//! are, a set whole: the scenario's first watches at once, then each later attach or detach the set
-//! one request apart, each a reload of its own. A forward is observed whole: a rest it passes through
-//! is no arrival, since nothing outside the forward could see it. A command is not spawned. Each
-//! Effect is a command, and a watch's commands run one at a time in the order the step emitted them,
-//! as the actuator runs a watch's plans. Permits are not modelled: watches run beside each other,
-//! as the actuator's do while it has a permit free. A command's completion is stepped when the
-//! scenario says it ends, or, where it would run past the deadline its watch's program sets, as it
-//! dies of its stop there ([`Command`]). A watch fires only once its last command has ended: a fire
-//! that meets its watch's command still running panics. An overflow is the scenario's
+//! An instant steps its inputs in the driver's tick order (`World::instant`), the watcher drained
+//! once in it, as once a tick (`World::drain`), and each input lent the world's watcher, as the
+//! driver lends its own (`Engine::step`). Its watches are handed as the daemon's are, a set whole:
+//! the scenario's first watches at once, then each later attach or detach the set one request apart,
+//! each a reload of its own. A forward is observed whole: a rest it passes through is no arrival,
+//! since nothing outside the forward could see it. A command is not spawned. Each Effect is a
+//! command, and a watch's commands run one at a time in the order the step emitted them, as the
+//! actuator runs a watch's plans. Permits are not modelled: watches run beside each other, as the
+//! actuator's do while it has a permit free. A command's completion is stepped when the scenario
+//! says it ends, or, where it would run past the deadline its watch's program sets, as it dies of
+//! its stop there ([`Command`]). A watch fires only once its last command has ended: a fire that
+//! meets its watch's command still running panics. An overflow is the scenario's
 //! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
 //! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
-//! The reactor's wake is not modelled: a note is stepped in the instant it was raised. A walk emitted
-//! at t is read by the walker at t + 1 and answered at t + 2; one cancelled or displaced before its
-//! read is never read, and one read before its cancel is answered, for the engine's response gate
-//! to drop.
+//! The watcher's pace is not modelled: a note is stepped in the instant it was raised, or, raised
+//! after its drain, in the next. A walk emitted at t is read by the walker at t + 1 and answered at
+//! t + 2; one cancelled or displaced before its read is never read, and one read before its cancel
+//! is answered, for the engine's response gate to drop.
 //!
 //! # The clock
 //!
@@ -31,7 +31,8 @@
 //! its path inside that step, so no instant counts the depth at which the root was made, and the
 //! trace says a step's looks at the root and under it alone. An instant with nothing due is skipped.
 //! That is sound because nothing but the scenario changes the root, and a note queued after an
-//! instant's drain makes the next instant due, as it wakes the driver's next tick.
+//! instant's drain makes the next instant due, as it wakes the driver's next tick
+//! (`World::is_woken`).
 //!
 //! # Stamps and descriptors
 //!
@@ -52,6 +53,8 @@ pub use scenario::{At, Command, Op, Scenario, Watch};
 use answer::{End, Event, RunTarget, Side};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, unbounded};
+use mio::unix::SourceFd;
+use mio::{Events, Interest, Poll, Token};
 use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{root_path, single_exec_program, subtree_walk};
 use specter_core::{
@@ -70,6 +73,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::num::NonZeroUsize;
+use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,8 +96,6 @@ struct World {
     unanswered: Vec<Read>,
     /// The walks emitted, which the trace numbers.
     numbered: usize,
-    /// Notes the watcher queued after an instant's drain, which the next instant steps first.
-    queued: Vec<WatcherEvent>,
     completions: Vec<Completion>,
     /// How the commands of each watch's `k`-th run run, by the name the answer shows it under.
     commands: BTreeMap<(CompactString, u32), Command>,
@@ -308,7 +310,6 @@ impl World {
             unread: Vec::new(),
             unanswered: Vec::new(),
             numbered: 0,
-            queued: Vec::new(),
             completions: Vec::new(),
             commands,
             marks: Marks::default(),
@@ -336,7 +337,8 @@ impl World {
             .chain(&ahead.overflows)
             .filter_map(|at| self.resolve(at))
             .inspect(|&t| assert!(t >= earliest, "something came due at {t}, an instant stepped"));
-        let due = (!self.queued.is_empty())
+        let due = self
+            .is_woken()
             .then_some(earliest)
             .into_iter()
             .chain(self.unread.iter().map(|walk| walk.emitted + 1))
@@ -388,8 +390,21 @@ impl World {
         for completion in completions {
             self.complete(completion);
         }
-        // A note queued after the drain wakes the driver's next tick.
-        self.watcher.drain_ready(&mut self.queued).expect("the watcher drains");
+    }
+
+    /// Whether the watcher holds what no drain has read, as the driver's poll wakes for it: its
+    /// descriptor reads ready, or it owes what a call read off its queue ([`FsWatcher::owes`]).
+    fn is_woken(&self) -> bool {
+        // Registered anew each time: a registration says whether the descriptor is ready as it is
+        // made, and one that stands says only that it became so since it was last asked.
+        let mut poll = Poll::new().expect("a poll opens");
+        let watcher = self.watcher.as_fd().as_raw_fd();
+        poll.registry()
+            .register(&mut SourceFd(&watcher), Token(0), Interest::READABLE)
+            .expect("the watcher's descriptor registers");
+        let mut ready = Events::with_capacity(1);
+        poll.poll(&mut ready, Some(Duration::ZERO)).expect("the poll answers");
+        self.watcher.owes() || !ready.is_empty()
     }
 
     fn make_due(&mut self, ahead: &mut Schedule, placed: Placed) {
@@ -418,7 +433,7 @@ impl World {
         let now = self.clock.now;
         let overflowed =
             ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0;
-        let mut watcher_events = std::mem::take(&mut self.queued);
+        let mut watcher_events = Vec::new();
         self.watcher.drain_ready(&mut watcher_events).expect("the watcher drains");
         for watcher_event in watcher_events {
             match watcher_event {
