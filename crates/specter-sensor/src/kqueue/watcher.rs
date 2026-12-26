@@ -38,8 +38,9 @@ const EVENT_BATCH: usize = 64;
 
 /// The flags a bind opens what it watches by. macOS's `O_EVTONLY` asks for event notifications alone,
 /// and holds up no unmount of the volume (xnu `bsd/vfs/vfs_subr.c vflush`); FreeBSD has none, and
-/// opens to read. `O_NONBLOCK`, for a FIFO made at the name in the instant after the look: the open
-/// would otherwise wait for a writer, on the thread every watch is asked on.
+/// opens to read, which does, as its `O_PATH` would. `O_NONBLOCK`, for a FIFO made at the name in
+/// the instant after the look: the open would otherwise wait for a writer, on the thread every watch
+/// is asked on.
 #[cfg(target_os = "macos")]
 const OPEN_FLAGS: libc::c_int = libc::O_EVTONLY | libc::O_NONBLOCK;
 #[cfg(target_os = "freebsd")]

@@ -212,14 +212,17 @@ mod tests {
         assert!(flags.contains(FdFlag::FD_CLOEXEC));
     }
 
-    /// An open follows no link at the name: what the look before it found has left, on the three
-    /// kernels alike, though FreeBSD says it by an errno of its own.
+    /// An open for reading follows no link at the name: what the look before it found has left, on
+    /// the three kernels alike, though FreeBSD says it by an errno of its own. inotify's open reads
+    /// nothing and is of the link itself, which is refused for what it is.
     #[test]
-    fn a_link_met_by_an_open_is_an_absence() {
+    fn a_link_met_by_an_open_is_not_followed() {
         let temp_dir = tempfile::tempdir().unwrap();
         let link = temp_dir.path().join("link");
         symlink(temp_dir.path(), &link).unwrap();
         assert_eq!(open(&link, 0).err(), Some(WatchOutcome::Vanished));
+        #[cfg(target_os = "linux")]
+        assert_eq!(opened(&open(&link, libc::O_PATH).unwrap()), Err(super::UNWATCHABLE_KIND));
     }
 
     /// What a failed call makes a bind answer, by its errno: a read of the name, or of what was
