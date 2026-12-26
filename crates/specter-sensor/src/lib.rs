@@ -74,11 +74,12 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 /// counts is the engine's to decide.
 ///
 /// One thread owns the watcher and makes every call, the engine's and the reactor's: the watcher
-/// keeps no synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`)
-/// registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready` on a watcher with
-/// nothing queued returns nothing, so a reactor may drain at every wake. The trait itself is
-/// non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
-/// coordination lives in the reactor (e.g. `mio::Waker`), not on the watcher.
+/// keeps no synchronization. No call waits for a record: a reactor (`mio::Poll`) registers
+/// [`AsFd::as_fd`] in edge-triggered mode to wake for one, and `drain_ready` on a watcher with
+/// nothing queued returns nothing, so a reactor may drain at every wake. A call can still wait, and
+/// that thread with it, for the file system of a name it looks at, and on Linux for the lock of a
+/// directory other programs work in. Cross-thread coordination lives in the reactor (e.g.
+/// `mio::Waker`), not on the watcher.
 ///
 /// # `AsFd` contract
 ///

@@ -2,9 +2,9 @@
 //!
 //! Single-threaded: one thread owns the [`InotifyWatcher`] value and drives every [`Watcher::watch`]
 //! / [`Watcher::unwatch`] / [`Watcher::look`] / [`FsWatcher::drain_ready`] call. The inotify fd is
-//! exposed via [`AsFd`] so a reactor can register it for edge-triggered readiness; `drain_ready` is
-//! non-blocking, and reads all that was queued as it was called, the edge-triggered contract's part
-//! of it.
+//! exposed via [`AsFd`] so a reactor can register it for edge-triggered readiness; `drain_ready`
+//! waits for no record, and reads all that was queued as it was called, the edge-triggered contract's
+//! part of it.
 //!
 //! # Drop semantics
 //!
@@ -204,11 +204,11 @@ impl InotifyWatcher {
     /// Read the queue for a call between two drains ([`Self::read_queue`]): what it takes waits for
     /// the next one.
     ///
-    /// None once one of them has read an overflow. The drain tells it, and on that word the engine
-    /// asks for each watch again and reads each tree afresh, so what is queued since is owed to
-    /// nobody; and writers that fill the queue about as fast as it is read have each call read what
-    /// came during the one before, by which a commit that asks for a large tree held the daemon's
-    /// one thread for seconds.
+    /// It reads nothing once one of them has read an overflow. The drain tells it, and on that word
+    /// the engine asks for each watch again and reads each tree afresh, so what is queued since is
+    /// owed to nobody. And beside writers that fill the queue about as fast as it is read, each call
+    /// would read what came during the one before, and a commit that asks for a large tree hold the
+    /// daemon's one thread for seconds.
     fn read_ahead(&mut self) -> io::Result<()> {
         if self.overflowed {
             return Ok(());
@@ -267,7 +267,7 @@ impl Watcher for InotifyWatcher {
 impl FsWatcher for InotifyWatcher {
     /// inotify queues a record a change, merging one only into an equal record just before it
     /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
-    /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
+    /// `max_queued_events`, 16384 by default: two writers that never pause fill that in some five
     /// milliseconds, and read once a millisecond, never do. An ask reads the queue itself
     /// (`InotifyWatcher::bind`), and a let-go or a look does where a pace has passed since its last
     /// read (`InotifyWatcher::read_when_due`), so no run of them leaves it unread for longer, until

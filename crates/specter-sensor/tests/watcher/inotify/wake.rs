@@ -10,12 +10,12 @@ use mio::{Events, Interest, Poll, Token};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, EntryKind, FsEvent, LookOutcome, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -133,6 +133,54 @@ fn a_drain_comes_back_under_writers_that_never_pause() {
     });
     let read = answered.expect("the drain comes back while they write").expect("drain");
     assert!(read > 0, "it read what they wrote");
+}
+
+/// A drain reads on while it gains on a writer, and leaves next to nothing queued: the backlog it
+/// begins with takes so long to read that the writer adds a hundred records meanwhile, many of which
+/// one that read no further than it found would leave there.
+#[test]
+fn a_drain_reads_on_while_it_gains_on_a_writer() {
+    const BACKLOG: usize = 8_000;
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let files: Vec<File> = (1..=4)
+        .map(|slot| {
+            let path = temp_dir.path().join(format!("f{slot}"));
+            let file = File::create(&path).unwrap();
+            let outcome = watcher.watch(key(slot), &Arc::from(path), ClassSet::CONTENT);
+            assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f{slot}: {outcome:?}");
+            file
+        })
+        .collect();
+    // Two files a hand, written in turn: the kernel merges no record into the one before it.
+    let (written, stop) = (&AtomicUsize::new(0), &AtomicBool::new(false));
+    let write = |file: &File| {
+        file.write_all_at(b"y", 0).unwrap();
+        written.fetch_add(1, Ordering::SeqCst);
+    };
+    let (came, left) = thread::scope(|scope| {
+        scope.spawn(|| {
+            for file in files[2..].iter().cycle().take_while(|_| !stop.load(Ordering::Relaxed)) {
+                write(file);
+                let paused = Instant::now();
+                while paused.elapsed() < Duration::from_micros(20) {
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        let (mut read, mut came, mut left) = (0, 0, 0);
+        for _ in 0..10 {
+            files[..2].iter().cycle().take(BACKLOG).for_each(write);
+            let begun = written.load(Ordering::SeqCst);
+            read += watcher.drain_ready(&mut Vec::new()).unwrap();
+            let ended = written.load(Ordering::SeqCst);
+            came += ended - begun;
+            left += ended.saturating_sub(read);
+        }
+        stop.store(true, Ordering::Relaxed);
+        (came, left)
+    });
+    assert!(left * 10 <= came, "{left} records left of {came} that came while the drains read");
 }
 
 /// A call a run makes of the watcher: an ask, which reads the kernel's queue whatever its name holds,

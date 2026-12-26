@@ -101,6 +101,9 @@ impl WatchedObject {
     /// is told by that note, and its own note then finds nothing moved; an attribute note is metadata
     /// where anything moved, and a write, which moves the status change time, is not. A file the
     /// drain could not stat is judged as though everything moved, and its held stat stands.
+    ///
+    /// A limit: attributes that change between a write's note and its look are seen by that look,
+    /// and their own note then finds nothing moved, so the file is told of for its content alone.
     pub(crate) fn classes(
         &mut self, notes: NoteSet, look: impl FnOnce() -> Option<Metadata>,
     ) -> ClassSet {
