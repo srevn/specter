@@ -63,12 +63,12 @@ use specter_core::{
     ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
     ProofAuthority, ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk,
     Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest,
-    WatchSet, WatchTarget,
+    WatchSet, WatchTarget, WatcherEvent,
 };
 use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
-use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WatcherEvent, WorkerProber};
+use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WorkerProber};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;

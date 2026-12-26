@@ -54,7 +54,9 @@ pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
     ResourceKind, Stamp, UnwatchableKind, diff_dir_pair, diff_leaf, keeping, listing_at, splice,
 };
-pub use watcher::{ClassSet, Departure, FsEvent, LookOutcome, WatchFailure, WatchOutcome, Watcher};
+pub use watcher::{
+    ClassSet, Departure, FsEvent, LookOutcome, WatchFailure, WatchOutcome, Watcher, WatcherEvent,
+};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

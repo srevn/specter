@@ -65,8 +65,8 @@ use crate::driver::WakeHandle;
 use crossbeam::channel::Receiver;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Registry, Token};
-use specter_core::{EffectCompletion, ProbeResponse};
-use specter_sensor::{DefaultWatcher, FsWatcher, WatcherEvent};
+use specter_core::{EffectCompletion, ProbeResponse, WatcherEvent};
+use specter_sensor::{DefaultWatcher, FsWatcher};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::{Duration, Instant};
@@ -545,7 +545,7 @@ mod tests {
             Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
         let drained =
             reactor.poll_and_drain(Some(Duration::ZERO)).expect("non-blocking poll succeeds");
-        assert!(drained.watcher_events.is_empty());
+        assert_eq!(drained.watcher_events, [] as [WatcherEvent; 0]);
         assert!(drained.probe_responses.is_empty());
         assert!(drained.effect_completions.is_empty());
         assert_eq!(drained.signals, [] as [i32; 0]);
@@ -762,14 +762,10 @@ mod tests {
 
         let drained =
             reactor.poll_and_drain(Some(Duration::from_secs(5))).expect("poll succeeds after wake");
-        assert!(
-            matches!(
-                drained.watcher_events.as_slice(),
-                [WatcherEvent::Fs { resource, event: FsEvent::Changed(ClassSet::CONTENT) }]
-                    if *resource == ResourceId::default()
-            ),
-            "{:?}",
-            drained.watcher_events
+        let content = FsEvent::Changed(ClassSet::CONTENT);
+        assert_eq!(
+            drained.watcher_events,
+            [WatcherEvent::Fs { resource: ResourceId::default(), event: content }]
         );
         assert_eq!(drained.probe_responses.len(), 1);
         assert_eq!(drained.effect_completions.len(), 1);

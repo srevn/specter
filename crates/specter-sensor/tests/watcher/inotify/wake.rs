@@ -30,7 +30,7 @@ fn drain_ready_returns_promptly_on_empty_queue() {
     let read = watcher.drain_ready(&mut buf).expect("drain ok");
     let elapsed = start.elapsed();
     assert_eq!(read, 0, "an empty queue holds no record");
-    assert!(buf.is_empty());
+    assert_eq!(buf, [] as [WatcherEvent; 0]);
     assert!(elapsed < Duration::from_millis(50), "drain_ready must not block; took {elapsed:?}");
     drop(watcher);
 }

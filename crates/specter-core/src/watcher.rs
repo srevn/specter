@@ -1,5 +1,6 @@
 //! What a watcher is asked and what it says: a slot's watch put on a name for the classes of change
-//! it hears or let go, a name looked at, what each found there, and what a watch says of its object.
+//! it hears or let go, a name looked at, what each found there, and what it hands over as it is
+//! drained, a watch's word of its object among it.
 
 use crate::ids::ResourceId;
 use crate::prober::ProbeFailure;
@@ -76,6 +77,18 @@ pub enum WatchFailure {
     Unwatchable { errno: i32 },
     /// The watcher's own invariant broke: `EBADF` against its own descriptor.
     Invariant { errno: i32 },
+}
+
+/// What a watcher hands over as it is drained: what a slot's watch said of its object, or that the
+/// kernel dropped notes.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum WatcherEvent {
+    /// `resource`'s watch said `event`.
+    Fs { resource: ResourceId, event: FsEvent },
+    /// The kernel dropped notes, of which slots it does not say: a change may be among them, or a
+    /// watch's departure, so no view and no watch is vouched for across them. inotify says so
+    /// (`IN_Q_OVERFLOW`); kqueue, whose note gathers what fires while it waits, drops none.
+    Overflow,
 }
 
 /// What a slot's watch said of the object it is on: the classes it changed in, or that it left its

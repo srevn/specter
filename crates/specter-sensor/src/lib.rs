@@ -8,19 +8,22 @@
 #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
 compile_error!("specter-sensor requires a watcher: kqueue (macOS / freebsd) or inotify (linux)");
 
-use specter_core::{FsEvent, ProbeRequest, ResourceId, WatchId};
+use specter_core::{ProbeRequest, WatchId};
 use std::io;
 use std::os::fd::AsFd;
 use std::time::Duration;
 
 // Re-exported alongside the traits so a caller names what a watch and a read meet (`WatchFailure`,
 // `ProbeFailure`) via one crate path. The `pub use` doubles as the in-module import the definitions
-// below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries — re-exported
-// so implementors don't have to reach across the `specter_core` crate boundary to name the type.
-// [`SendError`] is the workspace-shared sender error — re-exported so `sensor::SendError` is a stable
-// path for callers. [`Watcher`] is [`FsWatcher`]'s supertrait, which a caller brings into scope to
-// ask a watcher of a concrete type for a watch.
-pub use specter_core::{ProbeFailure, ProbeResponse, SendError, WatchFailure, Watcher};
+// below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries, and
+// `WatcherEvent` what [`FsWatcher::drain_ready`] fills — re-exported so implementors don't have to
+// reach across the `specter_core` crate boundary to name the type. [`SendError`] is the
+// workspace-shared sender error — re-exported so `sensor::SendError` is a stable path for callers.
+// [`Watcher`] is [`FsWatcher`]'s supertrait, which a caller brings into scope to ask a watcher of a
+// concrete type for a watch.
+pub use specter_core::{
+    ProbeFailure, ProbeResponse, SendError, WatchFailure, Watcher, WatcherEvent,
+};
 
 /// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from a read: any a probe
 /// makes, a watcher's look ([`Watcher::look`]), and what a bind reads of its name. `core` may not
@@ -62,24 +65,6 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
             answer => return answer,
         }
     }
-}
-
-/// One observation produced by [`FsWatcher::drain_ready`].
-///
-/// Two variants:
-///
-/// - [`Fs`](Self::Fs) — a per-resource filesystem event. The dominant variant; every watch placed
-///   can produce these.
-/// - [`Overflow`](Self::Overflow) — a kernel-level "events were dropped" signal that has no
-///   `ResourceId` attached: the whole queue's. inotify emits this on `IN_Q_OVERFLOW`; kqueue never
-///   emits it because `EV_CLEAR` coalesces but never silently drops at the kernel level.
-///
-/// The bin lifts each variant into the engine's input vocabulary: `Fs` → `Input::FsEvent`; `Overflow`
-/// → `Input::SensorOverflow`.
-#[derive(Debug, Clone)]
-pub enum WatcherEvent {
-    Fs { resource: ResourceId, event: FsEvent },
-    Overflow,
 }
 
 /// What the reactor asks of a watcher the engine puts its watches through ([`Watcher`]): its
@@ -172,7 +157,8 @@ pub trait FsWatcher: Watcher + AsFd {
     /// most one [`Fs`](WatcherEvent::Fs) event a drain, judged once against what the drain finds of
     /// its object, whatever order the kernel queued them in. The slots' events come in the order
     /// the slots were first named, and an [`Overflow`](WatcherEvent::Overflow) after them, once. A
-    /// slot whose event ends its watch holds none once it is told ([`FsEvent::ends_watch`]).
+    /// slot whose event ends its watch holds none once it is told
+    /// ([`FsEvent::ends_watch`](specter_core::FsEvent::ends_watch)).
     ///
     /// # Errors
     ///
