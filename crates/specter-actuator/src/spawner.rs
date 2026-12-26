@@ -39,6 +39,10 @@ pub(crate) trait Spawner {
     /// stdout the next stage's stdin, and hands each back in stage order; an exec is one stage. Where
     /// stage K fails to spawn, implementations SIGKILL and reap every stage before K and close every
     /// link before returning the error: no zombie, no orphan descriptor.
+    ///
+    /// The error's errno is the system's refusal, which the step's ending says
+    /// ([`Termination::Unstarted`](specter_core::Termination::Unstarted)); one with none says that
+    /// the system was never asked, as std's does of an argument that holds a NUL.
     fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>>;
 }
 

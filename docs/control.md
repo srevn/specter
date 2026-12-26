@@ -123,8 +123,8 @@ number in `minted_by`. [States](#states) says what each `STATE` means.
 `FIRES` counts the commands the watch handed out — one a run, or one a
 file for a per-file watch — and `LAST_FIRED` says when it last did; `wait`
 returns at that moment, before they run. `LAST_RUN` is how the watch's
-last run ended: `ok` where every command it ran exited 0, `failed` where
-any failed (`show` says how), and `-` before a run has ended.
+last run ended: `ok` where none of its commands failed, `failed` where
+any did (`show` says how), and `-` before a run has ended.
 
 `DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
 settled as the watch last left it — its last successful run, an `absorb`,
@@ -471,7 +471,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change, or, where the watch settles again at once, each `settle` as before one. |
-| `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), or `internal` (it could not be started or waited on). The watch runs what they were handed again at its next change. |
+| `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), `unstarted(errno=N)` (the system refused to start it: 2 where its program, or the directory it runs in, is not there, 13 where it may not be run), `unstarted` (its argv could not be filled in: the log says why), or `internal` (the daemon could not wait on it; for `@config`, it refused the file). The watch runs what they were handed again at its next change. |
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `watch_attached` | info, debug for a match | A watch was attached: its name and its number (`id`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |

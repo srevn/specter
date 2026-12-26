@@ -422,10 +422,14 @@ const fn effect_scope_str(scope: EffectScope) -> &'static str {
     }
 }
 
-/// How a command ended, as the `last run` line says it: `exit 1`, `signal 15`, `stopped` or
-/// `internal`. A `tail` field carries the wire's own token (`exit(1)`).
+/// How a command ended, as the `last run` line says it: `could not start: errno 2`, `exit 1`, `signal
+/// 15`, `stopped` or `internal`. A `tail` field carries the wire's own token (`exit(1)`).
 fn ending(ended: Termination) -> impl Display {
     fmt::from_fn(move |f| match ended {
+        Termination::Unstarted { errno: Some(errno) } => {
+            write!(f, "could not start: errno {errno}")
+        }
+        Termination::Unstarted { errno: None } => f.write_str("could not start"),
         Termination::Internal => f.write_str("internal"),
         Termination::Exit { code } => write!(f, "exit {code}"),
         Termination::Signal { signal } => write!(f, "signal {signal}"),
@@ -644,6 +648,8 @@ mod tests {
         };
         let two = NonZeroU32::new(2).expect("two");
         for (last, prose) in [
+            (Termination::Unstarted { errno: Some(2) }, "could not start: errno 2"),
+            (Termination::Unstarted { errno: None }, "could not start"),
             (Termination::Internal, "internal"),
             (Termination::Exit { code: 1 }, "exit 1"),
             (Termination::Signal { signal: 15 }, "signal 15"),

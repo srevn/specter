@@ -7,8 +7,9 @@
 //! A watch's Effects run one at a time, in the order they were submitted: its [`Slot`] holds the
 //! plan whose step runs and, behind it, the Effects that wait. A watch whose slot runs nothing has
 //! an Effect waiting, and waits in `ready_queue` for a permit; a plan's end sends its watch to the
-//! queue's back, so watches take turns where permits are short. The pool coalesces nothing: every
-//! Effect it is handed becomes a plan, and every plan is answered ([`UnansweredEffect`]).
+//! queue's back, so watches take turns where permits are short. The pool coalesces nothing: each
+//! Effect becomes a plan as its turn comes, and every plan is answered ([`UnansweredEffect`]). An
+//! Effect that still waits as the daemon stops becomes none, and goes with the state.
 //!
 //! # Programs, cursors, and accounting
 //!
@@ -17,7 +18,8 @@
 //! spawns, one for an exec) plus explicit `on_ok` / `on_failed` branch targets — dispatch after a
 //! reap is a single [`ProgramOp::target`] lookup on the outcome. The actuator walks the program with
 //! stop-on-failure semantics encoded by the lowering pass (Exec/Pipe `on_failed = Terminate`;
-//! predicate `on_failed` ≠ Terminate so the predicate outcome doesn't propagate).
+//! predicate `on_failed` ≠ Terminate so the predicate outcome doesn't propagate). A step that never
+//! started was not reaped and takes no edge: its plan ends there ([`ActuatorState::spawn`]).
 //!
 //! - **Per plan**: the diff file and a permit, carried by the [`Plan`] from
 //!   [`ActuatorState::start_plan`] to [`ActuatorState::finish`]: nothing gives the permit back
@@ -47,28 +49,9 @@ use std::thread;
 use std::time::SystemTime;
 use tracing::field::display;
 
-/// Why a step could not start. The warn line that synthesises its `Failed` carries it, so an operator
-/// triaging "this predicate took the else-branch unexpectedly" can match it against the cause's own
-/// `error!` line and tell "predicate binary missing" from "predicate exited 1".
-///
-/// **Not part of the engine wire format.** `EffectOutcome::Failed` carries no cause; the dispatch
-/// reads only the op's `on_failed` edge, so a predicate that cannot start and one that exits non-zero
-/// take the same branch.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum SpawnFailureCause {
-    /// A stage's argv / env could not be rendered ([`crate::resolve::ResolveError`]), so no process
-    /// of the step was spawned.
-    Resolver,
-    /// OS-level process spawn failed — [`crate::spawner::Spawner::spawn`] returned an error (ENOENT
-    /// on the binary, EAGAIN, EMFILE, …), having rolled back every stage it had spawned.
-    OsSpawn,
-    /// `thread::Builder::spawn` for the wait thread failed. The step's processes were alive; the
-    /// controller killed them and waited on them before this discriminant surfaces.
-    WaitThread,
-}
-
 /// A step of a plan ended: the pool's own message, from the step's wait thread to the controller.
 /// It names the step's watch, whose slot runs one plan at a time.
+#[derive(Clone, Copy)]
 pub(super) struct ReapedStep {
     watch: WatchId,
     outcome: EffectOutcome,
@@ -193,115 +176,76 @@ impl<'a> ActuatorState<'a> {
         self.pump();
     }
 
-    /// Reap handler — the reaped step's plan takes the edge its outcome selects, then the pump runs:
-    /// a plan that goes on keeps its permit for its next step, and one that ends gives the pump its
-    /// permit.
-    ///
-    /// A reap with no plan running in its slot names nothing: the wait thread of every step is its
-    /// one reporter, so it would mean a reap delivered twice, a controller breach. It is logged and
-    /// dropped, and changes nothing.
-    pub(super) fn on_reap(&mut self, ReapedStep { watch, outcome }: ReapedStep) {
-        match self.take_running(watch) {
-            Some(plan) => {
-                if let Some(next) = self.advance(plan, outcome) {
-                    self.spawn(next);
-                }
-            }
-            None => {
-                tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
+    /// Reap handler: the reaped step's plan takes the edge its outcome selects, on to its next step
+    /// on the permit it holds, or to its end; then the pump runs, for a plan that ended gave its
+    /// permit back.
+    pub(super) fn on_reap(&mut self, reaped: ReapedStep) {
+        if let Some(plan) = self.take_running(reaped) {
+            match plan.op().target(reaped.outcome) {
+                BranchTarget::Continue(step) => self.spawn(Plan { cursor: step.get(), ..plan }),
+                BranchTarget::Terminate => self.finish(plan, reaped.outcome),
+                // "Branch, not guard": a predicate's own outcome never reaches the plan's end.
+                BranchTarget::Escape => self.finish(plan, EffectOutcome::Ok),
             }
         }
         self.pump();
     }
 
-    /// Shutdown-phase reap handler. Ends the plan on the reaped step's outcome — no advance, no
-    /// re-queue, no follow-on pump — and removes its slot, the Effects waiting there with it, so
-    /// phase 3's SIGKILL fan-out won't re-signal an already-reaped step. A reap with no plan running
-    /// is logged and dropped, as in [`Self::on_reap`].
-    pub(super) fn on_reap_drop(&mut self, ReapedStep { watch, outcome }: ReapedStep) {
-        tracing::trace!(id = %watch, ?outcome, "reap drop");
-        let Some(plan) = self.take_running(watch) else {
-            tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
-            return;
-        };
-        self.finish(plan, outcome);
-        self.slots.remove(&watch);
-    }
-
-    fn take_running(&mut self, watch: WatchId) -> Option<Plan> {
-        self.slots.get_mut(&watch)?.running.take().map(|running| running.plan)
-    }
-
-    /// Spawns `plan`'s step at its cursor. A step that cannot start fails there and then, and the
-    /// failure takes the step's edge as a reaped outcome would: on to the step it names, spawned
-    /// the same way, or to the plan's end. Edges point forward, so the loop ends within the program.
-    fn spawn(&mut self, mut plan: Plan) {
-        loop {
-            match self.spawn_step(&plan) {
-                Ok(step) => {
-                    let slot = self
-                        .slots
-                        .get_mut(&plan.effect.watch)
-                        .expect("a plan's slot outlives the plan");
-                    slot.running = Some(RunningPlan { step, plan });
-                    return;
-                }
-                Err(cause) => tracing::warn!(
-                    watch = %plan.effect.watch_name,
-                    file = plan.effect.file().map(display),
-                    step = plan.cursor,
-                    ?cause,
-                    "synthesised EffectOutcome::Failed (the step could not start); dispatching on its on_failed edge",
-                ),
-            }
-            let Some(next) = self.advance(plan, EffectOutcome::Failed(Termination::Internal))
-            else {
-                return;
-            };
-            plan = next;
+    /// [`Self::on_reap`] once the daemon stops: nothing more starts, neither the plan's next step
+    /// nor an Effect that waits, so the plan ends as its step did, whatever the step's edge. A
+    /// predicate with no `else` that the stop ended has one that would end the plan well.
+    pub(super) fn on_reap_drop(&mut self, reaped: ReapedStep) {
+        tracing::trace!(id = %reaped.watch, outcome = ?reaped.outcome, "reap drop");
+        if let Some(plan) = self.take_running(reaped) {
+            self.finish(plan, reaped.outcome);
         }
     }
 
-    /// Takes the edge `outcome` selects out of `plan`'s step: to the step it names, handed back to
-    /// spawn on the plan's own permit, or to the plan's end.
-    #[must_use]
-    fn advance(&mut self, mut plan: Plan, outcome: EffectOutcome) -> Option<Plan> {
-        let outcome = match plan.op().target(outcome) {
-            BranchTarget::Terminate => outcome,
-            // "Branch, not guard": a predicate's own outcome never reaches the plan's end.
-            BranchTarget::Escape => EffectOutcome::Ok,
-            BranchTarget::Continue(step) => {
-                plan.cursor = step.get();
-                return Some(plan);
-            }
-        };
-        let watch = plan.effect.watch;
-        self.finish(plan, outcome);
-        self.reopen(watch);
-        None
+    /// The plan whose step `reaped` names, taken out of its slot. Where none runs there the report
+    /// names nothing: a step's wait thread is its one reporter, so it was delivered twice, a
+    /// controller breach, logged and dropped.
+    fn take_running(&mut self, ReapedStep { watch, outcome }: ReapedStep) -> Option<Plan> {
+        let running = self.slots.get_mut(&watch).and_then(|slot| slot.running.take());
+        if running.is_none() {
+            tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
+        }
+        running.map(|running| running.plan)
     }
 
-    /// Ends `plan` with `outcome`, the one place a plan ends: its diff file is unlinked, its
-    /// completion sent and its permit given back. Its slot is the caller's.
-    fn finish(&self, plan: Plan, outcome: EffectOutcome) {
+    /// Spawns `plan`'s step at its cursor. One that never started, or got no thread to wait on it,
+    /// ends the plan there, whatever edge its failure has: a predicate that gave no answer has said
+    /// neither yes nor no.
+    fn spawn(&mut self, plan: Plan) {
+        match self.spawn_step(&plan) {
+            Ok(step) => {
+                let slot = self
+                    .slots
+                    .get_mut(&plan.effect.watch)
+                    .expect("a plan's slot outlives the plan");
+                slot.running = Some(RunningPlan { step, plan });
+            }
+            Err(ended) => self.finish(plan, EffectOutcome::Failed(ended)),
+        }
+    }
+
+    /// Ends `plan` with `outcome`, the one place a plan ends: its diff file is unlinked; its slot
+    /// goes, or, where Effects wait there, its watch rejoins the queue's back; its completion is
+    /// sent, and its permit given back.
+    fn finish(&mut self, plan: Plan, outcome: EffectOutcome) {
         let Plan { effect, diff, permit, unanswered, .. } = plan;
         // Unlinked before the completion is sent: on a watch that holds the temp dir, the unlink is
         // then an event of the run, not one after it.
         drop(diff);
+        let slot = self.slots.get(&effect.watch).expect("a plan's slot outlives the plan");
+        if slot.pending.is_empty() {
+            self.slots.remove(&effect.watch);
+        } else {
+            self.ready_queue.push_back(effect.watch);
+        }
         // A closed sink means the engine is gone; the run sees it through its own exits and stops.
         let _ = self.engine.send(EffectCompletion::new(&effect, outcome));
         unanswered.disarm();
         drop(permit);
-    }
-
-    /// The slot of a plan that ran to its end rejoins the queue's back where Effects wait, or goes.
-    fn reopen(&mut self, watch: WatchId) {
-        let slot = self.slots.get(&watch).expect("a plan's slot outlives the plan");
-        if slot.pending.is_empty() {
-            self.slots.remove(&watch);
-        } else {
-            self.ready_queue.push_back(watch);
-        }
     }
 
     /// While a permit is free, starts the oldest Effect of the watch at the queue's front.
@@ -320,10 +264,9 @@ impl<'a> ActuatorState<'a> {
         }
     }
 
-    /// Starts `effect`'s plan on `permit`, which it holds to its end: its diff file is written before
-    /// the first step spawns, since a step that cannot start may still hand the plan on to a later
-    /// step. A program of no command has no first step: its plan ends there, well, and the permit
-    /// goes back.
+    /// Starts `effect`'s plan on `permit`, which it holds to its end, its diff file written for its
+    /// steps to read. A program of no command has no first step: its plan ends there, well, and the
+    /// permit goes back.
     fn start_plan(&mut self, effect: Effect, permit: Permit) {
         // Before the diff file is written: such a plan has no step to read it.
         if effect.program.ops().is_empty() {
@@ -334,10 +277,7 @@ impl<'a> ActuatorState<'a> {
                 diff: None,
                 permit,
             };
-            let watch = plan.effect.watch;
-            self.finish(plan, EffectOutcome::Ok);
-            self.reopen(watch);
-            return;
+            return self.finish(plan, EffectOutcome::Ok);
         }
         // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
         let (_, base) = resolve::resolve_cwd(&effect);
@@ -371,15 +311,15 @@ impl<'a> ActuatorState<'a> {
 
     /// Spawns `plan`'s step at its cursor and starts the wait thread that reports its end. The caller
     /// installs the plan as its slot's running one before the controller next reads its reap
-    /// receiver, so the thread's `ReapedStep` cannot arrive first. A step that cannot start leaves
-    /// nothing running.
+    /// receiver, so the thread's `ReapedStep` cannot arrive first. An error leaves nothing running,
+    /// and is how the step ended.
     ///
     /// Every stage of the op ([`SpawnBody::stages`](specter_core::program::SpawnBody::stages); an
     /// exec is one) resolves against one `now`, so a pipe's stages agree on `${specter.time}` — the
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
     /// spawns no stage of its step.
-    fn spawn_step(&self, plan: &Plan) -> Result<Arc<Step>, SpawnFailureCause> {
+    fn spawn_step(&self, plan: &Plan) -> Result<Arc<Step>, Termination> {
         let (name, file, index) =
             (&plan.effect.watch_name, plan.effect.file().map(display), plan.cursor);
         let now = SystemTime::now();
@@ -407,11 +347,11 @@ impl<'a> ActuatorState<'a> {
                     %error,
                     "resolver error; aborting step"
                 );
-                SpawnFailureCause::Resolver
+                Termination::Unstarted { errno: None }
             })?;
         let children = self.spawner.spawn(&specs, cwd).map_err(|error| {
             tracing::error!(watch = %name, file, step = index, ?cwd, ?error, "spawn failed");
-            SpawnFailureCause::OsSpawn
+            Termination::Unstarted { errno: error.raw_os_error() }
         })?;
         let step = Arc::new(Step {
             watch: Arc::clone(name),
@@ -451,7 +391,8 @@ impl<'a> ActuatorState<'a> {
             for stage in &step.stages {
                 stage.wait();
             }
-            return Err(SpawnFailureCause::WaitThread);
+            // Its commands started, and ran until they were killed here.
+            return Err(Termination::Internal);
         }
         // Each timer is armed once the wait thread stands, so a step whose timer cannot be armed is
         // left to that thread: it is killed, and its reap fails it. A deadline is the one bound on
@@ -553,7 +494,7 @@ mod tests {
     };
     use crate::{EffectCompleteSender, SendError};
     use crossbeam::channel::{Receiver, bounded, unbounded};
-    use specter_core::testkit::{key, non_zero, true_program};
+    use specter_core::testkit::{key, non_zero, predicate_then_program, true_program};
     use specter_core::{EffectCompletion, EffectOutcome, Termination, WatchId};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -705,21 +646,27 @@ mod tests {
         assert_eq!(rig.started(), [1, 1, 2, 3]);
     }
 
-    /// At shutdown a reap ends its plan on the step's own outcome, short of the last step or not,
-    /// and the slot goes with the Effect waiting behind it.
+    /// Once the daemon stops, a reap ends its plan as its step ended, whatever the step's edge: short
+    /// of the last step, and at a predicate the stop ended, with no `else`, whose edge would end
+    /// the plan well. Nothing starts after it, neither a later step nor the Effect that waits.
     #[test]
-    fn a_reap_at_shutdown_ends_its_plan_and_drops_the_slot() {
-        let rig = Rig::new(2);
-        let (mut state, reaped) = rig.state();
-        let three_steps = steps_program([["/bin/true"]; 3]);
-        state.on_submit(per_file_effect(15, 1, three_steps, Path::new("/")));
-        state.on_submit(per_file_effect(15, 2, true_program(), Path::new("/")));
+    fn a_reap_at_shutdown_ends_its_plan_as_its_step_ended_and_starts_nothing() {
+        let predicate = true_program().ops()[0].body().stages()[0].clone();
+        let conditional = predicate_then_program(predicate.clone(), predicate);
+        let stopped = EffectOutcome::Failed(Termination::Stopped);
+        for (program, ended) in
+            [(steps_program([["/bin/true"]; 3]), EffectOutcome::Ok), (conditional, stopped)]
+        {
+            let rig = Rig::new(2);
+            let (mut state, reaped) = rig.state();
+            state.on_submit(per_file_effect(15, 1, program, Path::new("/")));
+            state.on_submit(per_file_effect(15, 2, true_program(), Path::new("/")));
 
-        state.on_reap_drop(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
+            state.on_reap_drop(rig.reap(&reaped, rig.pid(0), ended));
 
-        assert!(matches!(rig.completion().outcome, EffectOutcome::Ok));
-        assert_eq!(rig.spawner.spawns().len(), 1, "neither a later step nor `pending` spawns");
-        assert!(state.slots.is_empty() && state.ready_queue.is_empty());
+            assert_eq!(rig.completion().outcome, ended);
+            assert_eq!(rig.started(), [1], "neither a later step nor what waits starts");
+        }
     }
 
     /// The diff file is gone by the time its plan's completion is sent: an engine sink that looks

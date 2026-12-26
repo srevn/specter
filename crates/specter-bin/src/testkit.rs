@@ -583,6 +583,38 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 commands: NonZeroU32::new(4).expect("four"),
                 failures: Failures {
                     count: NonZeroU32::new(2).expect("two"),
+                    last: Termination::Unstarted { errno: Some(2) },
+                },
+            },
+            json!({
+                "diag": "run_failed", "level": "warn",
+                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165),
+                "commands": 4, "failed": 2, "last": {"kind": "unstarted", "errno": 2},
+            }),
+            "watch=watch@/srv/d  commands=4  failed=2  last=unstarted(errno=2)",
+        ),
+        (
+            Diagnostic::RunFailed {
+                watch: reference("watch@/srv/d", 164, Some(165)),
+                commands: NonZeroU32::new(4).expect("four"),
+                failures: Failures {
+                    count: NonZeroU32::new(2).expect("two"),
+                    last: Termination::Unstarted { errno: None },
+                },
+            },
+            json!({
+                "diag": "run_failed", "level": "warn",
+                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165),
+                "commands": 4, "failed": 2, "last": {"kind": "unstarted", "errno": null},
+            }),
+            "watch=watch@/srv/d  commands=4  failed=2  last=unstarted",
+        ),
+        (
+            Diagnostic::RunFailed {
+                watch: reference("watch@/srv/d", 164, Some(165)),
+                commands: NonZeroU32::new(4).expect("four"),
+                failures: Failures {
+                    count: NonZeroU32::new(2).expect("two"),
                     last: Termination::Internal,
                 },
             },

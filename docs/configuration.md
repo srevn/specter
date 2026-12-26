@@ -357,7 +357,8 @@ would, and runs nothing more: a command still waiting its turn — a
 per-file watch's next file, a run waiting for a place to start — does not
 run, then or at the next start, which starts from the tree it finds. A
 run whose stopped command was its last says `run_failed … last=stopped`;
-one cut with commands still waiting says nothing.
+one cut with commands still waiting, or between two of its `actions`,
+says nothing.
 
 ### Pipes
 
@@ -403,9 +404,14 @@ else = [{ exec = ["notify-send", "tests failed"] }]
 
 - The predicate exits 0 ⇒ `then` runs, in order, ending at the first
   that fails.
-- The predicate fails (a non-zero exit, a signal, a command that cannot
-  start, or its timeout) ⇒ `else` runs where there is one; without one,
-  the run goes on past the conditional.
+- The predicate fails (a non-zero exit, a signal, or its timeout) ⇒
+  `else` runs where there is one; without one, the run goes on past the
+  conditional.
+- The predicate cannot start (a program misspelt or not installed, a
+  variable that is not set) ⇒ the run fails there, and neither branch
+  runs. To ask whether a program is installed, have a shell ask:
+  `when = { exec = ["sh", "-c", "command -v docker"] }`; whether a
+  variable is set, `when = { exec = ["test", "-n", "${env.NAME:-}"] }`.
 - The predicate carries its own `timeout` inside `when`; the action
   itself does not accept a top-level `timeout`.
 - `then` and `else` are full recursive action arrays — nested

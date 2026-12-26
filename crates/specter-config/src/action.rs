@@ -63,9 +63,10 @@ pub(crate) enum Action {
     /// Predicate + then-branch + optional else-branch.
     ///
     /// `when` runs first; on Ok the `then` body runs to completion (in order, stop-on-failure); on
-    /// Failed (or spawn failure / resolver failure) the `otherwise` body runs (if `Some`), or the
-    /// conditional is skipped entirely (if `None`). The predicate's own Failed outcome does NOT
-    /// propagate to plan terminus — the conditional is a branch, not a guard.
+    /// Failed the `otherwise` body runs (if `Some`), or the conditional is skipped entirely (if
+    /// `None`). The predicate's own Failed outcome does NOT propagate to plan terminus — the
+    /// conditional is a branch, not a guard. A predicate that never started has no outcome to branch
+    /// on: the plan fails there.
     ///
     /// `then` / `otherwise` are `Box<[Action]>` because lowering walks them element-by-element; the
     /// slice doesn't need to survive past the tree's drop.

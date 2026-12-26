@@ -51,9 +51,8 @@ pub struct MockSpawner {
     /// Per pid, the outcome its process ends with at the next signal it is sent, where the test armed
     /// one ([`Self::complete_on_signal`]).
     on_signal: Arc<Mutex<BTreeMap<u32, EffectOutcome>>>,
-    /// If set, every `spawn` returns this error instead of recording the call. Used to test the
-    /// spawn-fail synthesis path.
-    inject_spawn_error: Mutex<Option<io::ErrorKind>>,
+    /// The errno the next `spawn` is refused with, where the test set one ([`Self::refuse_next`]).
+    refusal: Mutex<Option<i32>>,
 }
 
 impl Default for MockSpawner {
@@ -64,7 +63,7 @@ impl Default for MockSpawner {
             signals: Arc::new(Mutex::new(Vec::new())),
             completions: Mutex::new(BTreeMap::new()),
             on_signal: Arc::new(Mutex::new(BTreeMap::new())),
-            inject_spawn_error: Mutex::new(None),
+            refusal: Mutex::new(None),
         }
     }
 }
@@ -105,24 +104,18 @@ impl MockSpawner {
         self.on_signal.lock().unwrap().insert(pid, outcome);
     }
 
-    /// Configure subsequent `spawn` calls to return the given error kind.
-    pub fn inject_spawn_error(&self, kind: io::ErrorKind) {
-        *self.inject_spawn_error.lock().unwrap() = Some(kind);
-    }
-
-    /// Clear any previously-set spawn-error injection.
-    pub fn clear_spawn_error(&self) {
-        *self.inject_spawn_error.lock().unwrap() = None;
+    /// The next `spawn` is refused with `errno`, as the system refuses one, and records nothing;
+    /// those after it spawn.
+    pub fn refuse_next(&self, errno: i32) {
+        *self.refusal.lock().unwrap() = Some(errno);
     }
 }
 
 impl Spawner for MockSpawner {
     fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>> {
-        // Copy out of the lock before checking — Mutex guard's significant Drop should not span the
-        // if-let body.
-        let injected = *self.inject_spawn_error.lock().unwrap();
-        if let Some(kind) = injected {
-            return Err(io::Error::from(kind));
+        let refusal = self.refusal.lock().unwrap().take();
+        if let Some(errno) = refusal {
+            return Err(io::Error::from_raw_os_error(errno));
         }
         let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
         for stage in stages {

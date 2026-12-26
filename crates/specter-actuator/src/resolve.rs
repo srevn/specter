@@ -100,9 +100,8 @@ use std::path::Path;
 use std::time::SystemTime;
 
 /// A stage the resolver cannot render into a command, refused before any process of its step is
-/// spawned. The pool fails the step as `SpawnFailureCause::Resolver` — "argv could not be rendered",
-/// beside `SpawnFailureCause::OsSpawn`'s "binary could not be exec'd" — so its outcome is
-/// `Failed(Termination::Internal)`, routed on the op's `on_failed` edge like any failure.
+/// spawned. The system is never asked for the step, so it ends
+/// [`specter_core::Termination::Unstarted`] with no errno.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) enum ResolveError {
     /// `${env.<NAME>}` references an unset env var with no default literal. The captured snapshot

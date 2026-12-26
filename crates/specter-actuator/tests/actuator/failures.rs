@@ -17,7 +17,8 @@ fn non_existent_command_returns_failed() {
         &std::env::temp_dir(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
-    assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
+    let ended = Termination::Unstarted { errno: Some(libc::ENOENT) };
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(ended));
     harness.shutdown();
 }
 
@@ -59,7 +60,8 @@ fn nonexistent_cwd_returns_failed() {
         Path::new("/this/path/does/not/exist"),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
-    assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
+    let ended = Termination::Unstarted { errno: Some(libc::ENOENT) };
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(ended));
     harness.shutdown();
 }
 
@@ -73,6 +75,7 @@ fn empty_argv_returns_failed() {
         &std::env::temp_dir(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
-    assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
+    let ended = Termination::Unstarted { errno: None };
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(ended));
     harness.shutdown();
 }

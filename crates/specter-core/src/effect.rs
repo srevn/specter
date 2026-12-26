@@ -105,13 +105,17 @@ pub enum EffectOutcome {
     Failed(Termination),
 }
 
-/// How a failed step ended: by its process's own exit or signal, by the daemon's stop, or by the
-/// actuator's failure to run or wait on it. A pipe ends as its rightmost failed stage ended.
+/// How a failed step ended: by its process's own exit or signal, by the daemon's stop, or by none
+/// of them. A pipe ends as its rightmost failed stage ended.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Termination {
-    /// A resolver or spawn failure, a wait that failed or panicked, or a synthesised plan outcome —
-    /// no exit code and no signal.
+    /// It could not be started. The system refused a command of it with `errno`, the operator's
+    /// context and never a switch; with none the system was never asked, for one that could not be
+    /// rendered.
+    Unstarted { errno: Option<i32> },
+    /// The daemon's own word, where no process's end says how: of a step it started and could not
+    /// wait on, or of a run it performs itself.
     Internal,
     /// Exited with a non-zero `code`.
     Exit { code: i32 },

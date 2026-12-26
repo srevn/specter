@@ -670,30 +670,16 @@ mod tests {
         assert_eq!(harness.spawner.spawns().len(), 1);
     }
 
-    // ---------- failure synthesis ----------
-
-    #[test]
-    fn spawn_failure_synthesizes_failed_outcome() {
-        let mut harness = Harness::new(non_zero(4));
-        harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        harness.submit(per_file_effect(1, 1, true_program(), Path::new("/")));
-        let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
-        // No actual spawn was recorded (inject_spawn_error short-circuits).
-        assert_eq!(harness.spawner.spawns(), [] as [SpawnRecord; 0]);
-        harness.shutdown();
-    }
+    // ---------- refused starts ----------
 
     #[test]
     fn spawn_failure_releases_permit() {
         // After a spawn failure the permit must be released — otherwise subsequent submits would
         // never spawn.
         let mut harness = Harness::new(non_zero(1));
-        harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
+        harness.spawner.refuse_next(libc::ENOENT);
         harness.submit(per_file_effect(1, 1, true_program(), Path::new("/")));
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        // Clear the injection; submit again — should spawn.
-        harness.spawner.clear_spawn_error();
         harness.submit(per_file_effect(2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
@@ -708,10 +694,9 @@ mod tests {
         // After a spawn failure on watch 7's Effect 1, its Effect 2 must spawn promptly: the failed
         // plan's end frees its slot for the next Effect.
         let mut harness = Harness::new(non_zero(4));
-        harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
+        harness.spawner.refuse_next(libc::ENOENT);
         harness.submit(per_file_effect(7, 1, true_program(), Path::new("/")));
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        harness.spawner.clear_spawn_error();
         harness.submit(per_file_effect(7, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
@@ -929,9 +914,8 @@ mod tests {
         harness.shutdown();
     }
 
-    /// Multi-step plan under shutdown drop policy: step 0 reaps under `Drop` policy, no advance,
-    /// terminal arm emits the reaped outcome — `Stopped`, for shutdown told it to stop before it
-    /// exited 0. Subsequent steps are abandoned.
+    /// A plan ends with the step that runs as the daemon stops: told to stop, the step ends `Stopped`
+    /// though it exits 0, and no later step spawns.
     #[test]
     fn shutdown_mid_plan_abandons_remaining_steps() {
         let mut harness = Harness::new(non_zero(4));
@@ -951,13 +935,10 @@ mod tests {
         harness.join.take().unwrap().join().expect("controller join");
         waiter.join().unwrap();
 
-        // The shutdown reap path uses Drop policy: step 0's reap emits its EffectComplete, and the
-        // later steps never spawn.
         let received: Vec<_> = harness.engine_in.try_iter().collect();
         assert_eq!(received.len(), 1, "exactly one EffectComplete from drained step 0");
         assert_eq!(received[0].outcome, EffectOutcome::Failed(Termination::Stopped));
-        // Total spawns: 1 (only step 0 — no step 1 under Drop).
-        assert_eq!(harness.spawner.spawns().len(), 1);
+        assert_eq!(harness.spawner.spawns().len(), 1, "no later step spawns");
     }
 
     // ---------- ${env.<NAME>} strict + default ----------
@@ -974,8 +955,8 @@ mod tests {
         )
     }
 
-    /// Strict-unset: an Effect that references an unset env var with no default terminates the plan
-    /// with `EffectOutcome::Failed` before any spawn happens — the resolver fails fast.
+    /// Strict-unset: a step that references an unset env var with no default never starts, and no
+    /// errno says why: the system is not asked for it.
     #[test]
     fn env_var_unset_no_default_terminates_plan_failed_before_spawn() {
         let mut harness = Harness::new(non_zero(4));
@@ -986,8 +967,8 @@ mod tests {
             Path::new("/"),
         ));
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
-        // Resolver failed before the spawner was reached.
+        let ended = Termination::Unstarted { errno: None };
+        assert_eq!(completions[0].outcome, EffectOutcome::Failed(ended));
         assert!(harness.spawner.spawns().is_empty(), "no spawn recorded for unresolved env");
         harness.shutdown();
     }
@@ -1135,17 +1116,16 @@ mod tests {
 
     /// Build a program for `when=W; then=[T]; else=[E]`: three ops in CFG-shape.
     ///
-    /// - op 0: predicate `W` — `on_ok = Continue(1)` (then), `on_failed = Continue(2)` (else).
+    /// - op 0: predicate `W`, its argv the one part `when` — `on_ok = Continue(1)` (then),
+    ///   `on_failed = Continue(2)` (else).
     /// - op 1: then-Exec `T` — `on_ok = Escape` (skip else), `on_failed = Terminate`.
     /// - op 2: else-Exec `E` — `on_ok = Escape`, `on_failed = Terminate`.
     fn predicate_then_else(
-        when_label: &str, then_label: &str, else_label: &str,
+        when: ArgPart, then_label: &str, else_label: &str,
     ) -> Arc<ActionProgram> {
         let mut builder = ProgramBuilder::new();
-        let predicate = builder.emit(SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal(when_label)])],
-            Duration::MAX,
-        )));
+        let predicate = builder
+            .emit(SpawnBody::Exec(ExecAction::new([ArgTemplate::new([when])], Duration::MAX)));
         // then enters at cursor 1
         let then_first = builder.continue_to_next();
         builder.patch_on_ok(predicate, then_first).unwrap();
@@ -1173,7 +1153,7 @@ mod tests {
     #[test]
     fn predicate_ok_spawns_then_branch_and_terminates_ok() {
         let mut harness = Harness::new(non_zero(4));
-        let program = predicate_then_else("/bin/check", "/bin/then", "/bin/else");
+        let program = predicate_then_else(ArgPart::literal("/bin/check"), "/bin/then", "/bin/else");
         harness.submit(per_file_effect(1, 1, program, Path::new("/")));
 
         // Predicate (cursor 0) spawns first.
@@ -1201,7 +1181,7 @@ mod tests {
     #[test]
     fn predicate_failed_spawns_else_branch_outcome_does_not_propagate() {
         let mut harness = Harness::new(non_zero(4));
-        let program = predicate_then_else("/bin/check", "/bin/then", "/bin/else");
+        let program = predicate_then_else(ArgPart::literal("/bin/check"), "/bin/then", "/bin/else");
         harness.submit(per_file_effect(2, 1, program, Path::new("/")));
 
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
@@ -1286,113 +1266,28 @@ mod tests {
         harness.shutdown();
     }
 
-    /// Predicate spawn failure routes through the same dispatch as a natural Failed reap — the
-    /// predicate's outcome does NOT propagate to plan terminus.
-    ///
-    /// Deterministic shape: a no-else conditional whose predicate spawn-fails (via injected
-    /// `ErrorKind::NotFound`). The dispatch at cursor 0 sees the predicate op's synth-Failed outcome
-    /// and reads `op.target(&Failed) = on_failed = Escape` (the no-else "branch, not guard" elision),
-    /// so the plan terminates with `EffectOutcome::Ok`. Short-circuiting spawn-failure straight to
-    /// terminus would emit `EffectComplete::Failed` instead; the Ok outcome here is the
-    /// no-propagation invariant in observable form.
-    ///
-    /// Zero spawns are recorded — the injection short-circuits `MockSpawner::spawn` before the
-    /// `SpawnRecord` push.
+    /// A predicate that never started has said neither yes nor no, whether the system refused it or
+    /// was never asked for it, a variable it names not being set: its plan fails there, and neither
+    /// branch runs.
     #[test]
-    fn predicate_spawn_failure_does_not_propagate_no_else() {
-        let mut harness = Harness::new(non_zero(4));
-        let program = predicate_then_no_else("/bin/check", "/bin/then");
-        harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        harness.submit(per_file_effect(4, 1, program, Path::new("/")));
+    fn a_predicate_that_never_started_fails_its_plan_and_runs_no_branch() {
+        let unset =
+            ArgPart::EnvVar { name: "UNSET_VAR_AVOID_AMBIENT_COLLISION".into(), default: None };
+        for (when, refusal) in [(ArgPart::literal("/bin/check"), Some(libc::ENOENT)), (unset, None)]
+        {
+            let mut harness = Harness::new(non_zero(4));
+            if let Some(errno) = refusal {
+                harness.spawner.refuse_next(errno);
+            }
+            let program = predicate_then_else(when, "/bin/then", "/bin/else");
+            harness.submit(per_file_effect(4, 1, program, Path::new("/")));
 
-        let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(
-            matches!(completions[0].outcome, EffectOutcome::Ok),
-            "predicate spawn-failure must terminate Ok via dispatch; got {:?}",
-            completions[0],
-        );
-        assert!(
-            harness.spawner.spawns().is_empty(),
-            "no spawn recorded — both injection short-circuits before push",
-        );
-        harness.shutdown();
-    }
-
-    /// Predicate **resolver-failure** with an else-branch present cascades to else; the resolver's
-    /// [`crate::resolve::ResolveError`] takes the same dispatch as a natural Failed reap and a
-    /// spawn-failure.
-    ///
-    /// Shape: `when` references `${env.MISSING}` (no default) against an empty [`EnvSnapshot`]; the
-    /// resolver returns `UnsetEnvVar` before any process spawns. The actuator synthesises `Failed`
-    /// at cursor 0 → predicate op's `on_failed` resolves to `Continue(2)` (the else-branch's first
-    /// op) → spawn the else-branch (literal `/bin/else`).
-    ///
-    /// **Why this is a distinct test from [`predicate_spawn_failure_does_not_propagate_no_else`]**:
-    /// resolver failure short-circuits in [`crate::resolve::resolve_stage`] before `Spawner::spawn`
-    /// is reached at all (different code path from OS-level spawn-failure). And **why distinct from
-    /// [`predicate_failed_spawns_else_branch_outcome_does_not_propagate`]**: that test reaps a
-    /// natural Failed from a real spawn; this test has zero predicate spawns recorded — the
-    /// synth-Failed dispatch must work without any step running at cursor 0. Together they pin "the
-    /// dispatch loop is uniform on bytecode shape" across all three Failed-at-cursor-0 sources.
-    #[test]
-    fn predicate_resolver_failure_cascades_to_else_branch() {
-        // Three-op CFG: predicate(${env.MISSING}) → on_ok = Continue(1) (then), on_failed =
-        // Continue(2) (else). Then-Exec on_ok = Escape, on_failed = Terminate. Else-Exec on_ok =
-        // Escape, on_failed = Terminate.
-        let program = {
-            let mut builder = ProgramBuilder::new();
-            let predicate = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::EnvVar {
-                    name: CompactString::new("MISSING"),
-                    default: None,
-                }])],
-                Duration::MAX,
-            )));
-            let then_first = builder.continue_to_next();
-            builder.patch_on_ok(predicate, then_first).unwrap();
-            let then_handle = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/then")])],
-                Duration::MAX,
-            )));
-            let else_first = builder.continue_to_next();
-            builder.patch_on_failed(predicate, else_first).unwrap();
-            builder.patch_on_ok(then_handle, BranchTarget::Escape).unwrap();
-            builder.patch_on_failed(then_handle, BranchTarget::Terminate).unwrap();
-            let else_handle = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/else")])],
-                Duration::MAX,
-            )));
-            builder.patch_on_ok(else_handle, BranchTarget::Escape).unwrap();
-            builder.patch_on_failed(else_handle, BranchTarget::Terminate).unwrap();
-            Arc::new(builder.build().unwrap())
-        };
-        let mut harness = Harness::new(non_zero(4));
-        harness.submit(per_file_effect(5, 1, program, Path::new("/")));
-
-        // The else-branch spawn must be the only spawn recorded — the predicate's resolver-failure
-        // short-circuits before any `MockSpawner::spawn` call.
-        let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
-        assert_eq!(
-            spawns.len(),
-            1,
-            "exactly one spawn recorded (the else-branch); predicate's resolver-failure \
-             must not reach the spawner",
-        );
-        assert_eq!(
-            spawns[0].argv,
-            vec!["/bin/else".to_string()],
-            "the spawn is the else-branch, not the then-branch (cursor 1 was skipped)",
-        );
-        harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
-
-        let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(
-            matches!(completions[0].outcome, EffectOutcome::Ok),
-            "plan terminates Ok — predicate's resolver-failure does not propagate; \
-             got {:?}",
-            completions[0],
-        );
-        harness.shutdown();
+            let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
+            let ended = Termination::Unstarted { errno: refusal };
+            assert_eq!(completions[0].outcome, EffectOutcome::Failed(ended));
+            assert_eq!(harness.spawner.spawns(), [], "neither branch runs");
+            harness.shutdown();
+        }
     }
 
     /// Multi-instruction plan with a conditional in the middle: `[Exec(A), Predicate(B), Exec(C)]`
@@ -1499,25 +1394,6 @@ mod tests {
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert_eq!(completions.len(), 1, "exactly one EffectComplete per pipe");
         assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
-        harness.shutdown();
-    }
-
-    /// Pipe spawn fails: the actuator routes through the standard
-    /// `SpawnError::Failed(SpawnFailureCause::OsSpawn)` path and emits one Failed completion. No
-    /// spawns are recorded against the mock (the injected error short-circuits before stages are
-    /// minted).
-    #[test]
-    fn pipe_spawn_failure_terminates_plan_failed() {
-        let program = pipe_program([["/bin/a"], ["/bin/b"]]);
-
-        let mut harness = Harness::new(non_zero(4));
-        harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        harness.submit(per_file_effect(52, 1, program, Path::new("/")));
-        let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
-        // No stages recorded — the injected error short-circuits `MockSpawner::spawn` before it
-        // records a stage.
-        assert_eq!(harness.spawner.spawns().len(), 0, "no stages recorded when pipe spawn fails");
         harness.shutdown();
     }
 

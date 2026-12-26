@@ -335,8 +335,8 @@ mod tests {
         }
 
         /// Partial-spawn rollback: stage 0 spawns a long-running `/bin/sleep 30`; stage 1's argv
-        /// points at a nonexistent binary so `Command::spawn` returns ENOENT. The pipe must roll
-        /// back: SIGKILL and reap stage 0 so no zombie remains.
+        /// points at a nonexistent binary, so its spawn is refused. The pipe must roll back, SIGKILL
+        /// and reap stage 0 so no zombie remains, and answer stage 1's refusal.
         ///
         /// **Timing assertion.** The test verifies the call returns in well under the 30-second sleep
         /// window — the only way is if the rollback's SIGKILL took effect before returning. We don't
@@ -346,8 +346,6 @@ mod tests {
         fn pipe_partial_spawn_failure_rolls_back_prior_stages() {
             let spawner = OsSpawner { open_file_limit: None };
             let sleeper = stage(&["/bin/sleep", "30"]);
-            // ENOENT — exec(2) returns ENOENT, std::process::Command surfaces it as io::Error with
-            // kind NotFound. Use a path that's guaranteed not to exist on any sane host.
             let missing = stage(&["/no/such/binary/specter-pipe-test"]);
             let stages = [sleeper, missing];
             let cwd = Path::new("/tmp");
@@ -356,10 +354,8 @@ mod tests {
             let result = spawner.spawn(&stages, cwd);
             let elapsed = start.elapsed();
 
-            assert!(result.is_err(), "stage-1 spawn must fail and propagate");
-            // ENOENT manifests as io::ErrorKind::NotFound from std's spawn (or kind Other on older
-            // Rust). We don't pin the exact kind — what matters is that the call returns an Err and
-            // that the rollback completed inside it.
+            let refusal = result.err().and_then(|error| error.raw_os_error());
+            assert_eq!(refusal, Some(libc::ENOENT), "stage 1's own refusal, past the rollback");
             assert!(
                 elapsed < Duration::from_secs(5),
                 "rollback must complete inside the call, not wait for sleep to exit naturally \

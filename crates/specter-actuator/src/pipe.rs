@@ -34,7 +34,7 @@ pub(crate) fn wait(step: &Step) -> EffectOutcome {
                 },
             );
             if let Err(error) = started {
-                return fail_unstarted(step, index, &error);
+                return fail_unwaited(step, index, &error);
             }
         }
         // The stage threads hold the only senders left, so the loop ends with the last report.
@@ -93,17 +93,17 @@ impl Pipefail {
     }
 }
 
-/// Ends a pipe whose stage `unstarted` got no thread to wait on it, nor did the stages after it.
-/// Every stage is killed, so each stage thread already started returns, and the stages no thread
-/// waits on are waited on here. The pipe ends `Internal`, as a step does whose own wait thread failed
-/// to start.
-fn fail_unstarted(step: &Step, unstarted: usize, error: &io::Error) -> EffectOutcome {
+/// Ends a pipe whose stage `unwaited` got no thread to wait on it, nor did the stages after it. Every
+/// stage is killed, so each stage thread already started returns, and the stages no thread waits on
+/// are waited on here. The pipe ends `Internal`, as a step does whose own wait thread failed to
+/// start.
+fn fail_unwaited(step: &Step, unwaited: usize, error: &io::Error) -> EffectOutcome {
     let file = step.file.as_ref().map(display);
     tracing::error!(
         watch = %step.watch,
         file,
         step = step.index,
-        stage = unstarted,
+        stage = unwaited,
         ?error,
         "pipe stage thread spawn failed; killing the pipe"
     );
@@ -119,7 +119,7 @@ fn fail_unstarted(step: &Step, unstarted: usize, error: &io::Error) -> EffectOut
             );
         }
     }
-    for stage in &step.stages[unstarted..] {
+    for stage in &step.stages[unwaited..] {
         stage.wait();
     }
     EffectOutcome::Failed(Termination::Internal)

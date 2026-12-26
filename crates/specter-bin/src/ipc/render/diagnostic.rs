@@ -253,10 +253,13 @@ fn watch_failure_token(failure: WatchFailure) -> impl Display {
     })
 }
 
-/// One token, as a line's field takes it: `internal`, `exit(3)`, `signal(15)`, `stopped`. `show`
-/// says a last run's ending its own way (`exit 3`).
+/// One token, as a line's field takes it: `unstarted(errno=2)`, `unstarted` where the system was
+/// never asked, `internal`, `exit(3)`, `signal(15)`, `stopped`. `show` says a last run's ending its
+/// own way (`exit 3`).
 fn termination_token(ended: Termination) -> impl Display {
     fmt::from_fn(move |f| match ended {
+        Termination::Unstarted { errno: Some(errno) } => write!(f, "unstarted(errno={errno})"),
+        Termination::Unstarted { errno: None } => f.write_str("unstarted"),
         Termination::Internal => f.write_str("internal"),
         Termination::Exit { code } => write!(f, "exit({code})"),
         Termination::Signal { signal } => write!(f, "signal({signal})"),
