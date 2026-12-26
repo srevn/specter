@@ -130,8 +130,7 @@ macro_rules! monotonic_id {
         }
 
         impl $name {
-            /// Inner `u64` representation, exposed for the formatting paths that need it (env vars,
-            /// temp file names). Not a construction surface — use [`From<u64>`] for that.
+            /// Inner `u64` representation. Not a construction surface — use [`From<u64>`] for that.
             #[must_use]
             #[inline]
             pub const fn as_u64(self) -> u64 {
@@ -151,9 +150,8 @@ monotonic_id! {
     /// Per-[`Effect`](crate::effect::Effect) correlation token.
     ///
     /// Engine-monotonic. Pairs each Effect dispatch with the actuator's
-    /// [`EffectCompletion`](crate::effect::EffectCompletion) echo, and is routed through the
-    /// actuator's resolver as the `$SPECTER_CORRELATION` env value and into the per-Effect diff temp
-    /// file name.
+    /// [`EffectCompletion`](crate::effect::EffectCompletion) echo, and is what the Effect's command
+    /// reads as `$SPECTER_CORRELATION`.
     CorrelationId
 }
 

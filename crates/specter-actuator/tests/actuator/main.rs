@@ -13,18 +13,8 @@ use specter_actuator::testkit::EngineIn;
 use specter_actuator::{RunWiring, SubprocessActuator};
 use specter_core::{Effect, EffectCompletion};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-
-/// Process-wide monotonic correlation counter for tests. Production correlations come from the
-/// engine; tests need their own unique stream so parallel tests within one binary don't collide on
-/// the actuator's `(pid, correlation)`-keyed tmp file path.
-static NEXT_CORRELATION: AtomicU64 = AtomicU64::new(0xdead_0000);
-
-fn next_correlation() -> u64 {
-    NEXT_CORRELATION.fetch_add(1, Ordering::SeqCst)
-}
 
 struct Harness {
     effects_tx: Sender<Effect>,

@@ -2,7 +2,7 @@
 //! upstream of it, the stages after it read what it wrote, and the pipe ends as its rightmost failed
 //! stage did. `pipe::tests` pins the same rule over stub stages.
 
-use super::{Harness, next_correlation};
+use super::Harness;
 use specter_actuator::testkit::{per_file_effect, pipe_program};
 use specter_core::testkit::{key, non_zero};
 use specter_core::{EffectOutcome, Termination};
@@ -18,7 +18,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
     let program =
         pipe_program([vec!["/bin/sleep", "60"], vec!["/bin/sh", "-c", "sleep 2; exit 7"]]);
     let seed: u64 = 0xf1_0001;
-    harness.submit(per_file_effect(seed, next_correlation(), program, Path::new("/tmp")));
+    harness.submit(per_file_effect(seed, 1, program, Path::new("/tmp")));
 
     let start = Instant::now();
     // Generous upper bound: stage 1 exits at ~2s and its failure stops stage 0 at once; anywhere
@@ -42,7 +42,7 @@ fn pipe_drain_all_ok_completes_ok() {
     let mut harness = Harness::new(non_zero(2));
     let program = pipe_program([vec!["/bin/echo", "hi"], vec!["/bin/cat"]]);
     let seed: u64 = 0xf1_0002;
-    harness.submit(per_file_effect(seed, next_correlation(), program, Path::new("/tmp")));
+    harness.submit(per_file_effect(seed, 1, program, Path::new("/tmp")));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(10));
     assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
@@ -64,7 +64,7 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
         vec!["/bin/sh", "-c", "sleep 1; n=$(wc -l); [ $n -eq 500 ]"],
     ]);
     let seed: u64 = 0xf1_0003;
-    harness.submit(per_file_effect(seed, next_correlation(), program, Path::new("/tmp")));
+    harness.submit(per_file_effect(seed, 1, program, Path::new("/tmp")));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(20));
     assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 3 }));
     harness.shutdown();

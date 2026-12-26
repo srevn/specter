@@ -282,23 +282,17 @@ impl<'a> ActuatorState<'a> {
         // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
         let (_, base) = resolve::resolve_cwd(&effect);
         let diff = effect.diff().and_then(|diff| {
-            DiffTempFile::create(
-                &self.actuator.temp_dir,
-                self.actuator.pid,
-                effect.correlation,
-                base,
-                diff,
-            )
-            .inspect_err(|error| {
-                tracing::warn!(
-                    watch = %effect.watch_name,
-                    file = effect.file().map(display),
-                    correlation = %effect.correlation,
-                    ?error,
-                    "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
-                );
-            })
-            .ok()
+            DiffTempFile::create(&self.actuator.temp_dir, self.actuator.pid, base, diff)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        watch = %effect.watch_name,
+                        file = effect.file().map(display),
+                        correlation = %effect.correlation,
+                        ?error,
+                        "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
+                    );
+                })
+                .ok()
         });
         self.spawn(Plan {
             unanswered: UnansweredEffect(effect.correlation),

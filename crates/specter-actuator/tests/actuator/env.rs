@@ -1,6 +1,6 @@
 //! Integration: env vars + argv substitution + tmp diff file.
 
-use super::{Harness, next_correlation};
+use super::Harness;
 use specter_actuator::testkit::{file_effect, per_file_effect, steps_program, subtree_effect};
 use specter_core::testkit::{entry_path, non_zero};
 use specter_core::{CorrelationId, Effect, EffectOutcome, EffectTarget, ResourceKind};
@@ -112,7 +112,7 @@ fn child_receives_specter_created_newline_separated() {
     harness.submit(file_effect(
         "a.rs",
         &[("a.rs", 1), ("src/b.rs", 2)],
-        next_correlation(),
+        1,
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     ));
@@ -137,12 +137,10 @@ fn child_receives_specter_diff_path_when_diff_present() {
         out = out_path.display(),
     );
     let mut harness = Harness::new(non_zero(2));
-    // Use a per-test unique correlation to avoid colliding on the tmp file path with parallel-running
-    // tests in the same binary (path = `specter-{pid}-{corr}.diff`; pid is shared per-binary).
     harness.submit(file_effect(
         "a.rs",
         &[("a.rs", 7)],
-        next_correlation(),
+        1,
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     ));
@@ -165,7 +163,7 @@ fn child_of_a_watched_file_reads_its_own_entry_by_its_name() {
     let script = format!("cat \"$SPECTER_DIFF_PATH\" > {out}", out = out_path.display());
     let program = steps_program([["/bin/sh", "-c", script.as_str()]]);
     // A fire that created the file itself, its diff handed to a subtree Effect on the file.
-    let created = file_effect("", &[("", 7)], next_correlation(), program, &file);
+    let created = file_effect("", &[("", 7)], 1, program, &file);
     let mut harness = Harness::new(non_zero(2));
     harness.submit(Effect {
         anchor_kind: ResourceKind::File,
@@ -209,7 +207,7 @@ fn temp_diff_file_cleaned_up_after_completion() {
     harness.submit(file_effect(
         "a",
         &[("a", 1)],
-        next_correlation(),
+        1,
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     ));
@@ -217,9 +215,5 @@ fn temp_diff_file_cleaned_up_after_completion() {
     harness.shutdown();
     let recorded_path = std::fs::read_to_string(&path_record).expect("read path");
     assert!(!recorded_path.is_empty(), "child captured a path");
-    // Wait briefly for the wait thread's cleanup. The shutdown above joins the controller, but the
-    // wait thread runs cleanup before sending Reaped, so by the time EffectComplete arrives the file
-    // is gone.
-    let path = Path::new(&recorded_path);
-    assert!(!path.exists(), "tmp file removed after wait");
+    assert!(!Path::new(&recorded_path).exists(), "the file is gone once its command is answered");
 }

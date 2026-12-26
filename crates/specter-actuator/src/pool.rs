@@ -90,11 +90,9 @@ pub struct SubprocessActuator {
     pub(crate) concurrency: NonZeroUsize,
     /// The operator env captured at startup, read for every `${env.<NAME>}` substitution.
     pub(crate) env_snapshot: EnvSnapshot,
-    /// The operator's `$TMPDIR` captured at startup, where every diff file is written, so the spawn
-    /// path makes no `getenv(TMPDIR)` per Effect.
+    /// The operator's `$TMPDIR` captured at startup, where every diff file is made.
     pub(crate) temp_dir: PathBuf,
-    /// The daemon's pid, in every diff file's name (`specter-{pid}-{correlation:016x}.diff`): the
-    /// child's is not known until after the spawn the file must precede.
+    /// The daemon's pid, in every diff file's name.
     pub(crate) pid: u32,
     /// The grace a stage told to stop is given before it is killed ([`STOP_GRACE`] in production):
     /// its timer's, and shutdown's, whose drains it also bounds.
