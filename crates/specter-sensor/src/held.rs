@@ -73,18 +73,23 @@ impl WatchedObject {
         bind::named(&self.path, self.id)
     }
 
-    /// The name the watch was put on. Asked by inotify alone, as [`Self::has_lost_link`] is: its
-    /// kernel says an unlink before the name goes.
+    /// The name the watch was put on. Asked by inotify alone, as [`Self::may_have_lost_link`] is:
+    /// its kernel says an unlink before the name goes.
     #[cfg(target_os = "linux")]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Whether `metadata`, a look's at the watch's name, counts a link fewer than the file was last
-    /// seen with: one of its names went since, or is going.
+    /// Whether a link of the file may have gone since it was last seen, by `metadata`, a look's at
+    /// the watch's name: it counts fewer, or nothing of the file moved but its status change time,
+    /// which is what one made and one let go since then leave.
     #[cfg(target_os = "linux")]
-    pub(crate) fn has_lost_link(&self, metadata: &Metadata) -> bool {
-        matches!(&self.kind, ObjectKind::File(seen) if metadata.nlink() < seen.links)
+    pub(crate) fn may_have_lost_link(&self, metadata: &Metadata) -> bool {
+        let ObjectKind::File(seen) = &self.kind else {
+            return false;
+        };
+        let new = FileStat::from_metadata(metadata);
+        new.links < seen.links || (new != *seen && new == FileStat { ctime: new.ctime, ..*seen })
     }
 
     /// The classes `notes`, a drain's notes for this watch, stand for — of those its slot is
