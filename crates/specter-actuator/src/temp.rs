@@ -23,18 +23,13 @@
 //! the one filesystem a probe reads). A path is the entry's from the directory the command runs in
 //! ([`crate::resolve::render_relative`]).
 //!
+//! A name is written as it is: one that holds a `\n` or a `\t`, which the sensor's walk takes like
+//! any byte but `/` and NUL, breaks the lines.
+//!
 //! # Its end
 //!
 //! The handle unlinks the file as it drops. A daemon that is killed, or that a second Ctrl-C ends
 //! at once, drops nothing: its files are left, to whatever cleans the temp directory.
-//!
-//! # Embedded-delimiter limitation
-//!
-//! The sensor's walk accepts any filename byte except `/` and NUL — including `\n` and `\t`. Segments
-//! carrying these bytes corrupt both this file's tab-separated format and the resolver's
-//! newline-joined `SPECTER_{CREATED,DELETED,MODIFIED,RENAMED_FROM,RENAMED_TO,EXCLUDED}` env vars.
-//! Operators with such filenames in watched trees should parse `SPECTER_DIFF_PATH` records
-//! defensively (e.g., a NUL-terminated reader) or constrain their watch roots.
 
 use crate::resolve::render_relative;
 use specter_core::{Diff, EntryRef};
@@ -63,8 +58,8 @@ impl DiffTempFile {
     pub(crate) fn create(
         temp_dir: &Path, pid: u32, base: Option<&Path>, diff: &Diff,
     ) -> io::Result<Self> {
-        // A hasher's key is the one thing std draws at random: what nothing hashes to under a new
-        // one is a number nobody can foresee.
+        // The one thing std draws at random is a hasher's key, so the number is the hash of nothing,
+        // `()`, under a new one: nobody can foresee it.
         let number = RandomState::new().hash_one(());
         Self::create_at(temp_dir.join(format!("specter-{pid}-{number:016x}.diff")), base, diff)
     }

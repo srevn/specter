@@ -26,9 +26,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-/// The signal set the bin handles end-to-end: SIGHUP for reload, SIGINT / SIGTERM for shutdown (with
-/// double-tap escalation). Pinned in one place so the registration site ([`crate::app::run`]'s
-/// prologue) and the signal thread's iterator can't drift apart.
+/// The signal set the bin handles end-to-end, which [`SignalPipe::new`] installs and delivers: SIGHUP
+/// for reload, SIGINT / SIGTERM for shutdown (with double-tap escalation).
 pub(crate) const HANDLED_SIGNALS: [i32; 3] = [SIGHUP, SIGINT, SIGTERM];
 
 /// Max gap between two terminations before the second escalates to a hard exit. Operator pressing

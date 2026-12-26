@@ -70,8 +70,8 @@
 //! The env-side surface carries paths alone — inodes and rename pairing live in the line-oriented
 //! `SPECTER_DIFF_PATH` temp file.
 //!
-//! Segments carrying `\n` corrupt the newline-joined value — see [`crate::temp`]'s module-level note
-//! on embedded delimiters.
+//! A name is joined as it is: one that holds a `\n` splits in the value, as it breaks the diff file's
+//! lines ([`crate::temp`]).
 //!
 //! # Single-pass multi-value dispatch
 //!
