@@ -4,12 +4,12 @@ use crate::testkit::assert_invariants;
 use crate::{Engine, Input, ProbeOp, StepOutput, WatchAccount};
 use specter_core::testkit::{Disk, DiskWatcher};
 use specter_core::{
-    Effect, EffectCompletion, EffectOutcome, FsEvent, ProbeOutcome, ProbeRequest, ProbeResponse,
-    StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRequest, WatchSet, WatcherEvent,
+    Effect, EffectCompletion, EffectOutcome, ProbeOutcome, ProbeRequest, ProbeResponse, StateLabel,
+    WatchFailure, WatchId, WatchOutcome, WatchRequest, WatchSet,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,10 @@ use std::time::{Duration, Instant};
 /// are; a read is answered, and a command ends, only where a test says so. It holds no scheduler: a
 /// test steps what it means to step.
 ///
-/// An edit of the disk is told as a kernel tells it: at once ([`Self::edit`]), or by a later drain
-/// ([`Self::disk_mut`], [`Self::drain`]).
+/// An edit of the disk is told as a kernel tells it: at once ([`Self::edit`]), by a later drain
+/// ([`Self::disk_mut`], [`Self::drain`]), or never, its words lost to an overflow
+/// ([`Self::overflow`]). A drain taken in hand ([`DiskWatcher::drain`]) is the test's to order, or
+/// to split over two steps. A test writes no event of its own.
 #[derive(Debug)]
 pub struct Harness {
     engine: Engine,
@@ -78,6 +80,13 @@ impl Harness {
         let events = self.watcher.drain();
         assert!(!events.is_empty(), "no watch heard anything since the last drain");
         self.step(Input::WatcherEvents(events))
+    }
+
+    /// An overflow, told in place of what the watches heard since the last drain
+    /// ([`DiskWatcher::overflow`]).
+    pub fn overflow(&mut self) -> StepOutput {
+        let overflow = self.watcher.overflow();
+        self.step(Input::WatcherEvents(vec![overflow]))
     }
 
     /// The engine, for a reader that takes one: the binary's projections, [`Engine::watches`].
@@ -197,27 +206,6 @@ impl Harness {
         let wanted =
             self.wanted.iter().filter(|request| &*request.name != watch).cloned().collect();
         self.step(Input::Watches(wanted))
-    }
-
-    /// `event`, as the kernel reports it of the watch held at `path` ([`Self::raise`]), stepped as
-    /// a drain of its own.
-    pub fn inject(&mut self, path: impl AsRef<Path>, event: FsEvent) -> StepOutput {
-        let raised = self.raise(path, event);
-        self.step(Input::WatcherEvents(vec![raised]))
-    }
-
-    /// An overflow, told in place of what the watches heard since the last drain
-    /// ([`DiskWatcher::overflow`]).
-    pub fn overflow(&mut self) -> StepOutput {
-        let overflow = self.watcher.overflow();
-        self.step(Input::WatcherEvents(vec![overflow]))
-    }
-
-    /// `event` raised by the watch held at `path` ([`DiskWatcher::raise`]): the test's to step,
-    /// beside what else one drain hands over.
-    #[must_use = "an event raised and never stepped is told to no watch"]
-    pub fn raise(&mut self, path: impl AsRef<Path>, event: FsEvent) -> WatcherEvent {
-        self.watcher.raise(path, event)
     }
 
     /// The watch's read in flight. Panics where none is.
@@ -342,7 +330,7 @@ mod tests {
     use super::Harness;
     use crate::Input;
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
-    use specter_core::{ClassSet, Departure, FsEvent, WatchRequest};
+    use specter_core::WatchRequest;
 
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
@@ -387,32 +375,5 @@ mod tests {
     #[should_panic(expected = "w has no read in flight")]
     fn an_answered_read_is_no_longer_in_flight() {
         let _ = watching().request("w");
-    }
-
-    /// A removal is the last its watch reports, until its slot is asked for again.
-    #[test]
-    #[should_panic(expected = "no watch is held at /w/a")]
-    fn a_change_past_a_watchs_end_is_refused() {
-        let mut harness = watching();
-        harness.inject("/w/a", FsEvent::Gone(Departure::Removed));
-        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
-    }
-
-    /// A directory's watch reports its listing alone: a write to a file under it is said at the file.
-    #[test]
-    #[should_panic(
-        expected = "the watch at /w reports ClassSet(STRUCTURE), never ClassSet(CONTENT)"
-    )]
-    fn a_change_a_directory_never_reports_is_refused() {
-        watching().inject("/w", FsEvent::Changed(ClassSet::CONTENT));
-    }
-
-    /// A watch reports what it is registered for alone.
-    #[test]
-    #[should_panic(
-        expected = "the watch at /w/a reports ClassSet(CONTENT), never ClassSet(METADATA)"
-    )]
-    fn a_change_outside_a_watchs_registration_is_refused() {
-        watching().inject("/w/a", FsEvent::Changed(ClassSet::METADATA));
     }
 }

@@ -616,6 +616,10 @@ impl DiskWatcher {
     /// What the watches heard since the last drain, one event at most a slot, the slots as they were
     /// first heard: each judged against the disk as it stands now, and its watch let go of where
     /// the event ends it ([`FsEvent::ends_watch`]).
+    ///
+    /// Stepped in two parts it stands for two drains of a kernel's only where the first step neither
+    /// lets go of a watch the second part tells of nor has it placed anew: what a watch heard goes
+    /// with it.
     #[must_use = "an event drained and never stepped is told to no watch"]
     pub fn drain(&mut self) -> Vec<WatcherEvent> {
         self.disk.drain()
@@ -627,35 +631,6 @@ impl DiskWatcher {
     pub fn overflow(&mut self) -> WatcherEvent {
         self.disk.notes.clear();
         WatcherEvent::Overflow
-    }
-
-    /// `event` raised by the watch held at `path`, which goes where the event ends it
-    /// ([`FsEvent::ends_watch`]): the test's to step, beside what else one drain hands over. Panics
-    /// where no watch is held there, or where it reports no such change: one in a class it is
-    /// registered for and its object's kind has, a directory's `structure`, a file's `content` and
-    /// `metadata`. A departure is always reported.
-    #[must_use = "an event raised and never stepped is told to no watch"]
-    pub fn raise(&mut self, path: impl AsRef<Path>, event: FsEvent) -> WatcherEvent {
-        let path = path.as_ref();
-        let Some((resource, watch)) = self.held_at(path) else {
-            panic!("no watch is held at {}: no kernel reports there", path.display());
-        };
-        if let FsEvent::Changed(classes) = event {
-            let kind = match watch.stat {
-                EntryStat::Dir(_) => ClassSet::STRUCTURE,
-                EntryStat::File { .. } => ClassSet::CONTENT | ClassSet::METADATA,
-            };
-            let reported = kind & watch.events;
-            assert!(
-                reported.contains(classes),
-                "the watch at {} reports {reported:?}, never {classes:?}",
-                path.display()
-            );
-        }
-        if event.ends_watch() {
-            self.unwatch(resource);
-        }
-        WatcherEvent::Fs { resource, event }
     }
 
     /// The next ask at `path` answers `outcome`, whatever the disk holds there.
@@ -727,7 +702,8 @@ impl DiskWatcher {
     /// What the watch held at `path` is registered for; `None` where none is held there.
     #[must_use]
     pub fn watched(&self, path: impl AsRef<Path>) -> Option<ClassSet> {
-        self.held_at(path.as_ref()).map(|(_, watch)| watch.events)
+        let path = path.as_ref();
+        self.disk.watches.values().find(|watch| *watch.path == *path).map(|watch| watch.events)
     }
 
     /// Each path a watch is held at, beside its object's stat, as it was bound or a drain last
@@ -742,12 +718,6 @@ impl DiskWatcher {
         let mut held: Vec<&Path> = self.bound().map(|(path, _)| path).collect();
         held.sort_unstable();
         held
-    }
-
-    /// The slot whose watch is held at `path`, and what that watch holds.
-    fn held_at(&self, path: &Path) -> Option<(ResourceId, &WatchedObject)> {
-        let mut watches = self.disk.watches.iter().map(|(&resource, watch)| (resource, watch));
-        watches.find(|(_, watch)| *watch.path == *path)
     }
 }
 
