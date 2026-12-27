@@ -184,7 +184,7 @@ impl From<SubtreeScan> for ScanConfig {
     }
 }
 
-/// What a walk reads and the engine's coverage tests: a subtree scan, or a pattern's chain.
+/// What a walk reads: a subtree scan, or a pattern's chain.
 ///
 /// A consumer reads a shape's fields through the named predicates ([`Self::accepts`],
 /// [`Self::accepts_structural`], [`Self::accepts_kinded`], [`Self::descends_into`],
@@ -197,7 +197,7 @@ pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
     Subtree(SubtreeScan),
     /// A chain matched a level at a time below the anchor: an entry at depth `d` is tested by the
-    /// chain's component `d` ([`MatchChain::matches_at`]), and coverage ends at the terminus
+    /// chain's component `d` ([`MatchChain::matches_at`]), and the walk ends at the terminus
     /// ([`MatchChain::terminus_depth`]), where matched directories stay unexplored
     /// (`DirChild::Uncovered`) and matched files are ordinary leaves — the pruned walk observes chain
     /// membership, not subtree content.
@@ -215,9 +215,9 @@ impl ScanConfig {
     /// entry's kind only from its `lstat` calls one on each side of it.
     ///
     /// `Subtree` folds `max_depth`, `hidden` (the entry's own name), `exclude` (its whole path),
-    /// and `pattern` (a file's whole path — directories are always covered; we descend through them);
-    /// `MatchChain` tests the entry's name against its positional component and applies the chain
-    /// kind rule (mid-chain must be Dir; the terminus admits any kind).
+    /// and `pattern` (a file's whole path — a directory passes it, for the walk descends through
+    /// it); `MatchChain` tests the entry's name against its positional component and applies the
+    /// chain kind rule (mid-chain must be Dir; the terminus admits any kind).
     #[must_use]
     pub fn accepts(&self, relative: &ScanPath, kind: ResourceKind) -> bool {
         self.accepts_structural(relative)
@@ -231,11 +231,11 @@ impl ScanConfig {
     /// `false`).
     ///
     /// Exists for the walker, which doesn't know `is_dir` until after the per-dirent `lstat`. Calling
-    /// [`Self::accepts`] there with a guessed kind would either skip a covered Dir (guess `File` +
+    /// [`Self::accepts`] there with a guessed kind would either skip an in-scope Dir (guess `File` +
     /// `pattern.matches == false`) or admit a pattern-violating File (guess `Dir`). Splitting lets
     /// the walker reject out-of-scope dirents pre-`lstat` — saving the syscall on a `target/` tree
     /// in a Cargo project (thousands of excluded dirents) — and gate the kinded half post-`lstat`
-    /// against the known kind. Coverage has `kind` in hand and calls [`Self::accepts`] directly.
+    /// against the known kind.
     ///
     /// **Fold-completeness ratchet.** The `Subtree` arm destructures exhaustively: a new field of
     /// [`SubtreeScan`] is a compile error here until the author decides which half it folds into —
@@ -266,10 +266,10 @@ impl ScanConfig {
 
     /// The kind-dependent half of [`Self::accepts`]: the residual gate that needs to know whether
     /// the entry is a directory. For `Subtree`, the `pattern` arm — files must match the pattern
-    /// when one is set; directories are always covered (the walker descends through them, and
-    /// coverage checks them as intermediate prefixes). For `MatchChain`, the positional kind rule —
-    /// an intermediate chain position names a directory the walk descends through, so a mid-chain
-    /// non-dir is out of scope; the terminus admits any kind (a match terminates there regardless).
+    /// when one is set, and a directory passes it, for the walk descends through it. For
+    /// `MatchChain`, the positional kind rule — an intermediate chain position names a directory
+    /// the walk descends through, so a mid-chain non-dir is out of scope; the terminus admits any
+    /// kind (a match terminates there regardless).
     ///
     /// One home for both consumers: [`Self::accepts`] passes `kind == Dir`, and the walker calls
     /// this directly post-`lstat` with the freshly-observed `is_dir`, so a symlink or a special file,
@@ -284,9 +284,9 @@ impl ScanConfig {
         }
     }
 
-    /// True iff the walk's coverage extends below a directory sitting at `child_depth` (anchor = 0,
-    /// direct child = 1, …) — the recursion-edge decision, distinct from [`Self::accepts`]'s
-    /// per-entry inclusion decision.
+    /// True iff the walk descends below a directory sitting at `child_depth` (anchor = 0, direct
+    /// child = 1, …) — the recursion-edge decision, distinct from [`Self::accepts`]'s per-entry
+    /// inclusion decision.
     ///
     /// The walker supplies `same_device` — its per-dirent observation that the child's device equals
     /// the recursion root's. Whether it *matters* is the shape's policy:
@@ -381,12 +381,6 @@ impl ScanPath {
         if let Some(start) = self.starts.pop() {
             self.path.truncate(start.saturating_sub(1));
         }
-    }
-
-    /// Back to the anchor, the buffers kept.
-    pub fn clear(&mut self) {
-        self.path.clear();
-        self.starts.clear();
     }
 
     /// How many names lie from the anchor down to the entry: the anchor's own entries are at 1.

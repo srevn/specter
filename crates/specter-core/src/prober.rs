@@ -83,9 +83,8 @@ pub struct ProbeRequest {
     pub owner: WatchId,
     pub correlation: ProbeCorrelation,
     /// The path its watch is on: a file anchor's own, or the directory a walk's root lies under,
-    /// from which the walk measures every dirent's place as the engine's coverage measures it.
-    /// Measured from the root instead, an anchor-relative glob would drop an in-scope leaf wherever
-    /// the walk roots below the anchor.
+    /// from which the walk measures every dirent's place. Measured from the root instead, an
+    /// anchor-relative glob would drop an in-scope leaf wherever the walk roots below the anchor.
     pub anchor_path: Arc<Path>,
     pub read: ProbeRead,
 }

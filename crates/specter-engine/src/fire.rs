@@ -3,7 +3,6 @@
 
 use crate::Engine;
 use crate::counter::MonotonicCounter;
-use crate::coverage::is_held;
 use crate::step::Step;
 use crate::watch::{Run, StableReason, Watch, WatchState};
 use smallvec::SmallVec;
@@ -18,10 +17,9 @@ impl Engine {
     /// `id`'s burst concluded by `reason` on a run ([`crate::watch::AnswerVerdict::OwesRun`]), and
     /// the watch is told which it comes to:
     ///
-    /// - before its deadline, a covered descendant that may still run a command, or a run kept past
-    ///   one or past a watch of its name, holds the run back ([`is_held`]): the burst drains, all
-    ///   it read owed still, until nothing holds it, and rests then for the closing read that
-    ///   concludes it again ([`Self::sweep_draining`]);
+    /// - before its deadline, where anything holds the run back ([`Self::holds_back`]), the burst
+    ///   drains, all it read owed still, until nothing does, and rests then for the closing read
+    ///   that concludes it again ([`Self::sweep_draining`]);
     /// - otherwise the run is handed the difference ([`emit`]), and awaited; where that holds no
     ///   file to hand, the burst pins.
     ///
@@ -34,9 +32,7 @@ impl Engine {
             debug_assert!(false, "fire: no watch that holds its anchor (watch = {id:?})");
             return;
         };
-        if !held.is_deadline_reached()
-            && is_held(&self.tree, &self.watches, watch, &mut self.coverage_scratch)
-        {
+        if !held.is_deadline_reached() && self.holds_back(watch) {
             self.lend(id, step, |state, turn| state.drain_burst(turn));
         } else {
             let spawn = &self.watches.parameters(watch).spawn;
@@ -50,8 +46,8 @@ impl Engine {
     }
 
     /// Rest each draining watch ([`crate::watch::Watches::draining`]) that nothing holds
-    /// ([`is_held`]): it rests for its reconfirm read, taken in this tick or the next where its
-    /// window has closed already. The query is the judge, so a call where no hold dropped rests
+    /// ([`Self::holds_back`]): it rests for its reconfirm read, taken in this tick or the next where
+    /// its window has closed already. The query is the judge, so a call where no hold dropped rests
     /// nothing; but it reads every watch for each that drains, which a step that dropped none is
     /// spared ([`Step::hold_dropped`]).
     ///
@@ -64,9 +60,7 @@ impl Engine {
         let reconfirm: SmallVec<[WatchId; 4]> = self
             .watches
             .draining()
-            .filter(|(_, watch)| {
-                !is_held(&self.tree, &self.watches, watch, &mut self.coverage_scratch)
-            })
+            .filter(|(_, watch)| !self.holds_back(watch))
             .map(|(id, _)| id)
             .collect();
         for id in reconfirm {

@@ -1,7 +1,6 @@
 //! The engine's read door: a watch, found by its name, and what it says of itself when asked.
 
 use crate::Engine;
-use crate::coverage::{holding_descendants, holding_runs};
 use crate::tree::ClaimKey;
 use crate::watch::Watch;
 use crate::watch::state::{
@@ -10,10 +9,11 @@ use crate::watch::state::{
     WindowOpening,
 };
 use specter_core::{
-    BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
-    ScopeAccount, SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
-    WatchRef, WindowAccount, millis,
+    BurstAccount, ClassSet, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount, SettleSpec,
+    StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters, WatchRef, WindowAccount,
+    millis,
 };
+use std::convert::identity;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -133,9 +133,10 @@ impl<'e> WatchAccount<'e> {
                             burst: account,
                             read_ms: millis(now.saturating_duration_since(walk.sent)),
                         },
-                        PreFirePhase::Draining => {
-                            StateAccount::Draining { burst: account, held_by: self.held_by() }
-                        }
+                        PreFirePhase::Draining => StateAccount::Draining {
+                            burst: account,
+                            held_by: Sample::new(self.engine.holders(self.watch), identity),
+                        },
                     }
                 }
                 Some(ActiveBurst::PostFire(burst)) => match burst.phase() {
@@ -244,18 +245,6 @@ impl<'e> WatchAccount<'e> {
     #[must_use]
     pub const fn is_probing(self) -> bool {
         matches!(self.watch.state.held(), Some(held) if held.walk().is_some())
-    }
-
-    /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a
-    /// watch left while its commands still run, the run's, said removed ([`holding_runs`]).
-    fn held_by(self) -> Sample<Holder> {
-        let Engine { tree, watches, .. } = self.engine;
-        let descendants = holding_descendants(tree, watches, self.watch, ScanPath::default())
-            .map(|(_, holder)| (Holder::Watch as fn(_) -> _, &holder.seat.name));
-        let runs = holding_runs(tree, watches, self.watch, ScanPath::default())
-            .map(|run| (Holder::Removed as fn(_) -> _, &run.watch.name));
-        // Each holder borrowed beside its kind: a name is cloned where the sample names it.
-        Sample::new(descendants.chain(runs), |(holder, name)| holder(Arc::clone(name)))
     }
 }
 

@@ -9,7 +9,7 @@ use crate::watch::{HeldAnchor, Watches};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DetachReason, Diagnostic, MintEntry, ProbeCorrelation, ResourceId, ResourceKind,
-    ScanPath, WatchId, WatchRequest, Watcher,
+    WatchId, WatchRequest, Watcher,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,12 +32,6 @@ pub struct Engine {
     /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,
-    /// The scratch path the per-fire Draining gate threads ([`crate::coverage`]), owned at engine
-    /// scope so its capacity survives across `step` calls. Cleared at the start of each build, so
-    /// its cross-call residue is never observable state; the engine stays a pure `Input ->
-    /// StepOutput` machine. Not thread-local, not interior-mutable: an explicit `&mut` threaded only
-    /// into the hot path; the cold pure-derivation queries keep a local.
-    pub(crate) coverage_scratch: ScanPath,
 }
 
 impl Engine {

@@ -48,7 +48,7 @@ fn draining_for(child: WatchRequest) -> Harness {
 }
 
 /// `a` on `/src`, listing its anchor alone, `b` on `/src/mid`, hearing `events`, and `p` on
-/// `/src/mid/foo`, each hearing its files' content: `a` covers `p` through `b` alone.
+/// `/src/mid/foo`, each hearing its files' content: `p` holds `a` through `b` alone.
 fn between(events: ClassSet) -> [WatchRequest; 3] {
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     [
@@ -388,9 +388,9 @@ fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
     assert_eq!(chains(&harness, "parent"), [Path::new("/src/mid/foo")], "what it was told");
 }
 
-/// A watch draining for a nested watch through the watch between them, through which alone it covers
-/// the nested one, is released at once where that watch is removed: a hop at rest, and while it reads
-/// a holder too, its burst one that may run. The nested watch still reads.
+/// A watch draining for a nested watch that holds it through the watch between them alone is released
+/// at once where that one is removed: a hop at rest, and while it reads a holder too, its burst one
+/// that may run. The nested watch still reads.
 #[test]
 fn a_watch_between_two_nested_ones_removed_releases_the_outer() {
     let [b, p] = ["b", "p"].map(|name| Holder::Watch(name.into()));
@@ -650,8 +650,8 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
 
 /// A watch draining for a nested watch through a match between them is released by the pass that
 /// reaps the match. The match's loss alone releases nothing, its watch waiting for its anchor a hop
-/// still. `outer` lists two levels, so it covers `inner` through the match alone, and hears its
-/// files' content alone, so neither the departure nor the listing wakes it.
+/// still. `outer` lists two levels, so `inner` holds it through the match alone, and hears its files'
+/// content alone, so neither the departure nor the listing wakes it.
 #[test]
 fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     let mut harness = Harness::new(["/p/f", "/p/m/in/src/a"]);
@@ -795,7 +795,7 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
 
 /// `w` on `/p/w` runs, and is removed while its command runs. A watch attached then under its name
 /// waits for that command, held by its run, said removed, through the sweep that follows another
-/// watch's removal, and released at the run's end: at `w`'s place, and at `/p`, whose scan covers
+/// watch's removal, and released at the run's end: at `w`'s place, and at `/p`, whose scan takes
 /// it, where the run holds it once, by its name and by its place. One of another name at `w`'s place
 /// runs beside it. Each hears its files' content.
 #[test]

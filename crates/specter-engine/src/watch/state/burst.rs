@@ -80,7 +80,7 @@ pub(in crate::watch) enum PreFirePhase {
     Batching { until: Instant },
     /// A walk in flight, the read `reach` says.
     Verifying { reach: Reach, walk: Walk },
-    /// Self-stable, its run held back ([`crate::coverage::is_held`]). It keeps nothing of what
+    /// Self-stable, its run held back ([`crate::Engine::holds_back`]). It keeps nothing of what
     /// concluded it: the tree is the view, as after any read, and the reconfirm read, taken once
     /// nothing holds it or an `absorb` takes it in, is judged by its own answer.
     Draining,

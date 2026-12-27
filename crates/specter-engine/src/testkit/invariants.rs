@@ -1,12 +1,9 @@
 //! What every step leaves true of the engine, asserted after each step a testkit driver takes.
 
 use crate::Engine;
-use crate::coverage::is_held;
 use crate::tree::{ClaimKey, Resource};
 use crate::watch::HeldAnchor;
-use specter_core::{
-    ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, ResourceId, ScanPath, WatchId,
-};
+use specter_core::{ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -26,8 +23,8 @@ use std::path::{Path, PathBuf};
 ///   the view does not list, an entry it lists left unclaimed, or one claimed for other classes;
 /// - a draining watch whose burst runs nothing (`WatchState::holds_ancestors_as`): what drains has
 ///   a run held back, and an `absorb` rests the watch whose burst it takes in;
-/// - a draining watch that nothing holds (`is_held`): a step in which a hold drops rests what drained
-///   for it as it ends;
+/// - a draining watch that nothing holds (`Engine::holds_back`): a step in which a hold drops rests
+///   what drained for it as it ends;
 /// - a registry whose watches filed as draining (`Watches::draining`) are not those whose burst
 ///   drains, or whose bursts filed as due (`Watches::due`) are not each at the instant its watch's
 ///   state says (`HeldAnchor::due`): a watch is filed by the burst it holds as its loan ends
@@ -110,7 +107,6 @@ pub fn assert_invariants(engine: &Engine) {
         .iter()
         .filter(|(_, watch)| watch.state.held().is_some_and(HeldAnchor::is_draining))
         .collect();
-    let mut scratch = ScanPath::default();
     for (id, watch) in &draining {
         assert!(
             watch.state.holds_ancestors_as().is_some(),
@@ -118,7 +114,7 @@ pub fn assert_invariants(engine: &Engine) {
             watch.seat.path.display(),
         );
         assert!(
-            is_held(tree, watches, watch, &mut scratch),
+            engine.holds_back(watch),
             "a watch drains, held by nothing: {id:?} on {}",
             watch.seat.path.display(),
         );

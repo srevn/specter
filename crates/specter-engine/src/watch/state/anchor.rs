@@ -68,11 +68,11 @@ impl AnchorState {
 pub(crate) struct HeldAnchor {
     view: AnchorView,
     /// What of the view is owed a read, whatever the burst does. Boxed, as a burst's sides are: each
-    /// run reads every watch for what holds it back ([`crate::coverage::is_held`]), and passes this
+    /// run reads every watch for what holds it back ([`crate::Engine::holds_back`]), and passes this
     /// by.
     debt: Box<ViewDebt>,
     /// The burst it is in; `None` where it rests. What holds a `Draining` one back is kept nowhere:
-    /// it is asked of the live tree and the registry at each consult ([`crate::coverage::is_held`]).
+    /// it is asked of the live tree and the registry at each consult ([`crate::Engine::holds_back`]).
     burst: Option<ActiveBurst>,
 }
 

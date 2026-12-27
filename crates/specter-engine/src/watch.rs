@@ -313,10 +313,10 @@ impl WatchState {
         self.view().map_or_default(|view| self.baseline.diff(view))
     }
 
-    /// The kind of anchor the watch holds its covering ancestors' fire back as, by which the scans
-    /// above read its place; `None` where it holds no one. It holds them where its burst runs a
-    /// command, or may. Past its fire it does, whatever fired it, until the burst ends. Before its
-    /// fire it does where what it concludes can run one, by what a conclusion asks
+    /// The kind of anchor the watch holds the watches above it back as, by which their scans read
+    /// its place ([`crate::Engine::holders`]); `None` where it holds no one. It holds them where
+    /// its burst runs a command, or may. Past its fire it does, whatever fired it, until the burst
+    /// ends. Before its fire it does where what it concludes can run one, by what a conclusion asks
     /// ([`HeldAnchor::conclude`]): it is a watch that runs, no `absorb` takes the burst in
     /// ([`HeldAnchor::folds`]), and something asked it for quiet ([`HeldAnchor::is_asked`]) or its
     /// view differs from its baseline already ([`HeldAnchor::differs`]), as a failed run leaves it:

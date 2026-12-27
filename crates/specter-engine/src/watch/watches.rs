@@ -24,7 +24,7 @@ use std::time::Instant;
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
 /// claim and no view, so nothing said of its tree reaches it. Its completions count it down
 /// ([`Watches::note_orphan_completion`]), and it holds back what its watch's run held, and a watch
-/// of its name ([`crate::coverage::holding_runs`]).
+/// of its name ([`crate::Engine::holders`]).
 #[derive(Debug)]
 pub(crate) struct OrphanRun {
     /// The watch as a line says it: `run_failed` and `watch_reaped` at the run's end, and `held by

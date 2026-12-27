@@ -396,8 +396,11 @@ it `show` says what the watch waits for.
   commands, or may soon; or commands it started itself, before an edit
   replaced it or it was disabled and enabled again, still run. `show`
   says `held by inner`, three named and `and 12 more`, a removed one
-  `(removed; its commands still run)`. A change it hears returns it to
-  `batching`, and `max_settle` reads and runs past the hold.
+  `(removed; its commands still run)`. The wait passes from watch to
+  watch: a path this watch's `exclude` leaves out holds it too, where
+  another watch inside its tree takes that path in. A change it hears
+  returns it to `batching`, and `max_settle` reads and runs past the
+  hold.
 - **`awaiting`** — its commands are handed out and not all ended: running,
   waiting their turn behind the watch's earlier ones, or waiting for a
   place among `--concurrency`'s. `show` says `2 of 5 commands ended`. What
