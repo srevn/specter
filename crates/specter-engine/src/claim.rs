@@ -355,7 +355,8 @@ mod tests {
     mod round {
         use super::*;
         use crate::ProbeOp;
-        use crate::testkit::{DiskWatcher, watches};
+        use crate::testkit::watches;
+        use specter_core::testkit::DiskWatcher;
         use specter_core::{LookOutcome, LossyPath, StateAccount, Watcher};
         use std::path::Path;
         use std::sync::Arc;

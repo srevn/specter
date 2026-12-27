@@ -4,13 +4,14 @@
 
 use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
+use specter_core::testkit::Disk;
 use specter_core::{
     ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
     ProbeFailure, ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome,
     WatchRefusal,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Disk, Harness, MAX_SETTLE, PRESSURE, SETTLE, anchor_request, watches,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, SETTLE, anchor_request, watches,
 };
 use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;

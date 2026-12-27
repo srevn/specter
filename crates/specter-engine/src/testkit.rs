@@ -16,7 +16,7 @@ pub mod invariants;
 
 #[cfg(test)]
 pub(crate) use asks::asks;
-pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
+pub use harness::{Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 
 use specter_core::{
