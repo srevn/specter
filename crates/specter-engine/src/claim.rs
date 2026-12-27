@@ -298,9 +298,7 @@ mod tests {
     use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
     use crate::tree::{ClaimKey, Resource, Tree};
     use smallvec::smallvec;
-    use specter_core::{
-        ClassSet, ResourceId, StateLabel, WatchId, WatchOutcome, WatchRequest, WatcherEvent,
-    };
+    use specter_core::{ClassSet, ResourceId, StateLabel, WatchId, WatchOutcome, WatchRequest};
     use std::collections::BTreeMap;
     use std::time::Instant;
 
@@ -481,7 +479,7 @@ mod tests {
             watcher.moves = usize::MAX;
             let asked = watcher.watcher.asks().len();
 
-            let overflow = Input::WatcherEvents(vec![WatcherEvent::Overflow]);
+            let overflow = Input::WatcherEvents(vec![watcher.watcher.overflow()]);
             let _ = engine.step(overflow, now, &mut watcher);
 
             assert_eq!(watcher.watcher.asks()[asked..], ["/w", "/w/a"]);

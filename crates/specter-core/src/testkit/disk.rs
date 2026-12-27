@@ -1,16 +1,17 @@
-//! A disk a test states ([`Disk`]), and the watcher that answers from it as a kernel does
-//! ([`DiskWatcher`]).
+//! A disk a test states, under the watches a kernel holds on it ([`Disk`]), and the watcher that
+//! answers from it ([`DiskWatcher`]).
 
 use crate::testkit::anchor_ok;
 use crate::{
-    ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
-    FsIdentity, LeafEntry, LookOutcome, PriorDir, ProbeFailure, ProbeOutcome, ProbeRead,
+    ChildEntry, ClassSet, Departure, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat,
+    FsEvent, FsIdentity, LeafEntry, LookOutcome, PriorDir, ProbeFailure, ProbeOutcome, ProbeRead,
     ProbeRequest, ProofAuthority, ProofObligation, ResourceId, ScanPath, Stamp, SubtreeWalk,
     WatchFailure, WatchOutcome, Watcher, WatcherEvent,
 };
 use compact_str::CompactString;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,7 +20,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// as a number since core names no `libc`.
 const EACCES: i32 = 13;
 
-/// What a test states the world is: every path it holds, each naming an object of its own.
+/// An ask refused by a directory closed to the daemon.
+const CLOSED: WatchOutcome = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: EACCES });
+
+/// What a test states the world is: every path it holds, each naming an object of its own, and the
+/// watches a kernel holds on those objects.
 ///
 /// A name keeps its object until an edit says another took it, and an edit moves the stamps a kernel
 /// moves: an entry made, replaced or gone its directory's mtime, a write its file's. Every object
@@ -33,6 +38,14 @@ const EACCES: i32 = 13;
 ///
 /// A directory may be closed to the daemon ([`Self::close`]); a test goes on editing what it holds,
 /// as its owner does. A second link and a mount are not modelled.
+///
+/// An edit raises what a kernel raises, of each object it touches. A watch on the object hears of
+/// it what it is registered for, from its bind on and wherever the object's name goes, and tells it
+/// at the next drain ([`DiskWatcher::drain`]). An edit's words come in the order macOS and Linux
+/// say them: a listing before the object renamed or replaced in it (xnu `bsd/vfs/kpi_vfs.c
+/// post_rename`, Linux `include/linux/fsnotify.h fsnotify_move`), and after one removed from it
+/// (`VNOP_REMOVE`, `d_delete_notify`), where FreeBSD says the listing first (`sys/kern/vfs_subr.c
+/// vop_remove_post`).
 #[derive(Debug)]
 pub struct Disk {
     /// `/`, a directory, and through it every object the disk holds.
@@ -41,6 +54,10 @@ pub struct Disk {
     inode: u64,
     /// The mtime the last edit gave what it moved.
     clock: SystemTime,
+    /// The watches a kernel holds on the disk's objects, by the slot each was put for.
+    watches: BTreeMap<ResourceId, WatchedObject>,
+    /// What each watch heard since the last drain, in the order it was raised.
+    notes: Vec<(ResourceId, FsEvent)>,
 }
 
 /// What a name on a disk names.
@@ -61,11 +78,22 @@ struct Dir {
     closed: bool,
 }
 
+/// A slot's watch, on one object wherever its name goes: the name it was put on, the classes it is
+/// registered for, and the object's stat, as it was bound or a drain last looked. An ask that keeps
+/// it leaves that stat, for what it heard before is judged against what was seen before.
+#[derive(Debug)]
+struct WatchedObject {
+    path: Arc<Path>,
+    events: ClassSet,
+    stat: EntryStat,
+}
+
 impl Disk {
     /// A disk holding `paths` and their ancestors ([`Disk`]).
     fn new<const N: usize>(paths: [&str; N]) -> Self {
         let root = Object::Dir(Dir::new(FsIdentity::synthetic(1, 0), UNIX_EPOCH));
-        let mut disk = Self { root, inode: 1, clock: UNIX_EPOCH };
+        let mut disk =
+            Self { root, inode: 1, clock: UNIX_EPOCH, watches: BTreeMap::new(), notes: Vec::new() };
         for path in paths {
             // Each directory on the way, as its path to the `/` that ends it, then a file's own.
             let dirs = path.match_indices('/').skip(1).map(|(end, _)| &path[..=end]);
@@ -85,73 +113,80 @@ impl Disk {
 
     /// A regular file of no bytes at `path`, or a directory where `path` ends in `/`.
     pub fn create(&mut self, path: &str) {
-        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
         let object = if path.ends_with('/') {
-            Object::Dir(Dir::new(fs_id, mtime))
+            Object::Dir(Dir::new(self.next_fs_id(), self.next_mtime()))
         } else {
-            Object::Leaf(LeafEntry::synthetic(EntryKind::File, 0, mtime, fs_id))
+            self.new_leaf(EntryKind::File, 0)
         };
-        let (dir, name) = self.parent_mut(path);
-        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
-            panic!("{path} names an object already");
-        };
-        vacant.insert(object);
-        dir.mtime = mtime;
+        self.put(path, object);
+    }
+
+    /// A symbolic link at `path`, which nothing on the disk follows.
+    pub fn symlink(&mut self, path: &str) {
+        let link = self.new_leaf(EntryKind::Symlink, 0);
+        self.put(path, link);
+    }
+
+    /// A FIFO at `path`: a special file, which no watch is put on.
+    pub fn fifo(&mut self, path: &str) {
+        let fifo = self.new_leaf(EntryKind::Special, 0);
+        self.put(path, fifo);
     }
 
     /// The regular file at `path` written: its own object still, at `size` bytes, its mtime moved.
     pub fn write(&mut self, path: &str, size: u64) {
         let mtime = self.next_mtime();
-        let (dir, name) = self.parent_mut(path);
-        match dir.entries.get_mut(name) {
-            Some(Object::Leaf(file)) if file.kind() == EntryKind::File => {
-                *file = LeafEntry::synthetic(EntryKind::File, size, mtime, file.fs_id());
-            }
-            Some(_) | None => panic!("{path} names no regular file"),
-        }
+        let file = self.file_mut(path);
+        let fs_id = file.fs_id();
+        *file = LeafEntry::synthetic(EntryKind::File, size, mtime, fs_id);
+        self.raise(fs_id, FsEvent::Changed(ClassSet::CONTENT));
     }
 
-    /// What `path` names gone, and everything under it.
+    /// The regular file at `path` given another mode, which no read compares.
+    pub fn chmod(&mut self, path: &str) {
+        let fs_id = self.file_mut(path).fs_id();
+        self.raise(fs_id, FsEvent::Changed(ClassSet::METADATA));
+    }
+
+    /// What `path` names gone, and everything under it, as `rm -rf` takes them: each entry of a
+    /// directory before it.
     pub fn remove(&mut self, path: &str) {
-        let mtime = self.next_mtime();
-        let (dir, name) = self.parent_mut(path);
-        assert!(dir.entries.remove(name).is_some(), "{path} names nothing");
-        dir.mtime = mtime;
+        let (fs_id, entries) = match self.find(Path::new(path)) {
+            Some(Object::Dir(dir)) => (dir.fs_id, dir.entries.keys().cloned().collect()),
+            Some(Object::Leaf(leaf)) => (leaf.fs_id(), Vec::new()),
+            None => panic!("{path} names nothing"),
+        };
+        for entry in entries {
+            self.remove(&format!("{path}/{entry}"));
+        }
+        self.raise(fs_id, FsEvent::Gone(Departure::Removed));
+        self.take(path);
     }
 
     /// The regular file at `path` replaced, as an atomic save replaces it: another file of its size
     /// under the name.
     pub fn replace(&mut self, path: &str) {
-        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
-        let (dir, name) = self.parent_mut(path);
-        match dir.entries.get_mut(name) {
-            Some(Object::Leaf(file)) if file.kind() == EntryKind::File => {
-                let size = file.stamp().map_or(0, Stamp::size);
-                *file = LeafEntry::synthetic(EntryKind::File, size, mtime, fs_id);
-            }
-            Some(_) | None => panic!("{path} names no regular file"),
-        }
-        dir.mtime = mtime;
+        let file = self.file_mut(path);
+        let (fs_id, size) = (file.fs_id(), file.stamp().map_or(0, Stamp::size));
+        let saved = self.new_leaf(EntryKind::File, size);
+        self.take(path);
+        self.put(path, saved);
+        self.raise(fs_id, FsEvent::Gone(Departure::Removed));
     }
 
     /// The object at `from`, and everything under it, under the name `to`, which names nothing: its
-    /// own object still, the mtimes of the directory it left and of the one it entered moved.
+    /// own object still. No kernel tells what lies under a directory that it was renamed.
     pub fn rename(&mut self, from: &str, to: &str) {
-        let mtime = self.next_mtime();
-        let (dir, name) = self.parent_mut(from);
-        let object = dir.entries.remove(name).unwrap_or_else(|| panic!("{from} names nothing"));
-        dir.mtime = mtime;
-        let (dir, name) = self.parent_mut(to);
-        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
-            panic!("{to} names an object already");
-        };
-        vacant.insert(object);
-        dir.mtime = mtime;
+        let object = self.take(from);
+        let fs_id = object.fs_id();
+        self.put(to, object);
+        self.raise(fs_id, FsEvent::Gone(Departure::Renamed));
     }
 
     /// The directory at `path` closed to the daemon, as `chmod 000` closes it to one that is not
     /// root: no walk lists it, no watch is put on it, and nothing below it is found by its path.
-    /// What it holds and its mtime stand.
+    /// What it holds and its mtime stand, and nothing is raised, for no directory's watch hears its
+    /// attributes.
     pub fn close(&mut self, path: &str) {
         self.dir_mut(path).closed = true;
     }
@@ -159,28 +194,6 @@ impl Disk {
     /// The directory at `path`, closed ([`Self::close`]), open again.
     pub fn open(&mut self, path: &str) {
         self.dir_mut(path).closed = false;
-    }
-
-    /// A symbolic link at `path`, which nothing on the disk follows.
-    pub fn symlink(&mut self, path: &str) {
-        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
-        let (dir, name) = self.parent_mut(path);
-        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
-            panic!("{path} names an object already");
-        };
-        vacant.insert(Object::Leaf(LeafEntry::synthetic(EntryKind::Symlink, 0, mtime, fs_id)));
-        dir.mtime = mtime;
-    }
-
-    /// A FIFO at `path`: a special file, which no watch is put on.
-    pub fn fifo(&mut self, path: &str) {
-        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
-        let (dir, name) = self.parent_mut(path);
-        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
-            panic!("{path} names an object already");
-        };
-        vacant.insert(Object::Leaf(LeafEntry::synthetic(EntryKind::Special, 0, mtime, fs_id)));
-        dir.mtime = mtime;
     }
 
     /// What a walk of the disk answers `request`, as the walker answers it: a subtree by its root's
@@ -231,6 +244,77 @@ impl Disk {
         }
     }
 
+    /// `event` raised of the object `on`, and heard by each watch on it that is registered for it.
+    fn raise(&mut self, on: FsIdentity, event: FsEvent) {
+        for (&slot, watch) in &self.watches {
+            if watch.stat.fs_id() == on && watch.hears(event) {
+                self.notes.push((slot, event));
+            }
+        }
+    }
+
+    /// What a kernel answers an ask for `resource`'s watch at `path`.
+    fn bind(&self, resource: ResourceId, path: &Path) -> WatchOutcome {
+        let object = match self.look_up(path) {
+            Ok(Some(object)) => object,
+            Ok(None) => return WatchOutcome::Vanished,
+            Err(_) => return CLOSED,
+        };
+        let Some(stat) = object.stat() else {
+            panic!(
+                "a watch asked at {}, a {:?}: the disk binds no watch there, so the test sets its \
+                 answer (answer_next)",
+                path.display(),
+                object.kind(),
+            )
+        };
+        match self.watches.get(&resource) {
+            // With no open of its object, which a closed directory refuses.
+            Some(watch) if watch.stat.fs_id() == stat.fs_id() => WatchOutcome::Kept(stat),
+            _ if matches!(object, Object::Dir(dir) if dir.closed) => CLOSED,
+            _ => WatchOutcome::Placed(stat),
+        }
+    }
+
+    /// `resource`'s watch put on another object: the one it held goes.
+    fn place(&mut self, resource: ResourceId, watch: WatchedObject) {
+        self.unwatch(resource);
+        self.watches.insert(resource, watch);
+    }
+
+    /// `resource`'s watch let go of, where it holds one, and what it heard with it.
+    fn unwatch(&mut self, resource: ResourceId) {
+        self.watches.remove(&resource);
+        self.notes.retain(|&(slot, _)| slot != resource);
+    }
+
+    /// What the watches heard since the last drain, one event at most a slot, the slots as they were
+    /// first heard ([`WatchedObject::judge`]). A watch whose event ends it goes
+    /// ([`FsEvent::ends_watch`]).
+    fn drain(&mut self) -> Vec<WatcherEvent> {
+        let mut events = Vec::new();
+        while let Some(&(resource, _)) = self.notes.first() {
+            let notes = self.notes.extract_if(.., |(slot, _)| *slot == resource);
+            let heard: Vec<FsEvent> = notes.map(|(_, event)| event).collect();
+            let named = self.named(resource);
+            let watch = self.watches.get_mut(&resource).expect("a slot that heard holds a watch");
+            let Some(event) = watch.judge(&heard, named) else { continue };
+            if event.ends_watch() {
+                self.unwatch(resource);
+            }
+            events.push(WatcherEvent::Fs { resource, event });
+        }
+        events
+    }
+
+    /// The stat of what `resource`'s watch is on, where the name it was put on holds that still: a
+    /// look the way there refuses finds nothing.
+    fn named(&self, resource: ResourceId) -> Option<EntryStat> {
+        let watch = self.watches.get(&resource)?;
+        let named = self.look_up(&watch.path).ok()??.stat()?;
+        (named.fs_id() == watch.stat.fs_id()).then_some(named)
+    }
+
     /// What the daemon's lookup of `path` finds ([`Self::find`]), refused where the way to it crosses
     /// a directory closed to it.
     fn look_up(&self, path: &Path) -> Result<Option<&Object>, ProbeFailure> {
@@ -259,6 +343,39 @@ impl Disk {
         }
     }
 
+    /// The regular file at `path`. Panics where `path` names none.
+    fn file_mut(&mut self, path: &str) -> &mut LeafEntry {
+        let (parent, name) = self.parent_mut(path);
+        match parent.entries.get_mut(name) {
+            Some(Object::Leaf(file)) if file.kind() == EntryKind::File => file,
+            Some(_) | None => panic!("{path} names no regular file"),
+        }
+    }
+
+    /// `object` put under `path`, which names nothing: its directory's listing moves.
+    fn put(&mut self, path: &str, object: Object) {
+        let mtime = self.next_mtime();
+        let (dir, name) = self.parent_mut(path);
+        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
+            panic!("{path} names an object already");
+        };
+        vacant.insert(object);
+        dir.mtime = mtime;
+        let listing = dir.fs_id;
+        self.raise(listing, FsEvent::Changed(ClassSet::STRUCTURE));
+    }
+
+    /// What `path` names taken from under it: its directory's listing moves.
+    fn take(&mut self, path: &str) -> Object {
+        let mtime = self.next_mtime();
+        let (dir, name) = self.parent_mut(path);
+        let object = dir.entries.remove(name).unwrap_or_else(|| panic!("{path} names nothing"));
+        dir.mtime = mtime;
+        let listing = dir.fs_id;
+        self.raise(listing, FsEvent::Changed(ClassSet::STRUCTURE));
+        object
+    }
+
     /// The directory that holds `path`'s name, and the name. Panics where none does: `path` is not
     /// absolute or is `/`, or its parent is absent or a file.
     fn parent_mut<'p>(&mut self, path: &'p str) -> (&mut Dir, &'p str) {
@@ -275,6 +392,12 @@ impl Disk {
             panic!("{path}: its parent is no directory of the disk");
         };
         (dir, name)
+    }
+
+    /// A leaf of `kind`, at `size` bytes, no name's yet.
+    fn new_leaf(&mut self, kind: EntryKind, size: u64) -> Object {
+        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
+        Object::Leaf(LeafEntry::synthetic(kind, size, mtime, fs_id))
     }
 
     /// An identity no object of the disk has held.
@@ -296,6 +419,26 @@ impl Object {
         match self {
             Self::Dir(_) => EntryKind::Dir,
             Self::Leaf(leaf) => leaf.kind(),
+        }
+    }
+
+    const fn fs_id(&self) -> FsIdentity {
+        match self {
+            Self::Dir(dir) => dir.fs_id,
+            Self::Leaf(leaf) => leaf.fs_id(),
+        }
+    }
+
+    /// What a bind's stat says of the object: `None` of one no watch is put on.
+    const fn stat(&self) -> Option<EntryStat> {
+        match self {
+            Self::Dir(dir) => Some(EntryStat::Dir(dir.metadata())),
+            Self::Leaf(leaf) => match (leaf.kind(), leaf.stamp()) {
+                (EntryKind::File, Some(stamp)) => {
+                    Some(EntryStat::File { fs_id: leaf.fs_id(), stamp })
+                }
+                _ => None,
+            },
         }
     }
 }
@@ -363,30 +506,79 @@ impl Dir {
     }
 }
 
+impl WatchedObject {
+    /// Whether it is registered for `event`: a change in a class of its own, and every departure.
+    const fn hears(&self, event: FsEvent) -> bool {
+        match event {
+            FsEvent::Changed(classes) => self.events.intersects(classes),
+            FsEvent::Gone(_) => true,
+        }
+    }
+
+    /// The one event a drain makes of `heard`, all it heard since the last, `named` being its
+    /// object's stat where its name holds it: that the object left, by the last word of that, where
+    /// the name does not hold it; else the classes it changed in, of those it is registered for.
+    ///
+    /// An object that left and is home again is looked at anew: a directory's listing, or a file's
+    /// links. And a look at a file finds what moved of its bytes since the last, whatever was heard.
+    fn judge(&mut self, heard: &[FsEvent], named: Option<EntryStat>) -> Option<FsEvent> {
+        if named.is_none()
+            && let Some(&left) = heard.iter().rfind(|event| matches!(event, FsEvent::Gone(_)))
+        {
+            return Some(left);
+        }
+        let mut classes = heard.iter().fold(ClassSet::EMPTY, |classes, event| {
+            classes
+                | match (event, self.stat) {
+                    (FsEvent::Changed(changed), _) => *changed,
+                    (FsEvent::Gone(_), EntryStat::Dir(_)) => ClassSet::STRUCTURE,
+                    (FsEvent::Gone(_), EntryStat::File { .. }) => ClassSet::METADATA,
+                }
+        });
+        if let Some(stat @ EntryStat::File { .. }) = named
+            && mem::replace(&mut self.stat, stat) != stat
+        {
+            classes |= ClassSet::CONTENT;
+        }
+        FsEvent::changed(classes & self.events)
+    }
+}
+
 /// The names that lead from `/` to `path`; `None` where `path` is not absolute.
 fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
     Some(path.strip_prefix('/')?.split('/').filter(|name| !name.is_empty()))
 }
 
-/// A watcher that answers each ask from a stated disk, as a kernel answers a bind, and each look as
-/// an `lstat` does: by the kind the disk holds at the name, or nothing there.
+/// A watcher over a stated disk: it answers an ask as a kernel answers a bind and a look as an
+/// `lstat` does, and hands over, at a drain, what the disk's edits raised.
 ///
 /// An ask takes the answer set for its path, once ([`Self::answer_next`]), or the refusal its path
-/// is under ([`Self::refuse`]). Else a directory closed to the daemon refuses it, there or on the
-/// way ([`Disk::close`]); nothing at the path is [`WatchOutcome::Vanished`]; and what is there is
-/// bound with its stat, a directory's or a regular file's: kept where the slot's watch stands on
-/// that identity, placed where the slot holds none or one on another. A kept or placed watch holds
-/// the slot; a vanished or failed one leaves it as it was, and a let-go drops it, or an event that
-/// ends it ([`Self::raise`]). A look takes the answer set for its path, once ([`Self::find_next`]),
-/// or the failure its path is under ([`Self::deny`]), where a test states what no disk holds, a name
-/// made between a look and the bind after it; and is refused below a closed directory.
+/// is under ([`Self::refuse`]). Else nothing at the path is [`WatchOutcome::Vanished`], and what is
+/// there is bound with its stat, a directory's or a regular file's: kept where the slot's watch
+/// stands on that identity, placed where the slot holds none or one on another. A directory closed
+/// to the daemon refuses each ask below it, and an ask at itself that would place a watch
+/// ([`Disk::close`]). A kept or placed watch holds the slot; a vanished or failed one leaves it as
+/// it was, and a let-go drops it, or an event that ends it ([`Self::drain`]). A look takes the answer
+/// set for its path, once ([`Self::find_next`]), or the failure its path is under ([`Self::deny`]),
+/// where a test states what no disk holds, a name made between a look and the bind after it; and is
+/// refused below a closed directory.
 ///
-/// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
-/// by the test.
+/// The kernels part in places. As kqueue has it, a slot hears here what it asked for alone, where
+/// an inotify watch is its object's and each slot hears by it what any has asked for; and a closed
+/// directory the slot's watch stands on is kept whatever is asked, where inotify opens it again for
+/// a class the watch did not hear, and is refused. As inotify has it, a drain looks at a file by
+/// its watch's name, where kqueue looks by the descriptor, wherever the file went.
+///
+/// Not modelled:
+/// - a leaf that is no regular file, and a limit on watches: an ask there is the test's to answer;
+/// - the look a kernel has a drain take at a file watched for `content` alone as its mode changes:
+///   it finds a write that an earlier mask left unheard, and the mode is told where the watch is
+///   widened to `metadata` before the drain;
+/// - a removed directory that a process sits in, of which inotify says nothing until it leaves;
+/// - the adds inotify makes again past an overflow, which a closed directory refuses.
 #[derive(Debug)]
 pub struct DiskWatcher {
     disk: Disk,
-    held: BTreeMap<ResourceId, WatchedObject>,
     answers: BTreeMap<PathBuf, WatchOutcome>,
     refused: BTreeMap<PathBuf, WatchFailure>,
     found: BTreeMap<PathBuf, LookOutcome>,
@@ -395,22 +587,12 @@ pub struct DiskWatcher {
     looks: Vec<PathBuf>,
 }
 
-/// What a slot's watch holds of the object it is on: the name it was put on, the classes it is
-/// registered for, and the stat it was bound with.
-#[derive(Debug)]
-struct WatchedObject {
-    path: Arc<Path>,
-    events: ClassSet,
-    stat: EntryStat,
-}
-
 impl DiskWatcher {
     /// A watcher over a disk holding `paths` ([`Disk`]).
     #[must_use]
     pub fn new<const N: usize>(paths: [&str; N]) -> Self {
         Self {
             disk: Disk::new(paths),
-            held: BTreeMap::new(),
             answers: BTreeMap::new(),
             refused: BTreeMap::new(),
             found: BTreeMap::new(),
@@ -431,6 +613,22 @@ impl DiskWatcher {
         &mut self.disk
     }
 
+    /// What the watches heard since the last drain, one event at most a slot, the slots as they were
+    /// first heard: each judged against the disk as it stands now, and its watch let go of where
+    /// the event ends it ([`FsEvent::ends_watch`]).
+    #[must_use = "an event drained and never stepped is told to no watch"]
+    pub fn drain(&mut self) -> Vec<WatcherEvent> {
+        self.disk.drain()
+    }
+
+    /// The kernel's queue overflowed: what the watches heard since the last drain is lost, and no
+    /// watch with it. A drain tells it after its events.
+    #[must_use = "an overflow never stepped is told to no watch"]
+    pub fn overflow(&mut self) -> WatcherEvent {
+        self.disk.notes.clear();
+        WatcherEvent::Overflow
+    }
+
     /// `event` raised by the watch held at `path`, which goes where the event ends it
     /// ([`FsEvent::ends_watch`]): the test's to step, beside what else one drain hands over. Panics
     /// where no watch is held there, or where it reports no such change: one in a class it is
@@ -439,15 +637,15 @@ impl DiskWatcher {
     #[must_use = "an event raised and never stepped is told to no watch"]
     pub fn raise(&mut self, path: impl AsRef<Path>, event: FsEvent) -> WatcherEvent {
         let path = path.as_ref();
-        let Some((resource, object)) = self.held_at(path) else {
+        let Some((resource, watch)) = self.held_at(path) else {
             panic!("no watch is held at {}: no kernel reports there", path.display());
         };
         if let FsEvent::Changed(classes) = event {
-            let kind = match object.stat {
+            let kind = match watch.stat {
                 EntryStat::Dir(_) => ClassSet::STRUCTURE,
                 EntryStat::File { .. } => ClassSet::CONTENT | ClassSet::METADATA,
             };
-            let reported = kind & object.events;
+            let reported = kind & watch.events;
             assert!(
                 reported.contains(classes),
                 "the watch at {} reports {reported:?}, never {classes:?}",
@@ -529,51 +727,27 @@ impl DiskWatcher {
     /// What the watch held at `path` is registered for; `None` where none is held there.
     #[must_use]
     pub fn watched(&self, path: impl AsRef<Path>) -> Option<ClassSet> {
-        self.held_at(path.as_ref()).map(|(_, object)| object.events)
+        self.held_at(path.as_ref()).map(|(_, watch)| watch.events)
     }
 
-    /// Each path a watch is held at, beside the stat it was bound with.
+    /// Each path a watch is held at, beside its object's stat, as it was bound or a drain last
+    /// looked.
     pub fn bound(&self) -> impl Iterator<Item = (&Path, EntryStat)> {
-        self.held.values().map(|object| (object.path.as_ref(), object.stat))
+        self.disk.watches.values().map(|watch| (watch.path.as_ref(), watch.stat))
     }
 
     /// Each path a watch is held at, in path order.
     #[must_use]
     pub fn held(&self) -> Vec<&Path> {
-        let mut held: Vec<&Path> = self.held.values().map(|object| object.path.as_ref()).collect();
+        let mut held: Vec<&Path> = self.bound().map(|(path, _)| path).collect();
         held.sort_unstable();
         held
     }
 
     /// The slot whose watch is held at `path`, and what that watch holds.
     fn held_at(&self, path: &Path) -> Option<(ResourceId, &WatchedObject)> {
-        self.held
-            .iter()
-            .find(|(_, object)| *object.path == *path)
-            .map(|(&resource, object)| (resource, object))
-    }
-
-    /// What the disk answers an ask for `resource`'s watch at `path`.
-    fn bind(&self, resource: ResourceId, path: &Path) -> WatchOutcome {
-        let stat = match self.disk.look_up(path) {
-            Ok(None) => return WatchOutcome::Vanished,
-            Ok(Some(Object::Dir(dir))) if !dir.closed => EntryStat::Dir(dir.metadata()),
-            Ok(Some(Object::Dir(_))) | Err(_) => {
-                return WatchOutcome::Failed(WatchFailure::Unwatchable { errno: EACCES });
-            }
-            Ok(Some(Object::Leaf(leaf))) => match (leaf.kind(), leaf.stamp()) {
-                (EntryKind::File, Some(stamp)) => EntryStat::File { fs_id: leaf.fs_id(), stamp },
-                (kind, _) => panic!(
-                    "a watch asked at {}, a {kind:?}: the disk binds no watch there, so the test \
-                     sets its answer (answer_next)",
-                    path.display()
-                ),
-            },
-        };
-        match self.held.get(&resource) {
-            Some(object) if object.stat.fs_id() == stat.fs_id() => WatchOutcome::Kept(stat),
-            Some(_) | None => WatchOutcome::Placed(stat),
-        }
+        let mut watches = self.disk.watches.iter().map(|(&resource, watch)| (resource, watch));
+        watches.find(|(_, watch)| *watch.path == *path)
     }
 }
 
@@ -583,16 +757,23 @@ impl Watcher for DiskWatcher {
         let outcome = match (self.answers.remove(&**path), self.refused.get(&**path)) {
             (Some(outcome), _) => outcome,
             (None, Some(&failure)) => WatchOutcome::Failed(failure),
-            (None, None) => self.bind(resource, path),
+            (None, None) => self.disk.bind(resource, path),
         };
-        if let WatchOutcome::Kept(stat) | WatchOutcome::Placed(stat) = outcome {
-            self.held.insert(resource, WatchedObject { path: Arc::clone(path), events, stat });
+        match outcome {
+            WatchOutcome::Kept(_) => {
+                let watch = self.disk.watches.get_mut(&resource);
+                watch.expect("a slot kept holds a watch").events = events;
+            }
+            WatchOutcome::Placed(stat) => {
+                self.disk.place(resource, WatchedObject { path: Arc::clone(path), events, stat });
+            }
+            WatchOutcome::Vanished | WatchOutcome::Failed(_) => {}
         }
         outcome
     }
 
     fn unwatch(&mut self, resource: ResourceId) {
-        self.held.remove(&resource);
+        self.disk.unwatch(resource);
     }
 
     fn look(&mut self, path: &Path) -> LookOutcome {
@@ -619,8 +800,15 @@ impl Drop for DiskWatcher {
 #[cfg(test)]
 mod tests {
     use super::{Disk, DiskWatcher, Object};
-    use crate::WatchOutcome;
+    use crate::testkit::key;
+    use crate::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome, Watcher, WatcherEvent};
+    use std::collections::BTreeMap;
     use std::path::Path;
+    use std::sync::Arc;
+
+    const STRUCTURE: FsEvent = FsEvent::Changed(ClassSet::STRUCTURE);
+    const REMOVED: FsEvent = FsEvent::Gone(Departure::Removed);
+    const RENAMED: FsEvent = FsEvent::Gone(Departure::Renamed);
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
     #[test]
@@ -655,5 +843,103 @@ mod tests {
         disk.rename("/w/d", "/w/e");
 
         assert_eq!([identity(&disk, "/w/e"), identity(&disk, "/w/e/f")], read);
+    }
+
+    /// What a drain tells of `edit`, each event by its slot's path, over a disk whose every path is
+    /// watched for every class.
+    fn told(edit: impl FnOnce(&mut Disk)) -> Vec<(&'static str, FsEvent)> {
+        let paths = ["/w", "/w/a", "/w/d", "/w/d/f", "/w/e"];
+        let slots: BTreeMap<ResourceId, &str> = (1..).map(key).zip(paths).collect();
+        let mut watcher = DiskWatcher::new(["/w/a", "/w/d/f", "/w/e/"]);
+        for (&slot, path) in &slots {
+            watcher.watch(slot, &Arc::from(Path::new(path)), ClassSet::DEFAULT_PER_FILE);
+        }
+        edit(watcher.disk_mut());
+        let events = watcher.drain().into_iter().map(|event| match event {
+            WatcherEvent::Fs { resource, event } => (slots[&resource], event),
+            WatcherEvent::Overflow => panic!("nothing overflowed"),
+        });
+        events.collect()
+    }
+
+    /// A drain tells its slots as they were first heard, whatever their numbers: the words of one
+    /// edit in the order a kernel says them, and those of two edits one after the other.
+    #[test]
+    fn a_drain_tells_its_slots_as_they_were_first_heard() {
+        assert_eq!(told(|disk| disk.replace("/w/a")), [("/w", STRUCTURE), ("/w/a", REMOVED)]);
+        assert_eq!(
+            told(|disk| disk.rename("/w/a", "/w/e/a")),
+            [("/w", STRUCTURE), ("/w/e", STRUCTURE), ("/w/a", RENAMED)]
+        );
+        assert_eq!(
+            told(|disk| disk.remove("/w/d")),
+            [("/w/d/f", REMOVED), ("/w/d", REMOVED), ("/w", STRUCTURE)]
+        );
+        let two = told(|disk| {
+            disk.create("/w/e/made");
+            disk.create("/w/made");
+        });
+        assert_eq!(two, [("/w/e", STRUCTURE), ("/w", STRUCTURE)]);
+    }
+
+    /// An object renamed away and back within a drain is looked at anew: a directory is told of its
+    /// listing, and a file of its links, beside what it did since. A look its way refuses by then
+    /// finds nothing there, and the object is told gone.
+    #[test]
+    fn an_object_home_again_is_looked_at_anew() {
+        let there_and_back = |disk: &mut Disk, path: &str| {
+            disk.rename(path, "/w/away");
+            disk.rename("/w/away", path);
+        };
+        let dir = told(|disk| there_and_back(disk, "/w/d"));
+        assert_eq!(dir, [("/w", STRUCTURE), ("/w/d", STRUCTURE)]);
+        let file = told(|disk| {
+            there_and_back(disk, "/w/a");
+            disk.write("/w/a", 1);
+        });
+        let moved = FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA);
+        assert_eq!(file, [("/w", STRUCTURE), ("/w/a", moved)]);
+        let closed = told(|disk| {
+            there_and_back(disk, "/w/a");
+            disk.close("/w");
+        });
+        assert_eq!(closed, [("/w", STRUCTURE), ("/w/a", RENAMED)]);
+    }
+
+    /// A look at a file finds what moved of its bytes since the last, once, and an ask that keeps
+    /// its watch is no look: a file written while its watch heard no content is told of that with
+    /// the mode a drain looks at it for, though asked for its content in between.
+    #[test]
+    fn a_look_at_a_file_finds_what_moved_since_the_last() {
+        let mut watcher = DiskWatcher::new(["/f"]);
+        let (slot, path) = (key(1), Arc::from(Path::new("/f")));
+        watcher.watch(slot, &path, ClassSet::METADATA);
+        watcher.disk_mut().write("/f", 1);
+        let both = ClassSet::CONTENT | ClassSet::METADATA;
+        let kept = watcher.watch(slot, &path, both);
+        assert!(matches!(kept, WatchOutcome::Kept(_)), "{kept:?}");
+
+        for classes in [both, ClassSet::METADATA] {
+            watcher.disk_mut().chmod("/f");
+            let event = FsEvent::Changed(classes);
+            assert_eq!(watcher.drain(), [WatcherEvent::Fs { resource: slot, event }]);
+        }
+    }
+
+    /// An overflow loses what the watches heard, and none of them: a removed file's stands, its word
+    /// lost, and what is done after is told.
+    #[test]
+    fn an_overflow_loses_what_was_heard_and_no_watch() {
+        let mut watcher = DiskWatcher::new(["/w/a"]);
+        for (number, path) in [(1, "/w"), (2, "/w/a")] {
+            watcher.watch(key(number), &Arc::from(Path::new(path)), ClassSet::STRUCTURE);
+        }
+        watcher.disk_mut().remove("/w/a");
+
+        assert_eq!(watcher.overflow(), WatcherEvent::Overflow);
+
+        assert_eq!(watcher.held(), ["/w", "/w/a"]);
+        watcher.disk_mut().create("/w/b");
+        assert_eq!(watcher.drain(), [WatcherEvent::Fs { resource: key(1), event: STRUCTURE }]);
     }
 }

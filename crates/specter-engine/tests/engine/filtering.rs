@@ -3,6 +3,7 @@
 //! or a read.
 
 use super::{chains, detached, path, request};
+use specter_core::testkit::Disk;
 use specter_core::{
     ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
     ProbeOutcome, StateAccount, StateLabel, SubtreeScan, WatchRequest,
@@ -72,7 +73,7 @@ fn chmod_only_drives_metadata_watch_not_content_watch() {
     }
     let make = harness.watch("make").id();
 
-    let chmod = harness.inject("/build.log", FsEvent::Changed(ClassSet::METADATA));
+    let chmod = harness.edit(|disk| disk.chmod("/build.log"));
 
     assert!(
         chmod.diagnostics.iter().any(|line| matches!(
@@ -148,27 +149,31 @@ fn anchor_departure_bypasses_filter_for_narrow_mask() {
 /// watch whose mask holds it, and the other drops it.
 #[test]
 fn two_watches_on_a_shared_slot_each_hear_their_own_classes() {
-    let heard = |event: FsEvent| {
+    let heard = |edit: fn(&mut Disk)| {
         let mut harness = Harness::new(["/src/f"]);
         let names = ["content", "metadata"];
         for (name, events) in names.into_iter().zip([ClassSet::CONTENT, ClassSet::METADATA]) {
             harness.attach(request(name, "/src", events));
             harness.read(name);
         }
-        let out = harness.inject("/src/f", event);
+        let out = harness.edit(edit);
         names.map(|name| {
             let watch = harness.watch(name).id();
             let dropped = out.diagnostics.iter().any(|line| {
                 matches!(line, Diagnostic::EventClassDropped { watch: p, .. } if p.id == watch)
             });
             let driven = harness.watch(name).label() != StateLabel::Idle;
-            assert_ne!(dropped, driven, "{name} neither drops nor drives {event:?}");
+            assert_ne!(dropped, driven, "{name}: {:?}", out.diagnostics);
             driven
         })
     };
-    assert_eq!(heard(FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA)), [true, true]);
-    assert_eq!(heard(FsEvent::Changed(ClassSet::METADATA)), [false, true]);
-    assert_eq!(heard(FsEvent::Changed(ClassSet::CONTENT)), [true, false]);
+    let both = heard(|disk| {
+        disk.write("/src/f", 1);
+        disk.chmod("/src/f");
+    });
+    assert_eq!(both, [true, true]);
+    assert_eq!(heard(|disk| disk.chmod("/src/f")), [false, true]);
+    assert_eq!(heard(|disk| disk.write("/src/f", 1)), [true, false]);
 }
 
 /// A file's departure is its content's: a watch whose mask hears listings alone drops a departure
@@ -279,18 +284,16 @@ fn what_is_dropped_under_a_run_is_not_said_absorbed() {
     for name in ["outer", "mode", "inner"] {
         harness.read(name);
     }
-    harness.disk_mut().write("/x/f", 1);
-    harness.inject("/x/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/x/f", 1));
     harness.conclude("outer");
 
-    for (at, classes, tag) in [
-        ("/x", ClassSet::STRUCTURE, "event_absorbed_by_run"),
-        ("/x/f", ClassSet::METADATA, "event_class_dropped"),
-        ("/x/sub", ClassSet::STRUCTURE, "event_outside_proof_object"),
-    ] {
-        let said = harness.inject(at, FsEvent::Changed(classes)).diagnostics;
-        assert_eq!(said.iter().map(|line| line.tag().as_str()).collect::<Vec<_>>(), [tag]);
-    }
+    let mut said = |edit: fn(&mut Disk)| {
+        let told = harness.edit(edit).diagnostics;
+        told.iter().map(|line| line.tag().as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(said(|disk| disk.create("/x/made")), ["event_absorbed_by_run"]);
+    assert_eq!(said(|disk| disk.chmod("/x/f")), ["event_class_dropped"]);
+    assert_eq!(said(|disk| disk.create("/x/sub/made")), ["event_outside_proof_object"]);
 }
 
 /// A directory a watch's scan lists but does not descend into holds no watch of the watch's: the

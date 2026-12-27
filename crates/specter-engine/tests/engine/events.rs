@@ -4,9 +4,8 @@
 //! those its drain read.
 
 use super::{path, request};
-use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, StateAccount, StateLabel, WatcherEvent,
-};
+use specter_core::testkit::Disk;
+use specter_core::{ClassSet, Diagnostic, StateAccount, StateLabel};
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness};
 
@@ -24,19 +23,15 @@ fn each_event_of_a_removed_tree_is_told_before_the_tree_is_let_go() {
             harness.attach(request(name, anchor, events));
             harness.read(name);
         }
-        harness.disk_mut().create("/w/d/f");
-        harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/w/d/f"));
         harness.advance_to_read("inner");
         harness.read("inner");
         harness.disk_mut().remove("/w/d");
         let looked = harness.watcher().looks().len();
 
-        let raised = [
-            harness.raise("/w/d", FsEvent::Gone(Departure::Removed)),
-            harness.raise("/w/d/f", FsEvent::Gone(Departure::Removed)),
-            harness.raise("/w", FsEvent::Changed(ClassSet::STRUCTURE)),
-        ];
-        let out = harness.step(Input::WatcherEvents(order.map(|at| raised[at]).into()));
+        let drained = harness.watcher_mut().drain();
+        assert_eq!(drained.len(), order.len(), "the file's, the directory's, and its listing's");
+        let out = harness.step(Input::WatcherEvents(order.map(|at| drained[at]).into()));
 
         assert_eq!(harness.watch("outer").label(), StateLabel::Batching, "{order:?}: told of `f`");
         let waiting =
@@ -59,15 +54,11 @@ fn whether_an_event_reached_a_watch_is_said_by_what_it_alone_sent() {
         harness.attach(request(name, anchor, DEFAULT_EVENTS));
         harness.read(name);
     }
-    harness.disk_mut().remove("/p");
-    harness.disk_mut().create("/q/beside");
 
-    let drained = [
-        harness.raise("/p/src", FsEvent::Gone(Departure::Removed)),
-        harness.raise("/p", FsEvent::Gone(Departure::Removed)),
-        harness.raise("/q", FsEvent::Changed(ClassSet::STRUCTURE)),
-    ];
-    let out = harness.step(Input::WatcherEvents(drained.into()));
+    let out = harness.edit(|disk| {
+        disk.remove("/p");
+        disk.create("/q/beside");
+    });
 
     let reached_none = out.diagnostics.iter().filter_map(|line| match line {
         Diagnostic::EventNoConsumer { path } => Some(path.clone()),
@@ -76,16 +67,18 @@ fn whether_an_event_reached_a_watch_is_said_by_what_it_alone_sent() {
     assert_eq!(reached_none.collect::<Vec<_>>(), [path("/q")], "{:?}", out.diagnostics);
 }
 
-/// `w` on `/p/w`, at rest, over a disk holding `stated`; then a drain that overflowed: the event
-/// `act` makes of `w`'s path, and the overflow after it.
-fn overflowed_after(stated: &str, act: fn(&mut Harness) -> WatcherEvent) -> Harness {
+/// `w` on `/p/w`, at rest, over a disk holding `stated`; then a drain that overflowed: what the
+/// watches heard of `edit`, and the overflow after it.
+fn overflowed_after(stated: &str, edit: fn(&mut Disk)) -> Harness {
     let mut harness = Harness::new([stated]);
     harness.attach(request("w", "/p/w", DEFAULT_EVENTS));
     if harness.watch("w").is_probing() {
         harness.read("w");
     }
-    let event = act(&mut harness);
-    harness.step(Input::WatcherEvents(vec![event, WatcherEvent::Overflow]));
+    edit(harness.disk_mut());
+    let mut events = harness.watcher_mut().drain();
+    events.push(harness.watcher_mut().overflow());
+    harness.step(Input::WatcherEvents(events));
     harness
 }
 
@@ -94,20 +87,14 @@ fn overflowed_after(stated: &str, act: fn(&mut Harness) -> WatcherEvent) -> Harn
 /// and every kernel watch but the one it stands on; and so does one that waited in that directory.
 #[test]
 fn a_path_gone_in_the_drain_of_an_overflow_is_waited_for() {
-    let removed: fn(&mut Harness) -> WatcherEvent = |harness| {
-        harness.disk_mut().remove("/p/w");
-        harness.raise("/p/w", FsEvent::Gone(Departure::Removed))
-    };
-    let directory_moved: fn(&mut Harness) -> WatcherEvent = |harness| {
-        harness.disk_mut().rename("/p", "/q");
-        harness.raise("/p", FsEvent::Gone(Departure::Renamed))
-    };
-    for (stated, act, awaits, under) in [
+    let removed: fn(&mut Disk) = |disk| disk.remove("/p/w");
+    let directory_moved: fn(&mut Disk) = |disk| disk.rename("/p", "/q");
+    for (stated, edit, awaits, under) in [
         ("/p/w/a", removed, "w", "/p"),
         ("/p/w/a", directory_moved, "p", "/"),
         ("/p/", directory_moved, "p", "/"),
     ] {
-        let harness = overflowed_after(stated, act);
+        let harness = overflowed_after(stated, edit);
 
         let waiting =
             StateAccount::Pending { awaits: awaits.into(), under: path(under), unwatchable: None };
@@ -120,10 +107,9 @@ fn a_path_gone_in_the_drain_of_an_overflow_is_waited_for() {
 /// then, takes that one for no tree to read again: it is held as one that appeared, and runs.
 #[test]
 fn an_anchor_replaced_in_the_drain_of_an_overflow_appeared() {
-    let mut harness = overflowed_after("/p/w/a", |harness| {
-        harness.disk_mut().remove("/p/w");
-        harness.disk_mut().create("/p/w/");
-        harness.raise("/p/w", FsEvent::Gone(Departure::Removed))
+    let mut harness = overflowed_after("/p/w/a", |disk| {
+        disk.remove("/p/w");
+        disk.create("/p/w/");
     });
 
     let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {

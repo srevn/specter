@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 /// are; a read is answered, and a command ends, only where a test says so. It holds no scheduler: a
 /// test steps what it means to step.
 ///
-/// An edit of the disk is no event: a test says a change as the disk takes it ([`Self::disk_mut`])
-/// and as a kernel reports it ([`Self::inject`]), and an event with no change as the second alone.
+/// An edit of the disk is told as a kernel tells it: at once ([`Self::edit`]), or by a later drain
+/// ([`Self::disk_mut`], [`Self::drain`]).
 #[derive(Debug)]
 pub struct Harness {
     engine: Engine,
@@ -58,9 +58,26 @@ impl Harness {
         self.watcher.disk()
     }
 
-    /// The disk, to edit.
+    /// The disk, to edit: what that raises waits for the next drain, and is told to no watch where
+    /// none comes.
     pub const fn disk_mut(&mut self) -> &mut Disk {
         self.watcher.disk_mut()
+    }
+
+    /// The disk edited by `edit`, and what the watches heard of it told in one drain
+    /// ([`Self::drain`]), with whatever waited for one.
+    pub fn edit(&mut self, edit: impl FnOnce(&mut Disk)) -> StepOutput {
+        edit(self.disk_mut());
+        self.drain()
+    }
+
+    /// What the watches heard since the last drain, stepped as one input ([`DiskWatcher::drain`]).
+    /// Panics where that is nothing: a test that goes on past an edit no watch hears claims nothing
+    /// of the event it was written for.
+    pub fn drain(&mut self) -> StepOutput {
+        let events = self.watcher.drain();
+        assert!(!events.is_empty(), "no watch heard anything since the last drain");
+        self.step(Input::WatcherEvents(events))
     }
 
     /// The engine, for a reader that takes one: the binary's projections, [`Engine::watches`].
@@ -189,9 +206,11 @@ impl Harness {
         self.step(Input::WatcherEvents(vec![raised]))
     }
 
-    /// An overflow, as the kernel reports one: of no path, where [`Self::inject`] tells of one.
+    /// An overflow, told in place of what the watches heard since the last drain
+    /// ([`DiskWatcher::overflow`]).
     pub fn overflow(&mut self) -> StepOutput {
-        self.step(Input::WatcherEvents(vec![WatcherEvent::Overflow]))
+        let overflow = self.watcher.overflow();
+        self.step(Input::WatcherEvents(vec![overflow]))
     }
 
     /// `event` raised by the watch held at `path` ([`DiskWatcher::raise`]): the test's to step,
