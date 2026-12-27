@@ -23,6 +23,7 @@ specter-core       = { path = "../specter-core", features = ["testkit"] }
 specter-sensor     = { path = ".", features = ["testkit"] }
 mio.workspace      = true
 nix.workspace      = true
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]

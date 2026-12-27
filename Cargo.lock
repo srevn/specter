@@ -823,6 +823,7 @@ dependencies = [
  "libc",
  "mio",
  "nix",
+ "proptest",
  "slotmap",
  "smallvec",
  "specter-core",

@@ -288,9 +288,8 @@ impl Disk {
         self.notes.retain(|&(slot, _)| slot != resource);
     }
 
-    /// What the watches heard since the last drain, one event at most a slot, the slots as they were
-    /// first heard ([`WatchedObject::judge`]). A watch whose event ends it goes
-    /// ([`FsEvent::ends_watch`]).
+    /// What [`DiskWatcher::drain`] hands over: of the slot heard first, all it heard judged as one
+    /// ([`WatchedObject::judge`]), then of the next.
     fn drain(&mut self) -> Vec<WatcherEvent> {
         let mut events = Vec::new();
         while let Some(&(resource, _)) = self.notes.first() {
@@ -563,11 +562,12 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 /// where a test states what no disk holds, a name made between a look and the bind after it; and is
 /// refused below a closed directory.
 ///
-/// The kernels part in places. As kqueue has it, a slot hears here what it asked for alone, where
-/// an inotify watch is its object's and each slot hears by it what any has asked for; and a closed
-/// directory the slot's watch stands on is kept whatever is asked, where inotify opens it again for
-/// a class the watch did not hear, and is refused. As inotify has it, a drain looks at a file by
-/// its watch's name, where kqueue looks by the descriptor, wherever the file went.
+/// The sensor's `tests/disk.rs` holds it, and the walks of [`Disk::probe`], to the platforms' own
+/// watcher and walker. The kernels part in places. As kqueue has it, a slot hears here what it asked
+/// for alone, where an inotify watch is its object's and each slot hears by it what any has asked
+/// for; and a closed directory the slot's watch stands on is kept whatever is asked, where inotify
+/// opens it again for a class the watch did not hear, and is refused. As inotify has it, a drain
+/// looks at a file by its watch's name, where kqueue looks by the descriptor, wherever the file went.
 ///
 /// Not modelled:
 /// - a leaf that is no regular file, and a limit on watches: an ask there is the test's to answer;
@@ -799,7 +799,7 @@ impl Drop for DiskWatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::{Disk, DiskWatcher, Object};
+    use super::{Disk, DiskWatcher};
     use crate::testkit::key;
     use crate::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome, Watcher, WatcherEvent};
     use std::collections::BTreeMap;
@@ -826,23 +826,6 @@ mod tests {
     fn an_answer_no_ask_took_trips() {
         let mut watcher = DiskWatcher::new([]);
         watcher.answer_next("/w", WatchOutcome::Vanished);
-    }
-
-    /// A rename moves its object, and everything under it, to the new name: each is the object it
-    /// was, so a directory renamed away and back is the one a read took before.
-    #[test]
-    fn a_rename_keeps_the_objects_it_moves() {
-        let mut disk = Disk::new(["/w/d/f"]);
-        let identity = |disk: &Disk, path: &str| match disk.find(Path::new(path)) {
-            Some(Object::Dir(dir)) => dir.fs_id,
-            Some(Object::Leaf(leaf)) => leaf.fs_id(),
-            None => panic!("{path} names nothing"),
-        };
-        let read = [identity(&disk, "/w/d"), identity(&disk, "/w/d/f")];
-
-        disk.rename("/w/d", "/w/e");
-
-        assert_eq!([identity(&disk, "/w/e"), identity(&disk, "/w/e/f")], read);
     }
 
     /// What a drain tells of `edit`, each event by its slot's path, over a disk whose every path is

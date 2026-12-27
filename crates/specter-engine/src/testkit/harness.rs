@@ -340,32 +340,9 @@ pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
 #[cfg(test)]
 mod tests {
     use super::Harness;
+    use crate::Input;
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
-    use crate::{Input, TreeSnapshot};
-    use specter_core::testkit::entry_path;
-    use specter_core::{ChildEntry, ClassSet, Departure, FsEvent, Stamp, WatchRequest};
-
-    /// A read shows what it was sent for: of two files written, the one in a directory no chain runs
-    /// through, whose stamp the write leaves, reads as it was. Shown both, a test would pass over a
-    /// read that asked for too little.
-    #[test]
-    fn a_read_shows_what_it_was_sent_for() {
-        let mut harness = Harness::new(["/w/heard", "/w/d/unheard"]);
-        harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
-        harness.read("w");
-        harness.disk_mut().write("/w/heard", 1);
-        harness.disk_mut().write("/w/d/unheard", 1);
-        harness.inject("/w/heard", FsEvent::Changed(ClassSet::CONTENT));
-
-        harness.conclude("w");
-
-        let Some(TreeSnapshot::Dir(view)) = harness.watch("w").view() else { panic!("a listing") };
-        let sizes = ["heard", "d/unheard"].map(|file| match view.entry_at(&entry_path(file)) {
-            Some((_, ChildEntry::Leaf(leaf))) => leaf.stamp().map(Stamp::size),
-            other => panic!("{file} is no file of the view: {other:?}"),
-        });
-        assert_eq!(sizes, [Some(1), Some(0)]);
-    }
+    use specter_core::{ClassSet, Departure, FsEvent, WatchRequest};
 
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
@@ -373,6 +350,14 @@ mod tests {
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         harness.read("w");
         harness
+    }
+
+    /// An edit no watch hears trips: a test would go on past it as though one had. Here a mode is
+    /// changed at a file watched for its content alone.
+    #[test]
+    #[should_panic(expected = "no watch heard anything since the last drain")]
+    fn an_edit_no_watch_hears_trips() {
+        watching().edit(|disk| disk.chmod("/w/a"));
     }
 
     /// A read lost out of flight, which the engine waits for still, trips at the next step.
