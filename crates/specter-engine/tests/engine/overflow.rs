@@ -6,8 +6,8 @@
 
 use super::{chains, path, reads_whole, unreadable};
 use specter_core::{
-    Diagnostic, Sample, StateAccount, StateLabel, WatchFailure, WatchRequest, WindowAccount,
-    WindowTrigger,
+    ClassSet, Diagnostic, EffectOutcome, Sample, StateAccount, StateLabel, WatchFailure,
+    WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request};
@@ -273,4 +273,26 @@ fn a_kept_watch_compares_no_view_whose_claim_did_not_ask() {
     let named =
         overflowed.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }));
     assert!(!named, "{:?}", overflowed.diagnostics);
+}
+
+/// A departure said past an overflow is told, though the overflow left the slot's own word in doubt
+/// and no read has asked for its watch again: a file removed once the run is over, as the read after
+/// it is out, is no command's, and runs the watch again. Its mask hears no listing, so the file's
+/// own departure is its one word of it.
+#[test]
+fn a_departure_past_an_overflow_under_a_run_is_run_on() {
+    let mut harness = Harness::new(["/w/a", "/w/b"]);
+    harness.attach(WatchRequest { events: ClassSet::CONTENT, ..request("w", "/w") });
+    harness.read("w");
+    harness.edit(|disk| disk.write("/w/a", 1));
+    harness.conclude("w");
+    harness.overflow();
+    harness.end_run("w", EffectOutcome::Ok);
+    assert_eq!(harness.watch("w").label(), StateLabel::Rebasing, "the read after the run is out");
+
+    harness.edit(|disk| disk.remove("/w/b"));
+    harness.read("w");
+
+    let fired = harness.conclude("w");
+    assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
 }

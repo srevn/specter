@@ -346,6 +346,57 @@ fn what_an_event_has_another_watch_bind_past_the_run_is_run_on() {
     assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
 }
 
+/// A file removed once the run is over, whose name another watch's ask finds empty before the kernel
+/// says the file left: the ask's finding is the run's, for no event led to it, and the kernel's word
+/// after it the next burst's, said of a slot that has departed already.
+#[test]
+fn a_departure_an_ask_found_first_past_the_run_is_run_on() {
+    let mut harness = rebasing();
+    harness.attach(WatchRequest { events: ClassSet::METADATA, ..request("mode", "/src") });
+    harness.read("mode");
+    harness.disk_mut().remove("/src/a.rs");
+    let asked = harness.watcher().asks().len();
+    harness.detach("mode");
+    let asks = harness.watcher().asks()[asked..].to_vec();
+    assert!(asks.contains(&Path::new("/src/a.rs")), "the narrowed union's ask: {asks:?}");
+    let [departure, _] = harness.watcher_mut().drain()[..] else {
+        panic!("the file's, then its directory's")
+    };
+
+    harness.step(Input::WatcherEvents(vec![departure]));
+    harness.read("test");
+
+    let next = harness.conclude("test");
+    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+}
+
+/// A command moves its own directory off its name, makes another there and removes the one it moved.
+/// The kernel says that one's second going, by the watch that went with it, once the command has
+/// ended: it left the name before, so it says nothing of what the name holds, which is the read's
+/// after the run to say. Looked for at that word, the directory the command made would be held anew,
+/// and the command run on its own work.
+#[test]
+fn an_object_that_left_the_anchors_name_says_nothing_of_it_as_it_goes_again() {
+    let mut harness = running();
+    harness.edit(|disk| disk.rename("/src", "/old"));
+    for made in ["/src/", "/src/out"] {
+        harness.disk_mut().create(made);
+    }
+    harness.disk_mut().remove("/old");
+    harness.end_run("test", EffectOutcome::Ok);
+    let looked = harness.watcher().looks().len();
+
+    harness.drain();
+
+    assert_eq!(harness.watcher().looks().len(), looked, "no look down its path");
+    assert_eq!(harness.watch("test").label(), StateLabel::Rebasing, "the read after the run");
+    let read = harness.read("test");
+    assert!(read.effects.is_empty(), "{:?}", read.diagnostics);
+    // `a.rs` went with the directory that was moved, a change of its own.
+    let next = harness.conclude("test");
+    assert!(next.effects.is_empty(), "{:?}", next.diagnostics);
+}
+
 /// Another directory at the anchor's name, which another watch's ask finds as the read after the
 /// run is in flight and no event led to, is whose that read says. Where it too met the new one the
 /// run may have made it, and the watch rests on what was read: held anew, it would run its command

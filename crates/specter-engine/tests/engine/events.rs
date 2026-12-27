@@ -5,9 +5,9 @@
 
 use super::{path, request};
 use specter_core::testkit::Disk;
-use specter_core::{ClassSet, Diagnostic, StateAccount, StateLabel};
+use specter_core::{ClassSet, Diagnostic, StateAccount, StateLabel, WindowAccount, WindowTrigger};
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 
 /// A directory removed whole under two watches, each order the kernel may queue its events in ending
 /// alike: the file in it, which the outer's view does not list, is told to the outer, though its
@@ -65,6 +65,29 @@ fn whether_an_event_reached_a_watch_is_said_by_what_it_alone_sent() {
         _ => None,
     });
     assert_eq!(reached_none.collect::<Vec<_>>(), [path("/q")], "{:?}", out.diagnostics);
+}
+
+/// A directory renamed away is told of still, by the watch that went with it, until a read finds
+/// its name empty: an entry made in it then opens the window again, at the name it left.
+#[test]
+fn a_change_in_a_directory_renamed_away_is_told_at_the_name_it_left() {
+    let mut harness = Harness::new(["/w/d/"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.edit(|disk| disk.rename("/w/d", "/left"));
+    harness.advance(SETTLE / 2);
+
+    harness.edit(|disk| disk.create("/left/made"));
+
+    let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+        panic!("the look the rename asked for is out: {:?}", harness.watch("w").label())
+    };
+    let opened = WindowAccount {
+        quiet_ms: 0,
+        opened_by: WindowTrigger::Event,
+        opened_path: Some(path("/w/d")),
+    };
+    assert_eq!(burst.opened, Some(opened));
 }
 
 /// `w` on `/p/w`, at rest, over a disk holding `stated`; then a drain that overflowed: what the
