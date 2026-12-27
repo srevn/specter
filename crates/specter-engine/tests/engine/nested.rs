@@ -6,7 +6,7 @@
 //! told; what an outer watch is refused is its own.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
-use specter_core::testkit::true_program;
+use specter_core::testkit::{Disk, true_program};
 use specter_core::{
     ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, GlobPattern, Holder,
     ProbeFailure, ProbeOutcome, Sample, SpawnSpec, StateAccount, StateLabel, SubtreeScan,
@@ -931,6 +931,57 @@ fn a_directory_an_outer_watch_finds_gone_is_told_to_a_watch_nested_below_it() {
                 };
                 assert!(told, "{left} left, made again {remade}: {inner:?} below {outer:?}");
             }
+        }
+    }
+}
+
+/// Another directory that an outer watch reads at its own path took all below the last one along,
+/// what the outer leaves out among it: `inner`, in a hidden directory, is told as that read answers,
+/// whatever the outer hears, and is asked for nothing by a read of the directory it held. The outer's
+/// path is swapped while its command runs, and the read after the run finds the new one; or a
+/// directory two names above it is, which it hears nothing of, and it reads as the files it knew
+/// change where they went.
+#[test]
+fn another_directory_an_outer_watch_reads_is_told_to_a_watch_in_what_it_leaves_out() {
+    let paths = ["/v/", "/v/x/", "/v/x/y/", "/v/x/y/f", "/v/x/y/.d/", "/v/x/y/.d/w/"];
+    let swap = |disk: &mut Disk, at: &str| {
+        disk.rename(at, "/left");
+        for made in paths.iter().filter(|made| made.starts_with(at)) {
+            disk.create(made);
+        }
+    };
+    let change = |disk: &mut Disk, at: &str| {
+        disk.create(&format!("{at}/made"));
+        disk.write(&format!("{at}/f"), 1);
+        disk.chmod(&format!("{at}/f"));
+    };
+    for events in [DEFAULT_EVENTS, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA] {
+        for runs in [true, false] {
+            let mut harness = Harness::new(paths);
+            harness.attach(request("outer", "/v/x/y", events));
+            harness.read("outer");
+            harness.attach(request("inner", "/v/x/y/.d/w", DEFAULT_EVENTS));
+            harness.read("inner");
+            if runs {
+                harness.edit(|disk| change(disk, "/v/x/y"));
+                let asked = harness.watcher().asks().len();
+                harness.conclude("outer");
+                assert!(!harness.watcher().asks()[asked..].contains(&Path::new("/v/x/y/.d")));
+                harness.edit(|disk| swap(disk, "/v/x/y"));
+                harness.end_run("outer", EffectOutcome::Ok);
+            } else {
+                harness.edit(|disk| {
+                    swap(disk, "/v");
+                    change(disk, "/left/x/y");
+                });
+                harness.advance_to_read("outer");
+            }
+            assert_eq!(harness.watch("inner").label(), StateLabel::Idle, "fixture: told nothing");
+
+            harness.read("outer");
+
+            let told = harness.watch("inner").label();
+            assert_eq!(told, StateLabel::Verifying, "{events:?}, a run {runs}");
         }
     }
 }

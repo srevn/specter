@@ -33,7 +33,10 @@ impl HeldAnchor {
     /// to it. The entries it dropped let theirs go ([`release_deleted`]), those it added claim theirs
     /// as it lists them ([`claim_created`]), and those it still shows that the Tree holds departed
     /// ask again, but at or under `unread`, the directories the walk could not read
-    /// ([`claim_departed`]). A file anchor's view lists no entry, and has no claim to bring.
+    /// ([`claim_departed`]). Where it is of another directory than the view held, that one took along
+    /// all below it, what the view never listed among it, and each directory there that a watch
+    /// stands on is asked for again ([`Turn::reask_below`]). A file anchor's view lists no entry,
+    /// and has no claim to bring.
     ///
     /// Hands back what it moved; `None` where the watch holds no view, or the view no place for the
     /// answer, which changes nothing and says nothing: its caller's breach. A walk over no view is
@@ -52,6 +55,11 @@ impl HeldAnchor {
             // first, the release would then let the new watch go. The departed slots come last, once
             // they are the entries the view still shows.
             release_deleted(&diff, root, turn);
+            // A diff lists what two directories hold and never themselves. The anchor's is the one
+            // name they can part at: a walk rooted below it answers another directory as one gone.
+            if prior.fs_id() != answer.fs_id() {
+                turn.reask_below(turn.seat().anchor);
+            }
             claim_created(&diff, root, listing, turn);
             claim_departed(root, unread, turn);
         }
