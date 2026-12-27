@@ -152,10 +152,12 @@ impl EntryPath {
 impl<'a> FromIterator<&'a str> for EntryPath {
     fn from_iter<I: IntoIterator<Item = &'a str>>(names: I) -> Self {
         // One buffer, where a `child` a name would copy the path at each.
-        let mut names = names.into_iter();
-        let mut path = names.next().map_or_default(CompactString::new);
+        let mut path = CompactString::default();
         for name in names {
-            path.push('/');
+            // No name is empty, so only the first finds the path so.
+            if !path.is_empty() {
+                path.push('/');
+            }
             path.push_str(name);
         }
         Self(path)

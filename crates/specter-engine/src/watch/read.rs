@@ -437,17 +437,26 @@ mod tests {
             assert_eq!(root_of(&two_dirs(), &["/root/a"]), entry_path("a"));
         }
 
+        /// The descent goes no further than the directories the listing holds as read: at any other
+        /// entry, and at a name it does not list, the walk roots at the directory above, whose
+        /// listing says what the name holds. Rooted at the name the walk would have no earlier
+        /// listing to stand on, and its answer no place in the view.
         #[test]
-        fn a_lone_file_roots_at_its_parent_dir() {
-            // The dominant single-file-edit case: the lone path is a File leaf, so its component-LCA
-            // is the file itself. The listing holds it as a leaf, not as a directory it read, so
-            // the descent stops at the directory that lists it. A walk reads directories — a
-            // File-rooted walk is misread downstream as the anchor's removal.
-            assert_eq!(
-                root_of(&dir_snapshot(&[("f", EntryKind::File, 1)]), &["/root/f"]),
-                EntryPath::BASE,
-                "a lone File leaf roots the walk at the directory that lists it, not at the file",
-            );
+        fn a_name_that_is_no_read_directory_roots_at_the_directory_above_it() {
+            let a = dir_snapshot(&[("f", EntryKind::File, 1), ("rim", EntryKind::Dir, 2)]);
+            let view = dir_snapshot_nested(&[("a", covered(a)), ("shut", denied(3))]);
+            for (path, root) in [
+                // A file, the dominant edit's: a walk reads directories.
+                ("/root/a/f", "a"),
+                // A directory held by its identity alone: at the scan's bound, or a mount's root.
+                ("/root/a/rim", "a"),
+                ("/root/a/unlisted", "a"),
+                ("/root/shut/x", ""),
+                // The listing holds the second name, and not under the first.
+                ("/root/unlisted/a", ""),
+            ] {
+                assert_eq!(root_of(&view, &[path]), entry_path(root), "{path}");
+            }
         }
 
         #[test]
@@ -475,63 +484,6 @@ mod tests {
                 root_of(&view, &["/root/l1/l2/a/x", "/root/l1/l2/b/y"]),
                 entry_path("l1/l2"),
                 "component-LCA of leaves under a and b is l2",
-            );
-        }
-
-        #[test]
-        fn a_boundary_roots_at_its_parent_dir() {
-            // max_depth = 2: the walker admits the depth-2 Dir `l2` but does not descend into it,
-            // so the listing holds it as a boundary (`Uncovered`); an exempt identity event (`rm`
-            // of the dir, observed through co-located demand) can still name it. The descent stops
-            // above it, at `l1`, whose read observes the boundary's identity. Rooted at `l2` the
-            // commit's splice — unable to look `l2` up as a read directory — would refuse.
-            let view =
-                dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]);
-            assert_eq!(
-                root_of(&view, &["/root/l1/l2"]),
-                entry_path("l1"),
-                "a boundary Dir roots the walk at the directory that lists it",
-            );
-        }
-
-        #[test]
-        fn a_mount_root_roots_at_its_parent_dir() {
-            // A mount inside a recursive subtree watch. The shape descends into `mnt` (no depth
-            // bound) and the engine, whose Tree slots carry no device, watches it, so the mount's
-            // own churn names it; but the walker stopped at the device boundary and listed it
-            // `Uncovered`. The descent reads the listing, not the shape: it stops at the anchor,
-            // which lists `mnt`. A walk rooted at `mnt` would carry no prior and could not graft.
-            assert_eq!(
-                root_of(&dir_snapshot(&[("mnt", EntryKind::Dir, 1)]), &["/root/mnt"]),
-                EntryPath::BASE,
-                "a mount root roots the walk at the directory that lists it",
-            );
-        }
-
-        #[test]
-        fn an_unlisted_path_roots_at_the_nearest_listed_dir() {
-            // `a/c` is a path this watch's listing does not hold: another watch anchored inside the
-            // subtree holds a slot there, and an event at it reaches this watch by scope. The descent
-            // stops at `a`, the deepest directory the listing holds on the way: rooted at `c` the
-            // walk would carry no prior, and the splice could not find `c` in the listing it splices
-            // into.
-            assert_eq!(
-                root_of(&two_dirs(), &["/root/a/c"]),
-                entry_path("a"),
-                "an unlisted path roots the walk at the nearest directory the listing holds",
-            );
-        }
-
-        #[test]
-        fn a_denied_dir_roots_at_its_parent_dir() {
-            // The listing holds `a` denied — the walk could not read it — while another watch
-            // anchored beneath it holds slots there and an event at them reaches this watch by scope.
-            // The descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no
-            // prior to stand on.
-            assert_eq!(
-                root_of(&dir_snapshot_nested(&[("a", denied(1))]), &["/root/a/x"]),
-                EntryPath::BASE,
-                "a denied directory roots the walk at the directory that lists it",
             );
         }
 
