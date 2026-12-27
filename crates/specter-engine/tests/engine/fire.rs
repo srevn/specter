@@ -37,8 +37,7 @@ fn running() -> Harness {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("test", "/src"));
     harness.read("test");
-    harness.disk_mut().create("/src/a.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/a.rs"));
     harness.conclude("test");
     harness
 }
@@ -47,8 +46,7 @@ fn running() -> Harness {
 /// flight, reading the listing the command wrote.
 fn rebasing() -> Harness {
     let mut harness = running();
-    harness.disk_mut().create("/src/locked/");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/locked/"));
     harness.end_run("test", EffectOutcome::Ok);
     harness
 }
@@ -81,7 +79,10 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     let view = test.view().expect("read");
     assert_eq!(test.baseline(), &Baseline::Snapshot(view), "the run's view is its baseline");
 
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| {
+        disk.create("/src/passing");
+        disk.remove("/src/passing");
+    });
     let again = harness.conclude("test");
     assert!(again.effects.is_empty(), "a view equal to its baseline runs nothing");
     assert_eq!(harness.watch("test").label(), StateLabel::Idle);
@@ -97,8 +98,7 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
     let scan = SubtreeScan::builder().exclude(left_out.clone()).build();
     harness.attach(WatchRequest { scan, ..request("test", "/src") });
     harness.read("test");
-    harness.disk_mut().create("/src/a.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/a.rs"));
 
     let fired = harness.conclude("test");
 
@@ -131,8 +131,7 @@ fn a_run_whose_program_names_the_diff_is_handed_it() {
         ..request
     });
     harness.read("fmt");
-    harness.disk_mut().create("/src/new.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/new.rs"));
 
     let fired = harness.conclude("fmt");
 
@@ -149,8 +148,7 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
     let mut harness = Harness::new(["/parentdir/main.rs"]);
     harness.attach(request("build", "/parentdir/main.rs"));
     harness.read("build");
-    harness.disk_mut().write("/parentdir/main.rs", 1);
-    harness.inject("/parentdir/main.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/parentdir/main.rs", 1));
     harness.advance_to_read("build");
     let file = Path::new("/parentdir/main.rs");
     let request = harness.request("build");
@@ -173,8 +171,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     let watch = harness.watch("test").id();
     let awaiting = harness.watch("test").state(harness.now());
 
-    harness.disk_mut().write("/src/a.rs", 1);
-    let written = harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let written = harness.edit(|disk| disk.write("/src/a.rs", 1));
     assert!(
         written.diagnostics.iter().any(|line| matches!(
             line,
@@ -201,8 +198,7 @@ fn a_run_over_an_entry_no_watch_speaks_for_reads_it_after_the_run() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("test", "/src"));
     harness.read("test");
-    harness.disk_mut().create("/src/a.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/a.rs"));
     // The look's commit asks for `a.rs`'s watch, which the kernel refuses.
     harness.refuse_next("/src/a.rs", PRESSURE);
     harness.conclude("test");
@@ -221,14 +217,12 @@ fn a_run_over_an_entry_no_watch_speaks_for_reads_it_after_the_run() {
 fn a_change_said_as_the_read_after_a_run_is_out_restarts_a_burst() {
     let ms = Duration::from_millis;
     let mut harness = running();
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.end_run("test", EffectOutcome::Ok);
     assert_eq!(harness.watch("test").state(harness.now()), StateAccount::Rebasing { read_ms: 0 });
 
     harness.advance(ms(2));
-    harness.disk_mut().write("/src/a.rs", 2);
-    let said = harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let said = harness.edit(|disk| disk.write("/src/a.rs", 2));
     assert!(
         !said.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventAbsorbedByRun { .. })),
         "a change after the command's end is not the run's",
@@ -255,13 +249,17 @@ fn a_change_said_as_the_read_after_a_run_is_out_restarts_a_burst() {
     assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the closing read");
 }
 
-/// An entry gone past the command's end is the next run's: the read after the run lists it no more,
-/// and leaves it in the baseline, so the burst that read restarts runs on its going.
+/// An entry gone past the command's end is the next run's, its own departure all that is heard of
+/// it as yet: the read after the run lists it no more, and leaves it in the baseline, so the burst
+/// that read restarts runs on its going.
 #[test]
 fn an_entry_gone_while_the_read_after_the_run_is_in_flight_is_run_on() {
     let mut harness = rebasing();
     harness.disk_mut().remove("/src/a.rs");
-    harness.inject("/src/a.rs", FsEvent::Gone(Departure::Removed));
+    let [departure, _] = harness.watcher_mut().drain()[..] else {
+        panic!("the file's, then its directory's")
+    };
+    harness.step(Input::WatcherEvents(vec![departure]));
 
     harness.read("test");
     let next = harness.conclude("test");
@@ -279,8 +277,7 @@ fn a_quiet_run_restarts_at_its_completion_on_what_its_own_bind_found() {
     let mut harness = Harness::new(["/src/a.rs"]);
     harness.attach(request("test", "/src"));
     harness.read("test");
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.advance_to_read("test");
     // The overflow sends the closing read again, whole, and leaves `a.rs`'s watch, which views claim
     // alone, to the commit that still shows it.
@@ -332,16 +329,13 @@ fn what_an_event_has_another_watch_bind_past_the_run_is_run_on() {
     harness.attach(WatchRequest { events: ClassSet::CONTENT, ..request("test", "/w") });
     harness.read("test");
     harness.attach(request("below", "/w/b/f"));
-    harness.disk_mut().write("/w/a", 1);
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a", 1));
     harness.conclude("test");
-    harness.disk_mut().remove("/w/b");
-    harness.inject("/w/b", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.remove("/w/b"));
     harness.end_run("test", EffectOutcome::Ok);
     let read = harness.disk().probe(harness.request("test"));
 
-    harness.disk_mut().create("/w/b/");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/b/"));
     harness.answer("test", read);
 
     let next = harness.conclude("test");
@@ -392,21 +386,20 @@ fn an_anchor_an_event_finds_replaced_past_the_run_is_run_on() {
             harness.attach(request(name, anchor));
             harness.read(name);
         }
-        harness.disk_mut().create("/a/b/w/a.rs");
-        harness.inject("/a/b/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/a/b/w/a.rs"));
         harness.conclude("test");
-        harness.disk_mut().create("/a/b/w/out");
-        harness.inject("/a/b/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/a/b/w/out"));
         harness.end_run("test", EffectOutcome::Ok);
         assert_eq!(harness.watch("test").label(), StateLabel::Rebasing, "fixture");
-        harness.disk_mut().rename(left, "/old");
-        for made in ["/a/", "/a/b/", "/a/b/w/"] {
-            if made.trim_end_matches('/').starts_with(left) {
-                harness.disk_mut().create(made);
-            }
-        }
 
-        harness.inject(left, FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename(left, "/old");
+            for made in ["/a/", "/a/b/", "/a/b/w/"] {
+                if made.trim_end_matches('/').starts_with(left) {
+                    disk.create(made);
+                }
+            }
+        });
 
         assert_eq!(harness.watch("test").label(), StateLabel::Verifying, "{left}: held anew");
         let again = harness.conclude("test");
@@ -423,13 +416,14 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let watch = harness.watch("test").id();
     let view = harness.watch("test").view().expect("read");
 
-    harness.disk_mut().remove("/src");
-    let departed = harness.inject("/src", FsEvent::Gone(Departure::Removed));
+    let departed = harness.edit(|disk| disk.remove("/src"));
     assert!(
         departed.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventAbsorbedByRun { watch: reference, event, .. }
-                if reference.id == watch && *event == FsEvent::Gone(Departure::Removed)
+            Diagnostic::EventAbsorbedByRun { watch: reference, path: entry, event }
+                if reference.id == watch
+                    && *entry == path("/src")
+                    && *event == FsEvent::Gone(Departure::Removed)
         )),
         "the departure is the run's: {:?}",
         departed.diagnostics,
@@ -462,10 +456,11 @@ fn an_anchor_its_command_replaced_is_watched_at_once_and_held_anew_where_no_read
         [(read, &["/", "/src"][..], StateLabel::Idle), (lack, &["/src"], StateLabel::Verifying)]
     {
         let mut harness = running();
-        harness.disk_mut().rename("/src", "/old");
-        harness.disk_mut().create("/src/");
         let asked = harness.watcher().asks().len();
-        harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename("/src", "/old");
+            disk.create("/src/");
+        });
         assert_eq!(harness.watcher().asks()[asked..], ["/src"], "as the last one leaves");
         assert_eq!(harness.watch("test").label(), StateLabel::Awaiting);
         harness.end_run("test", EffectOutcome::Ok);
@@ -486,12 +481,12 @@ fn a_directory_its_command_put_at_its_files_name_is_held_as_one_after_the_run() 
     let mut harness = Harness::new(["/w/f"]);
     harness.attach(request("test", "/w/f"));
     harness.read("test");
-    harness.disk_mut().write("/w/f", 1);
-    harness.inject("/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/f", 1));
     harness.conclude("test");
-    harness.disk_mut().remove("/w/f");
-    harness.disk_mut().create("/w/f/");
-    harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| {
+        disk.remove("/w/f");
+        disk.create("/w/f/");
+    });
     harness.end_run("test", EffectOutcome::Ok);
 
     let read = harness.read("test");
@@ -510,16 +505,16 @@ fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
     let mut harness = Harness::new(["/p/w/a"]);
     harness.attach(request("test", "/p/w"));
     harness.read("test");
-    harness.disk_mut().write("/p/w/a", 1);
-    harness.inject("/p/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/p/w/a", 1));
     harness.conclude("test");
-    harness.disk_mut().rename("/p", "/old");
-    for made in ["/p/", "/p/w/"] {
-        harness.disk_mut().create(made);
-    }
     let denied = LookOutcome::Failed(ProbeFailure::Denied { errno: 13 });
     harness.watcher_mut().find_next("/p/w", denied);
-    let swapped = harness.inject("/p", FsEvent::Gone(Departure::Renamed));
+    let swapped = harness.edit(|disk| {
+        disk.rename("/p", "/old");
+        for made in ["/p/", "/p/w/"] {
+            disk.create(made);
+        }
+    });
     assert_eq!(said(&swapped), [""; 0], "{:?}", swapped.diagnostics);
     assert_eq!(harness.watch("test").label(), StateLabel::Awaiting, "it keeps its anchor");
     harness.end_run("test", EffectOutcome::Ok);
@@ -537,13 +532,11 @@ fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
 fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     let mut harness = running();
     // The command writes `a.rs`, so its completion sends the read after it.
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.end_run("test", EffectOutcome::Ok);
     let rebase = harness.request("test").clone();
 
-    harness.disk_mut().remove("/src");
-    harness.inject("/src", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.remove("/src"));
     let waiting =
         StateAccount::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("test").state(harness.now()), waiting);
@@ -563,9 +556,10 @@ fn an_anchor_replaced_while_the_read_after_its_run_is_in_flight_is_held_and_run_
     let mut harness = rebasing();
     let rebase = harness.request("test").clone();
 
-    harness.disk_mut().rename("/src", "/old");
-    harness.disk_mut().create("/src/");
-    harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+    harness.edit(|disk| {
+        disk.rename("/src", "/old");
+        disk.create("/src/");
+    });
 
     let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("it reads: {:?}", harness.watch("test").state(harness.now()))
@@ -632,14 +626,13 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
         let mut harness = Harness::new(["/var/w/big.bin"]);
         harness.attach(request("test", "/var/w"));
         harness.read("test");
-        harness.disk_mut().write("/var/w/big.bin", 2);
-        harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/var/w/big.bin", 2));
         harness.conclude("test");
         let awaiting = harness.watch("test").state(harness.now());
 
         harness.watcher_mut().refuse("/var/w", PRESSURE);
         let refused = harness.overflow();
-        let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+        let beside = harness.edit(|disk| disk.create("/var/beside"));
         assert_eq!(said(&refused), ["kernel_watch_refused"], "{:?}", refused.diagnostics);
         assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
         assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
@@ -653,7 +646,7 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
         assert_eq!(said(&read), ["watch_claim_purged", "watch_parked"], "{:?}", read.diagnostics);
         assert_eq!(harness.watch("test").label(), StateLabel::Parked);
         harness.watcher_mut().accept("/var/w");
-        harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.remove("/var/beside"));
         let back = harness.conclude("test");
         assert_eq!(back.effects.len(), runs, "{:?}", back.diagnostics);
     }
@@ -666,46 +659,45 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
 /// command's own writes in it. No line is said of the watch, which gave up nothing.
 #[test]
 fn an_anchor_its_run_leaves_unheard_is_asked_for_once_the_read_after_it_answers() {
-    // Each loses word of the anchor, and answers where the watch then stands.
+    // Each loses word of the anchor, and hands back an entry to make in the directory its watch then
+    // stands on.
     let unheard: [fn(&mut Harness) -> &'static str; 3] = [
         |harness| {
             harness.refuse_next("/var/w", PRESSURE);
             harness.overflow();
-            "/var"
+            "/var/beside"
         },
         |harness| {
             harness.refuse_next("/var/w", PRESSURE);
             harness.watcher_mut().refuse("/var", PRESSURE);
             harness.overflow();
-            "/"
+            "/beside"
         },
         |harness| {
-            harness.disk_mut().remove("/var/w");
-            harness.inject("/var/w", FsEvent::Gone(Departure::Removed));
+            harness.edit(|disk| disk.remove("/var/w"));
             harness.disk_mut().create("/var/w/");
             harness.disk_mut().create("/var/w/out");
-            "/var"
+            "/var/beside"
         },
     ];
     for lose_word in unheard {
         let mut harness = Harness::new(["/var/w/big.bin"]);
         harness.attach(request("test", "/var/w"));
         harness.read("test");
-        harness.disk_mut().write("/var/w/big.bin", 2);
-        harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/var/w/big.bin", 2));
         harness.conclude("test");
         harness.disk_mut().create("/var/w/out");
-        let stands_on = lose_word(&mut harness);
+        let beside = lose_word(&mut harness);
         harness.end_run("test", EffectOutcome::Ok);
         let asked = harness.watcher().asks().len();
 
-        harness.inject(stands_on, FsEvent::Changed(ClassSet::STRUCTURE));
-        assert_eq!(harness.watcher().asks().len(), asked, "at {stands_on}: nothing asked for yet");
+        harness.edit(|disk| disk.create(beside));
+        assert_eq!(harness.watcher().asks().len(), asked, "{beside}: nothing asked for yet");
         let read = harness.read("test");
 
         assert!(harness.watcher().asks()[asked..].contains(&Path::new("/var/w")));
-        assert_eq!(harness.watch("test").label(), StateLabel::Idle, "at {stands_on}");
-        assert_eq!(said(&read), [""; 0], "at {stands_on}: {:?}", read.diagnostics);
+        assert_eq!(harness.watch("test").label(), StateLabel::Idle, "{beside}");
+        assert_eq!(said(&read), [""; 0], "{beside}: {:?}", read.diagnostics);
     }
 }
 
@@ -738,10 +730,11 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
-    for file in ["/src/a.txt", "/src/b.txt"] {
-        harness.disk_mut().create(file);
-    }
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for file in ["/src/a.txt", "/src/b.txt"] {
+            disk.create(file);
+        }
+    });
     let fired = harness.conclude("fmt");
     let [effect_a, effect_b] = &fired.effects[..] else {
         panic!("an Effect a file: {:?}", fired.effects)
@@ -795,15 +788,13 @@ fn a_per_file_run_of_files_created_written_and_renamed() {
     let mut harness = Harness::new(["/src/d/", "/src/m", "/src/old"]);
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
-    harness.disk_mut().create("/src/z");
-    harness.disk_mut().create("/src/d/b");
-    harness.disk_mut().create("/src/d.txt");
-    harness.disk_mut().write("/src/m", 1);
-    harness.disk_mut().rename("/src/old", "/src/a");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.inject("/src/d", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.inject("/src/m", FsEvent::Changed(ClassSet::CONTENT));
-    harness.inject("/src/old", FsEvent::Gone(Departure::Renamed));
+    harness.edit(|disk| {
+        disk.create("/src/z");
+        disk.create("/src/d/b");
+        disk.create("/src/d.txt");
+        disk.write("/src/m", 1);
+        disk.rename("/src/old", "/src/a");
+    });
 
     let fired = harness.conclude("fmt");
 
@@ -891,8 +882,7 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_
     assert_eq!(test.baseline(), &baseline, "the baseline where the run's end left it");
     let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/src")] });
     assert_eq!(test.state(harness.now()), StateAccount::Idle { left_unread: Some(left) });
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.advance_to_read("test");
     assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);
 }
@@ -904,8 +894,7 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_
 #[test]
 fn an_unread_rebase_told_something_restarts_a_burst_over_what_its_run_absorbed() {
     let mut harness = rebasing();
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.advance(Duration::from_millis(3));
     harness.disk_mut().close("/src/locked");
 
@@ -927,8 +916,7 @@ fn an_unread_rebase_told_something_restarts_a_burst_over_what_its_run_absorbed()
 #[test]
 fn a_rebase_that_lacked_a_resource_leaves_what_its_run_absorbed() {
     let mut harness = rebasing();
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     let failure = ProbeFailure::Pressure { errno: 24 };
 
     let failed = harness.answer("test", ProbeOutcome::Failed(failure));
@@ -958,8 +946,7 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
 fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     let mut harness = running();
 
-    harness.disk_mut().create("/src/user_edit.txt");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/user_edit.txt"));
     harness.end_run("test", EffectOutcome::Ok);
     let rebased = harness.read("test");
 
@@ -984,8 +971,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     };
     assert_eq!(suppressed(&harness), 0, "the first read's pin: nothing asked it for quiet");
 
-    harness.disk_mut().create("/src/post.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/post.rs"));
     harness.end_run("test", EffectOutcome::Ok);
     harness.read("test");
     let test = harness.watch("test");
@@ -997,7 +983,10 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let view = TreeSnapshot::Dir(listing);
     assert_eq!(test.baseline(), &Baseline::Snapshot(view), "and is the baseline");
 
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/src/passing");
+        disk.remove("/src/passing");
+    });
     let phantom = harness.conclude("test");
     assert!(phantom.effects.is_empty(), "the tree the run left runs nothing again");
     assert_eq!(harness.watch("test").label(), StateLabel::Idle);
@@ -1016,8 +1005,7 @@ fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
-    harness.disk_mut().remove("/src/x");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.remove("/src/x"));
     let concluded = harness.conclude("fmt");
 
     assert!(concluded.effects.is_empty(), "a deletion hands a per-file watch no file");
@@ -1038,11 +1026,12 @@ fn a_per_file_run_is_handed_files_and_symlinks_alone() {
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
-    harness.disk_mut().symlink("/src/link");
-    harness.disk_mut().create("/src/main.rs");
-    harness.disk_mut().create("/src/newdir/");
-    harness.disk_mut().fifo("/src/pipe");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.symlink("/src/link");
+        disk.create("/src/main.rs");
+        disk.create("/src/newdir/");
+        disk.fifo("/src/pipe");
+    });
     let fired = harness.conclude("fmt");
 
     let files: Vec<Option<&str>> =
@@ -1058,9 +1047,7 @@ fn a_file_renamed_into_place_runs_once_under_its_new_name() {
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
-    harness.disk_mut().rename("/src/a.rs.tmp", "/src/a.rs");
-    harness.inject("/src/a.rs.tmp", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/src/a.rs.tmp", "/src/a.rs"));
     let fired = harness.conclude("fmt");
 
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
@@ -1075,25 +1062,24 @@ fn a_file_renamed_into_place_runs_once_under_its_new_name() {
 }
 
 /// The per-file mirror of the phantom: a formatter that rewrites its file in place — the same object,
-/// another size — leaves the file the read after its run takes into the baseline, so a later event
-/// at that file finds it as the baseline holds it and runs nothing.
+/// another size — leaves the file the read after its run takes into the baseline, so its last write,
+/// told after that read, finds the file as the baseline holds it and runs nothing.
 #[test]
 fn fire_cycle_per_file_suppresses_post_rebase_phantom_for_non_idempotent_format() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
-    harness.disk_mut().create("/src/foo.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/foo.rs"));
     let fired = harness.conclude("fmt");
     assert!(runs_file(&fired, "foo.rs"), "the new file runs");
 
-    harness.disk_mut().write("/src/foo.rs", 1);
-    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/foo.rs", 1));
+    harness.disk_mut().write("/src/foo.rs", 2);
     harness.end_run("fmt", EffectOutcome::Ok);
     harness.read("fmt");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
 
-    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.drain();
     let phantom = harness.conclude("fmt");
     assert!(phantom.effects.is_empty(), "the file as the baseline holds it runs nothing");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
@@ -1109,15 +1095,13 @@ fn fire_cycle_per_file_refires_on_real_change() {
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
-    harness.disk_mut().write("/src/foo.rs", 5);
-    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/foo.rs", 5));
     let first = harness.conclude("fmt");
     assert!(runs_file(&first, "foo.rs"), "the written file runs");
     harness.end_run("fmt", EffectOutcome::Ok);
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
 
-    harness.disk_mut().write("/src/foo.rs", 5);
-    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/foo.rs", 5));
     let second = harness.conclude("fmt");
     assert!(runs_file(&second, "foo.rs"), "the file rewritten runs again");
 }
@@ -1133,9 +1117,10 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
     harness.attach(WatchRequest { events: ClassSet::STRUCTURE, ..request("build", "/dest") });
     harness.read("build");
 
-    harness.disk_mut().create("/dest/scp.bin");
-    harness.disk_mut().write("/dest/scp.bin", 10);
-    harness.inject("/dest", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/dest/scp.bin");
+        disk.write("/dest/scp.bin", 10);
+    });
     harness.advance_to_read("build");
     let seen = harness.read("build");
     assert!(seen.effects.is_empty(), "the file seen for the first time is still moving");

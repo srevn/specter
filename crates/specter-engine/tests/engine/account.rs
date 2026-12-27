@@ -3,9 +3,9 @@
 use super::{path, reads_in_ms};
 use compact_str::CompactString;
 use specter_core::{
-    AbsorbMode, BurstAccount, ClassSet, EffectOutcome, FsEvent, Holder, ProbeFailure, ProbeOutcome,
-    Sample, ScopeAccount, SettleSpec, StateAccount, UnwatchableKind, UnwatchedAccount,
-    WatchRequest, WindowAccount, WindowTrigger,
+    AbsorbMode, BurstAccount, ClassSet, EffectOutcome, Holder, ProbeFailure, ProbeOutcome, Sample,
+    ScopeAccount, SettleSpec, StateAccount, UnwatchableKind, UnwatchedAccount, WatchRequest,
+    WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, discovery_request, watches,
@@ -36,7 +36,7 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     assert_eq!(state(&harness), StateAccount::Idle { left_unread: None });
 
     harness.advance(ms(10));
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a", 5));
     let window = |quiet| BurstAccount {
         opened: Some(WindowAccount {
             quiet_ms: quiet,
@@ -53,14 +53,14 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     harness.advance(ms(180));
     assert_eq!(state(&harness), StateAccount::Verifying { burst: window(230), read_ms: 30 });
 
-    harness.disk_mut().write("/w/a", 5);
     harness.read("w");
     assert_eq!(state(&harness), StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 });
 
     harness.advance(Duration::from_secs(1));
-    harness.disk_mut().create("/w/locked/");
-    harness.disk_mut().close("/w/locked");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/locked/");
+        disk.close("/w/locked");
+    });
     harness.end_run("w", EffectOutcome::Ok);
     harness.advance(ms(7));
     assert_eq!(state(&harness), StateAccount::Rebasing { read_ms: 7 });
@@ -80,7 +80,7 @@ fn woken() -> Harness {
     let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(100)));
     harness.read("w");
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a", 1));
     harness
 }
 
@@ -93,7 +93,7 @@ fn a_resting_burst_says_when_its_read_is_sent() {
 
     let mut harness = woken();
     harness.advance(ms(50));
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a", 2));
     harness.advance(ms(10));
     assert_eq!(reads_in_ms(&harness, "w"), 90, "a second event");
     harness.advance(ms(89));
@@ -122,7 +122,7 @@ fn a_write_after_a_settle_shortened_under_a_rest_rests_it_by_that_settle() {
     harness.step(watches([request(ms(25))]));
     harness.advance(ms(10));
 
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a", 2));
 
     assert_eq!(reads_in_ms(&harness, "w"), 25);
     harness.advance(ms(24));
@@ -158,8 +158,7 @@ fn a_pending_watch_says_what_it_waits_for() {
         unwatchable,
     };
     assert_eq!(harness.watch("w").state(harness.now()), pending(None));
-    harness.disk_mut().symlink("/w");
-    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.symlink("/w"));
     assert_eq!(harness.watch("w").state(harness.now()), pending(Some(UnwatchableKind::Symlink)));
 }
 
@@ -170,7 +169,7 @@ fn a_parked_watch_says_where_it_resumes() {
     harness.attach(request(Duration::from_millis(200)));
     harness.read("w");
     harness.advance(Duration::from_millis(10));
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/b"));
     harness.advance(Duration::ZERO);
     harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     assert_eq!(
@@ -184,19 +183,19 @@ fn a_parked_watch_says_where_it_resumes() {
 #[test]
 fn a_draining_watch_says_which_nested_watch_holds_it() {
     let mut harness = Harness::new(["/src/in/a"]);
-    // The outer hears its files' metadata alone and the inner their content, so each change below
-    // wakes one of them.
+    // The outer hears its files' metadata alone and the inner their content: the write below wakes
+    // the inner, and the change of mode beside it the outer.
     for (name, anchor, events) in
         [("outer", "/src", ClassSet::METADATA), ("inner", "/src/in", ClassSet::CONTENT)]
     {
         harness.attach(WatchRequest { events, ..anchor_request(name, anchor) });
         harness.read(name);
     }
-    harness.disk_mut().create("/src/b");
-    harness.disk_mut().create("/src/in/c");
     harness.advance(Duration::from_millis(10));
-    harness.inject("/src/in/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.inject("/src/in/a", FsEvent::Changed(ClassSet::METADATA));
+    harness.edit(|disk| {
+        disk.write("/src/in/a", 1);
+        disk.chmod("/src/in/a");
+    });
     harness.conclude("outer");
 
     let held_by = |harness: &Harness| match harness.watch("outer").state(harness.now()) {
@@ -280,7 +279,10 @@ fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
     let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(200)));
     harness.read("w");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/passing");
+        disk.remove("/w/passing");
+    });
     harness.conclude("w");
 
     let ReactionAccount::Spawn { history, suppressed_count, .. } = harness.watch("w").reaction()

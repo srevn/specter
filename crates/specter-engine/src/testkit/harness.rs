@@ -375,8 +375,7 @@ mod tests {
     #[should_panic(expected = "the runs the engine awaits are not those in flight")]
     fn a_run_the_engine_awaits_that_is_not_in_flight_trips() {
         let mut harness = watching();
-        harness.disk_mut().write("/w/a", 1);
-        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/w/a", 1));
         harness.conclude("w");
         harness.effects.clear();
         harness.step(Input::Due);

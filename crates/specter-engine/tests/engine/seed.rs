@@ -2,7 +2,7 @@
 //! and what changes after it runs, though something holds the Seed's burst open.
 
 use super::request;
-use specter_core::{ClassSet, FsEvent, StateAccount, StateLabel};
+use specter_core::{ClassSet, StateAccount, StateLabel};
 use specter_engine::Baseline;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness};
 
@@ -34,12 +34,14 @@ fn cold_seed_on_structure_only_pins_on_one_read() {
 fn a_write_after_the_first_read_runs_though_its_seed_has_not_concluded() {
     let mut harness = Harness::new(["/src/a"]);
     harness.attach(request("build", "/src", DEFAULT_EVENTS));
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/src/passing");
+        disk.remove("/src/passing");
+    });
     harness.read("build");
     assert_eq!(harness.watch("build").label(), StateLabel::Batching, "premise: its burst goes on");
 
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a", 1));
 
     assert_eq!(harness.conclude("build").effects.len(), 1, "the write is run on");
 }

@@ -7,9 +7,8 @@
 use super::{chains, reads_whole, request, said, unreadable};
 use specter_core::testkit::{root_path, true_program};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, DiagnosticTag, EffectOutcome, EffectScope, EntryPath, FsEvent,
-    LossyPath, SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin,
-    WindowTrigger,
+    ClassSet, Diagnostic, DiagnosticTag, EffectOutcome, EffectScope, EntryPath, LossyPath,
+    SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin, WindowTrigger,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE};
@@ -41,8 +40,7 @@ fn forced(events: ClassSet, refused: Option<&str>) -> Harness {
     harness.attach(bounded(events));
     harness.read("test");
     for file in ["/src/f1", "/src/f2", "/src/f3", "/src/f4"] {
-        harness.disk_mut().create(file);
-        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create(file));
         harness.advance(Duration::ZERO);
         harness.read("test");
         harness.advance(SETTLE / 2);
@@ -70,8 +68,7 @@ fn force_fire_emits_effect_with_forced_true() {
 
     // A write each half settle, the last a half settle before the deadline.
     for size in 1..=4 {
-        harness.disk_mut().write("/src/a", size);
-        harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/src/a", size));
         harness.advance(SETTLE / 2);
     }
     assert!(harness.watch("build").is_probing(), "the deadline sent the read");
@@ -104,8 +101,7 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
     watch.parameters.settle.max_settle = SETTLE / 2;
     harness.attach(watch);
     harness.read("build");
-    harness.disk_mut().create("/src/draft");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/draft"));
     harness.advance(Duration::ZERO);
     harness.read("build");
     // `late` is made, and no event says it: the deadline takes the closing read at once.
@@ -132,15 +128,17 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
 /// the tree is quiet, unforced, and on a change no event says that the read found beside it.
 #[test]
 fn what_is_said_under_a_forced_run_is_run_on_next() {
-    let mut harness = forced(DEFAULT_EVENTS, None);
-    // `a` moves unheard, as by space preallocated in it, and `b` is made beside it.
-    harness.disk_mut().write("/src/a", 1);
-    harness.disk_mut().create("/src/b");
-    let made = harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let mut harness = forced(DEFAULT_EVENTS, Some("/src/a"));
+    // `a`, refused its watch, is written unheard, and `b` made beside it.
+    let made = harness.edit(|disk| {
+        disk.write("/src/a", 1);
+        disk.create("/src/b");
+    });
     assert_eq!(made.diagnostics[..], [], "not said absorbed");
 
     harness.end_run("test", EffectOutcome::Ok);
-    assert_eq!(chains(&harness, "test"), [Path::new("/src")], "the read after the run");
+    let read = [Path::new("/src"), Path::new("/src/a")];
+    assert_eq!(chains(&harness, "test"), read, "the read after the run");
     harness.read("test");
     assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
     let next = harness.conclude("test");
@@ -162,8 +160,7 @@ fn what_no_watch_speaks_for_waits_past_a_forced_run_for_the_next_change() {
         let at_rest = StateAccount::Idle { left_unread: None };
         assert_eq!(harness.watch("test").state(harness.now()), at_rest, "{events:?}");
 
-        harness.disk_mut().create("/src/later");
-        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/src/later"));
         let next = harness.conclude("test");
 
         assert_eq!(files(&next), ["d/log", "later"], "{events:?}");
@@ -192,12 +189,10 @@ fn a_forced_run_that_left_nothing_rests_and_is_not_retried() {
 fn what_a_forced_runs_commands_wrote_forces_no_run_after_it() {
     for (events, refused) in std::iter::once((DEFAULT_EVENTS, None)).chain(UNHEARD) {
         let mut harness = forced(events, refused);
-        harness.disk_mut().create("/src/out");
-        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
-        harness.disk_mut().write("/src/d/log", 1);
-        if harness.watcher().watched("/src/d/log").is_some() {
-            harness.inject("/src/d/log", FsEvent::Changed(ClassSet::CONTENT));
-        }
+        harness.edit(|disk| {
+            disk.create("/src/out");
+            disk.write("/src/d/log", 1);
+        });
         harness.end_run("test", EffectOutcome::Ok);
 
         harness.advance(SETTLE * 3);
@@ -217,8 +212,7 @@ fn what_a_forced_runs_commands_wrote_forces_no_run_after_it() {
 #[test]
 fn a_read_after_a_forced_run_whose_root_is_gone_is_taken_a_level_up() {
     let mut harness = forced(DEFAULT_EVENTS, None);
-    harness.disk_mut().write("/src/d/log", 1);
-    harness.inject("/src/d/log", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/d/log", 1));
     harness.disk_mut().remove("/src/d");
     harness.end_run("test", EffectOutcome::Ok);
     assert_eq!(root_path(harness.request("test")), Path::new("/src/d"), "fixture: rooted there");
@@ -240,9 +234,10 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
         harness.overflow();
     };
     let replaced: fn(&mut Harness) = |harness| {
-        harness.disk_mut().rename("/src", "/old");
-        harness.disk_mut().create("/src/");
-        harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename("/src", "/old");
+            disk.create("/src/");
+        });
     };
     let refused: fn(&mut Harness) = |harness| {
         harness.watcher_mut().refuse("/src", PRESSURE);
@@ -273,8 +268,7 @@ fn what_is_in_doubt_under_a_forced_run_is_read_whole_after_it() {
 #[test]
 fn another_anchor_found_past_a_forced_run_is_held_once_its_read_has_answered() {
     let mut harness = forced(DEFAULT_EVENTS, None);
-    harness.disk_mut().create("/src/f5");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/f5"));
     harness.end_run("test", EffectOutcome::Ok);
     let last = harness.disk().probe(harness.request("test"));
     harness.disk_mut().rename("/src", "/old");
@@ -293,9 +287,10 @@ fn another_anchor_found_past_a_forced_run_is_held_once_its_read_has_answered() {
 #[test]
 fn an_unread_read_after_a_forced_run_is_taken_again() {
     let mut harness = forced(DEFAULT_EVENTS, None);
-    harness.disk_mut().create("/src/locked/");
-    harness.disk_mut().close("/src/locked");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/src/locked/");
+        disk.close("/src/locked");
+    });
     harness.end_run("test", EffectOutcome::Ok);
 
     let unread = harness.read("test");

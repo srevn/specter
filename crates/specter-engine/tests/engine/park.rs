@@ -5,8 +5,8 @@
 
 use super::{lifted, path, said};
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
-    ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchRefusal, WatchRequest,
+    ClassSet, DescentWitness, Diagnostic, EffectOutcome, ProbeFailure, ProbeOutcome, StateAccount,
+    StateLabel, WatchFailure, WatchRefusal, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 
@@ -26,8 +26,7 @@ fn seeding() -> Harness {
 fn reading() -> Harness {
     let mut harness = seeding();
     harness.read("P");
-    harness.disk_mut().write("/w/a", 1);
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a", 1));
     harness.advance_to_read("P");
     harness
 }
@@ -71,8 +70,7 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     harness.read("R");
     harness.attach(request("P", "/var/log"));
     harness.read("P");
-    harness.disk_mut().write("/var/log/syslog", 1);
-    harness.inject("/var/log/syslog", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/var/log/syslog", 1));
     harness.advance_to_read("P");
 
     harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
@@ -81,8 +79,7 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     let watched = harness.watcher().watched("/var/log");
     assert_eq!(watched, Some(ClassSet::STRUCTURE), "narrowed to R's claim above its anchor");
 
-    harness.disk_mut().create("/var/log/new");
-    let found = harness.inject("/var/log", FsEvent::Changed(ClassSet::STRUCTURE));
+    let found = harness.edit(|disk| disk.create("/var/log/new"));
 
     assert_eq!(lifted(&found), Some((StateLabel::Parked, DescentWitness::Unobserved)));
     assert!(found.effects.is_empty(), "a wait lifts into a Seed, never a run");
@@ -91,9 +88,9 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     assert_eq!(watched, Some(ClassSet::STRUCTURE | ClassSet::CONTENT), "its anchor's claim back");
 }
 
-/// A parked watch whose anchor another watch's view keeps watched is sent down its path by its
-/// anchor's departure: `/var/log`, swapped for a new directory, is found in that step, said as a
-/// wait lifted.
+/// A parked watch whose anchor another watch's view keeps watched finds what took its anchor's name
+/// in the step that hears the anchor leave: `/var/log`, swapped for a new directory, is found there,
+/// said as a wait lifted. The listing it waits at tells of the swap in the same drain.
 #[test]
 fn a_departure_of_a_parked_watchs_own_anchor_finds_what_took_its_name() {
     let mut harness = Harness::new(["/var/log/"]);
@@ -103,10 +100,11 @@ fn a_departure_of_a_parked_watchs_own_anchor_finds_what_took_its_name() {
     harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked);
-    harness.disk_mut().rename("/var/log", "/var/old");
-    harness.disk_mut().create("/var/log/");
 
-    let departed = harness.inject("/var/log", FsEvent::Gone(Departure::Renamed));
+    let departed = harness.edit(|disk| {
+        disk.rename("/var/log", "/var/old");
+        disk.create("/var/log/");
+    });
 
     assert_eq!(lifted(&departed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
@@ -174,10 +172,9 @@ fn a_kernel_watch_refused_after_a_denied_read_is_said() {
     assert_eq!(denied.diagnostics[..], lines);
     let failure = WatchFailure::Unwatchable { errno: 13 };
     harness.watcher_mut().refuse("/var/log", failure);
-    harness.disk_mut().create("/var/other");
     let asked = harness.watcher().asks().len();
 
-    let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+    let beside = harness.edit(|disk| disk.create("/var/other"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/var/log"], "asked for, and refused");
     let refusal = WatchRefusal { path: path("/var/log"), failure };
@@ -206,8 +203,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     assert!(harness.watch("P").view().is_none(), "no read landed");
     assert_eq!(harness.watcher().watched("/watch/src"), Some(ClassSet::CONTENT), "anchor watched");
 
-    harness.disk_mut().create("/watch/other/");
-    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/watch/other/"));
 
     assert_eq!(harness.watch("P").label(), StateLabel::Idle, "a watch at rest is not sent looking");
 }
@@ -224,8 +220,7 @@ fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request("P", "/watch/src") });
     harness.read("P");
     let found = harness.watch("P").baseline().clone();
-    harness.disk_mut().create("/watch/src/a");
-    harness.inject("/watch/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/watch/src/a"));
     let deadline = harness.now() + MAX_SETTLE;
     harness.advance_to_read("P");
 

@@ -4,8 +4,7 @@
 
 use super::{path, reads_whole};
 use specter_core::{
-    ClassSet, Departure, EffectOutcome, FsEvent, LookOutcome, ProbeFailure, StateAccount,
-    StateLabel, WatchRequest,
+    EffectOutcome, LookOutcome, ProbeFailure, StateAccount, StateLabel, WatchRequest,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request,
@@ -90,10 +89,11 @@ fn a_directory_waited_in_and_swapped_unheard_is_asked_for_before_the_look() {
             assert_eq!(harness.watcher().asks()[asked..], ["/a/b"]);
             assert!(looked.diagnostics.is_empty(), "{:?}", looked.diagnostics);
             assert_eq!(harness.watch("w").state(harness.now()), waiting);
-            for path in &made[2..] {
-                harness.disk_mut().create(path);
-            }
-            harness.inject("/a/b", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| {
+                for path in &made[2..] {
+                    disk.create(path);
+                }
+            });
         }
         let fired = harness.conclude("w");
         assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
@@ -147,10 +147,11 @@ fn a_watch_parked_by_a_closed_directory_is_found_once_it_opens() {
         harness.attach(request("w", "/a/b/w"));
         harness.read("w");
         // Its anchor renamed away and back has it look down its path, which is refused by then.
-        harness.disk_mut().rename("/a/b/w", "/away");
-        harness.disk_mut().rename("/away", "/a/b/w");
-        harness.disk_mut().close("/a/b");
-        harness.inject("/a/b/w", FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename("/a/b/w", "/away");
+            disk.rename("/away", "/a/b/w");
+            disk.close("/a/b");
+        });
     };
     for (park, runs) in [(at_its_start, 0), (since, 1)] {
         let mut harness = Harness::new(["/a/b/w/f"]);
@@ -200,17 +201,14 @@ fn a_look_where_nothing_moved_asks_once_and_says_nothing() {
 fn a_path_found_under_a_burst_is_read_at_once_its_deadline_standing() {
     let drains: fn(&mut Harness) = |_| {};
     let rests: fn(&mut Harness) = |harness| {
-        harness.disk_mut().create("/a/b/w/g");
-        harness.inject("/a/b/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/a/b/w/g"));
     };
     let looks: fn(&mut Harness) = |harness| {
-        harness.disk_mut().create("/a/b/w/g");
-        harness.inject("/a/b/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/a/b/w/g"));
         harness.advance_to_read("w");
     };
     let closes: fn(&mut Harness) = |harness| {
-        harness.disk_mut().write("/a/b/w/f", 1);
-        harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/a/b/w/f", 1));
         harness.advance_to_read("w");
     };
     for (act, phase) in [
@@ -224,8 +222,7 @@ fn a_path_found_under_a_burst_is_read_at_once_its_deadline_standing() {
             harness.attach(request(name, anchor));
             harness.read(name);
         }
-        harness.disk_mut().create("/a/b/w/in/x");
-        harness.inject("/a/b/w/in", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/a/b/w/in/x"));
         harness.conclude("in");
         harness.conclude("w");
         act(&mut harness);
@@ -254,8 +251,7 @@ fn a_path_found_under_a_burst_is_read_at_once_its_deadline_standing() {
 #[test]
 fn a_path_found_under_a_run_is_left_to_the_read_after_it() {
     let save = |harness: &mut Harness, size| {
-        harness.disk_mut().write("/a/b/w/f", size);
-        harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/a/b/w/f", size));
     };
     // Four saves a half settle apart never settle: the deadline forces the run on them.
     for (saves, ended) in [(1, false), (1, true), (4, false)] {

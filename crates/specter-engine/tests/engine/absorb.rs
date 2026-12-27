@@ -4,9 +4,7 @@
 //! wakes the next burst is the first change the run leaves it, whenever that burst starts.
 
 use super::request;
-use specter_core::{
-    AbsorbMode, ClassSet, Departure, Diagnostic, EffectOutcome, FsEvent, StateLabel,
-};
+use specter_core::{AbsorbMode, Diagnostic, EffectOutcome, StateLabel};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use specter_engine::{AbsorbWindow, Baseline, Input, ReactionAccount, StepOutput};
 use std::time::Duration;
@@ -26,8 +24,7 @@ fn absorb(harness: &mut Harness, duration: Option<Duration>) -> StepOutput {
 
 /// `name` made in `w`'s tree, heard at its listing.
 fn make(harness: &mut Harness, name: &str) {
-    harness.disk_mut().create(&format!("/w/{name}"));
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create(&format!("/w/{name}")));
 }
 
 /// `name` made in `w`'s tree ([`make`]), and the burst it opens concluded: the step that concluded
@@ -49,8 +46,7 @@ fn bounded() -> Harness {
 
 /// `a.rs` written in [`bounded`]'s tree, heard at itself.
 fn write(harness: &mut Harness) {
-    harness.disk_mut().write("/w/a.rs", 1);
-    harness.inject("/w/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/a.rs", 1));
 }
 
 /// [`bounded`]'s command running over writes to `a.rs`: one, or, for a run `forced` at its bound,
@@ -154,8 +150,7 @@ fn a_window_armed_on_one_of_two_watches_of_one_mask() {
 #[test]
 fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
     let mut harness = watching();
-    harness.disk_mut().create("/w/a.rs");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/a.rs"));
     // Its look shows `a.rs` for the first time: it rests for its closing read.
     harness.advance(Duration::ZERO);
     harness.read("w");
@@ -184,9 +179,7 @@ fn an_absorb_over_a_file_saved_twice_folds_once_on_itself_as_on_its_directory() 
         absorb(&mut harness, None);
 
         let save = |harness: &mut Harness| {
-            harness.disk_mut().replace("/w/f");
-            harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
-            harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| disk.replace("/w/f"));
         };
         harness.advance(SETTLE / 2);
         save(&mut harness);
@@ -283,28 +276,28 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
     type Act = fn(&mut Harness);
     let nothing: Act = |_| {};
     let replace: Act = |harness| {
-        harness.disk_mut().rename("/w", "/old");
-        harness.disk_mut().create("/w/");
-        harness.inject("/w", FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename("/w", "/old");
+            disk.create("/w/");
+        });
     };
     let lose_word: Act = |harness| {
         harness.disk_mut().create("/w/b.rs");
         harness.overflow();
     };
-    let remove: Act = |harness| {
-        harness.disk_mut().remove("/w");
-        harness.inject("/w", FsEvent::Gone(Departure::Removed));
+    // Renamed: a removal would say first that `a.rs` went, a change inside the window.
+    let rename_away: Act = |harness| {
+        harness.edit(|disk| disk.rename("/w", "/old"));
     };
     let make_again: Act = |harness| {
-        harness.disk_mut().create("/w/");
-        harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/w/"));
     };
     let scenes: [(&str, [Act; 2], u64); 5] = [
         ("two files made", [|h| make(h, "b.rs"), |h| make(h, "c.rs")], 1),
         ("the directory replaced", [replace, nothing], 1),
         ("a file made, then the directory replaced", [|h| make(h, "b.rs"), replace], 1),
         ("a file made unheard, an overflow", [lose_word, nothing], 1),
-        ("the directory gone, then back", [remove, make_again], 0),
+        ("the directory gone, then back", [rename_away, make_again], 0),
     ];
     for (scene, acts, folds) in scenes {
         for (stand, mut harness) in [

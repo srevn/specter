@@ -156,7 +156,7 @@ mod tests {
     use super::*;
     use crate::input::Input;
     use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request};
-    use specter_core::{ClassSet, FsEvent, WatchRequest};
+    use specter_core::WatchRequest;
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;
     // `Send + Sync` is load-bearing for that.
@@ -176,8 +176,7 @@ mod tests {
         let ended = harness.now() + MAX_SETTLE;
         harness.read("w");
         harness.advance(SETTLE);
-        harness.disk_mut().write("/w/a", 1);
-        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/w/a", 1));
         let held = harness.now() + MAX_SETTLE;
         harness.advance_to_read("w");
         let watch = harness.watch("w").id();

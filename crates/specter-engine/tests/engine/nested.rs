@@ -7,9 +7,9 @@
 use super::{chains, detached, path, read_ms, reads_whole, request};
 use specter_core::testkit::true_program;
 use specter_core::{
-    ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, FsEvent,
-    GlobPattern, Holder, ProbeFailure, ProbeOutcome, Sample, SpawnSpec, StateAccount, StateLabel,
-    SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
+    ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, GlobPattern, Holder,
+    ProbeFailure, ProbeOutcome, Sample, SpawnSpec, StateAccount, StateLabel, SubtreeScan,
+    Termination, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
@@ -35,8 +35,7 @@ fn draining_for(child: WatchRequest) -> Harness {
         harness.attach(watch);
         harness.read(&name);
     }
-    harness.disk_mut().create("/src/mid/foo/x");
-    harness.inject("/src/mid/foo", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/mid/foo/x"));
     harness.advance(Duration::ZERO);
     for name in ["parent", "child"] {
         harness.read(name);
@@ -68,8 +67,7 @@ fn draining_through(events: ClassSet) -> Harness {
         harness.read(name);
     }
     for file in ["/src/f", "/src/mid/foo/g"] {
-        harness.disk_mut().write(file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(file, 1));
     }
     harness.advance_to_read("a");
     harness.read("a");
@@ -78,8 +76,8 @@ fn draining_through(events: ClassSet) -> Harness {
 }
 
 /// `parent` on `/src`, hearing its files' metadata alone, and `child` on `/src/foo`, hearing their
-/// content, so a change in one class wakes one of them. A write to `bar`, said in both, has the
-/// closing read of each in flight: the child's, answered first, runs it before the parent's
+/// content, so a change in one class wakes one of them. `bar`, written and given another mode, has
+/// the closing read of each in flight: the child's, answered first, runs it before the parent's
 /// concludes.
 fn reading_together() -> Harness {
     let mut harness = Harness::new(["/src/foo/bar"]);
@@ -89,20 +87,20 @@ fn reading_together() -> Harness {
         harness.attach(request(name, anchor, events));
         harness.read(name);
     }
-    harness.disk_mut().write("/src/foo/bar", 1);
-    for class in [ClassSet::CONTENT, ClassSet::METADATA] {
-        harness.inject("/src/foo/bar", FsEvent::Changed(class));
-    }
+    harness.edit(|disk| {
+        disk.write("/src/foo/bar", 1);
+        disk.chmod("/src/foo/bar");
+    });
     harness.advance_to_read("parent");
     harness
 }
 
 /// `parent` on `/o/src`, hearing its files' metadata alone, draining for `child` on `/o/src/foo`,
 /// whose command runs over a write to `bar`, though nothing asked the parent's burst for quiet: its
-/// run over that write failed, and an overflow then had it read again, its view differing from its
-/// baseline still. `outer` on `/o`, listing its anchor alone, is at rest.
+/// run over `g`, written and given another mode, failed, and an overflow then had it read again,
+/// its view differing from its baseline still. `outer` on `/o`, listing its anchor alone, is at rest.
 fn draining_unasked() -> Harness {
-    let mut harness = Harness::new(["/o/f", "/o/src/foo/bar"]);
+    let mut harness = Harness::new(["/o/f", "/o/src/g", "/o/src/foo/bar"]);
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     harness.step(watches([
         WatchRequest { scan: one_level, ..request("outer", "/o", ClassSet::CONTENT) },
@@ -112,12 +110,17 @@ fn draining_unasked() -> Harness {
     for name in ["outer", "parent", "child"] {
         harness.read(name);
     }
-    harness.disk_mut().write("/o/src/foo/bar", 1);
-    harness.inject("/o/src/foo/bar", FsEvent::Changed(ClassSet::METADATA));
+    harness.edit(|disk| {
+        disk.write("/o/src/g", 1);
+        disk.chmod("/o/src/g");
+    });
     harness.conclude("parent");
     harness.end_run("parent", EffectOutcome::Failed(Termination::Exit { code: 1 }));
+    // Made before the read after that run, which takes it in, and told after it: first shown by the
+    // read an overflow asks for, it would ask for quiet.
+    harness.disk_mut().write("/o/src/foo/bar", 1);
     harness.read("parent");
-    harness.inject("/o/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+    harness.drain();
     harness.conclude("child");
     harness.overflow();
     for name in ["outer", "parent"] {
@@ -146,8 +149,7 @@ fn parent_stays_gated_across_child_run_restart() {
     assert_eq!(harness.watch("child").label(), StateLabel::Rebasing);
     assert!(held(&harness), "through the read after it");
 
-    harness.disk_mut().write("/src/foo/bar", 2);
-    harness.inject("/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/foo/bar", 2));
     harness.read("child");
     assert_eq!(harness.watch("child").label(), StateLabel::Batching, "the read restarts the burst");
     assert!(held(&harness), "in place: no end between the two bursts releases the parent");
@@ -169,8 +171,7 @@ fn a_nested_watchs_end_releases_each_watch_that_drains_for_it() {
         harness.attach(request(name, anchor, DEFAULT_EVENTS));
         harness.read(name);
     }
-    harness.disk_mut().write("/src/foo/bar", 1);
-    harness.inject("/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/foo/bar", 1));
     for name in ["child", "a", "b"] {
         harness.conclude(name);
     }
@@ -189,8 +190,7 @@ fn a_nested_watchs_end_releases_each_watch_that_drains_for_it() {
 #[test]
 fn a_burst_that_owes_a_failed_run_holds_the_outer_though_nothing_asked_it_for_quiet() {
     let mut harness = draining_unasked();
-    harness.disk_mut().write("/o/f", 1);
-    harness.inject("/o/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/o/f", 1));
     harness.conclude("outer");
     let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("fixture: the outer drains: {:?}", harness.watch("outer").label())
@@ -278,8 +278,7 @@ fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: the run holds it");
     harness.step(Input::ArmAbsorb { watch: harness.watch("child").id(), duration: None });
     harness.end_run("child", EffectOutcome::Ok);
-    harness.disk_mut().write("/src/foo/bar", 2);
-    harness.inject("/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/foo/bar", 2));
 
     harness.read("child");
 
@@ -310,12 +309,12 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
 #[test]
 fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
     let mut harness = draining();
-    harness.disk_mut().remove("/src");
 
-    let departed = harness.inject("/src", FsEvent::Gone(Departure::Removed));
+    let departed = harness.edit(|disk| disk.remove("/src"));
 
     let tags: Vec<_> = departed.diagnostics.iter().map(|line| line.tag().as_str()).collect();
-    assert_eq!(tags, ["pending_path_awaiting_segment"; 2], "each waits, and nothing else is said");
+    let waits = "pending_path_awaiting_segment";
+    assert_eq!(tags, ["event_no_consumer", waits, waits], "each waits, and no more is said of it");
     for name in ["parent", "child"] {
         assert_eq!(harness.watch(name).label(), StateLabel::Pending, "{name}");
     }
@@ -331,12 +330,13 @@ fn a_draining_watch_whose_anchor_is_replaced_reads_it_at_once_its_deadline_stand
     else {
         panic!("fixture: the parent drains")
     };
-    harness.disk_mut().rename("/src", "/old");
-    for made in ["/src/", "/src/mid/", "/src/mid/foo/"] {
-        harness.disk_mut().create(made);
-    }
 
-    harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+    harness.edit(|disk| {
+        disk.rename("/src", "/old");
+        for made in ["/src/", "/src/mid/", "/src/mid/foo/"] {
+            disk.create(made);
+        }
+    });
 
     let StateAccount::Verifying { burst, .. } = harness.watch("parent").state(harness.now()) else {
         panic!("the parent reads: {:?}", harness.watch("parent").state(harness.now()))
@@ -454,8 +454,7 @@ fn a_nested_burst_that_differs_and_starts_no_run_releases_the_outer() {
     inner.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
     harness.attach(inner);
     harness.read("inner");
-    harness.disk_mut().write("/o/w/a", 1);
-    harness.inject("/o/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/o/w/a", 1));
     harness.conclude("inner");
     harness.disk_mut().remove("/o/w/d");
     harness.end_run("inner", EffectOutcome::Ok);
@@ -482,10 +481,11 @@ fn a_nested_burst_that_differs_and_starts_no_run_releases_the_outer() {
 #[test]
 fn a_nested_watch_whose_anchor_is_replaced_goes_on_holding_the_outer_that_drains_for_it() {
     let mut harness = draining_through(NO_EVENTS);
-    harness.disk_mut().rename("/src/mid/foo", "/old");
-    harness.disk_mut().create("/src/mid/foo/");
 
-    harness.inject("/src/mid/foo", FsEvent::Gone(Departure::Renamed));
+    harness.edit(|disk| {
+        disk.rename("/src/mid/foo", "/old");
+        disk.create("/src/mid/foo/");
+    });
 
     assert_eq!(harness.watch("p").label(), StateLabel::Verifying, "p holds the new one");
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "a is held still");
@@ -495,7 +495,8 @@ fn a_nested_watch_whose_anchor_is_replaced_goes_on_holding_the_outer_that_drains
 /// that read's answer ends its burst, and the look the step then takes finds the second directory,
 /// which it holds anew and asks for quiet. It lets go and takes hold inside one step, and what drains
 /// is rested by the holds a step leaves, so the outer watch drains on, sent for no read. The watch
-/// between them is parked, so nothing of the replacements wakes it to hold the outer itself.
+/// between them, parked until its directory's listing tells of the first, holds nobody itself: its
+/// first read, in flight since then, is asked for quiet by nothing.
 #[test]
 fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held() {
     let mut harness = Harness::new(["/src/f", "/src/mid/foo/g"]);
@@ -505,16 +506,16 @@ fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held()
         harness.read(name);
     }
     for file in ["/src/f", "/src/mid/foo/g"] {
-        harness.disk_mut().write(file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(file, 1));
     }
     harness.advance_to_read("a");
     harness.read("a");
     harness.read("p");
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "fixture: p's run holds it");
-    harness.disk_mut().remove("/src/mid/foo");
-    harness.disk_mut().create("/src/mid/foo/");
-    harness.inject("/src/mid/foo", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| {
+        disk.remove("/src/mid/foo");
+        disk.create("/src/mid/foo/");
+    });
     harness.end_run("p", EffectOutcome::Ok);
     let read = harness.disk().probe(harness.request("p"));
     harness.disk_mut().remove("/src/mid/foo");
@@ -529,8 +530,9 @@ fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held()
 /// A nested watch on a directory holds the outer watch through a watch between them that takes files
 /// by a pattern. A file put at that directory's name, which the pattern refuses, is the nested
 /// watch's to hold, its burst going on over it, and the outer is released: nothing in its tree holds
-/// it any longer. The watch between is parked, so its scan alone says where its tree would reach,
-/// and no note wakes it.
+/// it any longer. The watch between has read nothing, so its scan alone says where its tree would
+/// reach: it is parked until its directory's listing tells of the swap, and its first read, in flight
+/// since then, holds nobody.
 #[test]
 fn a_nested_directory_replaced_by_a_file_a_pattern_refuses_releases_the_outer() {
     let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);
@@ -543,16 +545,16 @@ fn a_nested_directory_replaced_by_a_file_a_pattern_refuses_releases_the_outer() 
     harness.attach(WatchRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) });
     harness.answer("middle", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     for file in ["/p/f.rs", "/p/m/src/a"] {
-        harness.disk_mut().write(file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(file, 1));
     }
     harness.advance_to_read("outer");
     harness.read("outer");
     assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "fixture: inner holds it");
 
-    harness.disk_mut().remove("/p/m/src");
-    harness.disk_mut().create("/p/m/src");
-    harness.inject("/p/m/src", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| {
+        disk.remove("/p/m/src");
+        disk.create("/p/m/src");
+    });
 
     assert_eq!(harness.watch("inner").label(), StateLabel::Verifying, "inner holds the file");
     assert_eq!(harness.watch("outer").label(), StateLabel::Batching, "outer is released");
@@ -571,22 +573,16 @@ fn a_nested_watch_whose_command_swaps_its_directory_runs_once_beside_an_outer_th
             harness.attach(request(name, anchor, DEFAULT_EVENTS));
             harness.read(name);
         }
-        harness.disk_mut().write("/t/d/a", 1);
-        harness.inject("/t/d/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/t/d/a", 1));
         harness.conclude("inner");
         // Sent as inner's was: its own read of the write, which concludes on a run held back.
         harness.read("outer");
 
         harness.disk_mut().rename("/t/d", "/old");
         if seen_empty {
-            harness.inject("/t/d", FsEvent::Gone(Departure::Renamed));
-            harness.inject("/t", FsEvent::Changed(ClassSet::STRUCTURE));
-            harness.disk_mut().rename("/ready", "/t/d");
-        } else {
-            harness.disk_mut().rename("/ready", "/t/d");
-            harness.inject("/t/d", FsEvent::Gone(Departure::Renamed));
+            harness.drain();
         }
-        harness.inject("/t", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.rename("/ready", "/t/d"));
         harness.advance_to_read("outer");
         harness.end_run("inner", EffectOutcome::Ok);
         let asked = harness.watcher().asks().len();
@@ -630,12 +626,10 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
     for name in ["a", "b", "p"] {
         harness.read(name);
     }
-    harness.disk_mut().write("/src/mid/g", 1);
-    harness.inject("/src/mid/g", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/mid/g", 1));
     harness.conclude("b");
     for file in ["/src/mid/foo/h", "/src/f"] {
-        harness.disk_mut().write(file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(file, 1));
     }
     harness.conclude("a");
     let held_by = |harness: &Harness| match harness.watch("a").state(harness.now()) {
@@ -670,22 +664,18 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     harness.attach(discovery_request("dyn", "/p/*/in"));
     harness.read("dyn");
     harness.read("dyn@/p/m/in");
-    harness.disk_mut().write("/p/m/in/src/a", 1);
-    harness.inject("/p/m/in/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/p/m/in/src/a", 1));
     harness.conclude("inner");
-    harness.disk_mut().write("/p/f", 1);
-    harness.inject("/p/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/p/f", 1));
     harness.conclude("outer");
 
-    harness.disk_mut().remove("/p/m/in");
-    harness.inject("/p/m/in", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.remove("/p/m/in"));
     let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("the match's loss releases nothing: {:?}", harness.watch("outer").label())
     };
     let inner = Sample { count: 1, first: vec![Holder::Watch("inner".into())] };
     assert_eq!(held_by, inner, "inner holds it through the waiting match");
 
-    harness.inject("/p/m", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.conclude("dyn");
 
     assert!(harness.engine().watch("dyn@/p/m/in").is_none(), "the pass reaps the match");
@@ -754,13 +744,11 @@ fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read()
             "fixture: no read of it has listed src"
         );
 
-        harness.disk_mut().write("/p/m/src/a", 1);
-        harness.inject("/p/m/src/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/p/m/src/a", 1));
         harness.conclude("inner");
         assert_eq!(harness.watch("inner").label(), StateLabel::Awaiting, "fixture: inner runs");
 
-        harness.disk_mut().write("/p/f.rs", 1);
-        harness.inject("/p/f.rs", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/p/f.rs", 1));
         let concluded = harness.conclude("outer");
 
         assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "middle {middle:?}");
@@ -784,14 +772,15 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
         harness.read("outer");
         harness.attach(request("inner", file, ClassSet::CONTENT));
         harness.read("inner");
-        harness.disk_mut().write(file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(file, 1));
         harness.conclude("inner");
         assert_eq!(harness.watch("inner").label(), StateLabel::Awaiting, "fixture: inner runs");
         harness.detach("inner");
 
-        harness.disk_mut().write("/p/f.rs", 1);
-        harness.inject("/p/f.rs", FsEvent::Changed(ClassSet::METADATA));
+        harness.edit(|disk| {
+            disk.write("/p/f.rs", 1);
+            disk.chmod("/p/f.rs");
+        });
         harness.conclude("outer");
 
         let removed = Sample { count: 1, first: vec![Holder::Removed("inner".into())] };
@@ -817,15 +806,13 @@ fn a_watch_attached_under_the_name_of_a_run_still_out_waits_for_it() {
         harness.attach(request("elsewhere", "/q", NO_EVENTS));
         harness.attach(request("w", "/p/w", ClassSet::CONTENT));
         harness.read("w");
-        harness.disk_mut().write("/p/w/f", 1);
-        harness.inject("/p/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/p/w/f", 1));
         harness.conclude("w");
         harness.detach("w");
         harness.attach(request(name, anchor, ClassSet::CONTENT));
         harness.read(name);
 
-        harness.disk_mut().write("/p/w/g", 1);
-        harness.inject("/p/w/g", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/p/w/g", 1));
         harness.conclude(name);
 
         let removed = Sample { count: 1, first: vec![Holder::Removed("w".into())] };
@@ -857,15 +844,13 @@ fn co_located_trees_each_read_a_change_at_their_anchor() {
     harness.read("b");
     assert_eq!(harness.watcher().asks()[asked..], ["/src"], "b's claim asks");
 
-    harness.disk_mut().create("/src/x");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/x"));
     harness.advance(Duration::ZERO);
     for name in ["a", "b"] {
         assert_eq!(chains(&harness, name), [Path::new("/src")], "{name} reads the change");
     }
 
-    harness.disk_mut().create("/src/y");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/y"));
     for name in ["a", "b"] {
         harness.read(name);
     }

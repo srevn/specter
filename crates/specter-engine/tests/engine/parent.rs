@@ -5,11 +5,11 @@
 
 use super::{path, request, said};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, LookOutcome, ProbeFailure, StateAccount, StateLabel,
-    WatchOutcome, WatchRequest,
+    ClassSet, Diagnostic, LookOutcome, ProbeFailure, StateAccount, StateLabel, WatchOutcome,
+    WatchRequest,
 };
-use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request};
+use specter_engine::{Input, StepOutput};
 use std::path::Path;
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
@@ -37,9 +37,8 @@ fn an_entry_made_beside_the_anchor_reaches_no_watch() {
     let mut harness = Harness::new(["/p/src/"]);
     harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
-    harness.disk_mut().create("/p/other/");
 
-    let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/p/other/"));
 
     assert!(
         made.diagnostics.iter().any(|line| matches!(
@@ -73,9 +72,8 @@ fn a_parent_renamed_away_under_a_held_anchor_takes_the_anchor_with_it() {
     let mut harness = Harness::new(["/p/src/"]);
     harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
-    harness.disk_mut().rename("/p", "/q");
 
-    let moved = harness.inject("/p", FsEvent::Gone(Departure::Renamed));
+    let moved = harness.edit(|disk| disk.rename("/p", "/q"));
 
     assert!(!unconsumed(&moved), "the watch consumes it: {:?}", moved.diagnostics);
     let waiting = StateAccount::Pending { awaits: "p".into(), under: path("/"), unwatchable: None };
@@ -101,7 +99,7 @@ fn a_departure_of_a_directory_another_watch_bound_leaves_a_held_anchor_held() {
     let first = harness.request("two").correlation;
     let asked = harness.watcher().asks().len();
 
-    harness.inject("/p", FsEvent::Gone(Departure::Renamed));
+    harness.drain();
 
     assert_eq!(harness.watch("one").label(), StateLabel::Pending, "its path stops at `a`");
     assert_eq!(harness.watcher().asks()[asked..], ["/p", "/p/b"].map(Path::new));
@@ -151,19 +149,22 @@ fn a_stand_a_kept_answer_moved_is_put_in_doubt_when_placed_anew() {
     assert_eq!(harness.watch("inner").state(harness.now()), waiting);
 }
 
-/// A held watch whose parent's departure is stale, the parent still there, finds its path whole and
-/// takes its stand anew; that ask finds nothing at the name, as a bind can where a look found it,
-/// so the watch holds its anchor on and stands on the directory above: three asks, its anchor's,
-/// its parent's and `/`'s.
+/// A held watch whose parent's departure is stale, the parent home again by then, finds its path
+/// whole and takes its stand anew; that ask finds nothing at the name, as a bind can where a look
+/// found it, so the watch holds its anchor on and stands on the directory above: three asks, its
+/// anchor's, its parent's and `/`'s.
 #[test]
 fn a_held_watch_whose_stand_taken_anew_finds_nothing_stands_above() {
     let mut harness = Harness::new(["/p/src/"]);
     harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
+    harness.disk_mut().rename("/p", "/q");
+    let departed = harness.watcher_mut().drain();
+    harness.disk_mut().rename("/q", "/p");
     let asked = harness.watcher().asks().len();
     harness.watcher_mut().answer_next("/p", WatchOutcome::Vanished);
 
-    harness.inject("/p", FsEvent::Gone(Departure::Renamed));
+    harness.step(Input::WatcherEvents(departed));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p", "/", "/p/src"].map(Path::new));
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle, "it holds its anchor");
@@ -201,15 +202,13 @@ fn a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path() {
     harness.read("watch");
     let asked = harness.watcher().asks().len();
 
-    harness.disk_mut().create("/g/other/");
-    let beside = harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+    let beside = harness.edit(|disk| disk.create("/g/other/"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/g/p/w"].map(Path::new));
     assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 
-    harness.disk_mut().rename("/g/p", "/g/q");
-    harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/g/p", "/g/q"));
 
     let waiting =
         StateAccount::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
@@ -228,21 +227,20 @@ fn a_held_watch_whose_path_is_made_again_during_its_run_stands_nearest_its_ancho
         }
         harness.attach(request("watch", "/a/b/w", DEFAULT_EVENTS));
         harness.read("watch");
-        harness.disk_mut().write("/a/b/w/f", 1);
-        harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/a/b/w/f", 1));
         harness.conclude("watch");
         let stands = |harness: &Harness| {
             let mut above = ["/", "/a", "/a/b"].into_iter();
             above.find(|dir| harness.watcher().watched(dir).is_some())
         };
 
-        harness.disk_mut().remove("/a");
-        harness.inject("/a/b/w", FsEvent::Gone(Departure::Removed));
+        harness.edit(|disk| disk.remove("/a"));
         assert_eq!(stands(&harness), Some("/"), "its path stops at `a`");
-        for made in ["/a/", "/a/b/", "/a/b/w/"] {
-            harness.disk_mut().create(made);
-        }
-        harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            for made in ["/a/", "/a/b/", "/a/b/w/"] {
+                disk.create(made);
+            }
+        });
 
         assert_eq!(harness.watch("watch").label(), StateLabel::Awaiting);
         assert_eq!(stands(&harness), Some(nearest));
@@ -261,9 +259,8 @@ fn a_held_watch_that_stands_nowhere_asks_its_anchors_parent_again_at_a_save() {
     harness.read("watch");
     assert_eq!(harness.watcher().held(), ["/w/f"]);
     harness.watcher_mut().accept("/w");
-    harness.disk_mut().replace("/w/f");
 
-    harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.replace("/w/f"));
 
     assert_eq!(harness.watcher().held(), ["/w", "/w/f"]);
 }
@@ -282,8 +279,9 @@ fn an_anchor_one_watchs_look_finds_gone_is_told_to_each_that_holds_it() {
     harness.attach(anchor_request("two", "/g/p/w"));
     harness.read("two");
     harness.disk_mut().rename("/g/p", "/g/q");
+    let [listing, _] = harness.watcher_mut().drain()[..] else { panic!("`/g`'s, then `/g/p`'s") };
 
-    harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::WatcherEvents(vec![listing]));
 
     let waiting =
         StateAccount::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
@@ -306,8 +304,7 @@ fn a_look_refused_to_one_watch_is_told_to_no_other_that_holds_its_anchor() {
     harness.read("two");
     harness.watcher_mut().deny("/g/p/w", ProbeFailure::Denied { errno: 13 });
 
-    harness.disk_mut().create("/g/other/");
-    harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/g/other/"));
 
     assert_eq!(harness.watch("one").label(), StateLabel::Parked);
     assert_eq!(harness.watch("two").label(), StateLabel::Idle);
@@ -331,7 +328,7 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
     let refused = harness.attach(anchor_request("outer", "/p"));
 
     assert_eq!(said(&refused), ["pending_path_look_failed", "watch_parked"]);
-    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/p/beside"));
     let read = harness.conclude("watch");
     assert!(read.effects.is_empty(), "the tree it finds runs nothing: {read:?}");
 }
@@ -349,8 +346,7 @@ fn a_look_wanting_memory_under_a_held_watch_asks_its_anchors_watch_again() {
     let wanting = LookOutcome::Failed(ProbeFailure::Pressure { errno: 12 });
     harness.watcher_mut().find_next("/g/p", wanting);
 
-    harness.disk_mut().create("/g/other/");
-    let beside = harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+    let beside = harness.edit(|disk| disk.create("/g/other/"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/g/p/w"].map(Path::new));
     assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);

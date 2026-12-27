@@ -5,9 +5,7 @@
 
 use super::{path, read_ms, reads_in_ms, request};
 use specter_core::testkit::root_path;
-use specter_core::{
-    ClassSet, Departure, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger,
-};
+use specter_core::{ClassSet, StateAccount, StateLabel, WindowAccount, WindowTrigger};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::path::Path;
 use std::time::Duration;
@@ -31,8 +29,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     // Eight writes, a half settle apart: each moves the close a settle past it.
     for size in 1..=8 {
         let due = harness.engine().next_due();
-        harness.disk_mut().write("/src/a.rs", size);
-        harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/src/a.rs", size));
         assert!(
             due.is_none_or(|at| harness.engine().next_due() == Some(at)),
             "write {size} moves the instant the burst is due at",
@@ -55,9 +52,8 @@ fn an_event_during_a_walk_keeps_the_walk() {
     let mut harness = Harness::new(["/src/a.rs"]);
     harness.attach(request("build", "/src", DEFAULT_EVENTS));
     let seed = harness.request("build").correlation;
-    harness.disk_mut().create("/src/b.rs");
 
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/b.rs"));
 
     assert_eq!(harness.request("build").correlation, seed, "the Seed's read stands, the one sent");
     let StateAccount::Verifying { burst, .. } = harness.watch("build").state(harness.now()) else {
@@ -77,11 +73,9 @@ fn an_event_during_a_walk_keeps_the_walk() {
 #[test]
 fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
     let mut harness = watching(["/src/a.rs"]);
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.advance_to_read("build");
-    harness.disk_mut().write("/src/a.rs", 2);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 2));
     harness.advance(SETTLE * 3);
 
     let late = harness.read("build");
@@ -96,10 +90,11 @@ fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
 fn sustained_undischarged_response_storm_paces_at_settle() {
     let mut harness = watching(["/src/file"]);
     // `opaque` is made, which no watch of the mask hears and the walk may not read.
-    harness.disk_mut().create("/src/opaque/");
-    harness.disk_mut().close("/src/opaque");
-    harness.disk_mut().write("/src/file", 1);
-    harness.inject("/src/file", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| {
+        disk.create("/src/opaque/");
+        disk.close("/src/opaque");
+        disk.write("/src/file", 1);
+    });
     harness.advance_to_read("build");
 
     for cycle in 0..3 {
@@ -116,8 +111,7 @@ fn a_look_whose_root_is_gone_paces_the_next_as_one_that_read_does() {
     let mut harness = Harness::new(["/src/d/"]);
     harness.attach(request("build", "/src", DEFAULT_EVENTS));
     harness.read("build");
-    harness.disk_mut().create("/src/d/a.rs");
-    harness.inject("/src/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/d/a.rs"));
     harness.disk_mut().remove("/src/d");
     // Its look, sent at once, takes half a settle.
     harness.advance(SETTLE / 2);
@@ -137,17 +131,17 @@ fn a_dear_looks_rest_ends_where_the_tree_is_read_anew() {
         harness.overflow();
     };
     let replaced: fn(&mut Harness) = |harness| {
-        harness.disk_mut().rename("/src", "/old");
-        harness.disk_mut().create("/src/");
-        harness.disk_mut().create("/src/b.rs");
-        harness.inject("/src", FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename("/src", "/old");
+            disk.create("/src/");
+            disk.create("/src/b.rs");
+        });
     };
     for read_anew in [overflowed, replaced] {
         let mut harness = Harness::new(["/src/"]);
         harness.attach(request("build", "/src", DEFAULT_EVENTS));
         harness.read("build");
-        harness.disk_mut().create("/src/a.rs");
-        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/src/a.rs"));
         // Its look, sent at once, takes half a settle.
         harness.advance(SETTLE / 2);
         harness.read("build");

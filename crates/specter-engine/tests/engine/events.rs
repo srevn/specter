@@ -107,7 +107,8 @@ fn a_path_gone_in_the_drain_of_an_overflow_is_waited_for() {
 /// then, takes that one for no tree to read again: it is held as one that appeared, and runs.
 #[test]
 fn an_anchor_replaced_in_the_drain_of_an_overflow_appeared() {
-    let mut harness = overflowed_after("/p/w/a", |disk| {
+    // Stated empty: an entry's own departure would ask for quiet by itself.
+    let mut harness = overflowed_after("/p/w/", |disk| {
         disk.remove("/p/w");
         disk.create("/p/w/");
     });

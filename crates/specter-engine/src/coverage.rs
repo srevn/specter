@@ -519,7 +519,7 @@ mod tests {
     /// hear nothing, so what is said to a nested one asks no burst of theirs for quiet.
     mod holding_descendants {
         use super::*;
-        use specter_core::{ClassSet, FsEvent};
+        use specter_core::ClassSet;
 
         /// The fixtures' watch `name` on `anchor`, hearing `events`.
         fn request(name: &str, anchor: &str, events: ClassSet) -> WatchRequest {
@@ -546,7 +546,7 @@ mod tests {
             });
             let deep = request("deep", "/a/mid/deep", ClassSet::STRUCTURE);
             let mut harness = at_rest(["/a/mid/deep/"], [a, deep]);
-            harness.inject("/a/mid/deep", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| disk.create("/a/mid/deep/made"));
             assert!(holders(&harness, "a").is_empty(), "`a` does not cover it");
 
             harness.attach(mid);
@@ -562,7 +562,7 @@ mod tests {
             let holder = request("holder", "/p/root", ClassSet::STRUCTURE);
             let mut harness = at_rest(["/p/root/"], [above, beside, holder]);
 
-            harness.inject("/p/root", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| disk.create("/p/root/made"));
 
             assert_eq!(holders(&harness, "above"), ["holder"]);
             assert!(holders(&harness, "beside").is_empty(), "a co-anchor is not a descendant");
@@ -580,9 +580,11 @@ mod tests {
             );
             assert!(holders(&harness, "root").is_empty(), "each at rest");
 
-            for anchor in ["/root/c2", "/root/c3"] {
-                harness.inject(anchor, FsEvent::Changed(ClassSet::STRUCTURE));
-            }
+            harness.edit(|disk| {
+                for made in ["/root/c2/made", "/root/c3/made"] {
+                    disk.create(made);
+                }
+            });
 
             assert_eq!(holders(&harness, "root"), ["c2", "c3"]);
         }
@@ -596,7 +598,7 @@ mod tests {
             assert!(harness.watch("c").is_probing(), "fixture: its first read");
             assert!(holders(&harness, "root").is_empty(), "a cold descendant holds no one");
 
-            harness.inject("/root/c", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| disk.create("/root/c/made"));
 
             assert_eq!(holders(&harness, "root"), ["c"]);
         }
@@ -612,9 +614,11 @@ mod tests {
             let [txt, rs, m_txt] = files.map(|file| request(file, file, ClassSet::CONTENT));
             let mut harness = at_rest(files, [rust, anchor_request("m", "/p/m"), txt, rs, m_txt]);
 
-            for file in files {
-                harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
-            }
+            harness.edit(|disk| {
+                for file in files {
+                    disk.write(file, 1);
+                }
+            });
 
             assert_eq!(
                 holders(&harness, "rust"),

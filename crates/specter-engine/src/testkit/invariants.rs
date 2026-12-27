@@ -183,7 +183,7 @@ mod tests {
     use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request};
     use crate::tree::ClaimKey;
     use crate::{Engine, Input};
-    use specter_core::{ClassSet, FsEvent, ResourceId, WatchId, WatchRequest};
+    use specter_core::{ClassSet, ResourceId, WatchId, WatchRequest};
     use std::time::Instant;
 
     /// `w` on `/d/w`, hearing its listings, at rest over the directory `a` it lists.
@@ -195,10 +195,10 @@ mod tests {
         harness
     }
 
-    /// [`resting`]'s watch, told its listing moved, the read of it in flight.
+    /// [`resting`]'s watch, told of an entry made in its tree, the read of it in flight.
     fn reading() -> Harness {
         let mut harness = resting();
-        harness.inject("/d/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/d/w/b"));
         harness.advance_to_read("w");
         harness
     }

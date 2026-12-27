@@ -9,8 +9,8 @@ use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, Failures, FsEvent, MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec,
-    StateAccount, StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
+    EffectScope, Failures, MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec, StateAccount,
+    StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -43,8 +43,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     harness.read("A");
     let watch = harness.watch("A").id();
     let a = harness.watch("A").reference();
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a", 1));
     harness.advance_to_read("A");
     let request = harness.request("A").clone();
 
@@ -72,8 +71,7 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
     harness.attach(request("A", "/src"));
     harness.read("A");
     let a = harness.watch("A").reference();
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a", 1));
     let asked = harness.watcher().asks().len();
     let mut watch = request("A", "/src");
     watch.parameters.settle.settle = SETTLE * 2;
@@ -96,8 +94,7 @@ fn a_settle_edit_moves_the_next_window() {
     watch.parameters.settle.settle = SETTLE * 2;
     harness.step(watches([watch]));
 
-    harness.disk_mut().create("/src/x");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/x"));
     harness.advance(Duration::ZERO);
     harness.read("A");
 
@@ -126,8 +123,7 @@ fn a_max_settle_edit_bounds_the_next_burst_and_leaves_an_armed_deadline() {
         Duration::from_millis(burst.deadline_in_ms)
     };
 
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a", 1));
     assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "the burst is bounded by the new ceiling");
 
     let edit = harness.step(watches([watch]));
@@ -146,8 +142,7 @@ fn a_run_refused_its_anchor_is_kept_past_its_watch_and_ends_once() {
     harness.attach(request("test", "/var/w"));
     harness.read("test");
     let test = harness.watch("test").reference();
-    harness.disk_mut().write("/var/w/big.bin", 2);
-    harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/var/w/big.bin", 2));
     let fired = harness.conclude("test");
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     harness.refuse_next("/var/w", PRESSURE);
@@ -272,8 +267,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
     assert_eq!(matches.map(|name| harness.watch(name).id()), minted, "each match keeps its number");
 
-    harness.disk_mut().create("/data/a/f");
-    harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/a/f"));
     let fired = harness.conclude("disc@/data/a");
     assert!(
         matches!(&fired.effects[..], [effect] if Arc::ptr_eq(&effect.program, &program)),
@@ -281,8 +275,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
         fired.effects,
     );
 
-    harness.disk_mut().create("/data/c/");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/c/"));
     let out = harness.conclude("disc");
     assert!(
         out.diagnostics.iter().any(|line| matches!(
@@ -308,8 +301,7 @@ fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
     edit.parameters.settle.settle = SETTLE * 5;
     harness.step(watches([edit]));
 
-    harness.disk_mut().create("/srv/x/f");
-    harness.inject("/srv/x", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/x/f"));
     harness.advance(Duration::ZERO);
     harness.read("disc@/srv/x");
 

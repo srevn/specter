@@ -4,8 +4,8 @@
 
 use super::{chains, path, reads_whole, request, unreadable};
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, ScopeAccount,
-    StateAccount, StateLabel, WindowAccount, WindowTrigger,
+    Diagnostic, LossyPath, ProbeFailure, ProbeOutcome, ScopeAccount, StateAccount, StateLabel,
+    WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE};
 use specter_engine::{StepOutput, TreeSnapshot};
@@ -19,11 +19,11 @@ fn abandoned() -> (Harness, StepOutput) {
     let mut harness = Harness::new(["/src/a", "/src/b"]);
     harness.attach(request("test", "/src", DEFAULT_EVENTS));
     harness.read("test");
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.disk_mut().create("/src/locked/");
-    harness.disk_mut().close("/src/locked");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.write("/src/a", 1);
+        disk.create("/src/locked/");
+        disk.close("/src/locked");
+    });
 
     // Its look meets `locked`; its closing read, sent a settle on, is in flight when its deadline
     // falls, and its answer is the burst's last.
@@ -58,9 +58,10 @@ fn what_an_abandoned_burst_left_owed_rides_the_next_bursts_read_and_runs() {
     assert!(!view.entries().contains_key("locked"), "no directory it could not read is committed");
 
     harness.advance(Duration::from_secs(5));
-    harness.disk_mut().open("/src/locked");
-    harness.disk_mut().write("/src/b", 1);
-    harness.inject("/src/b", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| {
+        disk.open("/src/locked");
+        disk.write("/src/b", 1);
+    });
     harness.advance_to_read("test");
     let read = chains(&harness, "test");
     assert!(
@@ -83,8 +84,7 @@ fn what_an_abandoned_burst_left_owed_rides_the_next_bursts_read_and_runs() {
 fn a_directory_that_stays_closed_is_named_again_by_the_next_burst() {
     let (mut harness, abandon) = abandoned();
     assert_eq!(unreadable(&abandon), [], "its burst named it already");
-    harness.disk_mut().write("/src/b", 1);
-    harness.inject("/src/b", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/b", 1));
     harness.advance_to_read("test");
 
     let unread = harness.read("test");
@@ -100,17 +100,17 @@ fn a_burst_that_gives_up_names_the_first_unread_directory_in_path_order() {
         let mut harness = Harness::new(["/src/a"]);
         harness.attach(request("test", "/src", DEFAULT_EVENTS));
         harness.read("test");
-        for dir in ["/src/y/", "/src/x/"] {
-            harness.disk_mut().create(dir);
-            harness.disk_mut().close(dir);
-        }
-        harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            for dir in ["/src/y/", "/src/x/"] {
+                disk.create(dir);
+                disk.close(dir);
+            }
+        });
         harness.advance_to_read("test");
         harness.read("test");
         harness.advance(MAX_SETTLE);
         if written {
-            harness.disk_mut().write("/src/a", 1);
-            harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+            harness.edit(|disk| disk.write("/src/a", 1));
         }
 
         let last = harness.read("test");
@@ -161,9 +161,8 @@ fn a_change_at_a_watch_whose_first_read_gave_up_reads_it_whole_at_once() {
     harness.answer("test", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
     let gave_up = StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) };
     assert_eq!(harness.watch("test").state(harness.now()), gave_up);
-    harness.disk_mut().create("/src/b");
 
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/src/b"));
 
     let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("it reads at once: {:?}", harness.watch("test").state(harness.now()))

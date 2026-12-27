@@ -6,8 +6,8 @@
 
 use super::{chains, path, reads_whole, unreadable};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, Sample, StateAccount, StateLabel, WatchFailure,
-    WatchRequest, WindowAccount, WindowTrigger,
+    Diagnostic, Sample, StateAccount, StateLabel, WatchFailure, WatchRequest, WindowAccount,
+    WindowTrigger,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
@@ -78,8 +78,7 @@ fn a_file_an_overflow_finds_changed_waits_for_its_quiet() {
 #[test]
 fn an_overflow_reads_a_settling_burst_whole_in_place() {
     let mut harness = watching(["/w/"]);
-    harness.disk_mut().create("/w/x");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/x"));
     // Its look shows `x` for the first time: it rests for its closing read.
     harness.advance(Duration::ZERO);
     harness.read("w");
@@ -103,9 +102,10 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
 #[test]
 fn a_directory_a_burst_could_not_read_is_named_once_through_an_overflow() {
     let mut harness = watching(["/w/"]);
-    harness.disk_mut().create("/w/a/");
-    harness.disk_mut().close("/w/a");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/a/");
+        disk.close("/w/a");
+    });
     harness.advance_to_read("w");
     let first = harness.read("w");
     assert_eq!(unreadable(&first), [path("/w/a")]);
@@ -146,9 +146,9 @@ fn an_overflow_asks_again_for_each_bound_watch() {
     harness.attach(request("w", "/w"));
     harness.refuse_next("/w/refused", WatchFailure::Unwatchable { errno: 13 });
     harness.read("w");
-    harness.disk_mut().rename("/w/departed", "/w/away");
+    // Heard to leave, then home again: one drain of both would say it never left.
+    harness.edit(|disk| disk.rename("/w/departed", "/w/away"));
     harness.disk_mut().rename("/w/away", "/w/departed");
-    harness.inject("/w/departed", FsEvent::Gone(Departure::Renamed));
     let asked = harness.watcher().asks().len();
 
     harness.overflow();

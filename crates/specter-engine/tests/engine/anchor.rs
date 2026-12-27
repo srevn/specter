@@ -7,14 +7,14 @@
 use super::{lifted, path, reads_in_ms, reads_whole, request, said, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
-    ClassSet, Departure, DescentWitness, Diagnostic, EffectOutcome, EntryStat, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp, StateAccount, StateLabel,
-    WatchOutcome, WindowAccount, WindowTrigger,
+    ClassSet, DescentWitness, Diagnostic, EffectOutcome, EntryStat, LossyPath, ProbeFailure,
+    ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp, StateAccount, StateLabel, WatchOutcome,
+    WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
 };
-use specter_engine::{Baseline, ReactionAccount, TreeSnapshot};
+use specter_engine::{Baseline, Input, ReactionAccount, TreeSnapshot};
 use std::path::{Path, PathBuf};
 use std::slice;
 use std::time::{Duration, UNIX_EPOCH};
@@ -82,9 +82,10 @@ fn anchor_loss_via_probe_failed_recovers_via_subtree() {
     let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
 
-    harness.disk_mut().remove("/var/log");
-    harness.disk_mut().create("/var/log/");
-    harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.remove("/var/log");
+        disk.create("/var/log/");
+    });
 
     let request = harness.request("watch");
     assert!(matches!(request.read, ProbeRead::Subtree(_)), "a directory's walk: {request:?}");
@@ -101,8 +102,7 @@ fn replace_of_anchor_runs_where_the_replacement_differs_from_the_baseline() {
     harness.read("static");
     let found = harness.watch("static").baseline().clone();
 
-    harness.disk_mut().replace("/watch/app.log");
-    let saved = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
+    let saved = harness.edit(|disk| disk.replace("/watch/app.log"));
     let returned = harness.watch("static");
     assert_eq!(returned.label(), StateLabel::Verifying, "found in the step of the departure");
     assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
@@ -127,8 +127,11 @@ fn parent_event_before_departure_still_recovers_and_fires() {
     harness.attach(request("ordering-race", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("ordering-race");
     harness.disk_mut().replace("/watch/app.log");
+    let [listing, departure] = harness.watcher_mut().drain()[..] else {
+        panic!("the parent's, then the anchor's")
+    };
 
-    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::WatcherEvents(vec![listing]));
     let resting = harness.watch("ordering-race");
     assert_eq!(
         resting.label(),
@@ -137,7 +140,7 @@ fn parent_event_before_departure_still_recovers_and_fires() {
     );
     assert!(!resting.is_probing());
 
-    let found = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
+    let found = harness.step(Input::WatcherEvents(vec![departure]));
     assert!(found.effects.is_empty(), "finding its anchor runs nothing");
     let fired = harness.conclude("ordering-race");
     assert_eq!(fired.effects.len(), 1, "it runs with no note of the parent's after the departure");
@@ -151,8 +154,7 @@ fn standard_vanished_recovers_live_anchor_and_fires() {
     let mut harness = Harness::new(["/watch/data/f.txt"]);
     harness.attach(request("data", "/watch/data", DEFAULT_EVENTS));
     harness.read("data");
-    harness.disk_mut().write("/watch/data/f.txt", 1);
-    harness.inject("/watch/data/f.txt", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/watch/data/f.txt", 1));
     harness.advance_to_read("data");
 
     harness.disk_mut().remove("/watch/data");
@@ -161,8 +163,7 @@ fn standard_vanished_recovers_live_anchor_and_fires() {
         StateAccount::Pending { awaits: "data".into(), under: path("/watch"), unwatchable: None };
     assert_eq!(harness.watch("data").state(harness.now()), waiting, "it waits, not parks");
 
-    harness.disk_mut().create("/watch/data/");
-    let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
+    let found = harness.edit(|disk| disk.create("/watch/data/"));
     assert!(found.effects.is_empty(), "finding its anchor runs nothing");
     let fired = harness.conclude("data");
     assert_eq!(fired.effects.len(), 1, "the interrupted change runs once the anchor is back");
@@ -178,8 +179,7 @@ fn replace_storm_within_settle_window_fires_once() {
 
     for _ in 0..3 {
         harness.advance(Duration::from_millis(10));
-        harness.disk_mut().replace("/watch/app.log");
-        let saved = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
+        let saved = harness.edit(|disk| disk.replace("/watch/app.log"));
         assert!(saved.effects.is_empty(), "nothing runs inside the storm");
         assert!(harness.watch("storm").is_probing(), "each replacement is read at once");
     }
@@ -196,22 +196,18 @@ fn replace_storm_within_settle_window_fires_once() {
 #[test]
 fn an_anchor_replaced_past_its_deadline_is_forced_there_and_one_removed_and_made_again_is_not() {
     let save: fn(&mut Harness) = |harness| {
-        harness.disk_mut().replace("/w/x");
-        harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.replace("/w/x"));
     };
     let make_again: fn(&mut Harness) = |harness| {
-        harness.disk_mut().remove("/w/x");
-        harness.disk_mut().create("/w/x/");
-        harness.disk_mut().create("/w/x/a");
-        harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            disk.remove("/w/x");
+            disk.create("/w/x/");
+            disk.create("/w/x/a");
+        });
     };
     let remove_then_make: fn(&mut Harness) = |harness| {
-        harness.disk_mut().remove("/w/x");
-        harness.inject("/w/x", FsEvent::Gone(Departure::Removed));
-        harness.disk_mut().create("/w/x");
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.remove("/w/x"));
+        harness.edit(|disk| disk.create("/w/x"));
     };
     let at_its_deadline = (SETTLE * 3, true);
     let after_the_last = (SETTLE / 2 * 7 + SETTLE, false);
@@ -257,12 +253,10 @@ fn a_save_while_the_last_one_is_read_is_read_in_its_place() {
     let mut harness = Harness::new(["/watch/app.log"]);
     harness.attach(request("mid-verify", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("mid-verify");
-    harness.disk_mut().replace("/watch/app.log");
-    harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.replace("/watch/app.log"));
     let superseded = harness.request("mid-verify").clone();
 
-    harness.disk_mut().replace("/watch/app.log");
-    harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.replace("/watch/app.log"));
     let read = harness.request("mid-verify").correlation;
     assert_ne!(read, superseded.correlation, "the new file's read is its own");
 
@@ -346,20 +340,22 @@ fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
             harness.attach(request(name, "/v/w", DEFAULT_EVENTS));
             harness.read(name);
         }
-        harness.disk_mut().create("/v/w/a/");
-        harness.disk_mut().close("/v/w/a");
-        harness.inject("/v/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            disk.create("/v/w/a/");
+            disk.close("/v/w/a");
+        });
         harness.advance_to_read("w");
         harness.read("w");
         if reading {
             harness.advance_to_read("w");
         }
-        harness.disk_mut().rename("/v/w", "/v/old");
-        for made in ["/v/w/", "/v/w/f", "/v/w/a/"] {
-            harness.disk_mut().create(made);
-        }
 
-        harness.inject("/v/w", FsEvent::Gone(Departure::Renamed));
+        harness.edit(|disk| {
+            disk.rename("/v/w", "/v/old");
+            for made in ["/v/w/", "/v/w/f", "/v/w/a/"] {
+                disk.create(made);
+            }
+        });
 
         let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
             panic!("it reads the new one: {:?}", harness.watch("w").state(harness.now()))
@@ -370,23 +366,25 @@ fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
         let read = harness.read("w");
         assert_eq!(unreadable(&read), [path("/v/w/a")], "reading {reading}");
         harness.advance(SETTLE / 5);
-        harness.disk_mut().write("/v/w/f", 1);
-        harness.inject("/v/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/v/w/f", 1));
         assert_eq!(reads_in_ms(&harness, "w"), 100, "reading {reading}: a settle on");
     }
 }
 
-/// A departure told of a held anchor that never left its name, as a note raised by a registration
-/// the slot has let go is, costs a look and an ask, whose answer finds the anchor the watch holds:
-/// at rest it rests on, nothing read, and nothing counted.
+/// A departure told of a held anchor that is home by then, renamed away as its drain looked and back
+/// since, costs a look and an ask, whose answer finds the anchor the watch holds: at rest it rests
+/// on, nothing read, and nothing counted.
 #[test]
 fn a_stale_departure_of_a_held_anchor_costs_a_look_and_an_ask() {
     let mut harness = Harness::new(["/w/f"]);
     harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
     harness.read("w");
+    harness.disk_mut().rename("/w/f", "/w/away");
+    let departed = harness.watcher_mut().drain();
+    harness.disk_mut().rename("/w/away", "/w/f");
     let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
 
-    harness.inject("/w/f", FsEvent::Gone(Departure::Removed));
+    harness.step(Input::WatcherEvents(departed));
 
     assert_eq!(harness.watch("w").label(), StateLabel::Idle);
     assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/f"].map(Path::new));
@@ -407,8 +405,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     harness.read("del-then-write");
     let watch = harness.watch("del-then-write").id();
 
-    harness.disk_mut().remove("/watch/app.log");
-    let lost = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
+    let lost = harness.edit(|disk| disk.remove("/watch/app.log"));
     assert!(
         lost.diagnostics.iter().any(|line| matches!(
             line,
@@ -425,8 +422,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     };
     assert_eq!(harness.watch("del-then-write").state(harness.now()), waiting);
 
-    harness.disk_mut().create("/watch/app.log");
-    let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
+    let found = harness.edit(|disk| disk.create("/watch/app.log"));
     assert_eq!(said(&found), ["pending_path_materialized"], "{:?}", found.diagnostics);
     assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
     assert!(harness.watch("del-then-write").is_probing(), "the return's Seed reads at its birth");
@@ -445,8 +441,7 @@ fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
     harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
     harness.read("w");
     let write = |harness: &mut Harness, size| {
-        harness.disk_mut().write("/w/f", size);
-        harness.inject("/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/w/f", size));
     };
     let find_nothing = |harness: &mut Harness| {
         let asked = harness.watcher().asks().len();
@@ -471,20 +466,23 @@ fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
 }
 
 /// A read that finds another directory at the anchor's name says so whatever it proves. The one that
-/// took the name here, by a swap two names above it that no event said, holds a directory no walk
+/// took the name here, by a swap two names above it that no watch heard, holds a directory no walk
 /// may read: nothing of the answer is the view, and the watch holds that one anew all the same, and
-/// reads it whole at once.
+/// reads it whole at once. A write to the file it last read there, wherever that is by now, sends
+/// the read.
 #[test]
 fn another_directory_at_the_anchors_name_is_held_though_the_answer_is_not_taken() {
     let mut harness = Harness::new(["/a/b/w/f"]);
     harness.attach(request("w", "/a/b/w", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().rename("/a", "/old");
-    for made in ["/a/", "/a/b/", "/a/b/w/", "/a/b/w/shut/"] {
-        harness.disk_mut().create(made);
-    }
-    harness.disk_mut().close("/a/b/w/shut");
-    harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| {
+        disk.rename("/a", "/old");
+        for made in ["/a/", "/a/b/", "/a/b/w/", "/a/b/w/shut/"] {
+            disk.create(made);
+        }
+        disk.close("/a/b/w/shut");
+        disk.write("/old/b/w/f", 1);
+    });
     harness.advance_to_read("w");
     let asked = harness.watcher().asks().len();
 
@@ -506,8 +504,7 @@ fn a_path_in_doubt_is_asked_for_at_each_directory_a_watch_leans_on() {
         harness.attach(request(name, anchor, DEFAULT_EVENTS));
         harness.read(name);
     }
-    harness.disk_mut().write("/a/b/w/f", 1);
-    harness.inject("/a/b/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/a/b/w/f", 1));
     harness.advance_to_read("inner");
     let asked = harness.watcher().asks().len();
 
@@ -523,8 +520,7 @@ fn walking_below_the_anchor() -> Harness {
     let mut harness = Harness::new(["/w/d/e/f"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().write("/w/d/e/f", 1);
-    harness.inject("/w/d/e/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/d/e/f", 1));
     harness.advance_to_read("w");
     assert_eq!(root_path(harness.request("w")), Path::new("/w/d/e"), "rooted at f's listing");
     harness
@@ -595,8 +591,7 @@ fn a_closing_read_that_finds_no_anchor_at_a_reached_deadline_is_followed_at_once
     let mut harness = Harness::new(["/w/f"]);
     harness.attach(request("w", "/w/f", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().write("/w/f", 1);
-    harness.inject("/w/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/f", 1));
     harness.advance_to_read("w");
     harness.advance(MAX_SETTLE);
 
@@ -660,9 +655,10 @@ fn a_directory_gone_and_made_again_closed_is_named_again() {
     // The look at the listing that held it, which shows it gone.
     harness.advance_to_read("w");
     harness.read("w");
-    harness.disk_mut().create("/w/d/e/");
-    harness.disk_mut().close("/w/d/e");
-    harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/d/e/");
+        disk.close("/w/d/e");
+    });
     harness.advance_to_read("w");
 
     let closed = harness.read("w");
@@ -676,11 +672,9 @@ fn rebasing_below_the_anchor() -> Harness {
     let mut harness = Harness::new(["/w/d/f"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().write("/w/d/f", 1);
-    harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/d/f", 1));
     harness.conclude("w");
-    harness.disk_mut().write("/w/d/f", 2);
-    harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/d/f", 2));
     harness.end_run("w", EffectOutcome::Ok);
     assert_eq!(root_path(harness.request("w")), Path::new("/w/d"), "rooted at f's listing");
     harness
@@ -688,15 +682,15 @@ fn rebasing_below_the_anchor() -> Harness {
 
 /// A read after a run whose root below the anchor is gone took nothing of the tree, and is no loss
 /// of the anchor: nothing is said, and it goes on at the listing that held the root, the run's still.
-/// A removal no event has said by then is the run's own, folded, and the watch rests; one an event
-/// said since the run ended is run on, its window open since that event.
+/// A removal no event has said by then is the run's own, folded, and the watch rests; one said since
+/// the run ended is run on, its window open since then, at the last word of it: the listing's.
 #[test]
 fn a_rebase_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     for told in [false, true] {
         let mut harness = rebasing_below_the_anchor();
         harness.disk_mut().remove("/w/d");
         if told {
-            harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+            harness.drain();
             harness.delay(SETTLE / 2);
         }
 
@@ -715,7 +709,7 @@ fn a_rebase_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it()
             let StateAccount::Batching { burst, .. } = state else {
                 panic!("a burst restarts on it: {state:?}")
             };
-            let opened_path = Some(path("/w/d"));
+            let opened_path = Some(path("/w"));
             let opened =
                 WindowAccount { quiet_ms: 50, opened_by: WindowTrigger::Event, opened_path };
             assert_eq!(burst.opened, Some(opened));

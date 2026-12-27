@@ -8,6 +8,7 @@ use specter_core::{
     ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
     ProbeOutcome, StateAccount, StateLabel, SubtreeScan, WatchRequest,
 };
+use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -34,10 +35,11 @@ fn a_structure_only_mask_watches_no_file_and_lets_each_directory_go_past_them() 
     harness.read("ls-only");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a", "/src/d"]);
 
-    for gone in ["/src/a", "/src/b"] {
-        harness.disk_mut().remove(gone);
-    }
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for gone in ["/src/a", "/src/b"] {
+            disk.remove(gone);
+        }
+    });
     harness.advance_to_read("ls-only");
     harness.read("ls-only");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/d"]);
@@ -99,8 +101,7 @@ fn a_waiting_watchs_prefix_is_watched_for_structure_only() {
     assert_eq!(harness.watch("watch").state(harness.now()), at_root);
     assert_eq!(harness.watcher().watched("/"), Some(ClassSet::STRUCTURE));
 
-    harness.disk_mut().create("/tmp/");
-    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/tmp/"));
 
     let at_tmp =
         StateAccount::Pending { awaits: "build".into(), under: path("/tmp"), unwatchable: None };
@@ -110,9 +111,9 @@ fn a_waiting_watchs_prefix_is_watched_for_structure_only() {
 }
 
 /// An anchor's departure passes a mask that does not hear it: a `content` watch of a directory loses
-/// its anchor to its removal all the same. The anchor's watch is let go with each its view held,
-/// the view goes and the baseline stays, and the watch waits for its anchor in its directory, whose
-/// watch it keeps.
+/// its anchor to its removal all the same, and drops the departure of the directory in it, removed
+/// first. The anchor's watch is let go with each its view held, the view goes and the baseline stays,
+/// and the watch waits for its anchor in its directory, whose watch it keeps.
 #[test]
 fn anchor_departure_bypasses_filter_for_narrow_mask() {
     let mut harness = Harness::new(["/p/watched-dir/subdir/"]);
@@ -121,17 +122,13 @@ fn anchor_departure_bypasses_filter_for_narrow_mask() {
     let found = harness.watch("watch").baseline().clone();
     assert_eq!(harness.watcher().held(), ["/p", "/p/watched-dir", "/p/watched-dir/subdir"]);
 
-    harness.disk_mut().remove("/p/watched-dir");
-    let removed = harness.inject("/p/watched-dir", FsEvent::Gone(Departure::Removed));
+    let removed = harness.edit(|disk| disk.remove("/p/watched-dir"));
 
-    assert!(
-        !removed
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::EventClassDropped { .. })),
-        "the departure passes the filter: {:?}",
-        removed.diagnostics,
-    );
+    let dropped = removed.diagnostics.iter().filter_map(|line| match line {
+        Diagnostic::EventClassDropped { path, .. } => Some(path.clone()),
+        _ => None,
+    });
+    assert_eq!(dropped.collect::<Vec<_>>(), [path("/p/watched-dir/subdir")], "not the anchor's");
     let watch = harness.watch("watch");
     let waiting = StateAccount::Pending {
         awaits: "watched-dir".into(),
@@ -189,8 +186,11 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
     }
     let ls = harness.watch("ls").id();
     harness.disk_mut().remove("/src/f.txt");
+    let [departure, _] = harness.watcher_mut().drain()[..] else {
+        panic!("the file's, then its directory's")
+    };
 
-    let gone = harness.inject("/src/f.txt", FsEvent::Gone(Departure::Removed));
+    let gone = harness.step(Input::WatcherEvents(vec![departure]));
 
     assert!(
         gone.diagnostics.iter().any(|line| matches!(
@@ -209,7 +209,8 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
 
 /// A departure is of the object the slot's watch was placed on: a directory's is a listing's though
 /// a read has listed a link at its name since, so a watch whose mask hears listings alone hears it
-/// — here through a watch anchored at the directory, whose watch the old directory still holds.
+/// — here through a watch anchored at the directory, whose departure comes after its listing's word
+/// and a read of that, as inotify's does where a process sits in the directory.
 #[test]
 fn a_directorys_departure_is_heard_after_a_link_takes_its_name() {
     let mut harness = Harness::new(["/x/sub/"]);
@@ -217,10 +218,14 @@ fn a_directorys_departure_is_heard_after_a_link_takes_its_name() {
     harness.read("sub");
     harness.disk_mut().remove("/x/sub");
     harness.disk_mut().symlink("/x/sub");
+    let [departure, listing] = harness.watcher_mut().drain()[..] else {
+        panic!("the directory's, then its listing's")
+    };
+    harness.step(Input::WatcherEvents(vec![listing]));
     harness.attach(request("ls", "/x", ClassSet::STRUCTURE));
     harness.read("ls");
 
-    let gone = harness.inject("/x/sub", FsEvent::Gone(Departure::Removed));
+    let gone = harness.step(Input::WatcherEvents(vec![departure]));
 
     assert_eq!(harness.watch("ls").label(), StateLabel::Batching, "{:?}", gone.diagnostics);
 }
@@ -238,8 +243,7 @@ fn boundary_dir_structure_drops_for_outer_watch_via_inner_watch() {
     harness.read("inner");
     let outer = harness.watch("outer").id();
 
-    harness.disk_mut().create("/x/sub/new");
-    let made = harness.inject("/x/sub", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/x/sub/new"));
 
     assert!(
         made.diagnostics.iter().any(|line| matches!(
@@ -265,8 +269,7 @@ fn a_boundary_dirs_change_drops_by_the_mask_before_the_shape() {
     harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
     harness.read("inner");
 
-    harness.disk_mut().create("/x/sub/new");
-    let made = harness.inject("/x/sub", FsEvent::Changed(ClassSet::STRUCTURE)).diagnostics;
+    let made = harness.edit(|disk| disk.create("/x/sub/new")).diagnostics;
 
     assert!(matches!(made[..], [Diagnostic::EventClassDropped { .. }]), "{made:?}");
 }
@@ -369,8 +372,7 @@ fn rebase_vanished_lets_its_views_watches_go() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a.rs"]);
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a.rs", 1));
     harness.conclude("build");
     harness.end_run("build", EffectOutcome::Ok);
     assert_eq!(harness.watch("build").label(), StateLabel::Rebasing, "the read after the run");
@@ -394,8 +396,7 @@ fn one_watchs_reap_leaves_the_other_its_watches() {
         harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a", 1));
     harness.advance_to_read("P");
     let p = harness.watch("P").reference();
     let asked = harness.watcher().asks().len();
@@ -427,10 +428,9 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
         harness.read(name);
     }
     let metadata = harness.watch("metadata").id();
-    harness.disk_mut().remove("/src/subdir");
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/src/a", 1));
     harness.advance_to_read("content");
+    harness.disk_mut().remove("/src/subdir");
     let asked = harness.watcher().asks().len();
 
     let released = harness.read("content");
@@ -460,8 +460,11 @@ fn a_watched_directorys_departure_is_read_at_its_listing() {
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     harness.disk_mut().remove("/w/d");
+    let [departure, _] = harness.watcher_mut().drain()[..] else {
+        panic!("the directory's, then its listing's")
+    };
 
-    harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+    harness.step(Input::WatcherEvents(vec![departure]));
     harness.advance(Duration::ZERO);
 
     assert_eq!(chains(&harness, "w"), [Path::new("/w")]);
@@ -477,10 +480,8 @@ fn an_event_at_an_entry_is_all_its_watch_is_told() {
     harness.read("w");
     let looked = harness.watcher().looks().len();
 
-    harness.disk_mut().create("/w/d/x");
-    let changed = harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.disk_mut().remove("/w/d");
-    let gone = harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+    let changed = harness.edit(|disk| disk.create("/w/d/x"));
+    let gone = harness.edit(|disk| disk.remove("/w/d"));
 
     for said in [changed.diagnostics, gone.diagnostics] {
         assert!(said.is_empty(), "{said:?}");
@@ -504,10 +505,9 @@ fn a_departed_directory_is_asked_for_no_narrowed_watch() {
         Some(widened),
         "the waiting watch hears its listing"
     );
-    harness.disk_mut().remove("/q");
     let asked = harness.watcher().asks().len();
 
-    harness.inject("/q", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.remove("/q"));
 
     assert!(harness.watcher().asks()[asked..].is_empty(), "{:?}", harness.watcher().asks());
     assert_eq!(harness.watcher().held(), ["/"], "q's watch let go");

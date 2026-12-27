@@ -6,9 +6,8 @@ use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
 use specter_core::testkit::Disk;
 use specter_core::{
-    ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome,
-    WatchRefusal,
+    ClaimKind, ClassSet, DescentWitness, DetachReason, Diagnostic, LossyPath, ProbeFailure,
+    ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, SETTLE, anchor_request, watches,
@@ -109,7 +108,7 @@ fn a_watch_back_from_a_refusal_waits_for_quiet_over_an_emptied_directory_too() {
         harness.overflow();
         assert_eq!(harness.watch("d").label(), StateLabel::Parked, "fixture: refused at rest");
         edit(harness.disk_mut());
-        harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/p/beside"));
         // Its first read takes half a settle.
         harness.advance(SETTLE / 2);
 
@@ -135,8 +134,7 @@ fn a_watch_that_never_read_starts_from_what_it_finds_back_from_a_refusal() {
     harness.refuse_next("/p/d", PRESSURE);
     harness.attach(request("wider", "/p/d", DEFAULT_EVENTS | ClassSet::METADATA));
     assert_eq!(harness.watch("d").label(), StateLabel::Parked, "fixture: refused at rest");
-    harness.disk_mut().create("/p/beside");
-    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/p/beside"));
 
     harness.read("d");
 
@@ -160,8 +158,7 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
     assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), [p.id, q.id], "one purge a watch");
     assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
 
-    harness.disk_mut().remove("/src");
-    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.remove("/src"));
     let waiting = StateAccount::Pending {
         awaits: CompactString::const_new("src"),
         under: LossyPath::from(Path::new("/")),
@@ -192,8 +189,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     harness.read("watch");
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 
-    harness.disk_mut().remove("/var/log");
-    let lost = harness.inject("/var/log", FsEvent::Gone(Departure::Removed));
+    let lost = harness.edit(|disk| disk.remove("/var/log"));
 
     assert_eq!(said(&lost), ["watch_parked"]);
     let line = Diagnostic::WatchParked {
@@ -218,9 +214,8 @@ fn a_held_file_saved_under_a_refusing_directory_does_not_meet_the_refusal_again(
     assert_eq!(refusals(&attached), [path("/var/log")], "said at its attach");
     harness.read("app");
 
-    harness.disk_mut().replace("/var/log/app.log");
     let asked = harness.watcher().asks().len();
-    let saved = harness.inject("/var/log/app.log", FsEvent::Gone(Departure::Removed));
+    let saved = harness.edit(|disk| disk.replace("/var/log/app.log"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/var/log/app.log"], "asked for");
     assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
@@ -248,11 +243,12 @@ fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() 
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"]);
 
-    harness.disk_mut().rename("/foo", "/old");
-    harness.disk_mut().create("/foo/");
-    harness.disk_mut().create("/foo/bar");
     harness.watcher_mut().accept("/foo");
-    let replaced = harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    let replaced = harness.edit(|disk| {
+        disk.rename("/foo", "/old");
+        disk.create("/foo/");
+        disk.create("/foo/bar");
+    });
 
     assert_eq!(lifted(&replaced), Some((StateLabel::Parked, DescentWitness::Appeared)));
     assert_eq!(harness.watcher().held(), ["/foo", "/foo/bar"]);
@@ -310,11 +306,10 @@ fn a_watch_that_comes_to_rest_on_a_refusal_already_said_parks_with_its_reason() 
 fn a_watch_whose_next_directory_refuses_keeps_where_it_stood() {
     let mut harness = Harness::new(["/a/"]);
     harness.attach(anchor_request("c", "/a/b/c"));
-    harness.disk_mut().create("/a/b/");
     harness.watcher_mut().refuse("/a/b", PRESSURE);
     let asked = harness.watcher().asks().len();
 
-    let made = harness.inject("/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/a/b/"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/a/b"], "asked for once");
     assert_eq!(said(&made), ["kernel_watch_refused", "watch_parked"]);
@@ -360,9 +355,8 @@ fn a_watch_waiting_under_two_directories_that_refuse_is_told_each_once() {
     let parked = StateAccount::Parked { resumes_at: Some(path("/home")) };
     assert_eq!(harness.watch("notes").state(harness.now()), parked);
 
-    harness.disk_mut().create("/home/other");
     let asked = harness.watcher().asks().len();
-    let made = harness.inject("/home", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/home/other"));
 
     assert_eq!(harness.watcher().asks()[asked..], both, "asked for again");
     assert_eq!(said(&made), [""; 0], "{:?}", made.diagnostics);
@@ -387,9 +381,8 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     assert_eq!(harness.watch("d").state(harness.now()), parked);
 
     for made in 0..10 {
-        harness.disk_mut().create(&format!("/p/f{made}"));
         let asked = harness.watcher().asks().len();
-        let beside = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+        let beside = harness.edit(|disk| disk.create(&format!("/p/f{made}")));
         assert_eq!(harness.watcher().asks()[asked..], ["/p/d"], "asked for once");
         assert_eq!(said(&beside), [""; 0], "the same refusal: {:?}", beside.diagnostics);
     }
@@ -406,9 +399,8 @@ fn a_refusal_of_another_failure_where_a_watch_rests_is_said() {
     assert_eq!(harness.watch("d").state(harness.now()), parked, "d rests on the refusal");
 
     harness.watcher_mut().refuse("/p/d", PRESSURE);
-    harness.disk_mut().create("/p/f");
     let asked = harness.watcher().asks().len();
-    let beside = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let beside = harness.edit(|disk| disk.create("/p/f"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/d"], "asked for again");
     assert_eq!(said(&beside), ["kernel_watch_refused"]);
@@ -426,16 +418,13 @@ fn a_refusal_after_another_answer_at_its_slot_is_told_again() {
     harness.attach(request("d", "/p/d", ClassSet::CONTENT));
 
     harness.watcher_mut().answer_next("/p/d", WatchOutcome::Vanished);
-    harness.disk_mut().create("/p/e");
-    let absent = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let absent = harness.edit(|disk| disk.create("/p/e"));
     assert_eq!(said(&absent), ["pending_path_awaiting_segment"]);
-    harness.disk_mut().create("/p/f");
-    let refused = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let refused = harness.edit(|disk| disk.create("/p/f"));
     assert_eq!(said(&refused), ["kernel_watch_refused", "watch_parked"], "after the absence");
 
     harness.watcher_mut().accept("/p/d");
-    harness.disk_mut().create("/p/g");
-    let bound = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let bound = harness.edit(|disk| disk.create("/p/g"));
     assert_eq!(said(&bound), ["pending_path_materialized"]);
     harness.read("d");
     harness.watcher_mut().refuse("/p/d", PRESSURE);
@@ -451,11 +440,10 @@ fn a_path_seen_missing_and_refused_as_it_appears_runs_once_it_is_held() {
     let mut harness = Harness::new(["/p/"]);
     harness.attach(request("f", "/p/f", ClassSet::CONTENT));
     harness.refuse_next("/p/f", PRESSURE);
-    harness.disk_mut().create("/p/f");
-    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/p/f"));
     assert_eq!(harness.watch("f").label(), StateLabel::Parked, "fixture: refused");
 
-    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/p/beside"));
 
     let fired = harness.conclude("f");
     assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
@@ -469,12 +457,10 @@ fn a_refusal_of_a_name_a_look_found_empty_is_said_by_the_park_alone() {
     let mut harness = Harness::new(["/p/d/"]);
     harness.watcher_mut().refuse("/p/d", PRESSURE);
     harness.attach(request("d", "/p/d", ClassSet::CONTENT));
-    harness.disk_mut().remove("/p/d");
-    let gone = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let gone = harness.edit(|disk| disk.remove("/p/d"));
     assert_eq!(said(&gone), ["pending_path_awaiting_segment"]);
-    harness.disk_mut().create("/p/d/");
 
-    let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/p/d/"));
 
     assert_eq!(said(&made), ["watch_parked"]);
 }
@@ -518,8 +504,7 @@ fn a_views_claim_on_a_slot_refused_before_it_is_told_nothing() {
     let asked = harness.watcher().asks().len();
 
     let read = harness.read("outer");
-    harness.disk_mut().create("/p/g");
-    let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/p/g"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/f", "/p/f"], "asked for by each");
     for out in [read, made] {
@@ -572,13 +557,11 @@ fn a_refusal_of_a_name_whose_object_left_and_came_back_is_told_again() {
     harness.refuse_next("/watch/src", PRESSURE);
     let read = harness.read("outer");
     assert_eq!(refusals(&read), [path("/watch/src")], "the widening refused");
-    harness.disk_mut().remove("/watch/src");
-    let gone = harness.inject("/watch/src", FsEvent::Gone(Departure::Removed));
+    let gone = harness.edit(|disk| disk.remove("/watch/src"));
     assert_eq!(said(&gone), ["pending_path_awaiting_segment"]);
     harness.watcher_mut().refuse("/watch/src", PRESSURE);
-    harness.disk_mut().create("/watch/src/");
 
-    let made = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
+    let made = harness.edit(|disk| disk.create("/watch/src/"));
 
     assert_eq!(said(&made), ["kernel_watch_refused", "watch_parked"]);
 }
@@ -595,8 +578,7 @@ fn a_refused_entry_that_leaves_and_returns_as_itself_is_asked_for_again() {
     harness.refuse_next("/p/w", PRESSURE);
     harness.read("outer");
     harness.detach("inner");
-    harness.disk_mut().rename("/p/w", "/p/away");
-    harness.inject("/p/w", FsEvent::Gone(Departure::Renamed));
+    harness.edit(|disk| disk.rename("/p/w", "/p/away"));
     harness.disk_mut().rename("/p/away", "/p/w");
     let asked = harness.watcher().asks().len();
 

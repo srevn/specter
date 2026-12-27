@@ -4,7 +4,7 @@
 //! that falls with it.
 
 use super::{chains, reads_in_ms, request};
-use specter_core::{ClassSet, FsEvent};
+use specter_core::ClassSet;
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::path::Path;
@@ -21,9 +21,7 @@ fn bursts_due_at_one_instant_are_taken_in_their_watches_order() {
     }
     assert!(harness.watch("b").id() < harness.watch("a").id(), "b is numbered first");
     for name in ["a", "b"] {
-        let file = format!("/{name}/f");
-        harness.disk_mut().write(&file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(&format!("/{name}/f"), 1));
     }
     assert_eq!(reads_in_ms(&harness, "a"), reads_in_ms(&harness, "b"), "due at one instant");
 
@@ -42,9 +40,7 @@ fn bursts_due_at_one_instant_are_taken_by_one_step() {
     for name in ["a", "b"] {
         harness.attach(request(name, &format!("/{name}"), ClassSet::CONTENT));
         harness.read(name);
-        let file = format!("/{name}/f");
-        harness.disk_mut().write(&file, 1);
-        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(&format!("/{name}/f"), 1));
     }
     let rest = reads_in_ms(&harness, "a");
     assert_eq!(reads_in_ms(&harness, "b"), rest, "due at one instant");
@@ -58,8 +54,8 @@ fn bursts_due_at_one_instant_are_taken_by_one_step() {
     assert!(harness.watch("a").is_probing() && harness.watch("b").is_probing(), "both reads sent");
 }
 
-/// `w` on `/w`, which holds the directory `d`, at rest and bounded at `max_settle`: a listing's event
-/// at `/w` at `t0` opens its burst, whose look, sent at once, is answered `cost` later, so the burst
+/// `w` on `/w`, which holds the directory `d`, at rest and bounded at `max_settle`: an entry made
+/// in `/w` at `t0` opens its burst, whose look, sent at once, is answered `cost` later, so the burst
 /// rests twenty times that cost from the answer. Hands back the harness at the answer, and `t0`.
 fn looked(max_settle: Duration, cost: Duration) -> (Harness, Instant) {
     let mut harness = Harness::new(["/w/d/"]);
@@ -68,7 +64,7 @@ fn looked(max_settle: Duration, cost: Duration) -> (Harness, Instant) {
     harness.attach(watch);
     harness.read("w");
     let t0 = harness.now();
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/e"));
     harness.advance(Duration::ZERO);
     assert_eq!(chains(&harness, "w"), [Path::new("/w")], "the look, sent at once");
     harness.advance(cost);
@@ -83,8 +79,7 @@ fn a_deadline_that_falls_with_a_rest_is_taken_first() {
     let ms = Duration::from_millis;
     let (mut harness, t0) = looked(ms(2100), ms(100));
     harness.advance(t0 + ms(2050) - harness.now());
-    harness.disk_mut().create("/w/d/e");
-    harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/d/e"));
     let rest = ms(reads_in_ms(&harness, "w"));
     assert_eq!(harness.now() + rest, t0 + ms(2100), "its look is due at its deadline");
 
@@ -100,8 +95,7 @@ fn a_late_tick_takes_a_rest_and_then_the_deadline_after_it() {
     let ms = Duration::from_millis;
     let (mut harness, t0) = looked(ms(2100), ms(95));
     harness.advance(t0 + ms(1950) - harness.now());
-    harness.disk_mut().create("/w/d/e");
-    harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/d/e"));
     let rest = ms(reads_in_ms(&harness, "w"));
     assert!(harness.now() + rest < t0 + ms(2100), "its look is due before its deadline");
     harness.delay(t0 + ms(2100) - harness.now());

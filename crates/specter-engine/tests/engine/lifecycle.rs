@@ -4,10 +4,10 @@
 use super::{chains, path, request, unreadable};
 use specter_core::testkit::{dir_snapshot, proven, root_path};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRead, StateAccount,
-    StateLabel, SubtreeWalk,
+    ClassSet, Diagnostic, ProbeFailure, ProbeOutcome, ProbeRead, StateAccount, StateLabel,
+    SubtreeWalk,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request};
 use specter_engine::{Baseline, TreeSnapshot};
 use std::path::Path;
 use std::time::Duration;
@@ -38,8 +38,7 @@ fn a_read_below_its_anchor_carries_the_views_listing_of_its_root() {
     let mut harness = Harness::new(["/w/d/f"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().write("/w/d/f", 1);
-    harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/w/d/f", 1));
 
     harness.advance_to_read("w");
 
@@ -75,7 +74,7 @@ fn a_listing_that_answers_a_file_anchors_stat_is_loud_in_debug() {
     harness.attach(request("fmt", "/log.txt", ClassSet::METADATA));
     harness.read("fmt");
     // A chmod opens a burst, whose closing read stats the file.
-    harness.inject("/log.txt", FsEvent::Changed(ClassSet::METADATA));
+    harness.edit(|disk| disk.chmod("/log.txt"));
     harness.advance_to_read("fmt");
     assert!(matches!(harness.request("fmt").read, ProbeRead::AnchorFile), "fixture: a stat");
 
@@ -107,8 +106,7 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
         let Some(TreeSnapshot::Dir(view)) = harness.watch("w").view() else { panic!("a listing") };
         view.entries().keys().map(ToString::to_string).collect()
     };
-    harness.disk_mut().create("/w/d/");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/d/"));
     harness.advance_to_read("w");
     let asked = harness.watcher().asks().len();
 
@@ -118,10 +116,11 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
     assert_eq!(listed(&harness), ["d"], "the answer is the view");
     assert_eq!(harness.watcher().asks()[asked..], ["/w/d"], "and d is watched from it");
 
-    harness.disk_mut().create("/w/late/");
-    harness.disk_mut().create("/w/sealed/");
-    harness.disk_mut().close("/w/sealed");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/late/");
+        disk.create("/w/sealed/");
+        disk.close("/w/sealed");
+    });
     harness.advance_to_read("w");
     let asked = harness.watcher().asks().len();
     harness.read("w");
@@ -138,12 +137,12 @@ fn a_file_carried_across_a_directory_swap_keeps_its_watch() {
     let mut harness = Harness::new(["/w/d/f"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().create("/w/n/");
-    harness.disk_mut().rename("/w/d/f", "/w/n/f");
-    harness.disk_mut().remove("/w/d");
-    harness.disk_mut().rename("/w/n", "/w/d");
-    harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/n/");
+        disk.rename("/w/d/f", "/w/n/f");
+        disk.remove("/w/d");
+        disk.rename("/w/n", "/w/d");
+    });
     let asked = harness.watcher().asks().len();
 
     let fired = harness.conclude("w");
@@ -162,30 +161,33 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
 
-    harness.disk_mut().create("/w/a/");
-    harness.disk_mut().close("/w/a");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/a/");
+        disk.close("/w/a");
+    });
     harness.advance_to_read("w");
     let first = harness.read("w");
     assert_eq!(unreadable(&first), [path("/w/a")], "named at the first answer that meets it");
     harness.advance_to_read("w");
     let again = harness.read("w");
     assert!(unreadable(&again).is_empty(), "and not at the next");
-    for made in ["/w/b/", "/w/d/"] {
-        harness.disk_mut().create(made);
-        harness.disk_mut().close(made);
-    }
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for made in ["/w/b/", "/w/d/"] {
+            disk.create(made);
+            disk.close(made);
+        }
+    });
     harness.advance_to_read("w");
     let joined = harness.read("w");
     assert_eq!(unreadable(&joined), [path("/w/b"), path("/w/d")], "those that join it alone");
 
     harness.advance_to_read("w");
-    for closed in ["/w/a", "/w/b", "/w/d"] {
-        harness.disk_mut().open(closed);
-    }
-    harness.disk_mut().create("/w/c");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for closed in ["/w/a", "/w/b", "/w/d"] {
+            disk.open(closed);
+        }
+        disk.create("/w/c");
+    });
     let full = harness.read("w");
     assert!(full.effects.is_empty(), "the change heard inside the read keeps its window open");
 
@@ -202,20 +204,22 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
 /// for leaves it as it is: the closing read after it meets the directory again and names it no more.
 #[test]
 fn a_look_leaves_what_its_burst_could_not_read_as_it_is() {
-    let mut harness = Harness::new(["/w/a", "/w/d/"]);
+    let mut harness = Harness::new(["/w/a", "/w/d/", "/w/deaf/"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.refuse_next("/w/deaf", PRESSURE);
     harness.read("w");
-    // `sealed` is made unheard: the closing read of the write alone meets it.
-    harness.disk_mut().create("/w/sealed/");
-    harness.disk_mut().close("/w/sealed");
-    harness.disk_mut().write("/w/a", 1);
-    harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+    // `sealed` is made unheard, its directory refused its watch: the closing read of the write alone
+    // meets it.
+    harness.edit(|disk| {
+        disk.create("/w/deaf/sealed/");
+        disk.close("/w/deaf/sealed");
+        disk.write("/w/a", 1);
+    });
     harness.advance_to_read("w");
     let first = harness.read("w");
-    assert_eq!(unreadable(&first), [path("/w/sealed")]);
+    assert_eq!(unreadable(&first), [path("/w/deaf/sealed")]);
     harness.advance(SETTLE / 2);
-    harness.disk_mut().create("/w/d/e");
-    harness.inject("/w/d", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/d/e"));
     harness.advance_to_read("w");
     assert_eq!(chains(&harness, "w"), [Path::new("/w/d")], "fixture: a look, at what moved");
 
@@ -234,11 +238,12 @@ fn an_entry_claimed_again_in_the_step_that_sends_the_closing_read_is_in_it() {
     let mut harness = Harness::new(["/w/a", "/w/b"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
-    harness.disk_mut().rename("/w/a", "/w/away");
-    harness.disk_mut().rename("/w/away", "/w/a");
-    harness.disk_mut().create("/w/c");
-    harness.inject("/w/a", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    // In two drains: by one that looks once `a` is home again, it never left, and its watch stands.
+    harness.edit(|disk| disk.rename("/w/a", "/w/away"));
+    harness.edit(|disk| {
+        disk.rename("/w/away", "/w/a");
+        disk.create("/w/c");
+    });
     harness.advance(Duration::ZERO);
     let deadline = match harness.watch("w").state(harness.now()) {
         StateAccount::Verifying { burst, .. } => Duration::from_millis(burst.deadline_in_ms),

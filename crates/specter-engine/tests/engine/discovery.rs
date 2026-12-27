@@ -5,11 +5,11 @@
 //! anchor again itself.
 
 use super::{detached, path, reads_whole, request, said};
-use specter_core::testkit::{root_path, true_program};
+use specter_core::testkit::{Disk, root_path, true_program};
 use specter_core::{
-    ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
-    EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind,
-    Sample, SpawnSpec, StateAccount, StateLabel, UnwatchableKind, WatchId, WatchRef, WatchRequest,
+    ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
+    EffectScope, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind, Sample, SpawnSpec,
+    StateAccount, StateLabel, UnwatchableKind, WatchId, WatchRef, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -102,10 +102,11 @@ fn looking_at_the_deadline<const N: usize>(made: [&str; N]) -> Harness {
     let mut harness = Harness::new(["/srv/"]);
     harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
-    for entry in made {
-        harness.disk_mut().create(entry);
-    }
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for entry in made {
+            disk.create(entry);
+        }
+    });
     harness.advance(Duration::ZERO);
     let StateAccount::Verifying { burst, .. } = harness.watch("disc").state(harness.now()) else {
         panic!("its look reads: {:?}", harness.watch("disc").state(harness.now()))
@@ -175,8 +176,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     }
     let ids = matches.map(|name| harness.watch(name).id());
 
-    harness.disk_mut().create("/srv/d/");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/d/"));
     let again = harness.conclude("disc");
 
     assert!(mints(&again).is_empty(), "a pass over standing matches mints nothing");
@@ -204,8 +204,7 @@ fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
     let parked = StateAccount::Parked { resumes_at: Some(path("/data")) };
     assert_eq!(harness.watch("disc@/data/y").state(harness.now()), parked);
 
-    harness.disk_mut().create("/data/z/");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/z/"));
     let again = harness.conclude("disc");
 
     let template = harness.watch("disc").id();
@@ -297,11 +296,10 @@ fn a_file_in_the_prefixs_place_reaps_nothing() {
     let a = harness.watch("disc@/srv/a").id();
     let read = harness.watch("disc").baseline().clone();
 
-    harness.disk_mut().remove("/srv");
-    harness.disk_mut().create("/srv");
-    for gone in ["/srv/a", "/srv"] {
-        harness.inject(gone, FsEvent::Gone(Departure::Removed));
-    }
+    harness.edit(|disk| {
+        disk.remove("/srv");
+        disk.create("/srv");
+    });
     let pass = harness.conclude("disc");
 
     let view = harness.watch("disc").view();
@@ -321,8 +319,7 @@ fn witnessed_appearance_mints_a_watch_that_fires() {
     harness.attach(discovery_request("disc", "/srv/*"));
     harness.read("disc");
 
-    harness.disk_mut().rename("/staging/app", "/srv/app");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/staging/app", "/srv/app"));
     let out = harness.conclude("disc");
 
     let template = harness.watch("disc").id();
@@ -340,8 +337,7 @@ fn a_prefix_seen_absent_delivers_what_it_holds_as_appearances() {
     // Its look finds no `in` under `/data`: it waits there.
     harness.attach(discovery_request("disc", "/data/in/*"));
 
-    harness.disk_mut().rename("/staging/in", "/data/in");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/staging/in", "/data/in"));
     let out = harness.conclude("disc");
 
     let template = harness.watch("disc").id();
@@ -361,8 +357,7 @@ fn storm_coalesces_into_one_window_and_one_reconcile() {
     harness.read("disc");
 
     for entry in ["/data/x/", "/data/y/", "/data/z.log"] {
-        harness.disk_mut().create(entry);
-        harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create(entry));
         harness.advance(Duration::ZERO);
         let look = harness.read("disc");
         assert!(mints(&look).is_empty(), "nothing is minted mid-storm");
@@ -409,11 +404,11 @@ fn a_directory_replaced_past_the_walks_ceiling_has_its_match_minted_there() {
         harness.read("disc");
 
         for _ in 0..=20 {
-            harness.disk_mut().remove("/srv/app");
-            harness.disk_mut().create("/srv/app/");
-            harness.disk_mut().create("/srv/app/log");
-            harness.inject("/srv/app", FsEvent::Gone(Departure::Removed));
-            harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| {
+                disk.remove("/srv/app");
+                disk.create("/srv/app/");
+                disk.create("/srv/app/log");
+            });
             harness.advance(Duration::ZERO);
             while harness.watch("disc").is_probing() {
                 harness.read("disc");
@@ -486,15 +481,15 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     assert_eq!(minted(&harness, "disc"), ["disc@/srv/c/current"]);
     harness.read("disc@/srv/c/current");
 
-    harness.disk_mut().create("/srv/d/");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/d/"));
     let again = harness.conclude("disc");
     assert!(unsupported(&again).is_empty(), "named once in the dynamic watch's life");
     assert!(mints(&again).is_empty(), "the links stand: {:?}", mints(&again));
 
-    harness.disk_mut().remove("/srv/a/current");
-    harness.disk_mut().create("/srv/a/current");
-    harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.remove("/srv/a/current");
+        disk.create("/srv/a/current");
+    });
     let replaced = harness.conclude("disc");
     assert_eq!(mints(&replaced), [(template, path("/srv/a/current"), MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/srv/a/current");
@@ -515,10 +510,10 @@ fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     let template = harness.watch("disc").id();
     let degraded = harness.watch("disc@/srv/s").reference();
 
-    harness.disk_mut().remove("/srv/s");
-    harness.disk_mut().symlink("/srv/s");
-    harness.inject("/srv/s", FsEvent::Gone(Departure::Removed));
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.remove("/srv/s");
+        disk.symlink("/srv/s");
+    });
     let out = harness.conclude("disc");
 
     assert_eq!(detached(&out), [(degraded, DetachReason::MatchVanished, None)]);
@@ -554,16 +549,13 @@ fn fanout_threshold_warns_exactly_once() {
     assert_eq!(mints(&out).len(), 1000);
     assert!(warned(&out).is_empty(), "a thousand is the threshold, not past it");
 
-    harness.disk_mut().rename("/big/d0000", "/big/e");
-    harness.inject("/big/d0000", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/big", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/big/d0000", "/big/e"));
     let swapped = harness.conclude("disc");
     assert_eq!((mints(&swapped).len(), detached(&swapped).len()), (1, 1));
     assert!(warned(&swapped).is_empty(), "what vanished counts no more");
 
     let mut make = |entry| {
-        harness.disk_mut().create(entry);
-        harness.inject("/big", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create(entry));
         let out = harness.conclude("disc");
         assert_eq!(mints(&out).len(), 1, "{entry}");
         warned(&out)
@@ -592,13 +584,13 @@ fn watches_kept_beneath_a_denied_directory_count_toward_fanout() {
 
     // `held` moved out of the tree, its matches with it, another made in its place, which the walk
     // may not read, and a match made beside it.
-    harness.disk_mut().rename("/big/held", "/attic/held");
-    for entry in ["/big/held/", "/big/fresh/", "/big/fresh/m/"] {
-        harness.disk_mut().create(entry);
-    }
-    harness.disk_mut().close("/big/held");
-    harness.inject("/big/held", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/big", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.rename("/big/held", "/attic/held");
+        for entry in ["/big/held/", "/big/fresh/", "/big/fresh/m/"] {
+            disk.create(entry);
+        }
+        disk.close("/big/held");
+    });
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
     assert_eq!(steps.iter().flat_map(mints).count(), 1, "one new match mints");
@@ -619,11 +611,11 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     let log = harness.watch("disc@/srv/b/log").reference();
 
     // `b` moved out of the tree, the match with it, and another made in its place.
-    harness.disk_mut().rename("/srv/b", "/attic/b");
-    harness.disk_mut().create("/srv/b/");
-    harness.disk_mut().close("/srv/b");
-    harness.inject("/srv/b", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.rename("/srv/b", "/attic/b");
+        disk.create("/srv/b/");
+        disk.close("/srv/b");
+    });
     let steps = conclude_by_the_deadline(&mut harness, "disc");
     assert!(
         steps.iter().all(|out| detached(out).is_empty()),
@@ -632,9 +624,10 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     assert_eq!(harness.watch("disc@/srv/b/log").id(), log.id, "its watch stands");
 
     // The new `b` can be read, and holds no `log`; an entry made beside it wakes the walk.
-    harness.disk_mut().open("/srv/b");
-    harness.disk_mut().create("/srv/c/");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.open("/srv/b");
+        disk.create("/srv/c/");
+    });
     let read = harness.conclude("disc");
     assert_eq!(
         detached(&read),
@@ -730,12 +723,13 @@ fn opened_branch_mints_cold_beside_appearances() {
     conclude_by_the_deadline(&mut harness, "disc");
     harness.read("disc@/srv/a/log");
 
-    harness.disk_mut().open("/srv/b");
-    harness.disk_mut().remove("/srv/d");
-    for entry in ["/srv/c/", "/srv/c/log/", "/srv/d/", "/srv/d/log/"] {
-        harness.disk_mut().create(entry);
-    }
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.open("/srv/b");
+        disk.remove("/srv/d");
+        for entry in ["/srv/c/", "/srv/c/log/", "/srv/d/", "/srv/d/log/"] {
+            disk.create(entry);
+        }
+    });
     harness.advance_to_read("disc");
     let look = harness.read("disc");
     let pass = harness.conclude("disc");
@@ -771,8 +765,7 @@ fn a_match_made_while_the_first_walk_is_out_appeared() {
     let mut harness = Harness::new(["/srv/a/"]);
     harness.attach(discovery_request("disc", "/srv/*"));
     let listed = harness.disk().probe(harness.request("disc"));
-    harness.disk_mut().create("/srv/b/");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/b/"));
 
     let first = harness.answer("disc", listed);
     let pass = harness.conclude("disc");
@@ -792,14 +785,14 @@ fn a_match_made_in_a_branch_read_since_it_opened_appeared() {
     harness.disk_mut().close("/srv/b");
     harness.attach(discovery_request("disc", "/srv/*/*"));
     conclude_by_the_deadline(&mut harness, "disc");
-    harness.disk_mut().open("/srv/b");
-    harness.disk_mut().create("/srv/c/");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.open("/srv/b");
+        disk.create("/srv/c/");
+    });
     harness.advance_to_read("disc");
     let look = harness.read("disc");
 
-    harness.disk_mut().create("/srv/b/new");
-    harness.inject("/srv/b", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/b/new"));
     let pass = harness.conclude("disc");
 
     let template = harness.watch("disc").id();
@@ -816,37 +809,35 @@ fn a_directory_that_opens_enters_by_whether_it_stood_or_came() {
     for (stood, entry) in [(true, MintEntry::Enumerated), (false, MintEntry::Appeared)] {
         let mut harness = Harness::new(["/srv/"]);
         // `e`, delivered with `o` and before it in path order, stays closed.
-        let deliver = |harness: &mut Harness| {
+        let deliver = |disk: &mut Disk| {
             for made in ["/srv/e/", "/srv/o/", "/srv/o/i/", "/srv/o/i/log/"] {
-                harness.disk_mut().create(made);
+                disk.create(made);
             }
             for closed in ["/srv/e", "/srv/o/i", "/srv/o"] {
-                harness.disk_mut().close(closed);
+                disk.close(closed);
             }
         };
-        // An entry made in `dir` has a burst read what is beside it.
-        let wake = |harness: &mut Harness, dir: &str, made: &str| {
-            harness.disk_mut().create(made);
-            harness.inject(dir, FsEvent::Changed(ClassSet::STRUCTURE));
+        // The entry `made` has a burst read what is beside it.
+        let wake = |harness: &mut Harness, made: &str| {
+            harness.edit(|disk| disk.create(made));
             conclude_by_the_deadline(harness, "disc")
         };
         if stood {
-            deliver(&mut harness);
+            deliver(harness.disk_mut());
         }
         harness.attach(discovery_request("disc", "/srv/*/*/log"));
         conclude_by_the_deadline(&mut harness, "disc");
         if !stood {
-            deliver(&mut harness);
-            harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(deliver);
             conclude_by_the_deadline(&mut harness, "disc");
         }
-        let between = wake(&mut harness, "/srv", "/srv/y/");
+        let between = wake(&mut harness, "/srv/y/");
         assert_eq!(said_of_reads(&between), [""; 0], "premise: a burst that names it no more");
 
         harness.disk_mut().open("/srv/o");
-        wake(&mut harness, "/srv", "/srv/z/");
+        wake(&mut harness, "/srv/z/");
         harness.disk_mut().open("/srv/o/i");
-        let opened = wake(&mut harness, "/srv/o", "/srv/o/z/");
+        let opened = wake(&mut harness, "/srv/o/z/");
 
         let template = harness.watch("disc").id();
         let minted: Vec<_> = opened.iter().flat_map(mints).collect();
@@ -867,20 +858,19 @@ fn a_closed_directory_holds_up_neither_what_came_nor_what_went() {
     harness.read("disc");
     harness.read("disc@/srv/a/log");
     let gone = harness.watch("disc@/srv/a/log").reference();
-    for made in ["/srv/b/", "/srv/c/"] {
-        harness.disk_mut().create(made);
-    }
-    harness.disk_mut().close("/srv/b");
-    harness.disk_mut().remove("/srv/a");
-    harness.inject("/srv/a", FsEvent::Gone(Departure::Removed));
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for made in ["/srv/b/", "/srv/c/"] {
+            disk.create(made);
+        }
+        disk.close("/srv/b");
+        disk.remove("/srv/a");
+    });
     harness.advance_to_read("disc");
     let mut looks = vec![harness.read("disc")];
 
     harness.advance(Duration::from_millis(10));
-    harness.disk_mut().create("/srv/c/log/");
     let changed = harness.now();
-    harness.inject("/srv/c", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/c/log/"));
     harness.advance_to_read("disc");
     assert_eq!(harness.now(), changed, "it is looked at as it is heard");
     looks.push(harness.read("disc"));
@@ -955,11 +945,12 @@ fn a_closed_directory_as_new_as_its_parent_is_asked_for_again() {
     let mut harness = Harness::new(["/srv/"]);
     harness.attach(discovery_request("disc", "/srv/*/*/log"));
     harness.read("disc");
-    for made in ["/srv/p/", "/srv/p/b/", "/srv/p/b/log/"] {
-        harness.disk_mut().create(made);
-    }
-    harness.disk_mut().close("/srv/p/b");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for made in ["/srv/p/", "/srv/p/b/", "/srv/p/b/log/"] {
+            disk.create(made);
+        }
+        disk.close("/srv/p/b");
+    });
     harness.advance_to_read("disc");
     harness.read("disc");
 
@@ -981,13 +972,12 @@ fn a_match_heard_below_a_directory_that_closed_is_found_once_it_opens() {
     let mut harness = Harness::new(["/srv/x/y/z/"]);
     harness.attach(discovery_request("disc", "/srv/*/*/*/log"));
     harness.read("disc");
-    for made in ["/srv/x/y/z/log/", "/srv/w/"] {
-        harness.disk_mut().create(made);
-    }
-    harness.disk_mut().close("/srv/x");
-    for heard in ["/srv/x/y/z", "/srv"] {
-        harness.inject(heard, FsEvent::Changed(ClassSet::STRUCTURE));
-    }
+    harness.edit(|disk| {
+        for made in ["/srv/x/y/z/log/", "/srv/w/"] {
+            disk.create(made);
+        }
+        disk.close("/srv/x");
+    });
     for read in ["the look", "the closing read", "one that asks again"] {
         harness.advance_to_read("disc");
         assert!(mints(&harness.read("disc")).is_empty(), "{read}");
@@ -1034,9 +1024,10 @@ fn a_walk_whose_root_may_not_be_read_goes_on_without_it() {
         harness.attach(discovery_request("disc", "/srv/*/*/log"));
         harness.read("disc");
         // Made by a process that holds `y` open.
-        harness.disk_mut().create("/srv/x/y/log/");
-        harness.disk_mut().close("/srv/x");
-        harness.inject("/srv/x/y", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            disk.create("/srv/x/y/log/");
+            disk.close("/srv/x");
+        });
         harness.advance_to_read("disc");
         assert_eq!(root_path(harness.request("disc")), Path::new("/srv/x/y"));
 
@@ -1080,8 +1071,7 @@ fn two_dynamic_watches_on_one_pattern_each_walk_it_and_mint_their_own() {
     let tree = |name| harness.watch(name).id();
     assert_ne!(tree("disc1@/data/x"), tree("disc2@/data/x"), "a tree for each match's watch");
 
-    harness.disk_mut().create("/data/y/");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/y/"));
     assert_eq!(mints(&harness.conclude("disc1")), [(disc1, path("/data/y"), MintEntry::Appeared)]);
     assert_eq!(mints(&harness.conclude("disc2")), [(disc2, path("/data/y"), MintEntry::Appeared)]);
 }
@@ -1131,8 +1121,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     harness.read("disc");
     harness.read("disc@/srv/a/log");
 
-    harness.disk_mut().create("/srv/a/log/f");
-    let out = harness.inject("/srv/a/log", FsEvent::Changed(ClassSet::STRUCTURE));
+    let out = harness.edit(|disk| disk.create("/srv/a/log/f"));
 
     let walk = harness.watch("disc").id();
     assert!(
@@ -1158,8 +1147,7 @@ fn a_matched_file_written_as_its_pattern_settles_holds_no_mint_back() {
     let mut harness = Harness::new(["/srv/a.log"]);
     harness.attach(discovery_request("disc", "/srv/*.log"));
     harness.read("disc");
-    harness.disk_mut().create("/srv/b.log");
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/b.log"));
     harness.advance_to_read("disc");
     let look = harness.read("disc");
     assert!(mints(&look).is_empty(), "premise: a look, which mints nothing");
@@ -1185,8 +1173,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     harness.read("disc");
     harness.read("disc@/data/x");
 
-    harness.disk_mut().create("/data/x/f");
-    harness.inject("/data/x", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/x/f"));
     let fired = harness.conclude("disc@/data/x");
 
     let x = harness.watch("disc@/data/x").id();
@@ -1203,8 +1190,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     harness.step(completion());
     let at_rest = harness.step(completion());
-    harness.disk_mut().remove("/data/x");
-    harness.inject("/data/x", FsEvent::Gone(Departure::Removed));
+    harness.edit(|disk| disk.remove("/data/x"));
     assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Pending, "its anchor is gone");
     let without_its_anchor = harness.step(completion());
 
@@ -1244,8 +1230,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
         })
         .collect();
     assert_eq!(windows, matches.map(|name| harness.watch(name).id()), "a window a match's tree");
-    harness.disk_mut().create("/data/a/f");
-    harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/a/f"));
     let folded = harness.conclude("disc@/data/a");
     assert!(folded.effects.is_empty(), "the match's burst folds, not runs");
     let a = harness.watch("disc@/data/a").reference();
@@ -1265,8 +1250,7 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_watch() {
     harness.read("disc@/srv/apps/a/log");
 
     // An entry made in the dynamic watch's anchor wakes both, each looking at once.
-    harness.disk_mut().create("/srv/apps/b/");
-    harness.inject("/srv/apps", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/apps/b/"));
     harness.advance(Duration::ZERO);
     for name in ["outer", "disc"] {
         harness.read(name);
@@ -1295,8 +1279,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
 
     // An entry made in the match wakes the outer watch and the match's, each looking at once, and
     // both closing reads leave at once, a settle on.
-    harness.disk_mut().create("/srv/apps/a/log/f");
-    harness.inject("/srv/apps/a/log", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/srv/apps/a/log/f"));
     harness.advance(Duration::ZERO);
     for name in ["outer", "disc@/srv/apps/a/log"] {
         harness.read(name);
@@ -1315,8 +1298,8 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
 
 /// The match's own departure, at the bound of the dynamic watch's tree, is a change of the set: the
 /// match's watch waits for it, and the dynamic watch's burst reads the deepest directory its view
-/// lists on the way, the match's parent, whose listing answers for the match's absence: its watch
-/// is reaped, and the burst ends.
+/// lists on the way, the match's parent, with no word from there yet. That listing answers for the
+/// match's absence: its watch is reaped, and the burst ends.
 #[test]
 fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let mut harness = Harness::new(["/srv/a/log/"]);
@@ -1326,14 +1309,17 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let log = harness.watch("disc@/srv/a/log").reference();
 
     harness.disk_mut().remove("/srv/a/log");
-    harness.inject("/srv/a/log", FsEvent::Gone(Departure::Removed));
+    let [departure, listing] = harness.watcher_mut().drain()[..] else {
+        panic!("the match's, then its directory's")
+    };
+    harness.step(Input::WatcherEvents(vec![departure]));
     let waiting =
         StateAccount::Pending { awaits: "log".into(), under: path("/srv/a"), unwatchable: None };
     assert_eq!(harness.watch("disc@/srv/a/log").state(harness.now()), waiting);
     harness.advance(Duration::ZERO);
     let request = harness.request("disc");
     assert_eq!(root_path(request), Path::new("/srv/a"), "the departure's look reads its parent");
-    harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::WatcherEvents(vec![listing]));
     let out = harness.conclude("disc");
 
     assert_eq!(
@@ -1362,12 +1348,10 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     });
 
     for (file, watch) in files.iter().zip(&matches) {
-        harness.disk_mut().remove(file);
-        let loss = harness.inject(file, FsEvent::Gone(Departure::Removed));
+        let loss = harness.edit(|disk| disk.remove(file));
         assert_eq!(harness.watch(&watch.name).label(), StateLabel::Pending, "it looks");
         assert!(detached(&loss).is_empty(), "no reap at the loss: {:?}", loss.diagnostics);
     }
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     let gone = harness.conclude("disc");
 
     let [old, _] = &matches;
@@ -1379,8 +1363,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     assert_eq!(gone.diagnostics[..], detaches, "the matches' removals alone");
     assert_eq!(harness.watcher().held(), ["/", "/data"], "no watch is left on either name");
 
-    harness.disk_mut().create("/data/x.log");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/x.log"));
     let back = harness.conclude("disc");
 
     assert_eq!(mints(&back), [(template, path("/data/x.log"), MintEntry::Appeared)]);
@@ -1401,18 +1384,15 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
     harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") });
     harness.read("disc");
     harness.read("disc@/data/x.log");
-    harness.disk_mut().write("/data/x.log", 1);
-    harness.inject("/data/x.log", FsEvent::Changed(ClassSet::CONTENT));
+    harness.edit(|disk| disk.write("/data/x.log", 1));
     harness.conclude("disc@/data/x.log");
     harness.end_run("disc@/data/x.log", EffectOutcome::Ok);
     let match_watch = harness.watch("disc@/data/x.log").id();
 
-    harness.disk_mut().replace("/data/x.log");
-    let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
+    let loss = harness.edit(|disk| disk.replace("/data/x.log"));
     assert!(loss.effects.is_empty());
     assert!(detached(&loss).is_empty(), "the pass, not the loss, reaps: {:?}", loss.diagnostics);
     assert_eq!(harness.watch("disc@/data/x.log").label(), StateLabel::Verifying, "found at once");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.read("disc@/data/x.log");
     harness.advance(Duration::ZERO);
     harness.read("disc");
@@ -1441,9 +1421,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     let template = harness.watch("disc").id();
     let old = harness.watch("disc@/srv/a/log").reference();
 
-    harness.disk_mut().rename("/srv/a", "/srv/b");
-    harness.inject("/srv/a", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/srv/a", "/srv/b"));
     let moved = harness.conclude("disc");
 
     assert_eq!(
@@ -1460,9 +1438,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     assert_ne!(new.id, old.id, "the path moved: another watch");
     run_to_rest(&mut harness, "disc@/srv/b/log");
 
-    harness.disk_mut().rename("/srv/b", "/attic/b");
-    harness.inject("/srv/b", FsEvent::Gone(Departure::Renamed));
-    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.rename("/srv/b", "/attic/b"));
     let gone = harness.conclude("disc");
 
     assert_eq!(
@@ -1485,20 +1461,18 @@ fn prefix_rm_rf_recovery_preserves_minted_watch() {
     harness.read("disc@/data/x");
     let match_watch = harness.watch("disc@/data/x").id();
 
-    harness.disk_mut().remove("/data");
-    for gone in ["/data/x", "/data"] {
-        harness.inject(gone, FsEvent::Gone(Departure::Removed));
-    }
+    harness.edit(|disk| disk.remove("/data"));
     let waiting =
         StateAccount::Pending { awaits: "data".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("disc").state(harness.now()), waiting);
     assert_eq!(harness.watch("disc@/data/x").state(harness.now()), waiting);
     assert_eq!(harness.watch("disc@/data/x").id(), match_watch, "its watch stands");
 
-    for entry in ["/data/", "/data/x/"] {
-        harness.disk_mut().create(entry);
-    }
-    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for entry in ["/data/", "/data/x/"] {
+            disk.create(entry);
+        }
+    });
     let recovered = harness.conclude("disc");
 
     assert!(mints(&recovered).is_empty(), "the match's watch stands: nothing minted");
@@ -1523,27 +1497,20 @@ fn a_tree_removed_above_the_anchor_is_waited_for_where_its_path_stops() {
     let match_watch = harness.watch("disc@/a/b/c/x").id();
     let waiting = StateAccount::Pending { awaits: "a".into(), under: path("/"), unwatchable: None };
 
-    harness.disk_mut().remove("/a");
-    for gone in ["/a/b/c/x", "/a/b/c"] {
-        let lost = harness.inject(gone, FsEvent::Gone(Departure::Removed));
-        assert_eq!(
-            said(&lost),
-            ["pending_path_awaiting_segment"],
-            "{gone}: {:?}",
-            lost.diagnostics
-        );
-    }
+    let lost = harness.edit(|disk| disk.remove("/a"));
 
+    assert_eq!(said(&lost), ["pending_path_awaiting_segment"; 2], "{:?}", lost.diagnostics);
     for name in ["disc", "disc@/a/b/c/x"] {
         assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
     }
     assert_eq!(harness.watcher().held(), ["/"]);
 
-    for entry in ["/a/", "/a/b/", "/a/b/c/", "/a/b/c/x/"] {
-        harness.disk_mut().create(entry);
-    }
     let looked = harness.watcher().looks().len();
-    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        for entry in ["/a/", "/a/b/", "/a/b/c/", "/a/b/c/x/"] {
+            disk.create(entry);
+        }
+    });
 
     let down = ["/a", "/a/b", "/a/b/c", "/a/b/c/x"];
     assert_eq!(harness.watcher().looks()[looked..], down, "a look a name, for both");
@@ -1552,10 +1519,10 @@ fn a_tree_removed_above_the_anchor_is_waited_for_where_its_path_stops() {
     assert_eq!(harness.watch("disc@/a/b/c/x").id(), match_watch, "the same watch");
 }
 
-/// A pattern's prefix removed with its matches, the prefix's departure heard last: each match's loss
-/// sends it down its path, which stops at the prefix's name, so it comes to wait in the directory
-/// above, where the dynamic watch stands; the prefix's own departure leaves the dynamic watch waiting
-/// beside them. Each takes a look a name and says where it rests, once.
+/// A pattern's prefix removed with its matches: each match's loss sends it down its path, which stops
+/// at the prefix's name, so it comes to wait in the directory above, where the dynamic watch stands;
+/// the prefix's own departure leaves the dynamic watch waiting beside them. One look a name answers
+/// for all of them, and each says where it rests, once.
 #[test]
 fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above() {
     let mut harness = Harness::new(["/p/w/a/", "/p/w/b/", "/p/w/c/"]);
@@ -1567,18 +1534,10 @@ fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above(
     }
     let looked = harness.watcher().looks().len();
 
-    harness.disk_mut().remove("/p/w");
-    for gone in ["/p/w/a", "/p/w/b", "/p/w/c", "/p/w"] {
-        let lost = harness.inject(gone, FsEvent::Gone(Departure::Removed));
-        assert_eq!(
-            said(&lost),
-            ["pending_path_awaiting_segment"],
-            "{gone}: {:?}",
-            lost.diagnostics
-        );
-    }
+    let lost = harness.edit(|disk| disk.remove("/p/w"));
 
-    assert_eq!(harness.watcher().looks()[looked..], ["/p", "/p/w"].repeat(4), "a descent each");
+    assert_eq!(said(&lost), ["pending_path_awaiting_segment"; 4], "{:?}", lost.diagnostics);
+    assert_eq!(harness.watcher().looks()[looked..], ["/p", "/p/w"], "one look a name, for all");
     let waiting =
         StateAccount::Pending { awaits: "w".into(), under: path("/p"), unwatchable: None };
     for name in std::iter::once("disc").chain(matches) {
@@ -1603,14 +1562,12 @@ fn repeated_loss_recovery_cycles_hold_the_watches_one_holds() {
     let before = holds(&harness);
 
     for cycle in 0..3 {
-        harness.disk_mut().remove("/data");
-        for gone in ["/data/x", "/data"] {
-            harness.inject(gone, FsEvent::Gone(Departure::Removed));
-        }
-        for entry in ["/data/", "/data/x/"] {
-            harness.disk_mut().create(entry);
-        }
-        harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.remove("/data"));
+        harness.edit(|disk| {
+            for entry in ["/data/", "/data/x/"] {
+                disk.create(entry);
+            }
+        });
         // Each finds its anchor, and its Seed reads at once; the match's watch runs to rest, its
         // Seed closing before the walk's.
         harness.read("disc");
@@ -1648,8 +1605,7 @@ fn overflow_reseed_recovers_missed_mints() {
     assert_eq!(mints(&out), [(template, path("/data/y"), MintEntry::Appeared)]);
 
     // Resting: `z` made and heard, and an overflow before the burst reads.
-    harness.disk_mut().create("/data/z/");
-    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/data/z/"));
     harness.overflow();
     assert!(harness.watch("disc").is_probing(), "the overflow reseeds the resting burst at once");
     let out = harness.conclude("disc");
@@ -1708,18 +1664,20 @@ fn a_directory_opened_since_a_patterns_ceiling_is_read_at_a_look() {
     let came: fn(&mut Harness) = |harness| {
         harness.attach(discovery_request("disc", "/srv/*/log"));
         harness.read("disc");
-        harness.disk_mut().create("/srv/o/");
-        harness.disk_mut().create("/srv/o/log/");
-        harness.disk_mut().close("/srv/o");
-        harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            disk.create("/srv/o/");
+            disk.create("/srv/o/log/");
+            disk.close("/srv/o");
+        });
     };
     let heard: fn(&mut Harness) = |harness| {
         harness.disk_mut().create("/srv/o/");
         harness.attach(discovery_request("disc", "/srv/*/log"));
         harness.read("disc");
-        harness.disk_mut().create("/srv/o/log/");
-        harness.disk_mut().close("/srv/o");
-        harness.inject("/srv/o", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            disk.create("/srv/o/log/");
+            disk.close("/srv/o");
+        });
     };
     for (close, entry) in
         [(stood, MintEntry::Enumerated), (came, MintEntry::Appeared), (heard, MintEntry::Appeared)]
