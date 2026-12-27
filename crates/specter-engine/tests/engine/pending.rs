@@ -164,11 +164,6 @@ fn a_wait_is_said_once_and_a_change_at_its_prefix_looks_again() {
 
     assert_eq!(harness.watcher().looks()[looked..], ["/var", "/var/missing"], "from `/`");
     assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
-    assert!(
-        !beside.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventNoConsumer { .. })),
-        "the note sent a watch down, its consumer: {:?}",
-        beside.diagnostics,
-    );
 }
 
 /// Watches that wait in one directory share its watch, and a change there sends each of them down

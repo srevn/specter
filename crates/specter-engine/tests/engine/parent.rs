@@ -1,15 +1,14 @@
 //! An anchor's parent: watched for its listing from its watch's attach to its detach, so that the
 //! anchor's own removal or rename is heard, whatever the watch's mask; one watch for every watch
 //! under it. Its own going, or a watch placed anew on it, has the watch look down its path to say
-//! whether it still holds its anchor, and any other change there reaches no watch.
+//! whether it still holds its anchor, and any other change there moves nothing.
 
 use super::{path, request, said};
 use specter_core::{
-    ClassSet, Diagnostic, LookOutcome, ProbeFailure, StateAccount, StateLabel, WatchOutcome,
-    WatchRequest,
+    ClassSet, LookOutcome, ProbeFailure, StateAccount, StateLabel, WatchOutcome, WatchRequest,
 };
+use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request};
-use specter_engine::{Input, StepOutput};
 use std::path::Path;
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
@@ -30,38 +29,20 @@ fn a_watch_watches_its_anchors_parent_until_it_detaches() {
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
-/// A change at an anchor's parent that is not the anchor's, an entry made beside it, reaches no
-/// watch: said so, as a note at a watched slot no one consumes.
+/// A change at an anchor's parent that is not the anchor's, an entry made beside it, is no word of
+/// the hold: the watch rests on, takes no look down its path, and nothing is said.
 #[test]
-fn an_entry_made_beside_the_anchor_reaches_no_watch() {
+fn an_entry_made_beside_the_anchor_moves_nothing() {
     let mut harness = Harness::new(["/p/src/"]);
     harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
+    let looked = harness.watcher().looks().len();
 
     let made = harness.edit(|disk| disk.create("/p/other/"));
 
-    assert!(
-        made.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventNoConsumer { path: entry } if *entry == path("/p")
-        )),
-        "no watch consumes it: {:?}",
-        made.diagnostics,
-    );
-    assert!(
-        !made
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::EventOnUnwatchedResource { .. })),
-        "the parent is watched: {:?}",
-        made.diagnostics,
-    );
+    assert!(made.diagnostics.is_empty(), "{:?}", made.diagnostics);
+    assert_eq!(harness.watcher().looks().len(), looked, "no look down its path");
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
-}
-
-/// Whether `out` says a note at a watched slot no watch consumed.
-fn unconsumed(out: &StepOutput) -> bool {
-    out.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventNoConsumer { .. }))
 }
 
 /// An anchor's parent renamed away while the anchor is held takes the anchor with it: its departure
@@ -73,9 +54,8 @@ fn a_parent_renamed_away_under_a_held_anchor_takes_the_anchor_with_it() {
     harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
 
-    let moved = harness.edit(|disk| disk.rename("/p", "/q"));
+    harness.edit(|disk| disk.rename("/p", "/q"));
 
-    assert!(!unconsumed(&moved), "the watch consumes it: {:?}", moved.diagnostics);
     let waiting = StateAccount::Pending { awaits: "p".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/"], "the moved tree's watches let go");

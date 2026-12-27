@@ -276,11 +276,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "resource=4294967338",
         ),
         (
-            Diagnostic::EventNoConsumer { path: path(b"/srv/b\xe9") },
-            json!({"diag": "event_no_consumer", "level": "trace", "path": "/srv/b\u{fffd}"}),
-            "path=/srv/b\u{fffd}",
-        ),
-        (
             Diagnostic::KernelWatchRefused {
                 path: path(b"/srv/a/private\xe9"),
                 failure: WatchFailure::Pressure { errno: 24 },

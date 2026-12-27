@@ -255,9 +255,6 @@ pub enum Diagnostic {
     /// classes that watch's `events` hold (a departure's class by the slot's kind): the engine drops
     /// it before it can drive a burst. The anchor's own departure is never dropped, whatever the
     /// mask: the watch looks down its path for what the name holds now.
-    ///
-    /// Distinct from [`Self::EventNoConsumer`] (no covering watch at all): there *is* a covering
-    /// watch, but the class filter rejects.
     EventClassDropped {
         #[serde(flatten)]
         watch: WatchRef,
@@ -285,10 +282,6 @@ pub enum Diagnostic {
     /// An event at a slot no claim leans on, which the engine cannot route anywhere: a breach, for
     /// a watch let go tells nothing after ([`crate::Watcher::unwatch`]).
     EventOnUnwatchedResource { resource: ResourceId },
-    /// An event at a slot a claim leans on, which no watch covers and where it sent no waiting watch
-    /// down its path — typically an entry made beside a held anchor, heard by the watch's claim on
-    /// its directory: normal operation, not a race or a bug.
-    EventNoConsumer { path: LossyPath },
     /// The sensor could not put a watch on `path`, as `failure` says
     /// ([`crate::WatchOutcome::Failed`]). Said where that is news to the slot: an ask refused as
     /// the slot's last one was says nothing, whichever watch asked, and each watch that comes to
@@ -564,7 +557,6 @@ impl Diagnostic {
             Self::StaleProbeResponse { .. }
             | Self::EffectCompleteForUnknownWatch { .. }
             | Self::EventOnUnwatchedResource { .. }
-            | Self::EventNoConsumer { .. }
             | Self::KernelWatchRefused { .. }
             | Self::SensorOverflow => None,
         }
@@ -610,7 +602,6 @@ tags!(
         EventClassDropped: "event_class_dropped",
         EventOutsideProofObject: "event_outside_proof_object",
         EventOnUnwatchedResource: "event_on_unwatched_resource",
-        EventNoConsumer: "event_no_consumer",
         KernelWatchRefused: "kernel_watch_refused",
         BoundNotAsRead: "bound_not_as_read",
         PendingPathLookFailed: "pending_path_look_failed",

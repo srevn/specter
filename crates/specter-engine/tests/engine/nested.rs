@@ -315,7 +315,7 @@ fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
 
     let tags: Vec<_> = departed.diagnostics.iter().map(|line| line.tag().as_str()).collect();
     let waits = "pending_path_awaiting_segment";
-    assert_eq!(tags, ["event_no_consumer", waits, waits], "each waits, and no more is said of it");
+    assert_eq!(tags, [waits; 2], "each waits, and no more is said of it");
     for name in ["parent", "child"] {
         assert_eq!(harness.watch(name).label(), StateLabel::Pending, "{name}");
     }

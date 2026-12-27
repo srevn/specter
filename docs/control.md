@@ -448,7 +448,6 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `event_absorbed_by_run` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. A run `max_settle` forced takes nothing in, and says none. |
 | `event_class_dropped` | trace | A change in a class the watch's `events` does not hear; ignored. |
-| `event_no_consumer` | trace | A change at a watched entry no watch needs; ignored. |
 | `event_on_unwatched_resource` | warn | A change at an entry the daemon had let go of: a daemon fault, ignored. Report it. `resource` is a number no screen shows. |
 | `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
 | `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the log warns once), on what no watch is put on or the daemon cannot read (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |

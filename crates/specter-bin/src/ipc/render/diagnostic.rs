@@ -159,9 +159,9 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         Diagnostic::EventOnUnwatchedResource { resource } => {
             field(out, styler, "resource", resource)
         }
-        Diagnostic::EventNoConsumer { path }
-        | Diagnostic::BoundNotAsRead { path, .. }
-        | Diagnostic::DiscoveryDenied { path, .. } => field(out, styler, "path", path),
+        Diagnostic::BoundNotAsRead { path, .. } | Diagnostic::DiscoveryDenied { path, .. } => {
+            field(out, styler, "path", path)
+        }
         Diagnostic::KernelWatchRefused { path, failure } => {
             field(out, styler, "path", path)?;
             field(out, styler, "failure", watch_failure_token(*failure))

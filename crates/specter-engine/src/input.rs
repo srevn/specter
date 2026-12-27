@@ -11,7 +11,6 @@ use specter_core::{
     Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet,
     WatcherEvent,
 };
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,24 +72,17 @@ impl Engine {
     /// would then reach nobody, or place another watch there, which never raised it. So neither what
     /// a watch holds past a drain nor what it runs on turns on the order the kernel queued the events
     /// in.
-    ///
-    /// The doubts and the descents an event sends are the step's alone while it is told: by them it
-    /// is known whether the event reached a watch ([`Self::on_fs_event`]).
     fn on_watcher_events(&mut self, events: Vec<WatcherEvent>, step: &mut Step) {
         step.origin = NoteOrigin::Event;
-        let (mut doubts, mut descents) = (BTreeSet::new(), BTreeSet::new());
         for event in events {
             match event {
                 WatcherEvent::Fs { resource, event } => self.on_fs_event(resource, event, step),
                 WatcherEvent::Overflow => self.on_sensor_overflow(step),
             }
-            doubts.append(&mut step.doubts);
-            descents.append(&mut step.descents);
         }
-        (step.doubts, step.descents) = (doubts, descents);
     }
 
-    /// Dispatch an [`FsEvent`] for `id`, to a step that holds no other event's doubts or descents.
+    /// Dispatch an [`FsEvent`] for `id`.
     ///
     /// Routing:
     /// 1. Guard — a slot that is gone, or that no claim leans on ⇒ `EventOnUnwatchedResource` + drop.
@@ -120,16 +112,6 @@ impl Engine {
 
         let covering =
             covering_watches(&self.tree, &self.watches, id, kind, &mut self.coverage_scratch);
-        if covering.is_empty() && step.doubts.is_empty() && step.descents.is_empty() {
-            // No consumer: no watch covers the slot, and the note sent no watch down its path, to
-            // find its anchor or to say whether it still holds it — a claim that does nothing with
-            // a note is no consumer of it, as a held watch's on its anchor's directory is of an entry
-            // made beside its anchor. Distinct from `EventOnUnwatchedResource` (a slot no claim leans
-            // on, earlier) so log levels can diverge.
-            step.say(Diagnostic::EventNoConsumer { path: path.into() });
-            return;
-        }
-
         for (watch, coverage) in covering {
             self.lend(watch, step, |state, turn| {
                 state.on_event(&path, kind, event, coverage, turn);

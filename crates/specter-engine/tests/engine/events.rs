@@ -1,11 +1,11 @@
 //! The events of one drain, each told in its turn before the step asks or looks for any of them: no
-//! slot one of them names is let go by another, a watch they send down its path looks once, whatever
-//! their order, and whether one reached a watch is said of that one alone. An overflow is told beside
-//! those its drain read.
+//! slot one of them names is let go by another, and a watch they send down its path looks once,
+//! whatever their order. Each is of the object a slot's watch is on, wherever its name went; and an
+//! overflow is told beside those its drain read.
 
 use super::{path, request};
 use specter_core::testkit::Disk;
-use specter_core::{ClassSet, Diagnostic, StateAccount, StateLabel, WindowAccount, WindowTrigger};
+use specter_core::{ClassSet, StateAccount, StateLabel, WindowAccount, WindowTrigger};
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 
@@ -42,29 +42,6 @@ fn each_event_of_a_removed_tree_is_told_before_the_tree_is_let_go() {
         let lines = ["event_class_dropped", "event_class_dropped", "pending_path_awaiting_segment"];
         assert_eq!(said, lines, "{order:?}: {:?}", out.diagnostics);
     }
-}
-
-/// An event reached no watch where it alone sent none: an entry made beside `held`'s anchor is said
-/// so, though the events before it sent `src` down its path; and the departure of `src`'s directory
-/// is not, though the anchor's own had sent `src` already.
-#[test]
-fn whether_an_event_reached_a_watch_is_said_by_what_it_alone_sent() {
-    let mut harness = Harness::new(["/p/src/", "/q/held/"]);
-    for (name, anchor) in [("src", "/p/src"), ("held", "/q/held")] {
-        harness.attach(request(name, anchor, DEFAULT_EVENTS));
-        harness.read(name);
-    }
-
-    let out = harness.edit(|disk| {
-        disk.remove("/p");
-        disk.create("/q/beside");
-    });
-
-    let reached_none = out.diagnostics.iter().filter_map(|line| match line {
-        Diagnostic::EventNoConsumer { path } => Some(path.clone()),
-        _ => None,
-    });
-    assert_eq!(reached_none.collect::<Vec<_>>(), [path("/q")], "{:?}", out.diagnostics);
 }
 
 /// A directory renamed away is told of still, by the watch that went with it, until a read finds
