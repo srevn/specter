@@ -251,34 +251,6 @@ pub enum Diagnostic {
         watch: WatchRef,
         failure: ProbeFailure,
     },
-    /// `FsEvent` arrived at a slot a watch covers — its anchor or a descendant — in none of the
-    /// classes that watch's `events` hold (a departure's class by the slot's kind): the engine drops
-    /// it before it can drive a burst. The anchor's own departure is never dropped, whatever the
-    /// mask: the watch looks down its path for what the name holds now.
-    EventClassDropped {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-        event: FsEvent,
-    },
-    /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory the watch
-    /// holds as a **boundary** — one its scan shape lists but does not descend into (a directory at
-    /// the `max_depth` rim, a `MatchChain` terminus). The snapshot folds only the directory's
-    /// identity, where its parent lists it, so no change inside it can move the watch's **proof
-    /// object**: the engine drops it before any burst is driven or extended. A departure there moves
-    /// that identity and is not dropped: a deleted `MatchChain` terminus must drive the discovery
-    /// reconcile's reap.
-    ///
-    /// Distinct from [`Self::EventClassDropped`]: there the *user's mask* opted out of the class;
-    /// here the mask admits it but the proof object cannot see it. The watch's own watches never
-    /// stand on a boundary (watch installation is interior-gated), so the event arrives only through
-    /// another claim on the slot — e.g. a minted watch's anchor on the discovery terminus.
-    EventOutsideProofObject {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-        event: FsEvent,
-    },
     /// An event at a slot no claim leans on, which the engine cannot route anywhere: a breach, for
     /// a watch let go tells nothing after ([`crate::Watcher::unwatch`]).
     EventOnUnwatchedResource { resource: ResourceId },
@@ -373,8 +345,9 @@ pub enum Diagnostic {
         response_kind: ResourceKind,
     },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
-    /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed. Not
-    /// said under a run the deadline forced, which absorbs nothing.
+    /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
+    /// `event` is what of it the watch asked to hear. Not said under a run the deadline forced, which
+    /// absorbs nothing, nor of the anchor's own going, which has the watch look down its path.
     EventAbsorbedByRun {
         #[serde(flatten)]
         watch: WatchRef,
@@ -480,10 +453,10 @@ pub enum Diagnostic {
         #[serde(flatten)]
         watch: WatchRef,
     },
-    /// The dynamic watch matched `path` and minted a watch for it. `kind` is the kind the Tree
-    /// stamped on the match's slot; `entry` is how the match entered the dynamic watch's set — an
-    /// enumeration pins cold, an appearance owes its first fire — so the line answers "why did /
-    /// didn't this mint react".
+    /// The dynamic watch matched `path` and minted a watch for it. `kind` is the kind its walk listed
+    /// the match as; `entry` is how the match entered the dynamic watch's set — an enumeration pins
+    /// cold, an appearance owes its first fire — so the line answers "why did / didn't this mint
+    /// react".
     DiscoveryMinted {
         #[serde(flatten)]
         watch: WatchRef,
@@ -529,8 +502,6 @@ impl Diagnostic {
             Self::EffectCompleteUnawaited { watch, .. }
             | Self::ProbeVanished { watch }
             | Self::ProbeFailed { watch, .. }
-            | Self::EventClassDropped { watch, .. }
-            | Self::EventOutsideProofObject { watch, .. }
             | Self::BoundNotAsRead { watch, .. }
             | Self::PendingPathLookFailed { watch, .. }
             | Self::PendingPathAwaitingSegment { watch, .. }
@@ -599,8 +570,6 @@ tags!(
         EffectCompleteForUnknownWatch: "effect_complete_for_unknown_watch",
         ProbeVanished: "probe_vanished",
         ProbeFailed: "probe_failed",
-        EventClassDropped: "event_class_dropped",
-        EventOutsideProofObject: "event_outside_proof_object",
         EventOnUnwatchedResource: "event_on_unwatched_resource",
         KernelWatchRefused: "kernel_watch_refused",
         BoundNotAsRead: "bound_not_as_read",

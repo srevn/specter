@@ -318,7 +318,7 @@ line stands where they are missing
 (`{"at":"...","level":"warn","diag":"_missed","count":N}`), its time the
 first lost line's. It counts lines this reader asked for, and `tail` prints
 it under any `--filter`. The lines at `trace` come as fast as a tree
-changes, so name the tags you act on.
+changes under its watch's command, so name the tags you act on.
 
 Exit codes:
 - `0` — graceful EOF (daemon shutdown or downstream pipe closed)
@@ -447,9 +447,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `effect_complete_for_unknown_watch` | warn | A command's end (`outcome`) that no run awaits, for a watch the daemon no longer holds: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `event_absorbed_by_run` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. A run `max_settle` forced takes nothing in, and says none. |
-| `event_class_dropped` | trace | A change in a class the watch's `events` does not hear; ignored. |
 | `event_on_unwatched_resource` | warn | A change at an entry the daemon had let go of: a daemon fault, ignored. Report it. `resource` is a number no screen shows. |
-| `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
 | `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the log warns once), on what no watch is put on or the daemon cannot read (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |
 | `pending_path_awaiting_segment` | debug | A watch whose path is not there waits in `prefix` for `segment`. Said once as it comes to wait there; a change in `prefix` has it look again. |
 | `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |

@@ -1,12 +1,12 @@
-//! A watch's mask and the kernel watches its claims hold: what each mask watches and hears, the
-//! departure no mask filters, and each watch let go with the last claim on it — at a detach, a loss
-//! or a read.
+//! A watch's mask and the kernel watches its claims hold: what each mask watches and hears, by the
+//! watch's own claims whoever watches beside it, the departure no mask filters, and each watch let
+//! go with the last claim on it — at a detach, a loss or a read.
 
 use super::{chains, detached, path, request};
-use specter_core::testkit::Disk;
+use specter_core::testkit::{Disk, dir_snapshot_nested, proven, uncovered};
 use specter_core::{
-    ClassSet, Departure, DetachReason, Diagnostic, EffectOutcome, FsEvent, ProbeFailure,
-    ProbeOutcome, StateAccount, StateLabel, SubtreeScan, WatchRequest,
+    ClassSet, DetachReason, Diagnostic, EffectOutcome, FsEvent, ProbeFailure, ProbeOutcome,
+    StateAccount, StateLabel, SubtreeScan, WatchRequest, WatcherEvent,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
@@ -64,8 +64,8 @@ fn two_watches_of_two_masks_register_their_union() {
 }
 
 /// Two watches on one file, of a `content` and a `metadata` mask, share its watch, which registers
-/// both: a chmod at the anchor drives only the watch whose mask holds `metadata`, and the other drops
-/// it — at the anchor as below it (`two_watches_on_a_shared_slot_each_hear_their_own_classes`).
+/// both: a chmod at the anchor drives only the watch whose mask holds `metadata`, as below it
+/// (`two_watches_on_a_shared_slot_each_hear_their_own_classes`).
 #[test]
 fn chmod_only_drives_metadata_watch_not_content_watch() {
     let mut harness = Harness::new(["/build.log"]);
@@ -73,19 +73,10 @@ fn chmod_only_drives_metadata_watch_not_content_watch() {
         harness.attach(request(name, "/build.log", events));
         harness.read(name);
     }
-    let make = harness.watch("make").id();
 
-    let chmod = harness.edit(|disk| disk.chmod("/build.log"));
+    harness.edit(|disk| disk.chmod("/build.log"));
 
-    assert!(
-        chmod.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventClassDropped { watch, .. } if watch.id == make
-        )),
-        "the content watch drops the chmod at its own anchor: {:?}",
-        chmod.diagnostics,
-    );
-    assert_eq!(harness.watch("make").label(), StateLabel::Idle);
+    assert_eq!(harness.watch("make").label(), StateLabel::Idle, "the content watch rests");
     assert_eq!(harness.watch("audit").label(), StateLabel::Batching, "the metadata watch's burst");
 }
 
@@ -111,9 +102,9 @@ fn a_waiting_watchs_prefix_is_watched_for_structure_only() {
 }
 
 /// An anchor's departure passes a mask that does not hear it: a `metadata` watch of a directory loses
-/// its anchor to its removal all the same, and drops the departure of the file in it, removed first.
-/// The anchor's watch is let go with each its view held, the view goes and the baseline stays, and
-/// the watch waits for its anchor in its directory, whose watch it keeps.
+/// its anchor to its removal all the same. The anchor's watch is let go with each its view held,
+/// the view goes and the baseline stays, and the watch waits for its anchor in its directory, whose
+/// watch it keeps.
 #[test]
 fn anchor_departure_bypasses_filter_for_narrow_mask() {
     let mut harness = Harness::new(["/p/watched-dir/file"]);
@@ -122,13 +113,8 @@ fn anchor_departure_bypasses_filter_for_narrow_mask() {
     let found = harness.watch("watch").baseline().clone();
     assert_eq!(harness.watcher().held(), ["/p", "/p/watched-dir", "/p/watched-dir/file"]);
 
-    let removed = harness.edit(|disk| disk.remove("/p/watched-dir"));
+    harness.edit(|disk| disk.remove("/p/watched-dir"));
 
-    let dropped = removed.diagnostics.iter().filter_map(|line| match line {
-        Diagnostic::EventClassDropped { path, .. } => Some(path.clone()),
-        _ => None,
-    });
-    assert_eq!(dropped.collect::<Vec<_>>(), [path("/p/watched-dir/file")], "not the anchor's");
     let watch = harness.watch("watch");
     let waiting = StateAccount::Pending {
         awaits: "watched-dir".into(),
@@ -143,7 +129,7 @@ fn anchor_departure_bypasses_filter_for_narrow_mask() {
 
 /// Two watches on one directory, of a `content` and a `metadata` mask, share each file's watch, which
 /// registers both. A change in both classes drives both watches; a change in one drives only the
-/// watch whose mask holds it, and the other drops it.
+/// watch whose mask holds it.
 #[test]
 fn two_watches_on_a_shared_slot_each_hear_their_own_classes() {
     let heard = |edit: fn(&mut Disk)| {
@@ -153,16 +139,8 @@ fn two_watches_on_a_shared_slot_each_hear_their_own_classes() {
             harness.attach(request(name, "/src", events));
             harness.read(name);
         }
-        let out = harness.edit(edit);
-        names.map(|name| {
-            let watch = harness.watch(name).id();
-            let dropped = out.diagnostics.iter().any(|line| {
-                matches!(line, Diagnostic::EventClassDropped { watch: p, .. } if p.id == watch)
-            });
-            let driven = harness.watch(name).label() != StateLabel::Idle;
-            assert_ne!(dropped, driven, "{name}: {:?}", out.diagnostics);
-            driven
-        })
+        harness.edit(edit);
+        names.map(|name| harness.watch(name).label() != StateLabel::Idle)
     };
     let both = heard(|disk| {
         disk.write("/src/f", 1);
@@ -173,112 +151,113 @@ fn two_watches_on_a_shared_slot_each_hear_their_own_classes() {
     assert_eq!(heard(|disk| disk.write("/src/f", 1)), [true, false]);
 }
 
-/// A file's departure is its content's: a watch whose mask hears listings alone drops a departure
-/// heard at a file in its tree — here through a watch anchored at the file — and rests as it was.
+/// A file's going is none of its attributes': a `metadata` watch hears nothing of one it watches
+/// removed, or replaced by an atomic save. One that hears listings too is told by the listing that
+/// held the file, and by nothing the file's own watch says.
 #[test]
-fn a_files_departure_drops_where_its_mask_hears_no_content() {
-    let mut harness = Harness::new(["/src/f.txt"]);
-    for (name, anchor, events) in
-        [("ls", "/src", ClassSet::STRUCTURE), ("file", "/src/f.txt", ClassSet::CONTENT)]
-    {
-        harness.attach(request(name, anchor, events));
+fn a_files_going_is_no_word_to_a_metadata_mask() {
+    let edits: [fn(&mut Disk); 2] = [|disk| disk.remove("/s/f"), |disk| disk.replace("/s/f")];
+    for edit in edits {
+        let mut harness = Harness::new(["/s/f"]);
+        let names = ["modes", "both"];
+        let masks = [ClassSet::METADATA, ClassSet::STRUCTURE | ClassSet::METADATA];
+        for (name, events) in names.into_iter().zip(masks) {
+            harness.attach(request(name, "/s", events));
+            harness.read(name);
+        }
+        edit(harness.disk_mut());
+        let events = harness.watcher_mut().drain().into_iter();
+        let (going, listing): (Vec<_>, Vec<_>) = events
+            .partition(|event| matches!(event, WatcherEvent::Fs { event: FsEvent::Gone(_), .. }));
+        let mut told = |events| {
+            harness.step(Input::WatcherEvents(events));
+            names.map(|name| harness.watch(name).label())
+        };
+
+        assert_eq!(told(going), [StateLabel::Idle; 2]);
+        assert_eq!(told(listing), [StateLabel::Idle, StateLabel::Batching]);
+    }
+}
+
+/// A watch hears the files it has found, whoever watches beside it: under a `content` mask, which
+/// hears no listing, a write to a file made since its read wakes the watch beside it that found the
+/// file, and not it. It finds the file at the next read something it does hear asks for, and hears
+/// it from then on.
+#[test]
+fn a_file_another_watch_has_found_is_heard_by_a_watch_once_it_finds_it() {
+    let mut harness = Harness::new(["/src/a"]);
+    for (name, events) in [("quiet", ClassSet::CONTENT), ("loud", DEFAULT_EVENTS)] {
+        harness.attach(request(name, "/src", events));
         harness.read(name);
     }
-    let ls = harness.watch("ls").id();
-    harness.disk_mut().remove("/src/f.txt");
-    let [departure, _] = harness.watcher_mut().drain()[..] else {
-        panic!("the file's, then its directory's")
-    };
+    harness.edit(|disk| disk.create("/src/new"));
+    harness.conclude("loud");
+    harness.end_run("loud", EffectOutcome::Ok);
 
-    let gone = harness.step(Input::WatcherEvents(vec![departure]));
+    harness.edit(|disk| disk.write("/src/new", 1));
+    assert_eq!(harness.watch("loud").label(), StateLabel::Batching);
+    assert_eq!(harness.watch("quiet").label(), StateLabel::Idle, "it has not found `new`");
 
-    assert!(
-        gone.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventClassDropped {
-                watch,
-                path: entry,
-                event: FsEvent::Gone(Departure::Removed),
-            } if watch.id == ls && *entry == path("/src/f.txt")
-        )),
-        "the listing watch drops the file's departure: {:?}",
-        gone.diagnostics,
-    );
-    assert_eq!(harness.watch("ls").label(), StateLabel::Idle);
+    harness.edit(|disk| disk.write("/src/a", 1));
+    harness.conclude("quiet");
+    harness.end_run("quiet", EffectOutcome::Ok);
+    harness.read("quiet");
+    harness.edit(|disk| disk.write("/src/new", 2));
+    assert_eq!(harness.watch("quiet").label(), StateLabel::Batching, "found, and heard");
 }
 
-/// A departure is of the object the slot's watch was placed on: a directory's is a listing's though
-/// a read has listed a link at its name since, so a watch whose mask hears listings alone hears it
-/// — here through a watch anchored at the directory, whose departure comes after its listing's word
-/// and a read of that, as inotify's does where a process sits in the directory.
+/// An entry a watch lists and claims nothing on tells it nothing where another watch, on that entry,
+/// has the kernel say it: a file's going, under a mask that hears listings alone; and a change inside
+/// a directory its scan does not read into. What it is to know of either, the listing that holds
+/// the entry says.
 #[test]
-fn a_directorys_departure_is_heard_after_a_link_takes_its_name() {
-    let mut harness = Harness::new(["/x/sub/"]);
-    harness.attach(request("sub", "/x/sub", DEFAULT_EVENTS));
-    harness.read("sub");
-    harness.disk_mut().remove("/x/sub");
-    harness.disk_mut().symlink("/x/sub");
-    let [departure, listing] = harness.watcher_mut().drain()[..] else {
-        panic!("the directory's, then its listing's")
-    };
-    harness.step(Input::WatcherEvents(vec![listing]));
-    harness.attach(request("ls", "/x", ClassSet::STRUCTURE));
-    harness.read("ls");
-
-    let gone = harness.step(Input::WatcherEvents(vec![departure]));
-
-    assert_eq!(harness.watch("ls").label(), StateLabel::Batching, "{:?}", gone.diagnostics);
-}
-
-/// A directory a watch's scan lists but does not descend into is held by its identity alone, so a
-/// change in its listing moves nothing that watch proves: where another watch, anchored there, hears
-/// the change, it opens that watch's burst, and the first drops it.
-#[test]
-fn boundary_dir_structure_drops_for_outer_watch_via_inner_watch() {
-    let mut harness = Harness::new(["/x/sub/"]);
+fn an_entry_watched_for_another_alone_tells_a_watch_nothing() {
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/x", DEFAULT_EVENTS) });
-    harness.read("outer");
-    harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
+    let listing = request("w", "/x", ClassSet::STRUCTURE);
+    let bounded = WatchRequest { scan: one_level, ..request("w", "/x", DEFAULT_EVENTS) };
+    let remove: fn(&mut Disk) = |disk| disk.remove("/x/f");
+    let create: fn(&mut Disk) = |disk| disk.create("/x/sub/new");
+    for (w, entry, edit) in [(listing, "/x/f", remove), (bounded, "/x/sub", create)] {
+        let mut harness = Harness::new(["/x/sub/", "/x/f"]);
+        for watch in [w, request("beside", entry, DEFAULT_EVENTS)] {
+            let name = watch.name.clone();
+            harness.attach(watch);
+            harness.read(&name);
+        }
+        edit(harness.disk_mut());
+        // The entry's own word, which comes before its listing's.
+        let word = harness.watcher_mut().drain()[0];
+
+        harness.step(Input::WatcherEvents(vec![word]));
+
+        assert_ne!(harness.watch("beside").label(), StateLabel::Idle, "{entry}: told");
+        assert_eq!(harness.watch("w").label(), StateLabel::Idle, "{entry}");
+    }
+}
+
+/// A volume mounted in a watch's tree is listed, and not read into: what a watch in the volume hears
+/// is no word to it, though its scan takes the path, or a writer there would hold its run back until
+/// its deadline.
+#[test]
+fn a_change_in_a_volume_mounted_in_its_tree_tells_a_watch_nothing() {
+    let mut harness = Harness::new(["/w/mnt/x/"]);
+    harness.attach(request("outer", "/w", DEFAULT_EVENTS));
+    harness.answer("outer", proven(dir_snapshot_nested(&[("mnt", uncovered(2))])));
+    harness.attach(request("inner", "/w/mnt/x", DEFAULT_EVENTS));
     harness.read("inner");
-    let outer = harness.watch("outer").id();
 
-    let made = harness.edit(|disk| disk.create("/x/sub/new"));
+    harness.edit(|disk| disk.create("/w/mnt/x/made"));
 
-    assert!(
-        made.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventOutsideProofObject { watch, path: entry, .. }
-                if watch.id == outer && *entry == path("/x/sub"),
-        )),
-        "the outer watch drops the change: {:?}",
-        made.diagnostics,
-    );
+    assert_eq!(harness.watch("inner").label(), StateLabel::Batching);
     assert_eq!(harness.watch("outer").label(), StateLabel::Idle);
-    assert_eq!(harness.watch("inner").label(), StateLabel::Batching, "the inner watch's burst");
 }
 
-/// `boundary_dir_structure_drops_for_outer_watch_via_inner_watch`, the outer watch's mask hearing
-/// no listing: it is the mask that drops the change, for the shape is asked after it.
+/// While its command runs a watch says absorbed what it hears of an event, and no more: the write
+/// alone of a file written and given another mode, where it asked for no attributes; and nothing of
+/// a mode's change by itself, or of a change inside a directory its scan does not read into. Another
+/// watch's claim on the entry has the kernel say each.
 #[test]
-fn a_boundary_dirs_change_drops_by_the_mask_before_the_shape() {
-    let mut harness = Harness::new(["/x/sub/"]);
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/x", ClassSet::CONTENT) });
-    harness.read("outer");
-    harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
-    harness.read("inner");
-
-    let made = harness.edit(|disk| disk.create("/x/sub/new")).diagnostics;
-
-    assert!(matches!(made[..], [Diagnostic::EventClassDropped { .. }]), "{made:?}");
-}
-
-/// While its command runs a watch says one line of each event: absorbed, where the watch is told
-/// it, and dropped, and no more, where its mask holds none of the event's classes or the change is
-/// in a boundary. Each drop is heard here by another watch's claim on the slot.
-#[test]
-fn what_is_dropped_under_a_run_is_not_said_absorbed() {
+fn a_watch_says_absorbed_what_it_hears_of_an_event_and_no_more() {
     let mut harness = Harness::new(["/x/sub/", "/x/f"]);
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     harness.attach(WatchRequest { scan: one_level, ..request("outer", "/x", DEFAULT_EVENTS) });
@@ -289,14 +268,17 @@ fn what_is_dropped_under_a_run_is_not_said_absorbed() {
     }
     harness.edit(|disk| disk.write("/x/f", 1));
     harness.conclude("outer");
+    let outer = harness.watch("outer").reference();
 
-    let mut said = |edit: fn(&mut Disk)| {
-        let told = harness.edit(edit).diagnostics;
-        told.iter().map(|line| line.tag().as_str()).collect::<Vec<_>>()
-    };
-    assert_eq!(said(|disk| disk.create("/x/made")), ["event_absorbed_by_run"]);
-    assert_eq!(said(|disk| disk.chmod("/x/f")), ["event_class_dropped"]);
-    assert_eq!(said(|disk| disk.create("/x/sub/made")), ["event_outside_proof_object"]);
+    let mut said = |edit: fn(&mut Disk)| harness.edit(edit).diagnostics.to_vec();
+    let both = said(|disk| {
+        disk.write("/x/f", 2);
+        disk.chmod("/x/f");
+    });
+    let event = FsEvent::Changed(ClassSet::CONTENT);
+    assert_eq!(both, [Diagnostic::EventAbsorbedByRun { watch: outer, path: path("/x/f"), event }]);
+    assert_eq!(said(|disk| disk.chmod("/x/f")), []);
+    assert_eq!(said(|disk| disk.create("/x/sub/made")), []);
 }
 
 /// A directory a watch's scan lists but does not descend into holds no watch of the watch's: the

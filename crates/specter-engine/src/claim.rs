@@ -1,5 +1,5 @@
-//! A slot's watch: the claims that ask for it, the answer each ask brings, and what became of it,
-//! told to each claim there by its role.
+//! A slot's watch: the claims that ask for it, the answer each ask brings, and what those claims
+//! are told: what the watch says of its object, and what became of it.
 //!
 //! A claim's arrival or release, an overflow, a path in doubt, a hold in doubt found whole, and the
 //! slot's name, or one above it, found gone owe the sensor a word of the slot where the Tree's edge
@@ -19,28 +19,31 @@
 //! last ask — every view on the slot, and every read in flight there, which may have read the object
 //! the registration left.
 //!
-//! What became of the watch is one word ([`SlotNews`]), written on the Tree and then told to each
-//! claim there ([`Engine::tell`]). The engine says who hears it, and in what order; what a watch
-//! does with it is the watch's, by what its claim is for: its anchor
-//! ([`crate::watch::WatchState::on_anchor_news`]), the directory of its path it stands on
-//! ([`crate::watch::WatchState::on_prefix_news`]), or an entry of its view
-//! ([`crate::watch::WatchState::on_entry_news`]).
+//! What the watch says of its object is an event, told to each claim that asked to hear it
+//! ([`Engine::tell_event`]). What became of the watch is one word ([`SlotNews`]), written on the
+//! Tree and then told to each claim ([`Engine::tell_news`]). Neither is told to any other watch.
+//! The engine says who hears, and in what order; what a watch does with it is the watch's, by what
+//! its claim is for: its anchor or an entry of its view, whose events are one to it, for it reads
+//! both ([`crate::watch::WatchState::on_event`], [`crate::watch::WatchState::on_anchor_news`],
+//! [`crate::watch::WatchState::on_entry_news`]), or the directory of its path it stands on
+//! ([`crate::watch::WatchState::on_prefix_event`], [`crate::watch::WatchState::on_prefix_news`]).
 
 use crate::Engine;
 use crate::step::Step;
 use crate::tree::{ClaimKey, Resource};
-use crate::watch::{HeldAnchor, NoteOrigin};
+use crate::watch::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
-    Diagnostic, EntryStat, ResourceId, WatchFailure, WatchId, WatchOutcome, Watcher,
+    ClassSet, Diagnostic, EntryStat, FsEvent, ResourceId, WatchFailure, WatchId, WatchOutcome,
+    Watcher,
 };
 
-/// What became of a slot's watch, as each claim on the slot is told it ([`Engine::tell`]): an ask's
-/// answer, or a departure, which the Tree holds already.
+/// What became of a slot's watch, as each claim on the slot is told it ([`Engine::tell_news`]): an
+/// ask's answer, or a departure, which the Tree holds already.
 ///
 /// A change of the object the watch is on is none: it moves neither the slot nor what a watch holds
-/// by its claim there. The watches whose trees cover the slot are told the event itself, and which
-/// others look again is read ([`Engine::reobserve`]).
+/// by its claim there, and is told as the event it is ([`Engine::tell_event`]). The object's going
+/// is told as both ([`ClaimKey::hears_as`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SlotNews {
     /// The watch stood on the object the name holds, found so. To a claim that awaited it the
@@ -55,25 +58,28 @@ pub(crate) enum SlotNews {
     Vanished,
     /// The sensor refused the ask.
     Refused(WatchFailure),
-    /// The object the watch was on left the name, as a note says, or a look: one object left one
+    /// The object the watch was on left the name, as an event says, or a look: one object left one
     /// name, at some instant past, and nothing is said of what the name holds now.
     Departed,
 }
 
 impl Engine {
-    /// The claims on `resource`, by their keys: who its news is told to, read before any of them
-    /// acts on it, since a claim that goes changes the map and moves its holder out of the state
-    /// that holds it. They come in the keys' order, an anchor's before a prefix's: where one answer
-    /// holds an anchor and moves another watch's stand off the anchor's directory, the hold claims
-    /// that directory first and stands on the watch still there, and the move's release asks nothing.
+    /// The claims on `resource`, each with its mask: who is told of its watch, read before any of
+    /// them acts on what it is told, since a claim that goes changes the map and moves its holder
+    /// out of the state that holds it. They come in the keys' order, an anchor's before a prefix's:
+    /// where one answer holds an anchor and moves another watch's stand off the anchor's directory,
+    /// the hold claims that directory first and stands on the watch still there, and the move's
+    /// release asks nothing.
     ///
     /// A claim that outlives its watch is the breach of the removal that left it, loud in a debug
     /// build; in a release one it is told nothing.
-    fn claims(&self, resource: ResourceId) -> SmallVec<[ClaimKey; 4]> {
-        let claims: SmallVec<[ClaimKey; 4]> =
-            self.tree.get(resource).map_or_default(|r| r.claims().keys().copied().collect());
+    fn claims(&self, resource: ResourceId) -> SmallVec<[(ClaimKey, ClassSet); 4]> {
+        let claims: SmallVec<[(ClaimKey, ClassSet); 4]> =
+            self.tree.get(resource).map_or_default(|slot| {
+                slot.claims().iter().map(|(&claim, &mask)| (claim, mask)).collect()
+            });
         debug_assert!(
-            claims.iter().all(|claim| self.watches.get(claim.holder()).is_some()),
+            claims.iter().all(|(claim, _)| self.watches.get(claim.holder()).is_some()),
             "a claim outlives its watch: {claims:?} at {resource:?}",
         );
         claims
@@ -90,54 +96,17 @@ impl Engine {
         })
     }
 
-    /// A slot's watch said something of its object other than its departure: each watch that stands
-    /// there without its anchor looks down its path again.
+    /// The object at `resource` left its name — an event said so, or a look found a held anchor's
+    /// path stopped short of it ([`Self::descend`]): the slot is unbound
+    /// ([`crate::tree::Tree::depart`]), and each claim there is told it departed
+    /// ([`SlotNews::Departed`]), once, until an answer binds the slot again.
     ///
-    /// A watch that holds its anchor looks down its path to say whether it still does
-    /// ([`Self::descend`]) where the listing is its one word of that. While the anchor's slot is
-    /// bound that is the going of a directory between, heard by a watch that stands above the
-    /// anchor's own: of the anchor's going its own watch says. While the slot is unbound it is the
-    /// anchor's return, wherever the watch stands, for as long as the run that keeps it held is
-    /// awaited: the read after that run says what the name holds. A hold no run kept is in doubt
-    /// already, by the departure the same drain told.
-    pub(crate) fn reobserve(&self, resource: ResourceId, step: &mut Step) {
-        for claim in self.claims(resource) {
-            match claim {
-                ClaimKey::Prefix(id) => {
-                    let Some(watch) = self.watches.get(id) else {
-                        continue;
-                    };
-                    let anchor = watch.seat.anchor;
-                    if !watch.state.holds_anchor() {
-                        step.descents.insert(id);
-                    } else if self.tree.is_bound(anchor) {
-                        if self.tree.parent(anchor) != Some(resource) {
-                            step.doubts.insert(id);
-                        }
-                    } else if watch.state.held().is_some_and(HeldAnchor::awaits_run) {
-                        // The read after the run puts the hold in doubt as it answers. Asked for
-                        // before that, the anchor would be compared with the tree the run was decided
-                        // on, and the command's own writes run on.
-                        step.doubts.insert(id);
-                    }
-                }
-                // The note's dispatch tells them, to the watches that cover the slot.
-                ClaimKey::Anchor(_) | ClaimKey::Entry(_) => {}
-            }
-        }
-    }
-
-    /// The object at `resource` left its name — a note said so, or a look found a held anchor's path
-    /// stopped short of it ([`Self::descend`]): the slot is unbound ([`crate::tree::Tree::depart`]),
-    /// and each claim there is told it departed ([`SlotNews::Departed`]), once, until an answer binds
-    /// the slot again.
-    ///
-    /// Neither sayer meets a claim that awaits its answer: a step's notes are told before its round,
+    /// Neither sayer meets a claim that awaits its answer: a step's events are told before its round,
     /// and a batch of looks starts with none, its doubts claiming only directories their looks found,
     /// before any anchor is claimed.
     pub(crate) fn depart(&mut self, resource: ResourceId, step: &mut Step) {
         if self.tree.depart(resource) {
-            self.tell(resource, SlotNews::Departed, &[], step);
+            self.tell_news(resource, SlotNews::Departed, &[], step);
         }
     }
 
@@ -195,7 +164,7 @@ impl Engine {
     }
 
     /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, says became of it:
-    /// written on the slot, and told to each claim there ([`Self::tell`]).
+    /// written on the slot, and told to each claim there ([`Self::tell_news`]).
     ///
     /// A watch anchored there with no claim waits elsewhere, and looks down its path again where
     /// the slot's watch is placed anew: the name may hold its anchor now. By an answer that finds
@@ -211,11 +180,11 @@ impl Engine {
     ) {
         let news = match outcome {
             WatchOutcome::Kept(bound) if self.tree.refusal(resource).is_none() => {
-                self.tree.bind(resource, bound.kind());
+                self.tree.bind(resource);
                 SlotNews::Kept(bound)
             }
             WatchOutcome::Kept(bound) | WatchOutcome::Placed(bound) => {
-                self.tree.bind(resource, bound.kind());
+                self.tree.bind(resource);
                 step.descents.extend(self.anchored_without_claim(resource));
                 SlotNews::Placed(bound)
             }
@@ -235,7 +204,7 @@ impl Engine {
                 SlotNews::Refused(failure)
             }
         };
-        self.tell(resource, news, askers, step);
+        self.tell_news(resource, news, askers, step);
     }
 
     /// Each claim on `resource` is told `news` in a turn of its holder's, by its role, beside who
@@ -243,13 +212,29 @@ impl Engine {
     /// ([`Step::origin`]). The Tree holds the news already, so a claim that goes reads the slot as
     /// the news left it: its release asks no narrowed union of a watch that was refused, or at a
     /// name that holds nothing.
-    fn tell(&mut self, resource: ResourceId, news: SlotNews, askers: &[ClaimKey], step: &mut Step) {
-        for claim in self.claims(resource) {
+    fn tell_news(
+        &mut self, resource: ResourceId, news: SlotNews, askers: &[ClaimKey], step: &mut Step,
+    ) {
+        for (claim, _) in self.claims(resource) {
             let origin = if askers.contains(&claim) { NoteOrigin::Own } else { step.origin };
             self.lend(claim.holder(), step, |state, turn| match claim {
                 ClaimKey::Anchor(_) => state.on_anchor_news(news, origin, turn),
                 ClaimKey::Prefix(_) => state.on_prefix_news(resource, news, turn),
                 ClaimKey::Entry(_) => state.on_entry_news(resource, news, origin, turn),
+            });
+        }
+    }
+
+    /// The kernel says `event` of the object `resource`'s watch is on: each claim there is told what
+    /// it hears of that ([`ClaimKey::hears_as`]), in a turn of its holder's, by its role.
+    pub(crate) fn tell_event(&mut self, resource: ResourceId, event: FsEvent, step: &mut Step) {
+        for (claim, mask) in self.claims(resource) {
+            let Some(event) = claim.hears_as(mask, event) else {
+                continue;
+            };
+            self.lend(claim.holder(), step, |state, turn| match claim {
+                ClaimKey::Anchor(_) | ClaimKey::Entry(_) => state.on_event(resource, event, turn),
+                ClaimKey::Prefix(_) => state.on_prefix_event(turn),
             });
         }
     }

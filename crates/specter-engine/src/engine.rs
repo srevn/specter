@@ -32,13 +32,11 @@ pub struct Engine {
     /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,
-    /// The scratch path the coverage relation's two hot consults thread — per-event routing and the
-    /// per-fire Draining gate ([`crate::coverage`]) — owned at engine scope so its capacity survives
-    /// across `step` calls: under a keeps-up storm they reuse its buffers rather than minting a
-    /// [`ScanPath`] per classification. Cleared at the start of each build, so its cross-call residue
-    /// is never observable state; the engine stays a pure `Input -> StepOutput` machine. Not
-    /// thread-local, not interior-mutable: an explicit `&mut` threaded only into the two hot paths;
-    /// the cold pure-derivation queries keep a local.
+    /// The scratch path the per-fire Draining gate threads ([`crate::coverage`]), owned at engine
+    /// scope so its capacity survives across `step` calls. Cleared at the start of each build, so
+    /// its cross-call residue is never observable state; the engine stays a pure `Input ->
+    /// StepOutput` machine. Not thread-local, not interior-mutable: an explicit `&mut` threaded only
+    /// into the hot path; the cold pure-derivation queries keep a local.
     pub(crate) coverage_scratch: ScanPath,
 }
 
@@ -68,9 +66,8 @@ impl Engine {
 
     /// The watch `request` asks for attaches ([`Watches::attach`]), and is said
     /// ([`Diagnostic::WatchAttached`]). It holds no anchor, and looks down its path for it in the
-    /// step's round ([`Self::descend`]), a look no slot's kind starts or shortens. Nothing but intent
-    /// stands behind a request, so an anchor its first look finds may have been there all along,
-    /// and its Seed pins cold.
+    /// step's round ([`Self::descend`]). Nothing but intent stands behind a request, so an anchor
+    /// its first look finds may have been there all along, and its Seed pins cold.
     pub(crate) fn attach(&mut self, request: &WatchRequest, step: &mut Step) {
         let (id, watch) = self.watches.attach(&mut self.tree, request);
         step.say(Diagnostic::WatchAttached { watch: watch.reference(id) });

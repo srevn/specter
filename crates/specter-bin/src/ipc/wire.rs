@@ -310,10 +310,8 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::WatchAttached { watch: WatchRef { minted_by: Some(_), .. } }
         | Diagnostic::DiscoveryMinted { .. } => WireLevel::Debug,
 
-        // One an event: one a mask or a proof object drops, one a running command's run absorbs.
-        Diagnostic::EventClassDropped { .. }
-        | Diagnostic::EventOutsideProofObject { .. }
-        | Diagnostic::EventAbsorbedByRun { .. } => WireLevel::Trace,
+        // One an event that a running command's run absorbs.
+        Diagnostic::EventAbsorbedByRun { .. } => WireLevel::Trace,
     }
 }
 

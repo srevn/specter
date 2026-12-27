@@ -63,8 +63,7 @@ impl Drop for ModeGuard {
 ///
 /// A view holding that root, an anchor seeded with such a listing or an entry `covered` by one, reads
 /// it as read; any other reads another object, so a test whose binds meet entries its fixtures read
-/// serves their stats ([`MockFsWatcher::serve`]). A slot bound there is a directory's to the engine,
-/// which routes an event stepped at it as one.
+/// serves their stats ([`MockFsWatcher::serve`]).
 pub const UNSERVED_STAT: EntryStat =
     EntryStat::Dir(DirMetadata::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
 

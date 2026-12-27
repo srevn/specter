@@ -353,7 +353,9 @@ fn a_watched_path_made_again_in_two_steps() {
 
 /// An inner watch at `w/build`; an outer watch at `w` attaches at 1000. After the drain of the
 /// instant its cold Seed's answer is stepped in, `build` is replaced; a file is made in the new
-/// `build` at 4000.
+/// `build` at 4000. The outer's asks have the inner hold the new one at once, and the going of the
+/// last one's `f`, told a millisecond later, is the outer's alone to hear: it restarts no quiet of
+/// the inner's.
 #[test]
 fn an_inner_anchor_replaced_before_the_outer_commits_it() {
     let inner_and_outer = Scenario::new()
@@ -371,10 +373,10 @@ fn an_inner_anchor_replaced_before_the_outer_commits_it() {
         .pins(
             "
             2 inner idle
-            2005 inner #1 held {} diff d:[f]
-            2305 inner idle
-            2308 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
-            2608 outer idle
+            2004 inner #1 held {} diff d:[f]
+            2304 inner idle
+            2307 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
+            2607 outer idle
             5004 inner #2 held {g=1} diff c:[g]
             5304 inner idle
             5307 outer #2 held {build/{g=1}} diff c:[build/g]

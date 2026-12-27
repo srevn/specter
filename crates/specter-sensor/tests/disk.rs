@@ -414,8 +414,8 @@ impl Twin {
         };
         let is_seen =
             |seen| matches!(seen, EntryStat::File { stamp, .. } if Some(stamp) == file.stamp());
-        let on_it = self.stated.bound().filter(|(_, seen)| seen.fs_id() == file.fs_id());
-        on_it.map(|(at, seen)| (at, is_seen(seen))).collect()
+        let on_it = self.stated.bound().filter(|(_, _, seen)| seen.fs_id() == file.fs_id());
+        on_it.map(|(_, at, seen)| (at, is_seen(seen))).collect()
     }
 
     /// Whether a change of mode is told alike of the file at `path`, once what waits is drained:
@@ -498,7 +498,7 @@ impl Twin {
 
         // inotify holds one watch an object, whatever slots hear by it.
         let slots = self.stated.bound().count();
-        let objects: BTreeSet<_> = self.stated.bound().map(|(_, seen)| seen.fs_id()).collect();
+        let objects: BTreeSet<_> = self.stated.bound().map(|(_, _, seen)| seen.fs_id()).collect();
         let held = if ON_INOTIFY { objects.len() } else { slots };
         assert_eq!(held, self.watcher.count().held, "the watches held after a drain");
     }

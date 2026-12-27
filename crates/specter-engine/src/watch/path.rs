@@ -1,6 +1,7 @@
 //! A watch's way to its anchor: the directory of its path it stands on, what it does with a look
-//! down that path and with news of the watches it claims there, its anchor held and lost by one act
-//! each, what it rests on where its path stops, and all it lets go of as it leaves.
+//! down that path, with a change of that directory and with news of the watches it claims there,
+//! its anchor held and lost by one act each, what it rests on where its path stops, and all it lets
+//! go of as it leaves.
 //!
 //! Without its anchor a watch stands by answers: on the directory it waits in by whichever claim's
 //! answer bound that ([`Prefix::stand`]), and at its anchor by its own, which it asks whoever else's
@@ -179,10 +180,31 @@ impl WatchState {
         }
     }
 
-    /// `news` of its anchor's watch, which it claims, as `origin` says ([`crate::Engine::tell`]): a
-    /// bind holds the anchor where the watch waited for it, and where what it bound is not what the
-    /// view holds ([`Self::hold_anchor`]); an answer that finds nothing there, or refuses, loses
-    /// it, held or awaited ([`Self::lose_anchor`]); and a departure puts the hold in doubt.
+    /// The listing of the directory it stands on moved, as an event says
+    /// ([`crate::Engine::tell_event`]). A watch that waits looks down its path again. One that holds
+    /// its anchor does, to say whether it still does, where that listing is its one word of it: of
+    /// a directory gone between the two, where it stands above its anchor's own; and of its anchor's
+    /// return, while the run that keeps it held is awaited.
+    pub(crate) fn on_prefix_event(&self, turn: &mut Turn<'_>) {
+        let anchor = turn.seat().anchor;
+        match (&self.anchor, turn.tree().is_bound(anchor)) {
+            (AnchorState::Pending(_), _) => turn.look_for_anchor(),
+            // Of the anchor's own going its own watch says, and there is no directory between.
+            (AnchorState::Held(_), true) if turn.tree().parent(anchor) == self.prefix.dir() => {}
+            // A hold its run kept is put in doubt by the read after the run, as that answers. Asked
+            // for before it, the anchor would be compared with the tree the run was decided on, and
+            // the command's own writes run on. One no run kept is in doubt already, by the departure
+            // the same drain told.
+            (AnchorState::Held(held), false) if !held.awaits_run() => {}
+            (AnchorState::Held(_), _) => turn.doubt_hold(),
+        }
+    }
+
+    /// `news` of its anchor's watch, which it claims, as `origin` says
+    /// ([`crate::Engine::tell_news`]): a bind holds the anchor where the watch waited for it, and
+    /// where what it bound is not what the view holds ([`Self::hold_anchor`]); an answer that finds
+    /// nothing there, or refuses, loses it, held or awaited ([`Self::lose_anchor`]); and a departure
+    /// puts the hold in doubt.
     pub(crate) fn on_anchor_news(
         &mut self, news: SlotNews, origin: NoteOrigin, turn: &mut Turn<'_>,
     ) {
@@ -232,10 +254,10 @@ impl WatchState {
     }
 
     /// `news` of the watch of `dir`, a directory of its path, which it stands on or awaits an answer
-    /// of ([`crate::Engine::tell`]). By a bind it stands there. By any other news it stands there
-    /// no more: an answer that finds nothing, or refuses, stops it at `dir` ([`Self::stop`]), and
-    /// after a departure it looks down its path again. A hold that stood there is put in doubt, in
-    /// place of either, by whatever says the directory may be another: a watch placed anew, an
+    /// of ([`crate::Engine::tell_news`]). By a bind it stands there. By any other news it stands
+    /// there no more: an answer that finds nothing, or refuses, stops it at `dir` ([`Self::stop`]),
+    /// and after a departure it looks down its path again. A hold that stood there is put in doubt,
+    /// in place of either, by whatever says the directory may be another: a watch placed anew, an
     /// absence, a departure.
     pub(crate) fn on_prefix_news(&mut self, dir: ResourceId, news: SlotNews, turn: &mut Turn<'_>) {
         match news {

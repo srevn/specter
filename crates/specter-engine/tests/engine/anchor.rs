@@ -327,19 +327,15 @@ fn a_held_anchor_placed_anew_is_compared_with_its_own_read() {
     }
 }
 
-/// What a watch was told of its anchor, and which of its directories no read could read, go with
-/// the object they were of, replaced as the burst rests or as its read is out. The one that takes
-/// the name is read whole, its own unread directory named for it; and a write heard in it, that read
-/// not taken, waits for the closing read, no listing of the last object asking for a look before
-/// it. `beside`, on the same anchor, reads the new one, so the write is heard.
+/// Which of its directories no read could read goes with the anchor they were in, replaced as the
+/// burst rests or as its read is out: the one that takes the name is read whole, its own unread
+/// directory named for it.
 #[test]
-fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
+fn what_was_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
     for reading in [false, true] {
-        let mut harness = Harness::new(["/v/w/f"]);
-        for name in ["w", "beside"] {
-            harness.attach(request(name, "/v/w", DEFAULT_EVENTS));
-            harness.read(name);
-        }
+        let mut harness = Harness::new(["/v/w/"]);
+        harness.attach(request("w", "/v/w", DEFAULT_EVENTS));
+        harness.read("w");
         harness.edit(|disk| {
             disk.create("/v/w/a/");
             disk.close("/v/w/a");
@@ -352,7 +348,7 @@ fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
 
         harness.edit(|disk| {
             disk.rename("/v/w", "/v/old");
-            for made in ["/v/w/", "/v/w/f", "/v/w/a/"] {
+            for made in ["/v/w/", "/v/w/a/"] {
                 disk.create(made);
             }
         });
@@ -361,12 +357,35 @@ fn what_was_said_and_left_unread_of_a_replaced_anchor_is_not_the_next_ones() {
             panic!("it reads the new one: {:?}", harness.watch("w").state(harness.now()))
         };
         assert_eq!(burst.unread.count, 0, "reading {reading}: {:?}", burst.unread);
-        harness.read("beside");
         harness.disk_mut().close("/v/w/a");
         let read = harness.read("w");
         assert_eq!(unreadable(&read), [path("/v/w/a")], "reading {reading}");
+    }
+}
+
+/// What a watch was told of its anchor goes with the object it was of: an entry made in a directory,
+/// and a file put at the directory's name as the burst rests for a look at that or as the look is
+/// out. The read of the file lacks a resource, and a write to it since waits for the closing read,
+/// for no listing of the directory asks for a look before it.
+#[test]
+fn what_was_said_of_a_replaced_anchor_is_not_the_next_ones() {
+    for reading in [false, true] {
+        let mut harness = Harness::new(["/v/w/"]);
+        harness.attach(request("w", "/v/w", DEFAULT_EVENTS));
+        harness.read("w");
+        harness.edit(|disk| disk.create("/v/w/made"));
+        if reading {
+            harness.advance_to_read("w");
+        }
+
+        harness.edit(|disk| {
+            disk.rename("/v/w", "/v/old");
+            disk.create("/v/w");
+        });
+
+        harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
         harness.advance(SETTLE / 5);
-        harness.edit(|disk| disk.write("/v/w/f", 1));
+        harness.edit(|disk| disk.write("/v/w", 1));
         assert_eq!(reads_in_ms(&harness, "w"), 100, "reading {reading}: a settle on");
     }
 }

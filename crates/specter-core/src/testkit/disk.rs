@@ -706,16 +706,16 @@ impl DiskWatcher {
         self.disk.watches.values().find(|watch| *watch.path == *path).map(|watch| watch.events)
     }
 
-    /// Each path a watch is held at, beside its object's stat, as it was bound or a drain last
-    /// looked.
-    pub fn bound(&self) -> impl Iterator<Item = (&Path, EntryStat)> {
-        self.disk.watches.values().map(|watch| (watch.path.as_ref(), watch.stat))
+    /// Each slot that holds a watch, with the path the watch was put on and its object's stat, as
+    /// it was bound or a drain last looked.
+    pub fn bound(&self) -> impl Iterator<Item = (ResourceId, &Path, EntryStat)> {
+        self.disk.watches.iter().map(|(&slot, watch)| (slot, watch.path.as_ref(), watch.stat))
     }
 
     /// Each path a watch is held at, in path order.
     #[must_use]
     pub fn held(&self) -> Vec<&Path> {
-        let mut held: Vec<&Path> = self.bound().map(|(path, _)| path).collect();
+        let mut held: Vec<&Path> = self.bound().map(|(_, path, _)| path).collect();
         held.sort_unstable();
         held
     }

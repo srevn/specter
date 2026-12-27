@@ -4,6 +4,7 @@
 
 mod absorb;
 mod account;
+mod alone;
 mod anchor;
 mod debt;
 mod discovery;

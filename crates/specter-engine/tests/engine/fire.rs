@@ -464,25 +464,18 @@ fn an_anchor_an_event_finds_replaced_past_the_run_is_run_on() {
 
 /// The anchor's removal while its command runs is the run's: the burst waits for its run, whose
 /// completion sends the read after it, and that read, finding nothing at the anchor, loses it: the
-/// watch waits for it under `/`, and keeps the baseline the run's end left.
+/// watch waits for it under `/`, and keeps the baseline the run's end left. Said absorbed is what
+/// went of the tree alone: of the anchor the watch looks for what its name holds.
 #[test]
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let mut harness = running();
-    let watch = harness.watch("test").id();
+    let watch = harness.watch("test").reference();
     let view = harness.watch("test").view().expect("read");
 
     let departed = harness.edit(|disk| disk.remove("/src"));
-    assert!(
-        departed.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventAbsorbedByRun { watch: reference, path: entry, event }
-                if reference.id == watch
-                    && *entry == path("/src")
-                    && *event == FsEvent::Gone(Departure::Removed)
-        )),
-        "the departure is the run's: {:?}",
-        departed.diagnostics,
-    );
+    let event = FsEvent::Gone(Departure::Removed);
+    let absorbed = Diagnostic::EventAbsorbedByRun { watch, path: path("/src/a.rs"), event };
+    assert_eq!(departed.diagnostics[..], [absorbed]);
     assert_eq!(harness.watch("test").label(), StateLabel::Awaiting);
 
     harness.end_run("test", EffectOutcome::Ok);

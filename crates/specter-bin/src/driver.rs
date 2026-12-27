@@ -364,7 +364,7 @@ mod tests {
         let config = Loader::read(&config_path).expect("the config is taken");
         let harness = idle(&config, paths);
         let mut watcher = MockFsWatcher::new();
-        for (path, stat) in harness.watcher().bound() {
+        for (_, path, stat) in harness.watcher().bound() {
             watcher.serve(path, stat);
         }
         let mut rig = rig_with(watcher, config, config_path);

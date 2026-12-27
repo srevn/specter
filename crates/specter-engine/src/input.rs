@@ -3,15 +3,14 @@
 //! and an operator's look, each told to a watch in its turn.
 
 use crate::Engine;
-use crate::coverage::covering_watches;
 use crate::step::Step;
+use crate::tree::Resource;
 use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet,
     WatcherEvent,
 };
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What one step is handed: what a watch or an actor says, what is due, or an operator's command.
@@ -82,41 +81,23 @@ impl Engine {
         }
     }
 
-    /// Dispatch an [`FsEvent`] for `id`.
+    /// Dispatch `event`, which the watch of `id` says of its object, to the claims there that asked
+    /// to hear it ([`Self::tell_event`]). A departure is the slot's news too, and told as that first
+    /// ([`Self::depart`]).
     ///
-    /// Routing:
-    /// 1. Guard — a slot that is gone, or that no claim leans on ⇒ `EventOnUnwatchedResource` + drop.
-    ///    No watcher tells of one: a watch let go tells nothing after
-    ///    ([`specter_core::Watcher::unwatch`]), a step lets none go before its events are told, and
-    ///    a slot whose own departure leaves it unclaimed is named no more in its drain.
-    /// 2. The watches that stand at the slot: a departure is the slot's object leaving its name
-    ///    ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads the
-    ///    note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note of
-    ///    another class reaches it only at a slot a wider claim shares, and has it look as a
-    ///    listing's does.
-    /// 3. Each watch whose tree covers the slot ([`covering_watches`]) is told the event in its turn
-    ///    ([`WatchState::on_event`]).
+    /// At a slot that is gone, or that no claim leans on, it is said, and moves nothing
+    /// ([`Diagnostic::EventOnUnwatchedResource`]). No watcher tells of one: a watch let go tells
+    /// nothing after ([`specter_core::Watcher::unwatch`]), a step lets none go before its events
+    /// are told, and a slot whose own departure leaves it unclaimed is named no more in its drain.
     fn on_fs_event(&mut self, id: ResourceId, event: FsEvent, step: &mut Step) {
-        // A slot with no kind is one no watch was ever placed on, which no kernel notes.
-        let Some((path, kind)) = self.tree.get(id).and_then(|resource| {
-            resource.is_claimed().then_some((Arc::clone(resource.path()), resource.kind()?))
-        }) else {
+        if !self.tree.get(id).is_some_and(Resource::is_claimed) {
             step.say(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
-        };
-
-        match event {
-            FsEvent::Changed(_) => self.reobserve(id, step),
-            FsEvent::Gone(_) => self.depart(id, step),
         }
-
-        let covering =
-            covering_watches(&self.tree, &self.watches, id, kind, &mut self.coverage_scratch);
-        for (watch, coverage) in covering {
-            self.lend(watch, step, |state, turn| {
-                state.on_event(&path, kind, event, coverage, turn);
-            });
+        if let FsEvent::Gone(_) = event {
+            self.depart(id, step);
         }
+        self.tell_event(id, event, step);
     }
 
     /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]),

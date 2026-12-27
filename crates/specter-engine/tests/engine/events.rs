@@ -10,22 +10,19 @@ use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 
 /// A directory removed whole under two watches, each order the kernel may queue its events in ending
-/// alike: the file in it, which the outer's view does not list, is told to the outer, though its
-/// slot goes with the inner's anchor; and the inner looks down its path once, for its anchor's
+/// alike: the file in it is told to the outer, the one thing of the removal its mask hears, though
+/// the inner lets go of all it held there; and the inner looks down its path once, for its anchor's
 /// departure and for the listing that held it.
 #[test]
 fn each_event_of_a_removed_tree_is_told_before_the_tree_is_let_go() {
     for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
-        let mut harness = Harness::new(["/w/d/"]);
+        let mut harness = Harness::new(["/w/d/f"]);
         for (name, anchor, events) in
             [("outer", "/w", ClassSet::CONTENT), ("inner", "/w/d", DEFAULT_EVENTS)]
         {
             harness.attach(request(name, anchor, events));
             harness.read(name);
         }
-        harness.edit(|disk| disk.create("/w/d/f"));
-        harness.advance_to_read("inner");
-        harness.read("inner");
         harness.disk_mut().remove("/w/d");
         let looked = harness.watcher().looks().len();
 
@@ -39,8 +36,7 @@ fn each_event_of_a_removed_tree_is_told_before_the_tree_is_let_go() {
         assert_eq!(harness.watch("inner").state(harness.now()), waiting, "{order:?}");
         assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/d"], "{order:?}: once each");
         let said: Vec<_> = out.diagnostics.iter().map(|line| line.tag().as_str()).collect();
-        let lines = ["event_class_dropped", "event_class_dropped", "pending_path_awaiting_segment"];
-        assert_eq!(said, lines, "{order:?}: {:?}", out.diagnostics);
+        assert_eq!(said, ["pending_path_awaiting_segment"], "{order:?}: {:?}", out.diagnostics);
     }
 }
 

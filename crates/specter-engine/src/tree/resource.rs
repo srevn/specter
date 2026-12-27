@@ -5,7 +5,7 @@
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
-use specter_core::{ClassSet, ResourceId, ResourceKind, WatchId};
+use specter_core::{ClassSet, FsEvent, ResourceId, WatchId};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,9 +18,9 @@ use std::sync::Arc;
 /// off the map, derived from no watch's state. The Tree's edges ([`crate::tree::Tree::claim`],
 /// [`crate::tree::Tree::release`]) write the map.
 ///
-/// The variants' order is the order a slot's news is told to its claims in, an anchor's before a
-/// prefix's ([`crate::Engine::claims`]): swapped, a hold and a stand's move that meet in one answer
-/// ask for a directory again.
+/// The variants' order is the order a slot's claims are told in, an anchor's before a prefix's
+/// ([`crate::Engine::claims`]): swapped, a hold and a stand's move that meet in one answer ask for
+/// a directory again.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum ClaimKey {
     /// The watch's own anchor ([`crate::watch::Seat::anchor`]): held, or, on a watch that holds no
@@ -58,6 +58,25 @@ impl ClaimKey {
     pub(super) const fn reads_first(self) -> bool {
         matches!(self, Self::Entry(_))
     }
+
+    /// What its holder, which asked for `mask`, hears of `event`, said of the object the slot's watch
+    /// is on: of a change its own classes, for the watch says those of every claim there; and the
+    /// object's going where the claim is an entry's, unless it asked for a file's attributes alone,
+    /// which a going is none of.
+    ///
+    /// An entry's going is told each time it is said: where an ask finds the name empty first, that
+    /// finding may be folded into a run, and the event is not ([`crate::watch::NoteOrigin`]). To a
+    /// claim on its holder's path, the anchor's or the one above it, a going is the slot's news,
+    /// told once until an answer binds the slot ([`crate::Engine::depart`]): told each time, the
+    /// watch would look down its path at the going of an object that had left its name already, and
+    /// run on what its own command had put there since.
+    pub(crate) fn hears_as(self, mask: ClassSet, event: FsEvent) -> Option<FsEvent> {
+        match (self, event) {
+            (_, FsEvent::Changed(classes)) => FsEvent::changed(classes & mask),
+            (Self::Entry(_), FsEvent::Gone(_)) if mask != ClassSet::METADATA => Some(event),
+            (_, FsEvent::Gone(_)) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -90,16 +109,15 @@ pub(crate) struct Resource {
     /// ([`crate::tree::Tree::attach_watch`], [`crate::tree::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
-    /// Read through [`Resource::kind`], and written by [`crate::tree::Tree::bind`] alone.
-    pub(super) kind: Option<ResourceKind>,
     /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
     /// the slot for. Written by the Tree's edges alone ([`crate::tree::Tree::claim`],
     /// [`crate::tree::Tree::release`]).
     ///
-    /// **Source of truth.** Coverage and watch state are never walked to recompute the union; the
-    /// map is directly read. Each call site that bumps or releases a claim passes the explicit
-    /// [`ClaimKey`], so removal is O(log k) by key, not O(registry).
+    /// **Source of truth.** What the slot's watch is asked for, and who is told what it says, are
+    /// read off the map: no watch's scan or state is walked for either. Each call site that bumps
+    /// or releases a claim passes the explicit [`ClaimKey`], so removal is O(log k) by key, not
+    /// O(registry).
     pub(super) claims: BTreeMap<ClaimKey, ClassSet>,
 }
 
@@ -111,7 +129,6 @@ impl Resource {
             path,
             children: BTreeMap::new(),
             anchored: SmallVec::new(),
-            kind: None,
             claims: BTreeMap::new(),
         }
     }
@@ -160,12 +177,6 @@ impl Resource {
         &self.path
     }
 
-    /// The kind of the object the slot's watch was last placed on; `None` where none was.
-    #[must_use]
-    pub(crate) const fn kind(&self) -> Option<ResourceKind> {
-        self.kind
-    }
-
     /// Read-only view of the per-Resource claims map, which the Tree's edges write
     /// ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`]).
     #[must_use]
@@ -178,7 +189,7 @@ impl Resource {
 mod tests {
     use super::{ClaimKey, ClassSet, Resource};
     use compact_str::CompactString;
-    use specter_core::{ResourceId, WatchId};
+    use specter_core::{Departure, FsEvent, ResourceId, WatchId};
 
     fn dummy_segment() -> CompactString {
         CompactString::const_new("seg")
@@ -186,6 +197,38 @@ mod tests {
 
     fn dummy_path() -> std::sync::Arc<std::path::Path> {
         std::sync::Arc::from(std::path::Path::new(""))
+    }
+
+    /// A claim a row, by its role and the classes it asked for: what it hears of a change in each
+    /// class and in both of a file's, and whether it hears the object go.
+    #[test]
+    fn a_claim_hears_what_it_asked_for() {
+        let watch = WatchId::default();
+        let [anchor, prefix, entry] =
+            [ClaimKey::Anchor, ClaimKey::Prefix, ClaimKey::Entry].map(|key| key(watch));
+        let [none, structure, content, metadata] =
+            [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
+        let both = content | metadata;
+        let gone = FsEvent::Gone(Departure::Removed);
+        for (claim, mask, heard, hears_going) in [
+            (entry, structure, [structure, none, none, none], true),
+            (entry, content, [none, content, none, content], true),
+            (entry, both, [none, content, metadata, both], true),
+            // A file's going is none of its attributes'.
+            (entry, metadata, [none, none, metadata, metadata], false),
+            // A mount point's, which asks for no class: to hear it go is all it is for.
+            (entry, none, [none; 4], true),
+            // On the watch's path the object's going is the slot's news.
+            (anchor, structure | content, [structure, content, none, content], false),
+            (anchor, none, [none; 4], false),
+            (prefix, structure, [structure, none, none, none], false),
+        ] {
+            let changes = [structure, content, metadata, both]
+                .map(|classes| claim.hears_as(mask, FsEvent::Changed(classes)));
+            assert_eq!(changes, heard.map(FsEvent::changed), "{claim:?} for {mask:?}");
+            let going = claim.hears_as(mask, gone);
+            assert_eq!(going, hears_going.then_some(gone), "{claim:?} for {mask:?}");
+        }
     }
 
     #[test]

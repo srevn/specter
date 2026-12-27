@@ -289,8 +289,7 @@ impl ScanConfig {
     /// per-entry inclusion decision.
     ///
     /// The walker supplies `same_device` — its per-dirent observation that the child's device equals
-    /// the recursion root's. The observation cannot originate here (a slot holds no device), but
-    /// whether it *matters* is the shape's policy:
+    /// the recursion root's. Whether it *matters* is the shape's policy:
     ///
     /// - `Subtree` descends under `max_depth` and on the same device — an unbounded walk must not
     ///   wander into mounts.

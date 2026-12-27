@@ -20,7 +20,7 @@ pub(crate) use resource::{ClaimKey, Resource};
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::{SmallVec, smallvec};
-use specter_core::{AttachPath, ClassSet, ResourceId, ResourceKind, WatchFailure, WatchId};
+use specter_core::{AttachPath, ClassSet, ResourceId, WatchFailure, WatchId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -175,13 +175,10 @@ impl Tree {
         !resource.asks_for(mask) && !self.unbound.contains_key(&id)
     }
 
-    /// An answer put `id`'s watch on the object under its name, of `kind`: the slot is bound, and
-    /// holds that kind until an answer binds it again. No-op for a stale `id`.
-    pub(crate) fn bind(&mut self, id: ResourceId, kind: ResourceKind) {
-        if let Some(resource) = self.resources.get_mut(id) {
-            resource.kind = Some(kind);
-            self.unbound.remove(&id);
-        }
+    /// An answer put `id`'s watch on the object under its name: the slot is bound. No-op for a stale
+    /// `id`, whose mark went with its slot.
+    pub(crate) fn bind(&mut self, id: ResourceId) {
+        self.unbound.remove(&id);
     }
 
     /// The object at `id` left its name, or nothing is there, as a note, a look or an answer says:
@@ -385,7 +382,7 @@ mod tests {
     use crate::testkit::PRESSURE;
     use proptest::prelude::*;
     use specter_core::testkit::key;
-    use specter_core::{AttachPath, ClassSet, ResourceKind, WatchFailure, WatchId};
+    use specter_core::{AttachPath, ClassSet, WatchFailure, WatchId};
     use std::path::PathBuf;
 
     #[test]
@@ -429,7 +426,7 @@ mod tests {
         tree.depart(resource);
         assert!(tree.claim(resource, prefix, none), "a departed slot");
         assert!(tree.claim(resource, prefix, none), "its answer awaited");
-        tree.bind(resource, ResourceKind::Dir);
+        tree.bind(resource);
         assert!(!tree.claim(resource, prefix, none), "bound by the answer");
         let _ = tree.refuse(resource, PRESSURE);
         assert!(tree.claim(resource, prefix, none), "a refused slot");
@@ -514,7 +511,7 @@ mod tests {
         assert_eq!(departed(&tree), [resource]);
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
         assert_eq!(departed(&tree), [resource], "a claim asks, and binds nothing");
-        tree.bind(resource, ResourceKind::Dir);
+        tree.bind(resource);
         assert_eq!(departed(&tree), [], "an answer binds it");
         tree.depart(resource);
         let _ = tree.release(resource, key);
@@ -534,7 +531,7 @@ mod tests {
         assert_eq!(bound(&tree), [resource]);
         tree.depart(resource);
         assert_eq!(bound(&tree), [], "departed");
-        tree.bind(resource, ResourceKind::Dir);
+        tree.bind(resource);
         assert_eq!(bound(&tree), [resource], "an answer binds it");
         let _ = tree.refuse(resource, PRESSURE);
         assert_eq!(bound(&tree), [], "refused");
@@ -597,7 +594,7 @@ mod tests {
         assert!(tree.refuse(resource, PRESSURE), "the first");
         assert!(!tree.refuse(resource, PRESSURE), "the same again");
         assert!(tree.refuse(resource, unwatchable), "another failure");
-        tree.bind(resource, ResourceKind::Dir);
+        tree.bind(resource);
         assert!(tree.refuse(resource, unwatchable), "after a bind");
         tree.depart(resource);
         assert!(tree.refuse(resource, unwatchable), "after a departure");
@@ -627,7 +624,7 @@ mod tests {
         let resource = tree.ensure_path(&tree_path("/a"));
         assert!(tree.try_reap(resource));
         let key = ClaimKey::Anchor(WatchId::default());
-        tree.bind(resource, ResourceKind::Dir);
+        tree.bind(resource);
         tree.depart(resource);
         assert!(!tree.refuse(resource, PRESSURE));
         assert_eq!(tree.unbound().count(), 0, "a stale number takes no mark");

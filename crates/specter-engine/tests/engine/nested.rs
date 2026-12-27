@@ -477,8 +477,8 @@ fn a_nested_burst_that_differs_and_starts_no_run_releases_the_outer() {
 }
 
 /// A nested watch whose anchor is replaced goes on holding the outer watch that drains for it: its
-/// burst goes on over the directory it finds there in that step, and may run a command. `a` covers
-/// `p` through `b` alone, so nothing of the replacement is `a`'s to hear.
+/// burst goes on over the directory it finds there in that step, and may run a command. `a` lists
+/// `/src` alone, so nothing of the replacement is `a`'s to hear.
 #[test]
 fn a_nested_watch_whose_anchor_is_replaced_goes_on_holding_the_outer_that_drains_for_it() {
     let mut harness = draining_through(NO_EVENTS);
@@ -718,9 +718,9 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
 
 /// A nested watch's run holds an outer watch back through the watch between them before that one
 /// has read, and where it holds no anchor at all: the holder's anchor is read as the kind its watch
-/// holds, and each hop as a directory, another anchor below it making it one, whatever its slot says.
-/// `outer` lists its anchor alone, so no read has listed `src`; and both take files by a pattern
-/// that a directory passes and that `src` and `m`, read as files, would not.
+/// holds, and each hop as a directory, for another anchor lies below it. `outer` lists its anchor
+/// alone, so no read has listed `src`; and both take files by a pattern that a directory passes and
+/// that `src` and `m`, read as files, would not.
 #[test]
 fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read() {
     for parked in [false, true] {

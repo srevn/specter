@@ -150,9 +150,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         Diagnostic::ProbeFailed { failure, .. } => {
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::EventClassDropped { path, event, .. }
-        | Diagnostic::EventOutsideProofObject { path, event, .. }
-        | Diagnostic::EventAbsorbedByRun { path, event, .. } => {
+        Diagnostic::EventAbsorbedByRun { path, event, .. } => {
             field(out, styler, "path", path)?;
             field(out, styler, "event", event)
         }

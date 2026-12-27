@@ -1114,11 +1114,11 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     assert!(matches!(request.read, ProbeRead::AnchorFile), "its Seed stats a file: {request:?}");
 }
 
-/// Churn inside a match is no change of the set: the dynamic watch's tree ends at the match, so the
-/// note there is outside what its walk proves, and the dynamic watch stays at rest, while the match's
-/// own watch, whose anchor it is, runs on it. Nothing is minted again.
+/// Churn inside a match is no change of the set: the dynamic watch's tree ends at the match, on which
+/// it claims nothing, so it stays at rest, while the match's own watch, whose anchor it is, runs on
+/// it. Nothing is minted again.
 #[test]
-fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
+fn terminus_churn_drives_only_the_minted_watch() {
     let mut harness = Harness::new(["/srv/a/log/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
     harness
@@ -1126,17 +1126,8 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     harness.read("disc");
     harness.read("disc@/srv/a/log");
 
-    let out = harness.edit(|disk| disk.create("/srv/a/log/f"));
+    harness.edit(|disk| disk.create("/srv/a/log/f"));
 
-    let walk = harness.watch("disc").id();
-    assert!(
-        out.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventOutsideProofObject { watch, .. } if watch.id == walk
-        )),
-        "the dynamic watch's tree drops the note at its bound: {:?}",
-        out.diagnostics,
-    );
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the dynamic watch stays at rest");
     assert_eq!(harness.watch("disc@/srv/a/log").label(), StateLabel::Batching, "the match's wakes");
     let fired = harness.conclude("disc@/srv/a/log");
@@ -1301,12 +1292,12 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     assert_eq!(held_by, Sample { count: 1, first: vec![holder] }, "held by the match's watch");
 }
 
-/// The match's own departure, at the bound of the dynamic watch's tree, is a change of the set: the
-/// match's watch waits for it, and the dynamic watch's burst reads the deepest directory its view
-/// lists on the way, the match's parent, with no word from there yet. That listing answers for the
-/// match's absence: its watch is reaped, and the burst ends.
+/// A match removed is a change of the set by the listing that held it, which the dynamic watch
+/// claims. Its own departure is its watch's alone, which waits for it, held still by a dynamic watch
+/// at rest; the listing's change has that one read the directory, whose answer says the match is
+/// gone: its watch is reaped, and the burst ends.
 #[test]
-fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
+fn a_match_removed_is_reaped_by_the_listing_that_held_it() {
     let mut harness = Harness::new(["/srv/a/log/"]);
     harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
@@ -1321,10 +1312,10 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let waiting =
         StateAccount::Pending { awaits: "log".into(), under: path("/srv/a"), unwatchable: None };
     assert_eq!(harness.watch("disc@/srv/a/log").state(harness.now()), waiting);
-    harness.advance(Duration::ZERO);
-    let request = harness.request("disc");
-    assert_eq!(root_path(request), Path::new("/srv/a"), "the departure's look reads its parent");
+    assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "no word to the dynamic watch");
     harness.step(Input::WatcherEvents(vec![listing]));
+    harness.advance(Duration::ZERO);
+    assert_eq!(root_path(harness.request("disc")), Path::new("/srv/a"), "its look reads it");
     let out = harness.conclude("disc");
 
     assert_eq!(

@@ -220,8 +220,7 @@ mod tests {
     use smallvec::smallvec;
     use specter_core::testkit::{covered_at, dir_snapshot_nested_at, entry_path, leaf, uncovered};
     use specter_core::{
-        ChildEntry, ClassSet, DirChild, EntryKind, FsIdentity, ResourceId, ResourceKind, WatchId,
-        WatchRequest,
+        ChildEntry, ClassSet, DirChild, EntryKind, FsIdentity, ResourceId, WatchId, WatchRequest,
     };
     use std::time::Instant;
 
@@ -431,17 +430,15 @@ mod tests {
             assert_eq!(slot(&engine, watch, "d"), None, "its slot went with the file's");
         }
 
-        /// A bind can place a shared slot's watch anew on a directory between this watch's claim
-        /// and its release: at the rim of its scan a directory is a boundary, which takes no kernel
-        /// watch. The release gives the file's claim back all the same, or it, the slot and its
-        /// kernel watch would stay for the daemon's lifetime.
+        /// A file's claim is given back where a commit shows a directory under its name at the rim
+        /// of the scan, which takes no kernel watch: a release reads what the watch holds there,
+        /// not what the name would be claimed for now, or the claim, the slot and its kernel watch
+        /// would stay for the daemon's lifetime.
         #[test]
-        fn a_release_gives_back_the_held_watch_whatever_the_slot_became() {
+        fn a_release_gives_back_the_held_watch_whatever_the_entry_became() {
             let (mut engine, watch) = holding(ClassSet::CONTENT);
             hold(&mut engine, watch, listing(100, &[("current", leaf(EntryKind::File, 1))]));
             let file = slot(&engine, watch, "current").expect("the held Leaf's slot");
-            // Placed anew: another claim's bind found a directory under the name.
-            engine.tree.bind(file, ResourceKind::Dir);
 
             let (_, step) =
                 commit(&mut engine, watch, "", &listing(100, &[("current", uncovered(2))]));

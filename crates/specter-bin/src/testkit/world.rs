@@ -723,7 +723,7 @@ impl World {
             Diagnostic::BoundNotAsRead { path, .. } => {
                 notes.push(format!("{} bound not as read", self.root.show(path)));
             }
-            Diagnostic::WatchFired { .. } | Diagnostic::EventClassDropped { .. } => {}
+            Diagnostic::WatchFired { .. } => {}
             other => notes.push(variant(other)),
         }
     }

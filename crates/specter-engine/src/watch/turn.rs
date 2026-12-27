@@ -115,8 +115,8 @@ impl<'s> Turn<'s> {
     /// The watch lets go of `resource`'s watch, in the role `key` names. The sensor is owed a word
     /// of the slot, by no claim, where [`Tree::release`] says so: the watch let go where no claim
     /// is left, or asked for again with the narrowed union. A claim that asked stays among those
-    /// that did: who an answer is told to is read off the slot as it comes ([`Engine::tell`]). The
-    /// slot stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]).
+    /// that did: who an answer is told to is read off the slot as it comes ([`Engine::tell_news`]).
+    /// The slot stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]).
     pub(super) fn release(&mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey) {
         if self.tree.release(resource, key(self.id)) {
             self.step.ask(resource, None);

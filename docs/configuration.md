@@ -225,13 +225,13 @@ last successful run left.
   tree settles. A process a command leaves behind (`&`, `nohup`, a daemon)
   that keeps writing runs the watch again after each run, for as long as
   it writes.
-- **Two watches on one tree.** Each reads it, settles and runs for itself.
-  Where the commands of both write into it, they run each other: list
-  them as one watch's `actions` to run them as one, or `exclude` what
-  they write. So may two on one path where the command of either replaces
-  a directory further up, without end: list those as one watch too. One
-  watch with several actions reads a large tree once, where two watches
-  read it once each.
+- **Two watches on one tree.** Each hears it by its own `events`, reads
+  it, settles and runs for itself. Where the commands of both write into
+  it, they run each other: list them as one watch's `actions` to run them
+  as one, or `exclude` what they write. So may two on one path where the
+  command of either replaces a directory further up, without end: list
+  those as one watch too. One watch with several actions reads a large
+  tree once, where two watches read it once each.
 - **A failed run.** A run fails where one of its commands does
   (`run_failed`, and `show`'s `last run`). Nothing retries it; the next
   change runs the watch on everything since its last successful run, what

@@ -3,7 +3,6 @@
 //! chosen by.
 
 use crate::claim::SlotNews;
-use crate::coverage::CoverageClass;
 use crate::tree::ClaimKey;
 use crate::watch::state::{
     AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, ViewVerdict,
@@ -12,7 +11,7 @@ use crate::watch::turn::Turn;
 use crate::watch::{Seat, WatchState};
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, EntryPath, EntryStat, FsEvent, NonEmptyPathSet,
-    ProofObligation, ResourceId, ResourceKind, WindowOrigin, WindowTrigger,
+    ProofObligation, ResourceId, WindowOrigin, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -29,72 +28,36 @@ impl Seat {
 }
 
 impl WatchState {
-    /// The kernel says `event` of the object of `kind` at `path`, the watch's anchor or an entry
-    /// its scan covers as `coverage`. It is told for the watch's next read ([`HeldAnchor::note`]),
-    /// but for:
-    ///
-    /// - its anchor's own departure, which no mask opts out of: that has put the hold in doubt
-    ///   already ([`crate::Engine::depart`]);
-    /// - an event in no class its mask holds, at its anchor as below it, which it drops
-    ///   ([`Diagnostic::EventClassDropped`]);
-    /// - a change in a boundary ([`CoverageClass::Boundary`]), which it drops too
-    ///   ([`Diagnostic::EventOutsideProofObject`]): the proof object holds nothing such a change
-    ///   moves, so a burst opened on one could only conclude on its baseline. A departure there moves
-    ///   what it holds, and is told.
-    ///
-    /// An event it does not drop is said absorbed ([`Diagnostic::EventAbsorbedByRun`]) where its
-    /// run absorbs it ([`HeldAnchor::absorbs`]).
-    pub(crate) fn on_event(
-        &mut self, path: &Arc<Path>, kind: ResourceKind, event: FsEvent, coverage: CoverageClass,
-        turn: &mut Turn<'_>,
-    ) {
+    /// The kernel says `event` of the object at `resource`, its anchor or an entry of its view, as
+    /// its claim there hears it ([`ClaimKey::hears_as`]): it is noted for the watch's next read
+    /// ([`HeldAnchor::note`]), and said absorbed ([`Diagnostic::EventAbsorbedByRun`]) where the run
+    /// absorbs it ([`HeldAnchor::absorbs`]).
+    pub(crate) fn on_event(&mut self, resource: ResourceId, event: FsEvent, turn: &mut Turn<'_>) {
+        // An anchor's claim that awaits its answer hears none: a drain's events are told before its
+        // round.
         let AnchorState::Held(held) = &mut self.anchor else {
             debug_assert!(false, "on_event: no anchor held (watch = {:?})", turn.id());
             return;
         };
-        // A departure is in the class of what it moves, as [`ClassSet`] has it: a directory's place
-        // in its parent, a file's identity.
-        let classes = match (event, kind) {
-            (FsEvent::Changed(classes), _) => classes,
-            (FsEvent::Gone(_), ResourceKind::Dir) => ClassSet::STRUCTURE,
-            (FsEvent::Gone(_), ResourceKind::File) => ClassSet::CONTENT,
+        let Some(path) = turn.path_of(resource) else {
+            return;
         };
-        match (event, coverage) {
-            // Its anchor's own, told already, is no drop: its run may absorb it.
-            (FsEvent::Gone(_), _) if *path == turn.seat().path => {}
-            // A slot two claims share reports the classes either registered.
-            _ if !turn.seat().events.intersects(classes) => {
-                return turn.say(Diagnostic::EventClassDropped {
-                    watch: turn.reference(),
-                    path: Arc::clone(path).into(),
-                    event,
-                });
-            }
-            (FsEvent::Changed(_), CoverageClass::Boundary) => {
-                return turn.say(Diagnostic::EventOutsideProofObject {
-                    watch: turn.reference(),
-                    path: Arc::clone(path).into(),
-                    event,
-                });
-            }
-            (FsEvent::Changed(_), CoverageClass::Interior) | (FsEvent::Gone(_), _) => {
-                held.note(&EntryNote::new(Arc::clone(path), event), NoteOrigin::Event, turn);
-            }
-        }
         if held.absorbs() {
             turn.say(Diagnostic::EventAbsorbedByRun {
                 watch: turn.reference(),
-                path: Arc::clone(path).into(),
+                path: Arc::clone(&path).into(),
                 event,
             });
         }
+        held.note(&EntryNote::new(path, event), NoteOrigin::Event, turn);
     }
 
     /// `news` of the watch of `entry`, an entry of its view, which answers the watch's own ask or
-    /// another's, as `origin` says ([`crate::Engine::tell`]). Where the view does not hold the entry
-    /// as the ask found it, that is said ([`Diagnostic::BoundNotAsRead`]), and noted for the next
-    /// read as an event is ([`HeldAnchor::note`]), whatever the mask: the entry's watch was asked
-    /// for, and a view that is not the disk with nothing stepped for it is the claim's own falsifier.
+    /// another's, as `origin` says ([`crate::Engine::tell_news`]). Where the view does not hold the
+    /// entry as the ask found it, that is said ([`Diagnostic::BoundNotAsRead`]), and noted for the
+    /// next read as an event is ([`HeldAnchor::note`]), whatever the mask: the entry's watch was
+    /// asked for, and a view that is not the disk with nothing stepped for it is the claim's own
+    /// falsifier.
     pub(crate) fn on_entry_news(
         &mut self, entry: ResourceId, news: SlotNews, origin: NoteOrigin, turn: &mut Turn<'_>,
     ) {

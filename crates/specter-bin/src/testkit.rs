@@ -232,45 +232,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "watch=watch@/srv/a  failure=denied(errno=13)",
         ),
         (
-            Diagnostic::EventClassDropped {
-                watch: reference("watch@/srv/a", 41, Some(141)),
-                path: path(b"/srv/a/app.log\xe9"),
-                event: FsEvent::Changed(ClassSet::CONTENT),
-            },
-            json!({
-                "diag": "event_class_dropped", "level": "trace",
-                "watch": "watch@/srv/a", "id": id(41), "minted_by": id(141),
-                "path": "/srv/a/app.log\u{fffd}", "event": "content_changed",
-            }),
-            "watch=watch@/srv/a  path=/srv/a/app.log\u{fffd}  event=content_changed",
-        ),
-        (
-            Diagnostic::EventClassDropped {
-                watch: reference("watch@/srv/a", 41, Some(141)),
-                path: path(b"/srv/a/app.log\xe9"),
-                event: FsEvent::Gone(Departure::Revoked),
-            },
-            json!({
-                "diag": "event_class_dropped", "level": "trace",
-                "watch": "watch@/srv/a", "id": id(41), "minted_by": id(141),
-                "path": "/srv/a/app.log\u{fffd}", "event": "revoked",
-            }),
-            "watch=watch@/srv/a  path=/srv/a/app.log\u{fffd}  event=revoked",
-        ),
-        (
-            Diagnostic::EventOutsideProofObject {
-                watch: reference("watch@/srv/a", 46, Some(146)),
-                path: path(b"/srv/a/vendor\xe9"),
-                event: FsEvent::Changed(ClassSet::STRUCTURE),
-            },
-            json!({
-                "diag": "event_outside_proof_object", "level": "trace",
-                "watch": "watch@/srv/a", "id": id(46), "minted_by": id(146),
-                "path": "/srv/a/vendor\u{fffd}", "event": "structure_changed",
-            }),
-            "watch=watch@/srv/a  path=/srv/a/vendor\u{fffd}  event=structure_changed",
-        ),
-        (
             Diagnostic::EventOnUnwatchedResource { resource: key(42) },
             json!({"diag": "event_on_unwatched_resource", "level": "warn", "resource": id(42)}),
             "resource=4294967338",
@@ -469,6 +430,19 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             }),
             "watch=watch@/srv/a  path=/srv/a/out\u{fffd}  \
              event=structure_changed+content_changed+metadata_changed",
+        ),
+        (
+            Diagnostic::EventAbsorbedByRun {
+                watch: reference("watch@/srv/a", 100, Some(200)),
+                path: path(b"/srv/a/out\xe9"),
+                event: FsEvent::Gone(Departure::Revoked),
+            },
+            json!({
+                "diag": "event_absorbed_by_run", "level": "trace",
+                "watch": "watch@/srv/a", "id": id(100), "minted_by": id(200),
+                "path": "/srv/a/out\u{fffd}", "event": "revoked",
+            }),
+            "watch=watch@/srv/a  path=/srv/a/out\u{fffd}  event=revoked",
         ),
         (
             Diagnostic::QuiescenceCeilingUnreadable {
