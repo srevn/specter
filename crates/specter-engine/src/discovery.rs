@@ -167,8 +167,7 @@ impl Engine {
     ) -> BTreeSet<ResourceId> {
         let mut listed = BTreeSet::new();
         for &Match { dir, ref name, kind, entry } in &matches.matched {
-            let terminus =
-                self.tree.ensure_child(dir, name).expect("a directory the view lists is claimed");
+            let terminus = self.tree.ensure_child(dir, name);
             // What it minted here is held at this slot, whatever its watch holds of it: a match that
             // waits for its anchor, or rests on a refusal, is held there still.
             if self.watches.minted_at(template, terminus).is_none() {
@@ -239,7 +238,7 @@ mod tests {
     fn anchored() -> (Tree, ResourceId) {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
-        let srv = tree.ensure_child(root, "srv").expect("live root");
+        let srv = tree.ensure_child(root, "srv");
         (tree, srv)
     }
 
@@ -289,9 +288,8 @@ mod tests {
     #[test]
     fn depth_three_walks_the_chain_beside_the_tree_and_the_baseline() {
         let (mut tree, srv) = anchored();
-        let mut slot = |path: [&str; 2]| {
-            path.iter().fold(srv, |dir, name| tree.ensure_child(dir, name).expect("live parent"))
-        };
+        let mut slot =
+            |path: [&str; 2]| path.iter().fold(srv, |dir, name| tree.ensure_child(dir, name));
         let [read, inner, outer, swapped] =
             [["read", "d"], ["read", "inner"], ["outer", "d"], ["swapped", "d"]].map(&mut slot);
         let m = |inode| [("m", uncovered(inode))];

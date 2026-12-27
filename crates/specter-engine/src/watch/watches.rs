@@ -432,7 +432,7 @@ mod tests {
     fn tree_with(name: &str) -> (Tree, ResourceId) {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
-        let resource = tree.ensure_child(root, name).expect("a live /");
+        let resource = tree.ensure_child(root, name);
         (tree, resource)
     }
 
@@ -597,8 +597,8 @@ mod tests {
         let mut tree = Tree::default();
         let mut watches = Watches::default();
         let root = tree.ensure_root();
-        let resource1 = tree.ensure_child(root, "a").expect("a live /");
-        let resource2 = tree.ensure_child(root, "b").expect("a live /");
+        let resource1 = tree.ensure_child(root, "a");
+        let resource2 = tree.ensure_child(root, "b");
 
         let watch_a = watches.insert(&mut tree, declared("a", resource1));
         let watch_b = watches.insert(&mut tree, declared("b", resource2));
@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn by_name_indexes_declared_watches_and_matches() {
         let (mut tree, resource) = tree_with("srv");
-        let x = tree.ensure_child(resource, "x").expect("a live /srv");
+        let x = tree.ensure_child(resource, "x");
         let mut watches = Watches::default();
         let foo = watches.insert(&mut tree, declared("foo", resource));
         let p = watches.insert(&mut tree, dynamic("p", resource));
@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn requested_leaves_out_a_dynamic_watchs_matches() {
         let (mut tree, resource) = tree_with("srv");
-        let x = tree.ensure_child(resource, "x").expect("a live /srv");
+        let x = tree.ensure_child(resource, "x");
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
         let x = watches.insert(&mut tree, minted(&watches, disc, x, "/srv/x"));
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn remove_clears_by_name_for_a_match() {
         let (mut tree, resource) = tree_with("srv");
-        let x = tree.ensure_child(resource, "x").expect("a live /srv");
+        let x = tree.ensure_child(resource, "x");
         let mut watches = Watches::default();
         let p = watches.insert(&mut tree, dynamic("p", resource));
         let x = watches.insert(&mut tree, minted(&watches, p, x, "/srv/x"));
@@ -718,8 +718,7 @@ mod tests {
     #[test]
     fn a_dynamic_watchs_matches_follow_insert_and_remove_and_it_leaves_after_them() {
         let (mut tree, resource) = tree_with("srv");
-        let [at_a, at_b] =
-            ["a", "b"].map(|name| tree.ensure_child(resource, name).expect("a live /srv"));
+        let [at_a, at_b] = ["a", "b"].map(|name| tree.ensure_child(resource, name));
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
         let a = watches.insert(&mut tree, minted(&watches, disc, at_a, "/srv/a"));
@@ -883,8 +882,7 @@ mod tests {
     #[test]
     fn a_dynamic_watchs_rebind_reaches_its_matches_and_nothing_beside() {
         let (mut tree, resource) = tree_with("srv");
-        let [at_a, at_b] =
-            ["a", "b"].map(|name| tree.ensure_child(resource, name).expect("a live /srv"));
+        let [at_a, at_b] = ["a", "b"].map(|name| tree.ensure_child(resource, name));
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
         let other = watches.insert(&mut tree, dynamic("other", resource));

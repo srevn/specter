@@ -108,7 +108,7 @@ impl<'s> Turn<'s> {
     #[track_caller]
     #[must_use]
     pub(super) fn ensure_child(&mut self, dir: ResourceId, name: &str) -> ResourceId {
-        self.tree.ensure_child(dir, name).expect("a directory of the view has a live slot")
+        self.tree.ensure_child(dir, name)
     }
 
     /// `resource`, a slot the watch has let go of, goes where nothing holds it any more; returns

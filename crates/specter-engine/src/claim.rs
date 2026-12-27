@@ -306,7 +306,7 @@ mod tests {
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::default();
         let fs_root = tree.ensure_root();
-        let anchor = tree.ensure_child(fs_root, "anchor").expect("a live /");
+        let anchor = tree.ensure_child(fs_root, "anchor");
         (tree, anchor)
     }
 

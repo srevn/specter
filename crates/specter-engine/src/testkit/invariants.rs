@@ -267,7 +267,7 @@ mod tests {
     #[should_panic(expected = "a claim is not where its watch says: Entry(")]
     fn an_entrys_claim_on_one_its_view_does_not_list() {
         let (mut engine, watch, _, w) = engine_of(resting());
-        let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
+        let b = engine.tree.ensure_child(w, "b");
         let _ = engine.tree.claim(b, ClaimKey::Entry(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
@@ -330,7 +330,7 @@ mod tests {
     #[should_panic(expected = "a slot stands, held by nothing: 4 of the Tree's 5 slots are held")]
     fn a_slot_held_by_nothing() {
         let (mut engine, _, d, _) = engine_of(resting());
-        let _ = engine.tree.ensure_child(d, "v").expect("a live /d");
+        engine.tree.ensure_child(d, "v");
         assert_invariants(&engine);
     }
 
@@ -340,7 +340,7 @@ mod tests {
     #[should_panic(expected = "a slot stands, held by nothing: 4 of the Tree's 5 slots are held")]
     fn a_refused_slot_held_by_nothing() {
         let (mut engine, watch, d, _) = engine_of(resting());
-        let v = engine.tree.ensure_child(d, "v").expect("a live /d");
+        let v = engine.tree.ensure_child(d, "v");
         let key = ClaimKey::Entry(watch);
         let _ = engine.tree.claim(v, key, NO_EVENTS);
         let _ = engine.tree.refuse(v, PRESSURE);

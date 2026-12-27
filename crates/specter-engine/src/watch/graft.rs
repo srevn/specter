@@ -525,7 +525,7 @@ mod tests {
             let [sub, below, refused, elsewhere] =
                 ["sub", "sub/below", "sub/refused", "other/elsewhere"]
                     .map(|relative| slot(&engine, watch, relative).expect("a slot the view holds"));
-            let theirs = engine.tree.ensure_child(sub, "theirs").expect("a live sub");
+            let theirs = engine.tree.ensure_child(sub, "theirs");
             let another = ClaimKey::Entry(WatchId::default());
             let _ = engine.tree.claim(theirs, another, ClassSet::CONTENT);
             for departed in [sub, below, theirs, elsewhere] {
@@ -555,8 +555,8 @@ mod tests {
         fn refuses_an_answer_its_view_holds_no_place_for() {
             let (mut engine, watch) = holding(ClassSet::STRUCTURE);
             let root = slot(&engine, watch, "").expect("the anchor's slot");
-            let a = engine.tree.ensure_child(root, "a").expect("a live /root");
-            let _ = engine.tree.ensure_child(a, "b").expect("a live a");
+            let a = engine.tree.ensure_child(root, "a");
+            engine.tree.ensure_child(a, "b");
             let refused = |engine: &mut Engine, relative: &str| {
                 let view = engine.watches.get(watch).and_then(|w| w.state.view()).cloned();
 

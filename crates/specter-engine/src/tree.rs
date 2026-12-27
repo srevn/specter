@@ -65,11 +65,8 @@ pub(crate) struct Tree {
 impl Tree {
     /// Walk `path` down from the slot of `/`, ensuring each segment, and return its leaf's slot.
     pub(crate) fn ensure_path(&mut self, path: &AttachPath) -> ResourceId {
-        let mut current = self.ensure_root();
-        for segment in path.segments() {
-            current = self.ensure_child(current, segment).expect("a slot this walk ensured");
-        }
-        current
+        let root = self.ensure_root();
+        path.segments().fold(root, |dir, name| self.ensure_child(dir, name))
     }
 
     /// The slot of `relative`, a path under `base`'s: `base` itself at the base's own entry, of which
@@ -105,18 +102,13 @@ impl Tree {
         })
     }
 
-    /// Get-or-create a Resource at `(parent, segment)`. Idempotent. `None` iff `parent` doesn't name
-    /// a live slot (reaped, never-existed, or the slotmap null key `ResourceId::default()`).
-    ///
-    /// Production callers `.expect()` the answer with a panic message pinning whichever structural
-    /// invariant keeps `parent` alive. The stale-parent check and the idempotent existing-child hit
-    /// both run before any segment string is materialised, so a faulted or idempotent call neither
-    /// allocates nor mutates the Tree.
-    #[must_use]
-    pub(crate) fn ensure_child(&mut self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
-        let parent_resource = self.resources.get(parent)?;
-        if let Some(child) = parent_resource.children.get(segment).copied() {
-            return Some(child);
+    /// The slot at `(parent, segment)`, made where the Tree holds none. Panics where `parent` is no
+    /// live slot, which each maker holds or has just made.
+    #[track_caller]
+    pub(crate) fn ensure_child(&mut self, parent: ResourceId, segment: &str) -> ResourceId {
+        let parent_resource = self.resources.get(parent).expect("a slot is made under a live one");
+        if let Some(&child) = parent_resource.children.get(segment) {
+            return child;
         }
         // Slot creation — the only place the segment string is materialised. The key cannot borrow
         // the slot's own `segment` (self-referential), so the name is copied twice: each copy is a
@@ -126,7 +118,7 @@ impl Tree {
         let path = Self::build_child_path(&parent_resource.path, segment);
         let id = self.resources.insert(Resource::new(Some(parent), key.clone(), path));
         self.resources[parent].children.insert(key, id);
-        Some(id)
+        id
     }
 
     /// Look up a Resource at `(parent, segment)`. Returns `None` when no slot exists there — never
@@ -374,9 +366,7 @@ mod tests {
     use crate::testkit::PRESSURE;
     use proptest::prelude::*;
     use specter_core::testkit::entry_path;
-    use specter_core::{
-        AttachPath, ClassSet, EntryPath, ResourceId, ResourceKind, WatchFailure, WatchId,
-    };
+    use specter_core::{AttachPath, ClassSet, EntryPath, ResourceKind, WatchFailure, WatchId};
     use std::path::PathBuf;
 
     #[test]
@@ -401,24 +391,9 @@ mod tests {
     fn ensure_child_creates_and_is_idempotent() {
         let mut tree = Tree::default();
         let parent = tree.ensure_root();
-        let resource1 = tree.ensure_child(parent, "child").expect("parent is live");
-        let resource2 = tree.ensure_child(parent, "child").expect("parent is live");
+        let resource1 = tree.ensure_child(parent, "child");
+        let resource2 = tree.ensure_child(parent, "child");
         assert_eq!(resource1, resource2);
-    }
-
-    #[test]
-    fn ensure_child_returns_none_for_reaped_id() {
-        let mut tree = Tree::default();
-        let parent = tree.ensure_path(&tree_path("/p"));
-        assert!(tree.try_reap(parent));
-        assert_eq!(tree.ensure_child(parent, "child"), None);
-    }
-
-    /// The slotmap null key names no slot, as a reaped id names none.
-    #[test]
-    fn ensure_child_returns_none_for_default_id() {
-        let mut tree = Tree::default();
-        assert_eq!(tree.ensure_child(ResourceId::default(), "child"), None);
     }
 
     /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
@@ -553,8 +528,7 @@ mod tests {
     fn a_slot_in_doubt_asks_now_where_no_read_would_and_is_left_to_its_commit_elsewhere() {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
-        let [anchored, viewed] =
-            ["a", "v"].map(|name| tree.ensure_child(root, name).expect("a live /"));
+        let [anchored, viewed] = ["a", "v"].map(|name| tree.ensure_child(root, name));
         let watch = WatchId::default();
         let view = ClaimKey::Entry(watch);
         let _ = tree.claim(anchored, ClaimKey::Anchor(watch), ClassSet::CONTENT);
@@ -654,7 +628,7 @@ mod tests {
             let mut tree = Tree::default();
             let root = tree.ensure_root();
             prop_assert!(tree.find(root, &segment).is_none());
-            let id = tree.ensure_child(root, &segment).expect("a live /");
+            let id = tree.ensure_child(root, &segment);
             prop_assert_eq!(tree.find(root, &segment), Some(id));
         }
 
@@ -668,14 +642,10 @@ mod tests {
             prop_assume!(old_segment != "sibling" && new_segment != "sibling");
             let mut tree = Tree::default();
             let parent = tree.ensure_root();
-            let _sibling = tree.ensure_child(parent, "sibling").expect("test live parent");
-            let old_resource = tree
-                .ensure_child(parent, &old_segment)
-                .expect("test live parent");
+            let _sibling = tree.ensure_child(parent, "sibling");
+            let old_resource = tree.ensure_child(parent, &old_segment);
             prop_assert!(tree.try_reap(old_resource));
-            let new_resource = tree
-                .ensure_child(parent, &new_segment)
-                .expect("test live parent");
+            let new_resource = tree.ensure_child(parent, &new_segment);
             prop_assert_ne!(old_resource, new_resource);
         }
 
@@ -687,7 +657,7 @@ mod tests {
             let mut current = tree.ensure_root();
             let mut expected = PathBuf::from("/");
             for segment in &segments {
-                current = tree.ensure_child(current, segment).expect("test live parent");
+                current = tree.ensure_child(current, segment);
                 expected.push(segment);
             }
             let actual = tree.path_of(current);
@@ -721,8 +691,7 @@ mod tests {
             let base_len = tree.len(); // `/` and the parent
 
             for segment in &segments {
-                tree.ensure_child(parent, segment)
-                    .expect("parent is anchored, never stale");
+                tree.ensure_child(parent, segment);
             }
             prop_assert_eq!(tree.len(), base_len + segments.len());
             prop_assert_eq!(tree.get(parent).unwrap().children.len(), segments.len());
@@ -743,7 +712,7 @@ mod tests {
     fn try_reap_refused_with_children() {
         let mut tree = Tree::default();
         let parent = tree.ensure_path(&tree_path("/p"));
-        let _child = tree.ensure_child(parent, "child").expect("test live parent");
+        let _child = tree.ensure_child(parent, "child");
         assert!(!tree.try_reap(parent), "parent with child must not reap");
         assert!(tree.get(parent).is_some());
     }
@@ -773,9 +742,9 @@ mod tests {
     fn try_reap_cascade_halts_at_anchored_ancestor() {
         let mut tree = Tree::default();
         let root = tree.ensure_root();
-        let mid = tree.ensure_child(root, "mid").expect("test live parent");
-        let a = tree.ensure_child(mid, "a").expect("test live parent");
-        let _b = tree.ensure_child(mid, "b").expect("test live parent");
+        let mid = tree.ensure_child(root, "mid");
+        let a = tree.ensure_child(mid, "a");
+        let _b = tree.ensure_child(mid, "b");
 
         assert!(tree.try_reap(a), "a reaps — nothing of its own holds it");
 
@@ -799,9 +768,9 @@ mod tests {
     fn ancestors_walks_to_root() {
         let mut tree = Tree::default();
         let resource0 = tree.ensure_root();
-        let resource1 = tree.ensure_child(resource0, "a").expect("test live parent");
-        let resource2 = tree.ensure_child(resource1, "b").expect("test live parent");
-        let resource3 = tree.ensure_child(resource2, "c").expect("test live parent");
+        let resource1 = tree.ensure_child(resource0, "a");
+        let resource2 = tree.ensure_child(resource1, "b");
+        let resource3 = tree.ensure_child(resource2, "c");
 
         let chain: Vec<_> = tree.ancestors(resource3).collect();
         assert_eq!(chain, vec![resource2, resource1, resource0]);
@@ -859,8 +828,8 @@ mod tests {
         let mut tree = Tree::default();
         let base = tree.ensure_path(&tree_path("/w"));
         let _ = tree.claim(base, ClaimKey::Anchor(WatchId::default()), ClassSet::STRUCTURE);
-        let dir = tree.ensure_child(base, "d").expect("a live base");
-        let file = tree.ensure_child(dir, "f").expect("a live directory");
+        let dir = tree.ensure_child(base, "d");
+        let file = tree.ensure_child(dir, "f");
         let relative = entry_path("d/f");
         assert_eq!(tree.find_descendant(base, &relative), Some(file));
         assert_eq!(tree.find_descendant(base, &EntryPath::BASE), Some(base));
