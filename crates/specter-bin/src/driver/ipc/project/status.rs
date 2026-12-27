@@ -80,7 +80,7 @@ mod tests {
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state};
     use specter_config::Config;
-    use specter_core::{ClassSet, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
+    use specter_core::{LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
     use specter_engine::testkit::{Harness, anchor_request};
     use specter_engine::{Engine, Input};
     use specter_sensor::WatchCount;
@@ -248,8 +248,7 @@ mod tests {
             },
         );
 
-        harness.disk_mut().create("/etc/specter.toml");
-        harness.inject("/etc", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/etc/specter.toml"));
         assert_eq!(harness.watch(CONFIG_WATCH).label(), StateLabel::Verifying, "its first read");
         assert_eq!(config_watch(harness.engine(), &watching), WireConfigWatch::Watched);
 

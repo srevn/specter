@@ -632,8 +632,7 @@ settle    = "50ms"
                 ..request
             });
             harness.read("w");
-            harness.disk_mut().write("/w/a", 1);
-            harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+            harness.edit(|disk| disk.write("/w/a", 1));
             harness.advance_to_read("w");
             let read = harness.request("w");
             let (owner, correlation) = (read.owner, read.correlation);
@@ -1188,8 +1187,7 @@ settle    = "50ms"
             let mut harness = Harness::new(["/w/"]);
             harness.attach(request("w", "/w"));
             harness.read("w");
-            harness.disk_mut().create("/w/a");
-            harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+            harness.edit(|disk| disk.create("/w/a"));
             let fired = harness.conclude("w");
             let [effect] = &fired.effects[..] else { panic!("w runs once: {:?}", fired.effects) };
             rig.driver.engine = harness.into_engine();
@@ -1881,10 +1879,11 @@ actions   = [{{ exec = ["true"] }}]
         let mut harness = Harness::new(["/w/"]);
         harness.attach(per_file);
         harness.read("w");
-        for file in 0..3000 {
-            harness.disk_mut().create(&format!("/w/f{file:04}"));
-        }
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| {
+            for file in 0..3000 {
+                disk.create(&format!("/w/f{file:04}"));
+            }
+        });
         let out = harness.conclude("w");
         let emitted: Vec<u64> =
             out.effects.iter().map(|effect| effect.correlation.as_u64()).collect();
@@ -1908,8 +1907,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut harness = Harness::new(["/w/"]);
         harness.attach(request("w", "/w"));
         harness.read("w");
-        harness.disk_mut().create("/w/a");
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/w/a"));
         let fired = harness.conclude("w");
         assert_eq!(fired.effects.len(), 1, "the watch fires");
         // The actuator's run is over: its side of each channel goes, its sink not yet dropped.
@@ -1943,8 +1941,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut harness = Harness::new([file.as_str()]);
         harness.step(Input::Watches(wanted));
         harness.read(CONFIG_WATCH);
-        harness.disk_mut().write(&file, 1);
-        harness.inject(&file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write(&file, 1));
         let concluded = harness.conclude(CONFIG_WATCH);
         assert_eq!(concluded.effects.len(), 1, "the watch runs");
         let now = harness.now();
@@ -2629,8 +2626,7 @@ actions = [{ exec = ["true"] }]
             ..request
         });
         harness.read("w");
-        harness.disk_mut().write("/w/a", 1);
-        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/w/a", 1));
         harness.advance_to_read("w");
         harness
     }
@@ -2651,7 +2647,8 @@ actions = [{ exec = ["true"] }]
             let mut harness = closing(SettleSpec { settle: ms(1), max_settle: ms(60_000) });
             let read = harness.request("w").clone();
             let outcome = harness.disk().probe(&read);
-            let written = harness.raise("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+            harness.disk_mut().write("/w/a", 2);
+            let written = harness.watcher_mut().drain();
             // The harness's clock starts at the wall's, and is a millisecond on: the window closes
             // inside the sleep.
             std::thread::sleep(ms(10));
@@ -2681,11 +2678,11 @@ actions = [{ exec = ["true"] }]
         let mut harness = Harness::new(["/w/"]);
         harness.attach(request("w", "/w"));
         harness.read("w");
-        harness.disk_mut().create("/w/a");
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/w/a"));
         let fired = harness.conclude("w");
         let [effect] = &fired.effects[..] else { panic!("w runs once: {:?}", fired.effects) };
-        let made = harness.raise("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.disk_mut().create("/w/made");
+        let made = harness.watcher_mut().drain();
         rig.driver.engine = harness.into_engine();
         queue(&mut rig, made);
         rig.effect_sink()
@@ -2712,8 +2709,7 @@ actions = [{ exec = ["true"] }]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let ms = Duration::from_millis;
         let mut harness = closing(SettleSpec { settle: ms(1), max_settle: ms(5) });
-        harness.disk_mut().write("/w/a", 2);
-        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.edit(|disk| disk.write("/w/a", 2));
         let read = harness.request("w");
         let (watch, correlation) = (read.owner, read.correlation);
         let outcome = harness.disk().probe(read);
@@ -2767,18 +2763,21 @@ actions = [{ exec = ["true"] }]
         );
     }
 
-    /// `event`, of the engine a harness built and the rig was given, queued on the rig's watcher.
-    fn queue(rig: &mut TestRig, event: WatcherEvent) {
+    /// `drained`, a drain of the watcher of the harness whose engine the rig was given, queued on
+    /// the rig's own.
+    fn queue(rig: &mut TestRig, drained: Vec<WatcherEvent>) {
         let watcher = rig.driver.reactor.watcher_mut();
-        match event {
-            WatcherEvent::Fs { resource, event } => watcher.inject(resource, event),
-            WatcherEvent::Overflow => watcher.inject_overflow(),
+        for event in drained {
+            match event {
+                WatcherEvent::Fs { resource, event } => watcher.inject(resource, event),
+                WatcherEvent::Overflow => watcher.inject_overflow(),
+            }
         }
     }
 
-    /// What one drain hands over is stepped as one input: a watch whose anchor departs in the drain
-    /// of an overflow is sent to read once, by the last word of the step, where each stepped alone
-    /// sends a read of its own.
+    /// What one drain hands over is stepped as one input: a watch whose anchor is replaced in the
+    /// drain of an overflow is sent to read once, by the last word of the step, where each stepped
+    /// alone sends a read of its own.
     #[test]
     fn the_tick_steps_a_drain_whole() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2787,10 +2786,12 @@ actions = [{ exec = ["true"] }]
         let mut harness = Harness::new(["/w/"]);
         harness.attach(request("w", "/w"));
         harness.read("w");
-        let departed = harness.raise("/w", FsEvent::Gone(Departure::Removed));
+        harness.disk_mut().remove("/w");
+        harness.disk_mut().create("/w/");
+        let mut drained = harness.watcher_mut().drain();
+        drained.push(harness.watcher_mut().overflow());
         rig.driver.engine = harness.into_engine();
-        queue(&mut rig, departed);
-        queue(&mut rig, WatcherEvent::Overflow);
+        queue(&mut rig, drained);
 
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
@@ -2830,8 +2831,7 @@ actions = [{ exec = ["true"] }]
         let mut harness = Harness::new(["/w/"]);
         harness.attach(request("w", "/w"));
         harness.read("w");
-        harness.disk_mut().create("/w/a");
-        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        harness.edit(|disk| disk.create("/w/a"));
         let fired = harness.conclude("w");
         assert_eq!(fired.effects.len(), 1, "the watch fires");
         let fired_at = harness.now();

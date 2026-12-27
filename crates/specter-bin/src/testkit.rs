@@ -88,13 +88,16 @@ pub fn idle<const N: usize>(config: &Config, paths: [&str; N]) -> Harness {
     harness
 }
 
-/// The watch `w` on `/w`, which a change woke once and whose tree settled as its first read found
-/// it: nothing ran, and it counts the burst suppressed.
+/// The watch `w` on `/w`, which an entry made and gone woke once, its tree settled as its first read
+/// found it: nothing ran, and it counts the burst suppressed.
 #[must_use]
 pub fn woken_over_its_baseline() -> (Harness, Config) {
     let config = config_from_watches(&[("w", "/w", true)]);
     let mut harness = idle(&config, ["/w/"]);
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| {
+        disk.create("/w/passing");
+        disk.remove("/w/passing");
+    });
     harness.conclude("w");
     (harness, config)
 }
@@ -105,8 +108,7 @@ pub fn woken_over_its_baseline() -> (Harness, Config) {
 pub fn ran(outcome: EffectOutcome) -> (Harness, Config, Instant) {
     let config = config_from_watches(&[("w", "/w", true)]);
     let mut harness = idle(&config, ["/w/"]);
-    harness.disk_mut().create("/w/a");
-    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.edit(|disk| disk.create("/w/a"));
     harness.conclude("w");
     let fired_at = harness.now();
     harness.advance(Duration::from_secs(1));
