@@ -282,6 +282,11 @@ impl ClassSet {
         self.0 == 0
     }
 
+    /// Its classes, each a set of its own, in [`Self::WORDS`]' order.
+    pub fn classes(self) -> impl Iterator<Item = Self> {
+        Self::WORDS.into_iter().map(|(class, _)| class).filter(move |&class| self.contains(class))
+    }
+
     /// The words of its classes, in [`Self::WORDS`]' order.
     pub fn words(self) -> impl Iterator<Item = &'static str> {
         Self::WORDS

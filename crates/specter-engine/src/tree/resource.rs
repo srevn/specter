@@ -139,12 +139,17 @@ impl Resource {
 
     /// OR-fold of every claim's `ClassSet` mask — the per-Resource events mask the sensor is asked
     /// to watch the slot for. `ClassSet::EMPTY` when the Resource has no claims.
-    ///
-    /// The fold is O(k) over the claims map; k is bounded by typical multi-watch fan-out
-    /// (single-digit).
     #[must_use]
     pub(crate) fn events_union(&self) -> ClassSet {
         self.claims.values().copied().fold(ClassSet::EMPTY, |a, b| a | b)
+    }
+
+    /// Whether the claims ask for each class of `mask`, between them: what a claim asks as it comes
+    /// and as it goes. A class is looked for until one claim asks for it, so where a thousand watches
+    /// stand on one directory the first answers for each of them, and the union would read them all.
+    #[must_use]
+    pub(super) fn asks_for(&self, mask: ClassSet) -> bool {
+        mask.classes().all(|class| self.claims.values().any(|asked| asked.contains(class)))
     }
 
     /// Materialised path from the root chain to this slot. `Arc::clone` at the call site is a

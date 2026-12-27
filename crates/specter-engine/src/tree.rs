@@ -131,38 +131,37 @@ impl Tree {
         self.resources.get(parent)?.children.get(segment).copied()
     }
 
-    /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns
-    /// whether the sensor is owed a word of the slot: it held no claim or is unbound, the union
-    /// moved, or `key` has just arrived and its holder reads the slot's entry ([`ClaimKey::reads`]).
-    /// An unbound slot stays so until the answer moves its mark. A stale `id` owes nothing.
+    /// `key` claims `id`'s watch with `mask`, which stands as long as the claim does: one made again
+    /// is made with the same. Returns whether the sensor is owed a word of the slot: it held no claim
+    /// or is unbound, no claim there asked for a class of `mask`, or `key` has just arrived and its
+    /// holder reads the slot's entry ([`ClaimKey::reads`]). An unbound slot stays so until the answer
+    /// moves its mark. A stale `id` owes nothing.
     #[must_use]
     pub(crate) fn claim(&mut self, id: ResourceId, key: ClaimKey, mask: ClassSet) -> bool {
         let bound = self.is_bound(id);
         let Some(resource) = self.resources.get_mut(id) else {
             return false;
         };
-        // The union a bound watch was registered for: none where the slot held no claim or is
-        // unbound, which this claim then asks for.
-        let held = bound.then(|| resource.events_union());
+        let widens = !resource.asks_for(mask);
         let arrived = resource.claims.insert(key, mask).is_none();
         // Another claim's watch may be on an object the name no longer holds, its departure still
         // to be told, and only a bind compares the two: a claim whose holder reads the entry asks
         // for itself, so the read follows a watch on the object the name holds.
-        held != Some(resource.events_union()) || arrived && key.reads()
+        !bound || widens || arrived && key.reads()
     }
 
     /// `key` lets go of `id`'s watch. Returns whether the sensor is owed a word of the slot: no claim
-    /// is left, and the watch goes, whatever object it is on; or the union narrowed on a bound slot,
-    /// and the watch is asked for with it. A key `id` does not hold, or a stale `id`, owes nothing.
+    /// is left, and the watch goes, whatever object it is on; or none left asks for a class `key`
+    /// did, on a bound slot, and the watch is asked for with the narrower union. A key `id` does
+    /// not hold, or a stale `id`, owes nothing.
     #[must_use]
     pub(crate) fn release(&mut self, id: ResourceId, key: ClaimKey) -> bool {
         let Some(resource) = self.resources.get_mut(id) else {
             return false;
         };
-        let held = resource.events_union();
-        if resource.claims.remove(&key).is_none() {
+        let Some(mask) = resource.claims.remove(&key) else {
             return false;
-        }
+        };
         if !resource.is_claimed() {
             // A departure was said of the watch this lets go; a refusal, the slot's last answer,
             // stands.
@@ -173,7 +172,7 @@ impl Tree {
         }
         // An unbound slot is asked again by a claim that arrives, never by a narrowing: a refused
         // watch is not retried, and a departure's own releases would ask at a name holding nothing.
-        resource.events_union() != held && !self.unbound.contains_key(&id)
+        !resource.asks_for(mask) && !self.unbound.contains_key(&id)
     }
 
     /// An answer put `id`'s watch on the object under its name, of `kind`: the slot is bound, and
@@ -385,6 +384,7 @@ mod tests {
     use super::{ClaimKey, Resource, Tree};
     use crate::testkit::PRESSURE;
     use proptest::prelude::*;
+    use specter_core::testkit::key;
     use specter_core::{AttachPath, ClassSet, ResourceKind, WatchFailure, WatchId};
     use std::path::PathBuf;
 
@@ -435,19 +435,19 @@ mod tests {
         assert!(tree.claim(resource, prefix, none), "a refused slot");
     }
 
-    /// A claim asks where the union moves, its own mask replaced in it.
+    /// A claim asks for a class no claim there asks for, and by no class that others do between them.
     #[test]
-    fn a_claim_asks_where_the_union_moves() {
+    fn a_claim_asks_for_a_class_no_other_does() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let watch = WatchId::default();
-        let (anchor, prefix) = (ClaimKey::Anchor(watch), ClaimKey::Prefix(watch));
-        let union = |tree: &Tree| tree.get(resource).map(Resource::events_union);
-        let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
-        assert!(tree.claim(resource, prefix, ClassSet::STRUCTURE));
-        assert_eq!(union(&tree), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
-        assert!(tree.claim(resource, prefix, ClassSet::CONTENT));
-        assert_eq!(union(&tree), Some(ClassSet::CONTENT));
+        let [first, second, third] = [1, 2, 3].map(|number| ClaimKey::Prefix(key(number)));
+        let _ = tree.claim(resource, first, ClassSet::STRUCTURE);
+        assert!(tree.claim(resource, second, ClassSet::STRUCTURE | ClassSet::CONTENT));
+        let union = tree.get(resource).map(Resource::events_union);
+        assert_eq!(union, Some(ClassSet::STRUCTURE | ClassSet::CONTENT));
+        let _ = tree.claim(resource, third, ClassSet::METADATA);
+        let fourth = ClaimKey::Prefix(key(4));
+        assert!(!tree.claim(resource, fourth, ClassSet::STRUCTURE | ClassSet::METADATA));
     }
 
     /// A claim whose holder reads the slot's entry asks when it arrives, whatever stands: an anchor's

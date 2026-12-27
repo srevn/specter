@@ -101,9 +101,8 @@ impl<'s> Turn<'s> {
         self.tree
     }
 
-    /// The watch claims `resource`'s watch with `mask`, in the role `key` names, in place of what
-    /// it claimed there before. The sensor is owed a word of the slot, by that claim, where
-    /// [`Tree::claim`] says so.
+    /// The watch claims `resource`'s watch with `mask`, in the role `key` names. The sensor is owed
+    /// a word of the slot, by that claim, where [`Tree::claim`] says so.
     pub(super) fn claim(
         &mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey, mask: ClassSet,
     ) {
