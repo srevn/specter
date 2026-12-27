@@ -96,7 +96,8 @@ counted until they end.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds, the two on its config file among them.
 On macOS and FreeBSD each holds a file descriptor, and the share is what
-the open-file limit leaves them: past it a watch is refused, and `show`'s
+the open-file limit leaves them: past it a watch is refused
+([what then goes unheard](configuration.md#events)), and `show`'s
 `unwatched` says which watch went without. On Linux the line says the
 count alone: the kernel's `max_user_watches` is the limit there.
 
@@ -175,8 +176,8 @@ each wakes the watch for, and what a mask without `structure` or `content`
 reads, is in [configuration.md](configuration.md#events). `unwatched`
 counts the entries refused a kernel watch — at the daemon's limit of
 descriptors or watches, or on an entry it may not read — and names the
-first three: a change in one alone wakes nothing, and is found the next
-time something else wakes the watch.
+first three: what is written or made in one wakes nothing by itself, and is
+found the next time something else wakes the watch.
 
 ### `disable <name>`
 
@@ -371,8 +372,9 @@ it `show` says what the watch waits for.
   ([configuration.md](configuration.md#when-a-watch-runs)).
 - **`parked`** — a refusal stopped the watch for now: its path's read was
   denied, the kernel refused a watch on its path or on the directory it
-  would wait in, or a directory on the way may not be searched. It waits
-  in the nearest directory above that takes a watch, which `show` names
+  would wait in, as it does [past the limit](configuration.md#events), or a
+  directory on the way may not be searched. It waits in the nearest
+  directory above that takes a watch, which `show` names
   (`resumes at a change in <directory>`), and in none where every
   directory up to `/` refuses. An entry made or removed in that directory
   resumes it, as do `specter reload` and a SIGHUP, `disable` and `enable`,

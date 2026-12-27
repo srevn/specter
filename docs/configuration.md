@@ -138,20 +138,37 @@ and keeps a share of it for watches, which `status`'s `kernel` line
 counts; where the limit leaves no share, it says so at start and every
 watch parks. On FreeBSD a watch also keeps its volume busy: `disable` it
 before an unmount, or unmount by force. On Linux each is an inotify watch,
-bounded by the kernel's `fs.inotify.max_user_watches`; a file's names share
-one. A watch the kernel refuses at an entry of a tree is not asked again
-while the entry stays, but by `disable` and `enable`; one refused at a
-watch's own path, or at a directory on the way to it, is asked again at each
-change beside it. The daemon warns at its first refusal for want of a
-resource, once, and `show`'s `unwatched` counts the entries refused, watch
-by watch.
+bounded by the kernel's `fs.inotify.max_user_watches`, which every program
+of the same user spends; a file's names share one. A watch the kernel
+refuses at an entry of a tree is not asked again while the entry stays, but
+by `disable` and `enable`; one refused at a watch's own path, or at a
+directory on the way to it, is asked again at each change beside it. The
+daemon warns at its first refusal for want of a resource, once, and `show`'s
+`unwatched` counts the entries refused, watch by watch.
+
+**Past the limit.** Directories take their kernel watches before files.
+Where the limit has room for a watch's directories and not for all its
+files, its `structure` is heard whole, every entry made, deleted or renamed,
+an editor's atomic save among them; what it misses is a write in place to a
+file that went without. Once the limit is reached, what comes later goes
+without:
+
+- what is made in a directory made since is not heard;
+- a watch a reload adds, a path that appears or comes back, and a pattern's
+  new match park ([States](control.md#states)).
+
+Several watches share the limit: the first to read its tree takes what it
+needs, and may leave another's directories without. To have more heard,
+`exclude` what no run needs, set `events = ["structure"]`, which puts no
+watch on a file, or raise the limit and start the daemon again.
 
 **A change nothing hears is found later.** Without `structure`, a file
 or a directory made, a directory renamed, or an empty one removed wakes
 nothing — `content` still hears a file's own deletion and rename, but
 not a write to a file made unheard, until the watch has found the file —
 and without `content`, a write wakes nothing. On any mask, neither does
-a change at an entry whose kernel watch was refused. Such a change is
+a change at an entry whose kernel watch was refused, but for its deletion,
+rename or replacement where its directory holds one. Such a change is
 not lost: the next time something the watch hears wakes it, its read
 finds the change, and it is in that run's lists. A mask that leaves out
 `structure` or `content` so costs a read of the whole tree each time the

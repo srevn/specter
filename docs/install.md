@@ -74,6 +74,12 @@ they share a common reload contract:
 - **A daemon killed outright** — a crash or `kill -9` skips the daemon's
   own stop of its commands: systemd stops them with the service; under
   launchd and on FreeBSD each runs on to its own end.
+- **Open files, on macOS** — the daemon may open as many as the kernel
+  allows one process (`kern.maxfilesperproc`), and keeps one open for each
+  entry it watches. On a Mac of 64 GB or more, one that watches some 200,000
+  entries holds most of what the kernel has for every program
+  (`kern.maxvnodes`), and another program may then fail to open a file
+  (*Too many open files in system*).
 - **Logs** — go to the supervisor's journal (systemd), the configured
   `StandardErrorPath` (launchd), or the file in `command_args -o ...`
   (FreeBSD). Where the config's [`[log]`](configuration.md#log) names a
