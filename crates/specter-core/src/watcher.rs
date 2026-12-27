@@ -218,7 +218,7 @@ crate::words!(Departure { Removed: "removed", Renamed: "renamed", Revoked: "revo
 ///
 /// A mask is told as its classes' words, in [`Self::WORDS`]' order (`["structure", "content"]`),
 /// and is read back from that list alone: each class once, in that order.
-#[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Copy, Clone, Default, Eq, PartialEq)]
 pub struct ClassSet(u8);
 
 impl ClassSet {
