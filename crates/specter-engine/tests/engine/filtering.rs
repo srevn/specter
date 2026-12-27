@@ -14,8 +14,8 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
 
-/// A mask that hears a file's content watches each file its first read lists, under the mask, beside
-/// the anchor and its parent.
+/// A mask that hears a file's content watches each file its first read lists, for that alone, all
+/// of the mask a file can say, beside the anchor and its parent.
 #[test]
 fn default_subtree_root_watches_each_file() {
     let mut harness = Harness::new(["/src/file.txt"]);
@@ -23,7 +23,7 @@ fn default_subtree_root_watches_each_file() {
     harness.read("build");
 
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/file.txt"]);
-    assert_eq!(harness.watcher().watched("/src/file.txt"), Some(DEFAULT_EVENTS));
+    assert_eq!(harness.watcher().watched("/src/file.txt"), Some(ClassSet::CONTENT));
 }
 
 /// A mask that hears listings alone watches no file, and lets each directory go past the files beside
@@ -110,17 +110,17 @@ fn a_waiting_watchs_prefix_is_watched_for_structure_only() {
     assert_eq!(harness.watcher().watched("/tmp"), Some(ClassSet::STRUCTURE));
 }
 
-/// An anchor's departure passes a mask that does not hear it: a `content` watch of a directory loses
-/// its anchor to its removal all the same, and drops the departure of the directory in it, removed
-/// first. The anchor's watch is let go with each its view held, the view goes and the baseline stays,
-/// and the watch waits for its anchor in its directory, whose watch it keeps.
+/// An anchor's departure passes a mask that does not hear it: a `metadata` watch of a directory loses
+/// its anchor to its removal all the same, and drops the departure of the file in it, removed first.
+/// The anchor's watch is let go with each its view held, the view goes and the baseline stays, and
+/// the watch waits for its anchor in its directory, whose watch it keeps.
 #[test]
 fn anchor_departure_bypasses_filter_for_narrow_mask() {
-    let mut harness = Harness::new(["/p/watched-dir/subdir/"]);
-    harness.attach(request("watch", "/p/watched-dir", ClassSet::CONTENT));
+    let mut harness = Harness::new(["/p/watched-dir/file"]);
+    harness.attach(request("watch", "/p/watched-dir", ClassSet::METADATA));
     harness.read("watch");
     let found = harness.watch("watch").baseline().clone();
-    assert_eq!(harness.watcher().held(), ["/p", "/p/watched-dir", "/p/watched-dir/subdir"]);
+    assert_eq!(harness.watcher().held(), ["/p", "/p/watched-dir", "/p/watched-dir/file"]);
 
     let removed = harness.edit(|disk| disk.remove("/p/watched-dir"));
 
@@ -128,7 +128,7 @@ fn anchor_departure_bypasses_filter_for_narrow_mask() {
         Diagnostic::EventClassDropped { path, .. } => Some(path.clone()),
         _ => None,
     });
-    assert_eq!(dropped.collect::<Vec<_>>(), [path("/p/watched-dir/subdir")], "not the anchor's");
+    assert_eq!(dropped.collect::<Vec<_>>(), [path("/p/watched-dir/file")], "not the anchor's");
     let watch = harness.watch("watch");
     let waiting = StateAccount::Pending {
         awaits: "watched-dir".into(),
@@ -353,7 +353,7 @@ fn seed_failed_releases_anchor_watch() {
 #[test]
 fn idle_detach_reaps_and_lets_every_watch_go() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a.rs"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
+    harness.attach(request("build", "/src", DEFAULT_EVENTS));
     harness.read("build");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a.rs", "/src/subdir"]);
     let build = harness.watch("build").reference();
@@ -365,11 +365,11 @@ fn idle_detach_reaps_and_lets_every_watch_go() {
 }
 
 /// The read after a run that finds its anchor gone loses it: each watch its view held is let go with
-/// the anchor's, and the watch waits for its anchor under `/`. A mask that hears no listing reads
-/// the whole tree after every run, whatever the run left.
+/// the anchor's, one in a directory it holds none on too, and the watch waits for its anchor under
+/// `/`. A mask that hears no listing reads the whole tree after every run, whatever the run left.
 #[test]
 fn rebase_vanished_lets_its_views_watches_go() {
-    let mut harness = Harness::new(["/src/subdir/", "/src/a.rs"]);
+    let mut harness = Harness::new(["/src/subdir/b.rs", "/src/a.rs"]);
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     harness.edit(|disk| disk.write("/src/a.rs", 1));
@@ -393,7 +393,7 @@ fn rebase_vanished_lets_its_views_watches_go() {
 fn one_watchs_reap_leaves_the_other_its_watches() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
     for name in ["P", "Q"] {
-        harness.attach(request(name, "/src", ClassSet::CONTENT));
+        harness.attach(request(name, "/src", DEFAULT_EVENTS));
         harness.read(name);
     }
     harness.edit(|disk| disk.write("/src/a", 1));
@@ -415,14 +415,14 @@ fn one_watchs_reap_leaves_the_other_its_watches() {
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
-/// Two watches of one directory, of a `content` and a `metadata` mask, share the watch of a directory
-/// in it. Removed, and read before its departure is heard, it is let go claim by claim: the content
+/// Two watches of one directory, of a `content` and a `metadata` mask, share the watch of a file in
+/// it. Removed, and read before its departure is heard, it is let go claim by claim: the content
 /// watch's read, which finds it gone, gives back its own claim alone, so the watch is asked for again
 /// under the other's mask, and that bind, finding nothing, tells the metadata watch, whose look reads
 /// the listing that held it, its own name holding nothing to read, and whose read then lets it go.
 #[test]
-fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
-    let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
+fn a_shared_file_removed_unheard_is_let_go_claim_by_claim() {
+    let mut harness = Harness::new(["/src/gone", "/src/a"]);
     for (name, events) in [("content", ClassSet::CONTENT), ("metadata", ClassSet::METADATA)] {
         harness.attach(request(name, "/src", events));
         harness.read(name);
@@ -430,12 +430,12 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
     let metadata = harness.watch("metadata").id();
     harness.edit(|disk| disk.write("/src/a", 1));
     harness.advance_to_read("content");
-    harness.disk_mut().remove("/src/subdir");
+    harness.disk_mut().remove("/src/gone");
     let asked = harness.watcher().asks().len();
 
     let released = harness.read("content");
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/src/subdir"], "the narrowed union's ask");
+    assert_eq!(harness.watcher().asks()[asked..], ["/src/gone"], "the narrowed union's ask");
     assert!(
         released.diagnostics.iter().any(|line| matches!(
             line,
@@ -448,7 +448,7 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
     harness.advance_to_read("metadata");
     assert_eq!(chains(&harness, "metadata"), [Path::new("/src")], "read at the listing it left");
     harness.conclude("metadata");
-    assert_eq!(harness.watcher().watched("/src/subdir"), None, "and whose read lets it go");
+    assert_eq!(harness.watcher().watched("/src/gone"), None, "and whose read lets it go");
 }
 
 /// A watched directory's departure, heard at its own watch, is read at the listing that held it, as

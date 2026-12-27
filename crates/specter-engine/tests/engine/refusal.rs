@@ -51,7 +51,7 @@ fn refusals(out: &StepOutput) -> Vec<LossyPath> {
 /// its anchor's directory, where it stood. Its detach then reaps it, letting that stand go.
 #[test]
 fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
-    let mut harness = Harness::new(["/src/b/"]);
+    let mut harness = Harness::new(["/src/b"]);
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     let build = harness.watch("build").reference();
@@ -592,14 +592,13 @@ fn a_refused_entry_that_leaves_and_returns_as_itself_is_asked_for_again() {
 /// An outer watch's first read widens what an inner watch's anchor and one of its files are watched
 /// for, in one step; the kernel refuses the anchor's. Its answer parks the inner watch, which lets
 /// its claim on the file go before the file's turn: the file is asked for once, for the union the
-/// Tree holds then, what the outer watch asks alone.
+/// Tree holds then, what the outer watch hears of a file alone.
 #[test]
 fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
-    let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
     let mut harness = Harness::new(["/p/w/f"]);
     harness.attach(request("inner", "/p/w", DEFAULT_EVENTS));
     harness.read("inner");
-    harness.attach(request("outer", "/p", outer_mask));
+    harness.attach(request("outer", "/p", ClassSet::STRUCTURE | ClassSet::METADATA));
     harness.refuse_next("/p/w", PRESSURE);
     let asked = harness.watcher().asks().len();
 
@@ -607,5 +606,5 @@ fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w", "/p/w/f"]);
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
-    assert_eq!(harness.watcher().watched("/p/w/f"), Some(outer_mask));
+    assert_eq!(harness.watcher().watched("/p/w/f"), Some(ClassSet::METADATA));
 }

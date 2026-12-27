@@ -33,8 +33,8 @@ pub(crate) enum ClaimKey {
     /// a step's round alone. Mask is `STRUCTURE`.
     Prefix(WatchId),
     /// The watch's view lists the entry at this Resource, below its anchor, and the commit that
-    /// showed it asked for this slot's watch. Mask is the watch's, or no class for a mount point,
-    /// which is watched for its departure alone.
+    /// showed it asked for this slot's watch. Mask is the classes of the watch's that the entry can
+    /// say, or none for a mount point, which is watched for its departure alone.
     Entry(WatchId),
 }
 
@@ -123,7 +123,8 @@ impl Resource {
     /// its step ends, and each holder that lets go of one reaps it.
     ///
     /// No one of the three stands for the others: a Pending watch's anchor is held by the watch alone
-    /// until its path is on disk, and a slot between that anchor and its prefix by its child alone.
+    /// until its path is on disk, and by its child alone a slot between that anchor and its prefix,
+    /// or that of a directory whose files a view claims under a mask that hears no listing.
     #[must_use]
     pub(super) fn is_held(&self) -> bool {
         !self.children.is_empty() || !self.anchored.is_empty() || !self.claims.is_empty()

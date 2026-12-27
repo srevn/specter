@@ -81,17 +81,20 @@ fn a_listing_that_answers_a_file_anchors_stat_is_loud_in_debug() {
     harness.answer("fmt", proven(dir_snapshot(&[])));
 }
 
-/// A Seed's first read watches what it lists from its answer: under a mask that hears nothing, each
-/// directory, and no file.
+/// A Seed's first read watches what it lists from its answer: under a mask that hears both, each
+/// directory and each file, and no directory under one that hears no listing.
 #[test]
 fn seed_burst_descendants_watched_via_first_probe() {
-    let mut harness = Harness::new(["/src/foo.rs", "/src/bar/"]);
-    harness.attach(anchor_request("build", "/src"));
-    let asked = harness.watcher().asks().len();
+    let watched = ["/src/bar", "/src/foo.rs"];
+    for (events, watched) in [(DEFAULT_EVENTS, &watched[..]), (ClassSet::CONTENT, &watched[1..])] {
+        let mut harness = Harness::new(["/src/foo.rs", "/src/bar/"]);
+        harness.attach(request("build", "/src", events));
+        let asked = harness.watcher().asks().len();
 
-    harness.read("build");
+        harness.read("build");
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/src/bar"], "the directory's watch alone");
+        assert_eq!(harness.watcher().asks()[asked..], *watched, "{events:?}");
+    }
 }
 
 /// A read's answer is committed before it is judged: one that concludes nothing, showing an entry
@@ -148,7 +151,7 @@ fn a_file_carried_across_a_directory_swap_keeps_its_watch() {
     let fired = harness.conclude("w");
 
     assert_eq!(harness.watcher().asks()[asked..], ["/w/d"]);
-    assert_eq!(harness.watcher().watched("/w/d/f"), Some(DEFAULT_EVENTS));
+    assert_eq!(harness.watcher().watched("/w/d/f"), Some(ClassSet::CONTENT));
     assert_eq!(fired.effects.len(), 1, "another directory runs: {:?}", fired.diagnostics);
 }
 

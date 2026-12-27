@@ -94,8 +94,8 @@ impl MatchSet {
     /// One level of [`Self::resolve`]: `listing` is listed at `dir`, the baseline holds `prior` for
     /// it, what it lists enters as `entry`, and its entries are matches at `depth` one.
     ///
-    /// Panics where the Tree holds no slot for a directory the view lists, which its watch's claim
-    /// there holds.
+    /// Panics where the Tree holds no slot for a directory the view lists: a chain is walked under
+    /// a mask that hears listings, so its watch claims each it lists.
     fn resolve_level(
         &mut self, tree: &Tree, dir: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
         entry: MintEntry, depth: u32,
@@ -127,11 +127,11 @@ impl MatchSet {
             };
             match child {
                 DirChild::Covered(below) => {
-                    let dir = tree.find(dir, name).expect("a directory the view lists is claimed");
+                    let dir = tree.find(dir, name).expect("a chain claims each directory it lists");
                     self.resolve_level(tree, dir, below, prior, entry, depth - 1);
                 }
                 DirChild::Denied(_) => {
-                    let above = tree.path_of(dir).expect("a directory the view lists is claimed");
+                    let above = tree.path_of(dir).expect("a chain claims each directory it lists");
                     self.unlisted.insert(Arc::from(above.join(name.as_str())), entry);
                 }
                 DirChild::Uncovered(_) => {}

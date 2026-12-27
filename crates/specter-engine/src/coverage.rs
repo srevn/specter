@@ -402,7 +402,7 @@ mod tests {
     /// Which watches an event at a slot reaches, read off an engine.
     mod covering_watches {
         use super::*;
-        use specter_core::{ProbeFailure, ProbeOutcome};
+        use specter_core::{ClassSet, ProbeFailure, ProbeOutcome};
 
         /// An event at a slot reaches each watch whose scan takes the slot, at the class the scan
         /// gives it: `listed` lists the entries of `/p` alone, so `d` is its boundary and `x`, under
@@ -412,7 +412,9 @@ mod tests {
         fn a_slot_is_covered_by_the_scans_of_the_watches_that_hold_their_anchor() {
             let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let listed = WatchRequest { scan, ..anchor_request("listed", "/p") };
-            let mut harness = at_rest(["/p/d/x/"], [anchor_request("whole", "/p"), listed]);
+            let whole =
+                WatchRequest { events: ClassSet::STRUCTURE, ..anchor_request("whole", "/p") };
+            let mut harness = at_rest(["/p/d/x/"], [whole, listed]);
             harness.attach(anchor_request("denied", "/p/d/x"));
             harness.answer("denied", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
 

@@ -1013,24 +1013,28 @@ fn a_removal_its_listing_alone_says_is_told_to_whoever_leans_on_the_name() {
 }
 
 /// An outer watch refused its read, a directory above its path closed, lets its view go and has found
-/// nothing of the names in it: `inner`, which waits in one of its directories, is asked for nothing
-/// there, where the ask would be refused too and park it.
+/// nothing of the names in it, whatever it hears: `inner`, which waits in one of its directories,
+/// is asked for nothing there, where the ask would be refused too and park it.
 #[test]
 fn an_outer_watch_refused_its_tree_leaves_a_watch_waiting_in_it_where_it_stands() {
-    let mut harness = Harness::new(["/p/a/b/"]);
-    harness.attach(request("outer", "/p/a", ClassSet::STRUCTURE));
-    harness.read("outer");
-    harness.attach(request("inner", "/p/a/b/w", DEFAULT_EVENTS));
-    harness.edit(|disk| {
-        disk.create("/p/a/f");
-        disk.close("/p");
-    });
-    harness.advance_to_read("outer");
+    for events in [DEFAULT_EVENTS, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA] {
+        let mut harness = Harness::new(["/p/a/b/", "/p/a/f"]);
+        harness.attach(request("outer", "/p/a", events));
+        harness.read("outer");
+        harness.attach(request("inner", "/p/a/b/w", DEFAULT_EVENTS));
+        harness.edit(|disk| {
+            disk.create("/p/a/g");
+            disk.write("/p/a/f", 1);
+            disk.chmod("/p/a/f");
+            disk.close("/p");
+        });
+        harness.advance_to_read("outer");
 
-    harness.read("outer");
+        harness.read("outer");
 
-    assert_eq!(harness.watch("outer").label(), StateLabel::Parked);
-    let waiting =
-        StateAccount::Pending { awaits: "w".into(), under: path("/p/a/b"), unwatchable: None };
-    assert_eq!(harness.watch("inner").state(harness.now()), waiting);
+        assert_eq!(harness.watch("outer").label(), StateLabel::Parked, "{events:?}");
+        let waiting =
+            StateAccount::Pending { awaits: "w".into(), under: path("/p/a/b"), unwatchable: None };
+        assert_eq!(harness.watch("inner").state(harness.now()), waiting, "{events:?}");
+    }
 }

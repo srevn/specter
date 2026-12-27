@@ -6,7 +6,7 @@ use crate::watch::state::{HeldAnchor, PathSet, TreeSnapshot, diff_tree};
 use crate::watch::turn::Turn;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClassSet, Diff, DirChild, DirSnapshot, EntryPath, ResourceId, ResourceKind,
+    ChildEntry, ClassSet, Diff, DirChild, DirSnapshot, EntryKind, EntryPath, ResourceId,
 };
 
 /// What a commit moved in its watch's view, at its walk's root: what the view held there, and what
@@ -78,34 +78,36 @@ impl HeldAnchor {
     }
 }
 
-/// The classes the kernel watch on `entry`, which `listing` holds, is asked with by a watch whose
-/// mask is `events`, where the entry holds one: the mask for a directory the walk listed, and for a
-/// regular file where the mask hears files. A mount point — a directory the walk did not list, on
-/// another device than `listing` — is watched for its departure alone, under a mask that hears one
-/// (`structure`): on Linux its own watch is the one an unmount raises a note on. Nothing else holds
-/// a watch: a symlink or a special file ([`ResourceKind::try_from`]), a directory the walk could
-/// not read, or a boundary on its listing's device, whose coming and going its listing's watch
-/// reports.
+/// The classes the kernel watch on `entry`, which `listing` holds, is asked for by a watch whose
+/// mask is `events`: those of the mask that the entry's own watch can say ([`ClassSet`]), `content`
+/// and `metadata` of a regular file, `structure` of a directory the walk listed. `None` where the
+/// mask holds none of them, and no watch is asked for: all it would say is that the entry left its
+/// name, which is of a class the mask lacks too.
+///
+/// A mount point — a directory the walk did not list, on another device than `listing` — is watched
+/// for its departure alone, under a mask that hears one (`structure`): on Linux its own watch is
+/// the one an unmount raises a note on. Nothing else holds a watch: a symlink or a special file, a
+/// directory the walk could not read, or a boundary on its listing's device, whose coming and going
+/// its listing's watch reports.
 fn watched_as(events: ClassSet, listing: &DirSnapshot, entry: &ChildEntry) -> Option<ClassSet> {
+    let asked = |classes| events.intersects(classes).then_some(events & classes);
     match entry {
-        ChildEntry::Leaf(leaf) => {
-            let regular = matches!(ResourceKind::try_from(leaf.kind()), Ok(ResourceKind::File));
-            // A file's own watch says its content and its metadata; its coming and going is its
-            // directory's.
-            (regular && events.intersects(ClassSet::CONTENT | ClassSet::METADATA)).then_some(events)
+        ChildEntry::Leaf(leaf) if leaf.kind() == EntryKind::File => {
+            asked(ClassSet::CONTENT | ClassSet::METADATA)
         }
-        ChildEntry::Dir(DirChild::Covered(_)) => Some(events),
+        ChildEntry::Dir(DirChild::Covered(_)) => asked(ClassSet::STRUCTURE),
         ChildEntry::Dir(DirChild::Uncovered(fs_id)) => {
             let mount = fs_id.device() != listing.root_metadata().fs_id().device();
             (mount && events.contains(ClassSet::STRUCTURE)).then_some(ClassSet::EMPTY)
         }
-        ChildEntry::Dir(DirChild::Denied(_)) => None,
+        ChildEntry::Leaf(_) | ChildEntry::Dir(DirChild::Denied(_)) => None,
     }
 }
 
 /// Claim the kernel watch of each entry `listing` holds that takes one ([`watched_as`]), `names`
 /// being those that lead from the anchor to the listing's directory: an entry that takes none takes
-/// no slot ([`Turn::claim_entry`]). Inverse of [`release_listed`].
+/// no slot, but for a directory on the way to one that does ([`Turn::claim_entry`]). Inverse of
+/// [`release_listed`].
 fn claim_listed<'a>(listing: &'a DirSnapshot, names: &mut Vec<&'a str>, turn: &mut Turn<'_>) {
     for (name, entry) in listing.entries() {
         names.push(name);
@@ -212,7 +214,7 @@ mod tests {
     use super::Commit;
     use crate::Engine;
     use crate::step::Step;
-    use crate::testkit::{Harness, PRESSURE, anchor_request, asks};
+    use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
     use crate::tree::ClaimKey;
     use crate::watch::state::{HeldAnchor, PathSet, TreeSnapshot};
     use smallvec::smallvec;
@@ -272,13 +274,13 @@ mod tests {
         use super::*;
         use specter_core::testkit::denied;
 
-        /// A first read claims each entry that holds a watch, in the listing that holds it, at a
-        /// slot of its own made in the listing's order, and takes a slot for no other: none of
-        /// `locked`, a directory the walk could not read, the FIFO `p` and the symlink `z` holds a
-        /// watch.
+        /// A first read claims each entry for the classes of the mask it can say, in the listing
+        /// that holds it, at a slot of its own made in the listing's order, and takes a slot for no
+        /// other but a directory on the way to one. None of `locked`, a directory the walk could
+        /// not read, the FIFO `p` and the symlink `z` says any; nor, to a mask that hears no listing,
+        /// does `empty`.
         #[test]
         fn a_first_read_takes_a_slot_for_each_entry_it_claims_and_no_other() {
-            let (mut engine, watch) = holding(ClassSet::CONTENT);
             let d = covered_at(
                 2,
                 &[
@@ -290,33 +292,46 @@ mod tests {
                 100,
                 &[
                     ("d", d),
-                    ("h", leaf(EntryKind::File, 6)),
-                    ("locked", denied(7)),
-                    ("p", leaf(EntryKind::Special, 8)),
-                    ("z", leaf(EntryKind::Symlink, 9)),
+                    ("empty", covered_at(6, &[])),
+                    ("h", leaf(EntryKind::File, 7)),
+                    ("locked", denied(8)),
+                    ("p", leaf(EntryKind::Special, 9)),
+                    ("z", leaf(EntryKind::Symlink, 10)),
                 ],
             );
+            let (dir, file) = (ClassSet::STRUCTURE, ClassSet::CONTENT | ClassSet::METADATA);
+            // Each that can say a class, in the listing's order.
+            let entries = [
+                ("d", dir),
+                ("d/e", dir),
+                ("d/e/f", file),
+                ("d/g", file),
+                ("empty", dir),
+                ("h", file),
+            ];
+            for (events, on_the_way) in [(dir | file, 0), (dir, 0), (file, 2)] {
+                let (mut engine, watch) = holding(events);
 
-            let step = hold(&mut engine, watch, answer);
+                let step = hold(&mut engine, watch, answer.clone());
 
-            let claimed = ["d", "d/e", "d/e/f", "d/g", "h"]
-                .map(|relative| slot(&engine, watch, relative).expect("the entry's slot"));
-            assert_eq!(
-                asks(&engine.tree, &step),
-                claimed.map(|slot| (slot, Some(ClassSet::CONTENT))),
-                "each asked for, by the slot it took"
-            );
-            assert_eq!(
-                engine.tree.len(),
-                2 + claimed.len(),
-                "`/` and `/root`, and no other beside them"
-            );
+                let slot = |relative| slot(&engine, watch, relative).expect("the entry's slot");
+                let claimed: Vec<_> = entries
+                    .iter()
+                    .filter(|&&(_, classes)| events.contains(classes))
+                    .map(|&(relative, classes)| (slot(relative), Some(classes)))
+                    .collect();
+                assert_eq!(asks(&engine.tree, &step), claimed, "{events:?}: by the slot each took");
+                assert_eq!(
+                    engine.tree.len(),
+                    2 + claimed.len() + on_the_way,
+                    "{events:?}: `/` and `/root`, and no other beside them"
+                );
+            }
         }
 
-        /// A listed directory is asked for at the watch's mask; a mount point — a directory its
-        /// answer does not list, on another device than the listing that holds it — at no class,
-        /// and only under a mask that hears its departure; and a boundary on its listing's device
-        /// not at all.
+        /// A mount point — a directory its answer does not list, on another device than the listing
+        /// that holds it — is asked for at no class, beside a listed directory at its own, and only
+        /// under a mask that hears it depart; and a boundary on its listing's device not at all.
         #[test]
         fn watches_a_mount_point_for_its_departure_alone() {
             let answer = listing(
@@ -327,16 +342,15 @@ mod tests {
                     ("rim", uncovered(4)),
                 ],
             );
-            for (events, mount) in
-                [(ClassSet::STRUCTURE, Some(ClassSet::EMPTY)), (ClassSet::CONTENT, None)]
-            {
+            let watched = [("listed", ClassSet::STRUCTURE), ("mount", ClassSet::EMPTY)];
+            for (events, watched) in [(DEFAULT_EVENTS, &watched[..]), (ClassSet::CONTENT, &[])] {
                 let (mut engine, watch) = holding(events);
 
                 let step = hold(&mut engine, watch, answer.clone());
 
                 let slot = |name| slot(&engine, watch, name).expect("a slot the answer lists");
-                let mut asked = vec![(slot("listed"), Some(events))];
-                asked.extend(mount.map(|mask| (slot("mount"), Some(mask))));
+                let asked: Vec<_> =
+                    watched.iter().map(|&(name, mask)| (slot(name), Some(mask))).collect();
                 assert_eq!(asks(&engine.tree, &step), asked, "{events:?}");
             }
         }
@@ -355,7 +369,7 @@ mod tests {
         /// and its ask, once, in the listing that holds it, and the Tree holds no other slot.
         #[test]
         fn a_move_into_a_created_directory_claims_each_entry_once() {
-            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            let (mut engine, watch) = holding(DEFAULT_EVENTS);
             let view = listing(100, &[("held", covered_at(2, &[("x", leaf(EntryKind::File, 3))]))]);
             hold(&mut engine, watch, view);
 
@@ -394,6 +408,27 @@ mod tests {
             let claimed: BTreeMap<_, _> =
                 step.asks.into_iter().filter(|(_, askers)| !askers.is_empty()).collect();
             assert_eq!(claimed, slots.into_iter().map(|slot| (slot, smallvec![claim])).collect());
+        }
+
+        /// Under a mask that hears no listing a directory is claimed for nothing, and has a slot
+        /// for as long as an entry below it is claimed: made by a commit rooted there, with the
+        /// file's it stands by, and gone as the file goes.
+        #[test]
+        fn a_directory_no_claim_holds_stands_by_the_files_below_it() {
+            let (mut engine, watch) = holding(ClassSet::CONTENT);
+            hold(&mut engine, watch, listing(100, &[("d", covered_at(2, &[]))]));
+            assert_eq!(slot(&engine, watch, "d"), None, "nothing in it is claimed");
+
+            let made = listing(2, &[("f", leaf(EntryKind::File, 3))]);
+            let (_, step) = commit(&mut engine, watch, "d", &made);
+
+            let file = slot(&engine, watch, "d/f").expect("the file's slot");
+            assert_eq!(asks(&engine.tree, &step), [(file, Some(ClassSet::CONTENT))]);
+
+            let (_, step) = commit(&mut engine, watch, "d", &listing(2, &[]));
+
+            assert_eq!(asks(&engine.tree, &step), [(file, None)]);
+            assert_eq!(slot(&engine, watch, "d"), None, "its slot went with the file's");
         }
 
         /// A bind can place a shared slot's watch anew on a directory between this watch's claim

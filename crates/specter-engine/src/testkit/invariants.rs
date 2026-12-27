@@ -4,23 +4,26 @@ use crate::Engine;
 use crate::coverage::is_held;
 use crate::tree::{ClaimKey, Resource};
 use crate::watch::HeldAnchor;
-use specter_core::{ChildEntry, DirChild, ResourceId, ScanPath, listing_at};
-use std::collections::BTreeSet;
+use specter_core::{
+    ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, ResourceId, ScanPath, WatchId,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
+use std::path::{Path, PathBuf};
 
 /// Panics, naming the breach, as a step left `engine` with:
 /// - a claim on a slot's watch that is not where its watch says:
 ///   - any claim, under a number the registry lacks: it outlives its watch;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
-///   - an entry's, on one its watch's view does not list;
-/// - a directory below an anchor that its watch's view lists as read, and that watch does not claim;
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
 /// - a watch that stands on a directory it claims no watch on: no note there would have it look down
 ///   its path again;
 /// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
 ///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
+/// - a watch whose claims on entries are not those its view takes (`entry_claims`): one on an entry
+///   the view does not list, an entry it lists left unclaimed, or one claimed for other classes;
 /// - a draining watch whose burst runs nothing (`WatchState::holds_ancestors_as`): what drains has
 ///   a run held back, and an `absorb` rests the watch whose burst it takes in;
 /// - a draining watch that nothing holds (`is_held`): a step in which a hold drops rests what drained
@@ -38,56 +41,28 @@ use std::iter;
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
 pub fn assert_invariants(engine: &Engine) {
     let Engine { tree, watches, .. } = engine;
+    let mut claimed: BTreeMap<WatchId, BTreeMap<PathBuf, ClassSet>> = BTreeMap::new();
     for id in tree.bound().chain(tree.unbound()) {
         let resource = tree.get(id).expect("a marked slot is live");
-        for &key in resource.claims().keys() {
-            let path = resource.path().display();
+        for (&key, &mask) in resource.claims() {
+            let path = resource.path();
             let Some(holder) = watches.get(key.holder()) else {
-                panic!("a claim outlives its watch: {key:?} on {path}");
+                panic!("a claim outlives its watch: {key:?} on {}", path.display());
             };
-            assert!(
-                match key {
-                    ClaimKey::Anchor(_) => {
-                        holder.state.holds_anchor() && holder.seat.anchor == id
-                    }
-                    ClaimKey::Prefix(_) => holder.state.prefix() == Some(id),
-                    ClaimKey::Entry(_) => holder
-                        .state
-                        .held()
-                        .and_then(HeldAnchor::view_dir)
-                        .zip(tree.names_between(holder.seat.anchor, id))
-                        .and_then(|(view, names)| {
-                            let (name, above) = names.split_last()?;
-                            listing_at(view, above.iter().copied())?.entries().get(*name)
-                        })
-                        .is_some(),
-                },
-                "a claim is not where its watch says: {key:?} on {path}",
-            );
-        }
-    }
-    for (id, watch) in watches.iter() {
-        // The view and the Tree descended together from the anchor, each read directory by its slot
-        // under its parent's.
-        let key = ClaimKey::Entry(id);
-        let view = watch.state.held().and_then(HeldAnchor::view_dir);
-        let mut dirs: Vec<_> = view.map(|view| (watch.seat.anchor, view)).into_iter().collect();
-        while let Some((dir, listing)) = dirs.pop() {
-            for (name, entry) in listing.entries() {
-                let ChildEntry::Dir(DirChild::Covered(below)) = entry else {
+            let claims = match key {
+                ClaimKey::Anchor(_) => holder.state.holds_anchor().then_some(holder.seat.anchor),
+                ClaimKey::Prefix(_) => holder.state.prefix(),
+                ClaimKey::Entry(watch) => {
+                    claimed.entry(watch).or_default().insert(path.to_path_buf(), mask);
                     continue;
-                };
-                let Some(child) = tree.find(dir, name).filter(|&child| {
-                    tree.get(child).is_some_and(|resource| resource.claims().contains_key(&key))
-                }) else {
-                    let resource = tree.get(dir).expect("a slot the descent reached is live");
-                    panic!(
-                        "a directory a view lists as read lacks its claim: {key:?} on {}",
-                        resource.path().join(name.as_str()).display(),
-                    );
-                };
-                dirs.push((child, below));
-            }
+                }
+            };
+            assert_eq!(
+                claims,
+                Some(id),
+                "a claim is not where its watch says: {key:?} on {}",
+                path.display(),
+            );
         }
     }
     for (id, watch) in watches.iter() {
@@ -104,9 +79,9 @@ pub fn assert_invariants(engine: &Engine) {
             "a watch stands on a directory it claims no watch on: {id:?} on {}",
             watch.seat.path.display(),
         );
+        let mask = anchor.and_then(|anchor| anchor.claims().get(&ClaimKey::Anchor(id)));
         assert!(
-            !watch.state.holds_anchor()
-                || anchor.is_some_and(|a| a.claims().contains_key(&ClaimKey::Anchor(id))),
+            !watch.state.holds_anchor() || mask.is_some(),
             "a watch holds its anchor and claims no watch there: {id:?} on {}",
             watch.seat.path.display(),
         );
@@ -117,6 +92,15 @@ pub fn assert_invariants(engine: &Engine) {
                 .held()
                 .is_none_or(|held| held.is_past_fire() || tree.is_bound(watch.seat.anchor)),
             "a watch holds its anchor, whose slot is unbound: {id:?} on {}",
+            watch.seat.path.display(),
+        );
+        let view = watch.state.held().and_then(HeldAnchor::view_dir);
+        assert_eq!(
+            claimed.remove(&id).unwrap_or_default(),
+            view.zip(mask).map_or_default(|(listing, &events)| {
+                entry_claims(&watch.seat.path, listing, events)
+            }),
+            "the entries a watch claims are not those its view takes: {id:?} on {}",
             watch.seat.path.display(),
         );
     }
@@ -169,6 +153,42 @@ pub fn assert_invariants(engine: &Engine) {
         held.len(),
         tree.len(),
     );
+}
+
+/// The entries a watch whose mask is `events` claims of `listing`, read at `dir`, and of each below
+/// it, by path, beside the classes it claims each for: a directory read for the mask's `structure`
+/// and a file for all else the mask holds, neither where that is nothing; and, under a mask that
+/// holds `structure`, a mount point, on another device than its listing, for no class.
+fn entry_claims(
+    dir: &Path, listing: &DirSnapshot, events: ClassSet,
+) -> BTreeMap<PathBuf, ClassSet> {
+    let device = listing.root_metadata().fs_id().device();
+    let mut claims = BTreeMap::new();
+    for (name, entry) in listing.entries() {
+        let path = dir.join(name.as_str());
+        let classes = match entry {
+            ChildEntry::Leaf(leaf) if leaf.kind() == EntryKind::File => {
+                events - ClassSet::STRUCTURE
+            }
+            ChildEntry::Dir(DirChild::Covered(below)) => {
+                claims.append(&mut entry_claims(&path, below, events));
+                events & ClassSet::STRUCTURE
+            }
+            ChildEntry::Dir(DirChild::Uncovered(fs_id))
+                if events.contains(ClassSet::STRUCTURE) && fs_id.device() != device =>
+            {
+                claims.insert(path, ClassSet::EMPTY);
+                continue;
+            }
+            ChildEntry::Leaf(_) | ChildEntry::Dir(DirChild::Uncovered(_) | DirChild::Denied(_)) => {
+                continue;
+            }
+        };
+        if !classes.is_empty() {
+            claims.insert(path, classes);
+        }
+    }
+    claims
 }
 
 #[cfg(test)]
@@ -263,7 +283,7 @@ mod tests {
 
     /// A watch whose view lists `a` alone, with a claim on `b`.
     #[test]
-    #[should_panic(expected = "a claim is not where its watch says: Entry(")]
+    #[should_panic(expected = "the entries a watch claims are not those its view takes: ")]
     fn an_entrys_claim_on_one_its_view_does_not_list() {
         let (mut engine, watch, _, w) = engine_of(resting());
         let b = engine.tree.ensure_child(w, "b");
@@ -273,11 +293,21 @@ mod tests {
 
     /// A watch whose view lists `a` as read, its claim there let go.
     #[test]
-    #[should_panic(expected = "a directory a view lists as read lacks its claim: ")]
+    #[should_panic(expected = "the entries a watch claims are not those its view takes: ")]
     fn a_directory_its_view_lists_as_read_with_no_claim() {
         let (mut engine, watch, _, w) = engine_of(resting());
         let a = engine.tree.find(w, "a").expect("a slot its claim holds");
         let _ = engine.tree.release(a, ClaimKey::Entry(watch));
+        assert_invariants(&engine);
+    }
+
+    /// A watch that hears listings, its claim on the directory `a` for its files' content too.
+    #[test]
+    #[should_panic(expected = "the entries a watch claims are not those its view takes: ")]
+    fn an_entrys_claim_for_a_class_it_cannot_say() {
+        let (mut engine, watch, _, w) = engine_of(resting());
+        let a = engine.tree.find(w, "a").expect("a slot its claim holds");
+        let _ = engine.tree.claim(a, ClaimKey::Entry(watch), ClassSet::SUBTREE_CHANGES);
         assert_invariants(&engine);
     }
 
