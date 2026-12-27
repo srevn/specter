@@ -14,8 +14,7 @@ use std::iter;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
 ///   - an entry's, on one its watch's view does not list;
-/// - a directory below an anchor that its watch's view lists as read, on no slot that holds the
-///   watch's claim on the entry: a walk roots at such a directory, and is committed at its slot;
+/// - a directory below an anchor that its watch's view lists as read, and that watch does not claim;
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
 /// - a watch that stands on a directory it claims no watch on: no note there would have it look down

@@ -94,26 +94,11 @@ impl<'s> Turn<'s> {
         self.step.say(line);
     }
 
-    /// The slots, to be read: one is made and reaped, and a claim of the watch moved, by the verbs
-    /// below.
+    /// The slots, to be read: a claim of the watch is moved, and a slot made and reaped with it, by
+    /// the verbs below.
     #[must_use]
     pub(super) const fn tree(&self) -> &Tree {
         self.tree
-    }
-
-    /// The slot of the entry `name` of `dir`, a directory of the watch's view, made where the Tree
-    /// holds none ([`Tree::ensure_child`]): its caller's to claim, or to hold by a claim below it.
-    /// Panics where the Tree lost `dir`, for no claim has a slot to stand on then.
-    #[track_caller]
-    #[must_use]
-    pub(super) fn ensure_child(&mut self, dir: ResourceId, name: &str) -> ResourceId {
-        self.tree.ensure_child(dir, name)
-    }
-
-    /// `resource`, a slot the watch has let go of, goes where nothing holds it any more; returns
-    /// whether it did ([`Tree::try_reap`]).
-    pub(super) fn try_reap(&mut self, resource: ResourceId) -> bool {
-        self.tree.try_reap(resource)
     }
 
     /// The watch claims `resource`'s watch with `mask`, in the role `key` names, in place of what
@@ -137,6 +122,24 @@ impl<'s> Turn<'s> {
         if self.tree.release(resource, key(self.id)) {
             self.step.ask(resource, None);
         }
+    }
+
+    /// The watch claims, with `mask`, the watch of the entry `names` lead to from its anchor. Its
+    /// slot, and each on the way to it, is made here where the Tree holds none
+    /// ([`Tree::ensure_descendant`]), and by no other act of a watch: so each stands by a claim, on
+    /// it or below it.
+    pub(super) fn claim_entry<'n>(
+        &mut self, names: impl IntoIterator<Item = &'n str>, mask: ClassSet,
+    ) {
+        let resource = self.tree.ensure_descendant(self.seat.anchor, names);
+        self.claim(resource, ClaimKey::Entry, mask);
+    }
+
+    /// The watch lets go of the entry at `resource`, and of its slot, which goes where nothing holds
+    /// it any more; returns whether it did ([`Tree::try_reap`]).
+    pub(super) fn release_entry(&mut self, resource: ResourceId) -> bool {
+        self.release(resource, ClaimKey::Entry);
+        self.tree.try_reap(resource)
     }
 
     /// `resource`'s watch, on a slot of the watch's path, is asked for again, by no claim, where

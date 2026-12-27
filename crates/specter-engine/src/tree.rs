@@ -20,9 +20,7 @@ pub(crate) use resource::{ClaimKey, Resource};
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
-use specter_core::{
-    AttachPath, ClassSet, EntryPath, ResourceId, ResourceKind, WatchFailure, WatchId,
-};
+use specter_core::{AttachPath, ClassSet, ResourceId, ResourceKind, WatchFailure, WatchId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,20 +64,24 @@ impl Tree {
     /// Walk `path` down from the slot of `/`, ensuring each segment, and return its leaf's slot.
     pub(crate) fn ensure_path(&mut self, path: &AttachPath) -> ResourceId {
         let root = self.ensure_root();
-        path.segments().fold(root, |dir, name| self.ensure_child(dir, name))
+        self.ensure_descendant(root, path.segments())
     }
 
-    /// The slot of `relative`, a path under `base`'s: `base` itself at the base's own entry, of which
-    /// nothing is read. `None` where the Tree holds no slot for a segment on the way.
+    /// The slot `names` lead to from `base`, `base` itself with no name: it, and each on the way,
+    /// made where the Tree holds none. Panics where `base` is no live slot.
+    pub(crate) fn ensure_descendant<'n>(
+        &mut self, base: ResourceId, names: impl IntoIterator<Item = &'n str>,
+    ) -> ResourceId {
+        names.into_iter().fold(base, |dir, name| self.ensure_child(dir, name))
+    }
+
+    /// The slot `names` lead to from `base`, `base` itself with no name, of which nothing is read.
+    /// `None` where the Tree holds no slot for a name on the way.
     #[must_use]
-    pub(crate) fn find_descendant(
-        &self, base: ResourceId, relative: &EntryPath,
+    pub(crate) fn find_descendant<'n>(
+        &self, base: ResourceId, names: impl IntoIterator<Item = &'n str>,
     ) -> Option<ResourceId> {
-        let mut current = base;
-        for segment in relative.segments() {
-            current = self.find(current, segment)?;
-        }
-        Some(current)
+        names.into_iter().try_fold(base, |dir, name| self.find(dir, name))
     }
 
     /// Path of a freshly-created child: the parent's materialised path with `segment` pushed. The
@@ -365,8 +367,7 @@ mod tests {
     use super::{ClaimKey, Resource, Tree};
     use crate::testkit::PRESSURE;
     use proptest::prelude::*;
-    use specter_core::testkit::entry_path;
-    use specter_core::{AttachPath, ClassSet, EntryPath, ResourceKind, WatchFailure, WatchId};
+    use specter_core::{AttachPath, ClassSet, ResourceKind, WatchFailure, WatchId};
     use std::path::PathBuf;
 
     #[test]
@@ -821,19 +822,17 @@ mod tests {
         assert!(tree.parent(root).is_none(), "`/` has no parent");
     }
 
-    /// A path under a base resolves to the slot that ends it; the base's own entry, of no segment,
-    /// resolves to the base; a path whose slot on the way is gone finds none.
+    /// Names lead from a base to the slot that ends them, and no name to the base itself; where a
+    /// slot on the way is gone they lead to none.
     #[test]
-    fn a_path_under_a_base_resolves_to_its_slot_the_empty_one_to_the_base() {
+    fn names_lead_from_a_base_to_their_slot_and_no_name_to_the_base() {
         let mut tree = Tree::default();
         let base = tree.ensure_path(&tree_path("/w"));
         let _ = tree.claim(base, ClaimKey::Anchor(WatchId::default()), ClassSet::STRUCTURE);
-        let dir = tree.ensure_child(base, "d");
-        let file = tree.ensure_child(dir, "f");
-        let relative = entry_path("d/f");
-        assert_eq!(tree.find_descendant(base, &relative), Some(file));
-        assert_eq!(tree.find_descendant(base, &EntryPath::BASE), Some(base));
+        let file = tree.ensure_descendant(base, ["d", "f"]);
+        assert_eq!(tree.find_descendant(base, ["d", "f"]), Some(file));
+        assert_eq!(tree.find_descendant(base, []), Some(base));
         assert!(tree.try_reap(file), "nothing holds the file or its directory");
-        assert_eq!(tree.find_descendant(base, &relative), None, "its directory's slot is gone");
+        assert_eq!(tree.find_descendant(base, ["d", "f"]), None, "its directory's slot is gone");
     }
 }

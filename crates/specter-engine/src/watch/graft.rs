@@ -23,43 +23,37 @@ impl HeldAnchor {
     /// the watch holds no claim under its anchor, so none is let go and none asks again.
     pub(super) fn hold_view(&mut self, answer: TreeSnapshot, turn: &mut Turn<'_>) {
         if let TreeSnapshot::Dir(listing) = &answer {
-            claim_listed(listing, turn.seat().anchor, turn);
+            claim_listed(listing, &mut Vec::new(), turn);
         }
         self.install_view(answer);
     }
 
     /// `answer`, a walk's at `root` that read all it was sent for, is grafted onto the view: spliced
-    /// in, whatever its hash ([`TreeSnapshot::splice`]), the claims under the root's slot brought
+    /// in, whatever its hash ([`TreeSnapshot::splice`]), the claims at the root and below it brought
     /// to it. The entries it dropped let theirs go ([`release_deleted`]), those it added claim theirs
     /// as it lists them ([`claim_created`]), and those it still shows that the Tree holds departed
     /// ask again, but at or under `unread`, the directories the walk could not read
     /// ([`claim_departed`]). A file anchor's view lists no entry, and has no claim to bring.
     ///
-    /// Hands back what it moved; `None` where the watch holds no view, the view no place for the
-    /// answer, or the Tree no slot, which changes nothing and says nothing: its caller's breach. A
-    /// walk over no view is rooted at its anchor, whose answer is held whole ([`Self::hold_view`]),
-    /// and nothing reaps a directory on the way to a walk's root while the walk runs, the watch's
-    /// own claim holding each.
+    /// Hands back what it moved; `None` where the watch holds no view, or the view no place for the
+    /// answer, which changes nothing and says nothing: its caller's breach. A walk over no view is
+    /// rooted at its anchor, whose answer is held whole ([`Self::hold_view`]).
     #[must_use]
     pub(super) fn graft(
         &mut self, root: &EntryPath, answer: &TreeSnapshot, unread: &PathSet, turn: &mut Turn<'_>,
     ) -> Option<Commit> {
         // Before any release or claim, so an answer the view holds no place for leaves the Tree as
-        // it is. The root's slot is found, never made: the root is the anchor, or a directory the
-        // view lists as read, whose slot its watch's claim holds.
+        // it is.
         let (view, prior) = self.view()?.splice(root, answer)?;
-        let base = turn.tree().find_descendant(turn.seat().anchor, root)?;
-        // At the root's slot, the base of every release and claim, so no entry walks the path to it
-        // again.
         let diff = diff_tree(&prior, answer);
         if let TreeSnapshot::Dir(listing) = answer {
             // Releases before claims: a name whose kind changed is a delete and a create of one
             // segment, and the release reaps the old slot, so the claim takes a fresh one; claimed
             // first, the release would then let the new watch go. The departed slots come last, once
             // they are the entries the view still shows.
-            release_deleted(&diff, base, turn);
-            claim_created(&diff, base, listing, turn);
-            claim_departed(base, unread, turn);
+            release_deleted(&diff, root, turn);
+            claim_created(&diff, root, listing, turn);
+            claim_departed(root, unread, turn);
         }
         self.install_view(view);
         Some(Commit { prior, diff })
@@ -101,35 +95,33 @@ fn watched_as(events: ClassSet, listing: &DirSnapshot, entry: &ChildEntry) -> Op
     }
 }
 
-/// Claim the kernel watch of each entry `listing` holds that takes one ([`watched_as`]), at its slot
-/// under `dir`, the listing's own, made where the Tree holds none: an entry that holds no watch takes
-/// no slot. Inverse of [`release_listed`].
-fn claim_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
+/// Claim the kernel watch of each entry `listing` holds that takes one ([`watched_as`]), `names`
+/// being those that lead from the anchor to the listing's directory: an entry that takes none takes
+/// no slot ([`Turn::claim_entry`]). Inverse of [`release_listed`].
+fn claim_listed<'a>(listing: &'a DirSnapshot, names: &mut Vec<&'a str>, turn: &mut Turn<'_>) {
     for (name, entry) in listing.entries() {
-        let Some(mask) = watched_as(turn.seat().events, listing, entry) else {
-            continue;
-        };
-        let resource = turn.ensure_child(dir, name);
-        turn.claim(resource, ClaimKey::Entry, mask);
-        if let ChildEntry::Dir(DirChild::Covered(below)) = entry {
-            claim_listed(below, resource, turn);
+        names.push(name);
+        if let Some(mask) = watched_as(turn.seat().events, listing, entry) {
+            turn.claim_entry(names.iter().copied(), mask);
         }
+        if let ChildEntry::Dir(DirChild::Covered(below)) = entry {
+            claim_listed(below, names, turn);
+        }
+        names.pop();
     }
 }
 
-/// Give back the [`ClaimKey::Entry`] claim the watch holds at each entry `listing` holds, at its
-/// slot under `dir`, the listing's own, and reap each slot nothing holds any more. Like
-/// [`release_deleted`], it reads the slot's claims, never [`watched_as`].
+/// Let go of each entry `listing` holds ([`Turn::release_entry`]), at its slot under `dir`, the
+/// listing's own. Like [`release_deleted`], it reads the slot's claims, never [`watched_as`].
 fn release_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
     for (name, entry) in listing.entries() {
         let Some(resource) = turn.tree().find(dir, name) else {
             continue;
         };
-        turn.release(resource, ClaimKey::Entry);
         // A slot that went had no child, so nothing below it holds a claim. Under one that stands,
         // the last reap below it may take it and `dir` with it, their claims given back first: the
         // entries after this one then find no slot, and hold none.
-        if !turn.try_reap(resource)
+        if !turn.release_entry(resource)
             && let ChildEntry::Dir(DirChild::Covered(below)) = entry
         {
             release_listed(below, resource, turn);
@@ -137,103 +129,63 @@ fn release_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
     }
 }
 
-/// Give back the [`ClaimKey::Entry`] claim the watch holds at each entry `diff` deleted or renamed
-/// away, relative paths under `base`, and reap each slot nothing holds any more.
+/// Let go of each entry `diff` deleted or renamed away ([`Turn::release_entry`]): relative paths
+/// under `root`, itself one under the anchor.
 ///
 /// A release reads the slot's claims, never [`watched_as`]: what the watch holds there is given back,
 /// so no change in what an install would decide — what the name holds since, or a rule that moved —
 /// can strand a kernel watch. An entry the watch asked no watch for has nothing to give back: a slot
 /// the Tree holds at its name is another holder's, which the reap leaves.
-fn release_deleted(diff: &Diff, base: ResourceId, turn: &mut Turn<'_>) {
+fn release_deleted(diff: &Diff, root: &EntryPath, turn: &mut Turn<'_>) {
     // Reversed, the chain yields every `renamed.from` and then every `deleted`, each list staged
     // depth-first with a directory before its entries, so a child goes before its parent. That spares
     // the reap its cascade, nothing more: the cascade reaps a parent its last child let go in any
     // order.
     let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in deleted.rev() {
-        if let Some(resource) = turn.tree().find_descendant(base, &entry.relative) {
-            turn.release(resource, ClaimKey::Entry);
-            turn.try_reap(resource);
+        let names = root.segments().chain(entry.relative.segments());
+        if let Some(resource) = turn.tree().find_descendant(turn.seat().anchor, names) {
+            turn.release_entry(resource);
         }
     }
 }
 
-/// Claim the kernel watch of each entry `diff` created or renamed to that holds one, as `answer`
-/// lists it ([`watched_as`]), at its slot under `base`, made where the Tree holds none: an entry
-/// that holds no watch takes no slot. `answer` is the walk's answer at `base`, its root's slot, which
-/// the graft found live: every slot made lies below it. Each listing on an entry's way is asked
-/// before its slot is made, so an entry `answer` does not list makes none; a diff made over `answer`
-/// lists no such entry.
-fn claim_created(diff: &Diff, base: ResourceId, answer: &DirSnapshot, turn: &mut Turn<'_>) {
-    // The chain of directories the entry in hand may lie in, outermost first: each by its path under
-    // `base`, its slot, and the answer's listing of it. `diff.created` is depth-first pre-order, so
-    // an entry lies in the directory last pushed or in one pushed before it, and the frames past
-    // that one are done with. An entry whose directory the chain does not hold — the root's, one
-    // the view already held, or one `renamed.to` reaches out of that order, following the prior's —
-    // finds it from `base`.
-    let mut frames: SmallVec<[(&str, ResourceId, &DirSnapshot); 8]> = SmallVec::new();
+/// Claim the kernel watch of each entry `diff` created or renamed to that takes one, as `answer`,
+/// the walk's at `root`, lists it ([`watched_as`]): relative paths under `root`, itself one under
+/// the anchor. An entry that takes no watch takes no slot ([`Turn::claim_entry`]).
+fn claim_created(diff: &Diff, root: &EntryPath, answer: &DirSnapshot, turn: &mut Turn<'_>) {
     let created = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
-    'entries: for entry in created {
-        let (parent, name) = entry.relative.split_name();
-        while frames.last().is_some_and(|&(path, ..)| path != parent) {
-            frames.pop();
-        }
-        let (dir, listing) = match frames.last() {
-            Some(&(_, dir, listing)) => (dir, listing),
-            // The answer's listings and the Tree's slots descended together by the names above the
-            // entry's own, each slot made where the Tree holds none: an entry that comes before its
-            // directory's own, a rename's, makes that directory's slot, which the directory's entry
-            // claims at its turn. The frame is kept for the entries after it.
-            None => {
-                let (mut dir, mut listing) = (base, answer);
-                let mut above = entry.relative.segments();
-                above.next_back();
-                for segment in above {
-                    let Some(below) = listing.find_covered_dir(segment) else {
-                        continue 'entries;
-                    };
-                    dir = turn.ensure_child(dir, segment);
-                    listing = below;
-                }
-                frames.push((parent, dir, listing));
-                (dir, listing)
-            }
-        };
-        let Some(read) = listing.entries().get(name) else {
-            continue;
-        };
-        let Some(mask) = watched_as(turn.seat().events, listing, read) else {
-            continue;
-        };
-        let resource = turn.ensure_child(dir, name);
-        turn.claim(resource, ClaimKey::Entry, mask);
-        if let ChildEntry::Dir(DirChild::Covered(below)) = read {
-            frames.push((entry.relative.as_str(), resource, below));
+    for entry in created {
+        if let Some((listing, read)) = answer.entry_at(&entry.relative)
+            && let Some(mask) = watched_as(turn.seat().events, listing, read)
+        {
+            turn.claim_entry(root.segments().chain(entry.relative.segments()), mask);
         }
     }
 }
 
-/// Ask again for the watch of each slot at or under `base` the Tree holds departed — its object left
-/// its name, or an overflow lost word of it — while the watch's view kept the entry: a commit that
-/// still shows it claims it again, at the mask it holds there, and the slot's mark is what asks
-/// ([`crate::tree::Tree::claim`]). Identity cannot tell two objects under one name apart where the
-/// file system hands a freed inode number back, so an entry made again diffs as modified, or not at
-/// all, and no claim of it leaves or arrives. The anchor is no entry of the view: a hold in doubt
-/// asks for its watch ([`crate::Engine::descend`]).
+/// Ask again for the watch of each slot at or under `root`, a path under the anchor, that the Tree
+/// holds departed — its object left its name, or an overflow lost word of it — while the watch's
+/// view kept the entry: a commit that still shows it claims it again, at the mask it holds there,
+/// and the slot's mark is what asks ([`crate::tree::Tree::claim`]). Identity cannot tell two objects
+/// under one name apart where the file system hands a freed inode number back, so an entry made again
+/// diffs as modified, or not at all, and no claim of it leaves or arrives. The anchor is no entry
+/// of the view: a hold in doubt asks for its watch ([`crate::Engine::descend`]).
 ///
 /// A directory of `unread` the commit shows as it was last read, so of what lies at or under it it
 /// shows nothing: that is left departed for the answer that reads it. Asked for now it would be
 /// refused, and a refused slot is asked for by no commit after.
-fn claim_departed(base: ResourceId, unread: &PathSet, turn: &mut Turn<'_>) {
+fn claim_departed(root: &EntryPath, unread: &PathSet, turn: &mut Turn<'_>) {
     let key = ClaimKey::Entry(turn.id());
+    let root = root.under(&turn.seat().path);
     let tree = turn.tree();
     let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
         .departed()
-        .filter(|&resource| resource == base || tree.ancestors(resource).any(|above| above == base))
         .filter_map(|resource| {
             let slot = tree.get(resource)?;
             let mask = *slot.claims().get(&key)?;
-            (!unread.any_at_or_above(slot.path())).then_some((resource, mask))
+            (slot.path().starts_with(&root) && !unread.any_at_or_above(slot.path()))
+                .then_some((resource, mask))
         })
         .collect();
     for (resource, mask) in departed {
@@ -294,7 +246,7 @@ mod tests {
     /// The slot of the entry at `relative` under `watch`'s anchor; `None` where the Tree holds none.
     fn slot(engine: &Engine, watch: WatchId, relative: &str) -> Option<ResourceId> {
         let anchor = engine.watches.get(watch).expect("attached").seat.anchor;
-        engine.tree.find_descendant(anchor, &entry_path(relative))
+        engine.tree.find_descendant(anchor, entry_path(relative).segments())
     }
 
     /// The listing of `entries` in the directory whose identity is `inode`, as a walk answers it.
