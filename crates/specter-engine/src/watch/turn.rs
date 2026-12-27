@@ -1,7 +1,6 @@
 //! A watch's turn: what a step lends the watch it reaches, and the one loan that lends it.
 
 use crate::Engine;
-use crate::claim::{claim_watch, reask_watch, release_watch};
 use crate::counter::MonotonicCounter;
 use crate::discovery::MatchSet;
 use crate::step::{ProbeOp, Step};
@@ -117,22 +116,35 @@ impl<'s> Turn<'s> {
         self.tree.try_reap(resource)
     }
 
-    /// The watch claims `resource`'s watch with `mask`, in the role `key` names ([`claim_watch`]).
+    /// The watch claims `resource`'s watch with `mask`, in the role `key` names, in place of what
+    /// it claimed there before. The sensor is owed a word of the slot, by that claim, where
+    /// [`Tree::claim`] says so.
     pub(super) fn claim(
         &mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey, mask: ClassSet,
     ) {
-        claim_watch(self.tree, resource, key(self.id), mask, self.step);
+        let claim = key(self.id);
+        if self.tree.claim(resource, claim, mask) {
+            self.step.ask(resource, Some(claim));
+        }
     }
 
-    /// The watch lets go of `resource`'s watch, in the role `key` names ([`release_watch`]).
+    /// The watch lets go of `resource`'s watch, in the role `key` names. The sensor is owed a word
+    /// of the slot, by no claim, where [`Tree::release`] says so: the watch let go where no claim
+    /// is left, or asked for again with the narrowed union. A claim that asked stays among those
+    /// that did: who an answer is told to is read off the slot as it comes ([`Engine::tell`]). The
+    /// slot stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]).
     pub(super) fn release(&mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey) {
-        release_watch(self.tree, resource, key(self.id), self.step);
+        if self.tree.release(resource, key(self.id)) {
+            self.step.ask(resource, None);
+        }
     }
 
-    /// `resource`'s watch, on a slot of the watch's path, is asked for again, by no claim
-    /// ([`reask_watch`]).
+    /// `resource`'s watch, on a slot of the watch's path, is asked for again, by no claim, where
+    /// [`Tree::reask`] says so.
     pub(super) fn reask(&mut self, resource: ResourceId) {
-        reask_watch(self.tree, resource, self.step);
+        if self.tree.reask(resource) {
+            self.step.ask(resource, None);
+        }
     }
 
     /// Whether the step owes the sensor a word of `resource`, whoever asked: its answer is to come.

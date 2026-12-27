@@ -86,6 +86,12 @@ impl Step {
         }
     }
 
+    /// The sensor is owed a word of `resource`, asked for by the claim `asker` or by none: one word,
+    /// however often it is owed ([`Self::asks`]).
+    pub(crate) fn ask(&mut self, resource: ResourceId, asker: Option<ClaimKey>) {
+        self.asks.entry(resource).or_default().extend(asker);
+    }
+
     /// The step says `line`, after those it has said.
     pub(crate) fn say(&mut self, line: Diagnostic) {
         self.out.diagnostics.push(line);

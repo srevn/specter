@@ -3,7 +3,6 @@
 //! and an operator's look, each told to a watch in its turn.
 
 use crate::Engine;
-use crate::claim::reask_watch;
 use crate::coverage::covering_watches;
 use crate::step::Step;
 use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, WatchState};
@@ -212,9 +211,9 @@ impl Engine {
 
     /// The sensor dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
     /// them: each watch the Tree takes to be bound is asked for again — at once, or by the commit
-    /// that still shows its entry ([`reask_watch`]) — and what its answer finds takes its route
-    /// ([`Self::on_watch_outcome`]). No watch stands on what it read before the loss, and every burst
-    /// in flight is kept: each watch is told in its turn ([`WatchState::on_overflow`]).
+    /// that still shows its entry ([`crate::tree::Tree::reask`]) — and what its answer finds takes
+    /// its route ([`Self::on_watch_outcome`]). No watch stands on what it read before the loss, and
+    /// every burst in flight is kept: each watch is told in its turn ([`WatchState::on_overflow`]).
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-watch annotation that they were triggered by overflow.
@@ -227,7 +226,9 @@ impl Engine {
         let watches: SmallVec<[WatchId; 8]> = self.watches.iter().map(|(id, _)| id).collect();
 
         for resource in bound {
-            reask_watch(&mut self.tree, resource, step);
+            if self.tree.reask(resource) {
+                step.ask(resource, None);
+            }
         }
         for watch in watches {
             self.lend(watch, step, WatchState::on_overflow);
