@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use specter_config::Config;
 use specter_core::testkit::key;
 use specter_core::{
-    AbsorbMode, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, DetachReason,
-    Diagnostic, EffectOutcome, Failures, FsEvent, LossyPath, MintEntry, ProbeCorrelation,
+    AbsorbMode, ClaimKind, ClassSet, CorrelationId, Departure, DetachReason, Diagnostic,
+    EffectOutcome, Failures, FsEvent, LossyPath, MintEntry, PathWitness, ProbeCorrelation,
     ProbeFailure, ResourceKind, StateLabel, Termination, UnwatchableKind, WatchFailure, WatchId,
     WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
 };
@@ -325,7 +325,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::PendingPathMaterialized {
                 watch: reference("watch@/srv/a", 58, Some(158)),
                 prior: StateLabel::Parked,
-                witness: DescentWitness::Unobserved,
+                witness: PathWitness::Unobserved,
             },
             json!({
                 "diag": "pending_path_materialized", "level": "info",

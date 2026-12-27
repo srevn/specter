@@ -54,7 +54,7 @@ crate::words!(DetachReason {
 
 /// What a watch without its anchor has seen of its path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DescentWitness {
+pub enum PathWitness {
     /// Never incomplete: an anchor it finds may have been there all along, so its Seed is told of
     /// no appearance.
     Unobserved,
@@ -62,7 +62,7 @@ pub enum DescentWitness {
     Appeared,
 }
 
-crate::words!(DescentWitness { Unobserved: "unobserved", Appeared: "appeared" });
+crate::words!(PathWitness { Unobserved: "unobserved", Appeared: "appeared" });
 
 /// How an operator's `absorb` window retires.
 ///
@@ -300,7 +300,7 @@ pub enum Diagnostic {
         #[serde(flatten)]
         watch: WatchRef,
         prior: StateLabel,
-        witness: DescentWitness,
+        witness: PathWitness,
     },
     /// The commands a removed watch left running, as its [`Self::WatchDetached`] said, have ended:
     /// nothing of it is left.

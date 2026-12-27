@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 ///   - any claim, under a number the registry lacks: it outlives its watch;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
-/// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
-///   on, and the Tree joins the slot's from its segments;
 /// - a watch that stands on a directory it claims no watch on: no note there would have it look down
 ///   its path again;
 /// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
@@ -63,12 +61,6 @@ pub fn assert_invariants(engine: &Engine) {
         }
     }
     for (id, watch) in watches.iter() {
-        let anchor = tree.get(watch.seat.anchor);
-        assert!(
-            anchor.is_some_and(|anchor| anchor.path().as_os_str() == watch.seat.path.as_os_str()),
-            "a watch's path is not its anchor's: {id:?} on {}",
-            watch.seat.path.display(),
-        );
         assert!(
             watch.state.prefix().is_none_or(|dir| {
                 tree.get(dir).is_some_and(|dir| dir.claims().contains_key(&ClaimKey::Prefix(id)))
@@ -76,6 +68,7 @@ pub fn assert_invariants(engine: &Engine) {
             "a watch stands on a directory it claims no watch on: {id:?} on {}",
             watch.seat.path.display(),
         );
+        let anchor = tree.get(watch.seat.anchor);
         let mask = anchor.and_then(|anchor| anchor.claims().get(&ClaimKey::Anchor(id)));
         assert!(
             !watch.state.holds_anchor() || mask.is_some(),
@@ -190,8 +183,7 @@ fn entry_claims(
 #[cfg(test)]
 mod tests {
     //! Each rule trips on a breach forged on an engine as a step leaves it, for no step leaves one;
-    //! but for the three over what the registry alone writes: the slot it founds a watch at, and
-    //! the two sets it files one in.
+    //! but for the two over the sets the registry files a watch in, which it alone writes.
 
     use super::assert_invariants;
     use crate::step::Step;

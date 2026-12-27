@@ -6,7 +6,7 @@
 
 use super::{lifted, path, request, said};
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, DiagnosticTag, EffectOutcome, EntryKind, LookOutcome,
+    ClassSet, Diagnostic, DiagnosticTag, EffectOutcome, EntryKind, LookOutcome, PathWitness,
     ProbeFailure, ProbeOutcome, StateAccount, StateLabel, UnwatchableKind, WatchOutcome,
     WindowAccount, WindowOrigin, WindowTrigger,
 };
@@ -29,7 +29,7 @@ fn pending_path_witnessed_appearance_fires() {
 
     let found = harness.edit(|disk| disk.create("/watch/app.log"));
     assert!(found.effects.is_empty(), "finding the anchor runs nothing");
-    assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(lifted(&found), Some((StateLabel::Pending, PathWitness::Appeared)));
     let first = harness.read("pending");
     assert!(first.effects.is_empty(), "a read over no view reopens the window");
     harness.conclude("pending");
@@ -211,7 +211,7 @@ fn a_change_reaches_each_watch_waiting_at_its_directory_in_one_step() {
     let waiting =
         StateAccount::Pending { awaits: "foo".into(), under: path("/root"), unwatchable: None };
     assert_eq!(harness.watch("watch-a").state(harness.now()), waiting);
-    assert_eq!(lifted(&changed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(lifted(&changed), Some((StateLabel::Parked, PathWitness::Unobserved)));
     assert_eq!(harness.watch("watch-b").label(), StateLabel::Verifying, "found, and read again");
     let other = harness.watch("watch-c");
     assert_eq!(other.label(), StateLabel::Idle, "a watch of another tree stays at rest");
@@ -430,7 +430,7 @@ fn an_anchor_renamed_over_as_it_binds_is_awaited_until_the_rename_is_heard() {
 
     let heard = harness.drain();
     assert_eq!(said(&heard), ["pending_path_materialized"]);
-    assert_eq!(lifted(&heard), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(lifted(&heard), Some((StateLabel::Pending, PathWitness::Appeared)));
 }
 
 /// Two watches that come to one directory in one step share its one bind, and a name made as that
@@ -499,7 +499,7 @@ fn a_directory_placed_anew_sends_down_a_watch_waiting_there_and_no_refused_one()
     let placed = harness.attach(request("outer", "/q", NO_EVENTS));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/q", "/", "/q/x"]);
-    assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(lifted(&placed), Some((StateLabel::Pending, PathWitness::Appeared)));
     assert_eq!(harness.watch("refused").label(), StateLabel::Parked);
 }
 
@@ -532,7 +532,7 @@ fn a_name_placed_anew_sends_down_a_watch_waiting_for_it() {
 
     let placed = harness.attach(request("second", "/q/x", NO_EVENTS));
 
-    assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(lifted(&placed), Some((StateLabel::Pending, PathWitness::Appeared)));
     assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
 }
 
@@ -630,7 +630,7 @@ fn a_wait_lifted_by_a_swapped_directory_is_said_and_its_anchor_appeared() {
         disk.create("/p/d/");
     });
 
-    assert_eq!(lifted(&swapped), Some((StateLabel::Parked, DescentWitness::Appeared)));
+    assert_eq!(lifted(&swapped), Some((StateLabel::Parked, PathWitness::Appeared)));
     assert_eq!(harness.watch("d").label(), StateLabel::Verifying);
 }
 
@@ -649,7 +649,7 @@ fn a_wait_lifted_in_the_step_its_stand_moves_is_said() {
         disk.create("/a/b/c");
     });
 
-    assert_eq!(lifted(&made), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(lifted(&made), Some((StateLabel::Pending, PathWitness::Appeared)));
     assert_eq!(harness.watch("c").label(), StateLabel::Verifying);
 }
 

@@ -26,7 +26,7 @@ mod seed;
 mod wanted;
 
 use specter_core::{
-    ClassSet, DescentWitness, DetachReason, Diagnostic, LossyPath, ProbeRead, ProofObligation,
+    ClassSet, DetachReason, Diagnostic, LossyPath, PathWitness, ProbeRead, ProofObligation,
     StateAccount, StateLabel, SubtreeWalk, WatchRef, WatchRequest,
 };
 use specter_engine::StepOutput;
@@ -100,7 +100,7 @@ fn said(out: &StepOutput) -> Vec<&'static str> {
 }
 
 /// The word and the witness `out` says a wait lifted with; `None` where it says no such line.
-fn lifted(out: &StepOutput) -> Option<(StateLabel, DescentWitness)> {
+fn lifted(out: &StepOutput) -> Option<(StateLabel, PathWitness)> {
     out.diagnostics.iter().find_map(|line| match line {
         Diagnostic::PendingPathMaterialized { prior, witness, .. } => Some((*prior, *witness)),
         _ => None,

@@ -300,12 +300,12 @@ mod tests {
     /// The classes a mask leaves unannounced ([`Seat::unannounced`]), by the shape's proof.
     mod unannounced {
         use crate::testkit::{anchor_request, discovery_request};
-        use crate::watch::Watch;
+        use crate::watch::tests::requested;
         use specter_core::{ClassSet, ResourceId, WatchRequest};
 
         /// What no kernel watch speaks for at any entry of the tree of the watch `request` founds.
         fn unannounced(request: &WatchRequest) -> ClassSet {
-            Watch::requested(ResourceId::default(), request).seat.unannounced()
+            requested(ResourceId::default(), request).seat.unannounced()
         }
 
         /// Over a subtree, what [`ClassSet::SUBTREE_CHANGES`] holds beyond the mask: `metadata` is

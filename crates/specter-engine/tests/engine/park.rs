@@ -5,7 +5,7 @@
 
 use super::{lifted, path, said};
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, EffectOutcome, ProbeFailure, ProbeOutcome, StateAccount,
+    ClassSet, Diagnostic, EffectOutcome, PathWitness, ProbeFailure, ProbeOutcome, StateAccount,
     StateLabel, WatchFailure, WatchRefusal, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
@@ -85,7 +85,7 @@ fn a_parked_watch_resumes_where_it_stands_and_not_at_its_own_anchor() {
 
     let found = harness.edit(|disk| disk.create("/var/beside"));
 
-    assert_eq!(lifted(&found), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(lifted(&found), Some((StateLabel::Parked, PathWitness::Unobserved)));
     assert!(found.effects.is_empty(), "a wait lifts into a Seed, never a run");
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
     let watched = harness.watcher().watched("/var/log");
@@ -136,7 +136,7 @@ fn an_overflow_sends_a_parked_watch_down_its_path() {
 
     let overflowed = harness.overflow();
 
-    assert_eq!(lifted(&overflowed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(lifted(&overflowed), Some((StateLabel::Parked, PathWitness::Unobserved)));
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
     assert_eq!(harness.watch("outer").label(), StateLabel::Verifying, "the rest reseeds");
     let watched = harness.watcher().watched("/watch/src");
@@ -199,7 +199,7 @@ fn a_kernel_watch_refused_after_a_denied_read_is_said() {
 /// A Seed whose reads fail for want of a resource until its deadline rests unread, holding its
 /// anchor's watch with no view — no park, so a change at its parent sends it nowhere.
 #[test]
-fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
+fn a_seed_that_wants_a_resource_to_its_deadline_rests_and_does_not_park() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
     let mut harness = Harness::new(["/watch/src/"]);
     harness.attach(request("P", "/watch/src"));

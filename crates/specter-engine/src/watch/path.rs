@@ -26,11 +26,11 @@ use crate::claim::SlotNews;
 use crate::tree::ClaimKey;
 use crate::watch::WatchState;
 use crate::watch::state::{
-    AnchorState, DescentFinding, DescentState, HeldAnchor, NoteOrigin, Reaction, ViewVerdict,
+    AnchorState, HeldAnchor, NoteOrigin, PathFinding, PendingPath, Reaction, ViewVerdict,
 };
 use crate::watch::turn::Turn;
 use specter_core::{
-    ClaimKind, ClassSet, DescentWitness, Diagnostic, LossyPath, ProbeFailure, ResourceId,
+    ClaimKind, ClassSet, Diagnostic, LossyPath, PathWitness, ProbeFailure, ResourceId,
     ResourceKind, WatchRefusal,
 };
 use std::sync::Arc;
@@ -130,7 +130,7 @@ impl WatchState {
     ///   by no claim: the answer says whether the anchor is the one it holds. It stands again nearest
     ///   it ([`Prefix::stand_nearest`]). Where its path stopped, or a lookup was refused, the anchor
     ///   is lost to that ([`Self::lose_anchor`]).
-    pub(crate) fn on_look(&mut self, stopped: Option<DescentFinding>, turn: &mut Turn<'_>) {
+    pub(crate) fn on_look(&mut self, stopped: Option<PathFinding>, turn: &mut Turn<'_>) {
         match (&self.anchor, stopped) {
             // A lookup that wanted a resource observed nothing of the path, so the hold stands until
             // the anchor's watch, asked again, says otherwise, as at a read that wanted one. The
@@ -138,7 +138,7 @@ impl WatchState {
             // left at a moved directory's name keeps the hold to the next doubt.
             (
                 AnchorState::Held(_),
-                None | Some(DescentFinding::Failed(_, ProbeFailure::Pressure { .. })),
+                None | Some(PathFinding::Failed(_, ProbeFailure::Pressure { .. })),
             ) => {
                 turn.reask(turn.seat().anchor);
                 self.prefix.stand_nearest(turn);
@@ -159,11 +159,11 @@ impl WatchState {
     ///   unheard. The path is asked for again ([`Turn::reask_path`]), and then the watch looks down
     ///   it as any does: for its anchor, or to say whether it still holds it. No tree is read but a
     ///   dynamic watch's, asked for no quiet ([`HeldAnchor::read_whole_subtree`]).
-    pub(crate) fn on_look_again(&mut self, stopped: Option<DescentFinding>, turn: &mut Turn<'_>) {
+    pub(crate) fn on_look_again(&mut self, stopped: Option<PathFinding>, turn: &mut Turn<'_>) {
         // Nothing says that the path moved, so a refusal is no reason to give anything up. An ask
         // goes by the same path: refused too, it would take the anchor from a watch that runs, and
         // from one that waits the directory it hears.
-        if stopped.is_some_and(DescentFinding::is_refusal) {
+        if stopped.is_some_and(PathFinding::is_refusal) {
             return;
         }
         turn.reask_path();
@@ -208,8 +208,8 @@ impl WatchState {
         self.prefix.leave(resource, turn);
         match &mut self.anchor {
             AnchorState::Held(_) => turn.doubt_anchor(),
-            AnchorState::Pending(descent) => {
-                descent.note_incomplete();
+            AnchorState::Pending(pending) => {
+                pending.note_incomplete();
                 turn.look_for_anchor();
             }
         }
@@ -247,7 +247,7 @@ impl WatchState {
                     self.hold_anchor(bound.kind(), origin, turn);
                 }
             }
-            (_, SlotNews::Vanished) => self.lose_anchor(DescentFinding::Absent(anchor), turn),
+            (_, SlotNews::Vanished) => self.lose_anchor(PathFinding::Absent(anchor), turn),
             (state, SlotNews::Refused(failure)) => {
                 // Said of a claim it held by, and gives up: one that awaited the refused answer held
                 // nothing, and one whose holder awaits its run stays.
@@ -261,7 +261,7 @@ impl WatchState {
                         failure,
                     });
                 }
-                self.lose_anchor(DescentFinding::Refused(anchor), turn);
+                self.lose_anchor(PathFinding::Refused(anchor), turn);
             }
         }
     }
@@ -288,8 +288,8 @@ impl WatchState {
             // rests on is no word of the path, and stands.
             SlotNews::Placed(_) => match &self.anchor {
                 AnchorState::Held(_) => turn.doubt_anchor(),
-                AnchorState::Pending(descent) => {
-                    if descent.finding().is_some_and(|finding| !finding.is_refusal()) {
+                AnchorState::Pending(pending) => {
+                    if pending.finding().is_some_and(|finding| !finding.is_refusal()) {
                         turn.look_for_anchor();
                     }
                 }
@@ -300,7 +300,7 @@ impl WatchState {
                 if self.prefix.leave(dir, turn) && self.holds_anchor() {
                     turn.doubt_anchor();
                 } else {
-                    self.stop(DescentFinding::Absent(dir), turn);
+                    self.stop(PathFinding::Absent(dir), turn);
                 }
             }
             // Said of a claim it stood by: one that awaited the refused answer never stood.
@@ -315,7 +315,7 @@ impl WatchState {
                         failure,
                     });
                 }
-                self.stop(DescentFinding::Refused(dir), turn);
+                self.stop(PathFinding::Refused(dir), turn);
             }
         }
     }
@@ -360,15 +360,15 @@ impl WatchState {
                 baseline.note_appeared();
                 held.read_whole_subtree(baseline.appearance(&turn.seat().path), turn);
             }
-            AnchorState::Pending(descent) => {
-                if descent.witness() == DescentWitness::Appeared {
+            AnchorState::Pending(pending) => {
+                if pending.witness() == PathWitness::Appeared {
                     baseline.note_appeared();
                 }
-                if descent.finding().is_some() {
+                if pending.finding().is_some() {
                     turn.say(Diagnostic::PendingPathMaterialized {
                         watch: turn.reference(),
-                        prior: descent.label(),
-                        witness: descent.witness(),
+                        prior: pending.label(),
+                        witness: pending.witness(),
                     });
                 }
                 if let Some(dir) = turn.tree().parent(turn.seat().anchor) {
@@ -391,13 +391,13 @@ impl WatchState {
     /// watch gives up nothing.
     ///
     /// Either way it is stopped at `finding` ([`Self::stop`]).
-    pub(super) fn lose_anchor(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {
+    pub(super) fn lose_anchor(&mut self, finding: PathFinding, turn: &mut Turn<'_>) {
         match &mut self.anchor {
             // It wakes no burst, under a run as at rest: that change begins at the anchor's return.
             AnchorState::Held(held) if held.awaits_run() => held.absorb_whole(None),
             AnchorState::Held(held) => {
                 // A denial is the answer of the read it denied, which is out no more.
-                if held.walk().is_some() && !matches!(finding, DescentFinding::Denied(_)) {
+                if held.walk().is_some() && !matches!(finding, PathFinding::Denied(_)) {
                     turn.cancel_walk();
                 }
                 held.release_view(turn);
@@ -406,7 +406,7 @@ impl WatchState {
                 if !finding.is_refusal() {
                     turn.reask_below(turn.seat().anchor);
                 }
-                self.anchor = AnchorState::Pending(DescentState::new(DescentWitness::Unobserved));
+                self.anchor = AnchorState::Pending(PendingPath::new(PathWitness::Unobserved));
             }
             AnchorState::Pending(_) => turn.release(turn.seat().anchor, ClaimKey::Anchor),
         }
@@ -435,7 +435,7 @@ impl WatchState {
     /// was lost to it ([`Self::lose_anchor`]), or an ask at the slot of its stand was refused there
     /// or found nothing ([`Self::on_prefix_news`]). An absence marks its path seen incomplete,
     /// believed or not; then the watch comes to stand on the directory above the finding's slot,
-    /// and waits there ([`DescentState::wait`]) — now where it stands there, and by the answer where
+    /// and waits there ([`PendingPath::wait`]) — now where it stands there, and by the answer where
     /// its claim there awaits one ([`Self::on_prefix_news`]). So an ask's finding climbs: a watch
     /// refused the directory it would stand on, or told nothing is there, stands on the one above,
     /// and where it ends does not turn on where it stood. Where no directory is above, `/` having
@@ -444,7 +444,7 @@ impl WatchState {
     /// ([`Self::on_look_again`]).
     ///
     /// A watch that holds its anchor rests on nothing: where it stands moves, and no more.
-    fn stop(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {
+    fn stop(&mut self, finding: PathFinding, turn: &mut Turn<'_>) {
         let Self { anchor, prefix, .. } = self;
         let above = turn.tree().parent(finding.resource());
         match anchor {
@@ -453,22 +453,22 @@ impl WatchState {
                     prefix.stand(dir, turn);
                 }
             }
-            AnchorState::Pending(descent) => {
+            AnchorState::Pending(pending) => {
                 if !finding.is_refusal() {
-                    descent.note_incomplete();
+                    pending.note_incomplete();
                 }
                 if above.is_none_or(|dir| prefix.stand(dir, turn)) {
-                    descent.wait(finding, prefix, turn);
+                    pending.wait(finding, prefix, turn);
                 }
             }
         }
     }
 }
 
-impl DescentState {
+impl PendingPath {
     /// The watch comes to rest on `finding`, standing on `prefix` ([`Self::wait_on`]): a line says
     /// so where that is news, and none where it rested on it already.
-    fn wait(&mut self, finding: DescentFinding, prefix: &Prefix, turn: &mut Turn<'_>) {
+    fn wait(&mut self, finding: PathFinding, prefix: &Prefix, turn: &mut Turn<'_>) {
         if !self.wait_on(finding) {
             return;
         }
@@ -479,14 +479,14 @@ impl DescentState {
             None => None,
         };
         match (finding, prefix, turn.tree().name(finding.resource())) {
-            (DescentFinding::Absent(_), Some(prefix), Some(segment)) => {
+            (PathFinding::Absent(_), Some(prefix), Some(segment)) => {
                 turn.say(Diagnostic::PendingPathAwaitingSegment {
                     watch: turn.reference(),
                     prefix,
                     segment: segment.into(),
                 });
             }
-            (DescentFinding::Unwatchable(_, kind), Some(prefix), Some(segment)) => {
+            (PathFinding::Unwatchable(_, kind), Some(prefix), Some(segment)) => {
                 turn.say(Diagnostic::PendingPathUnwatchable {
                     watch: turn.reference(),
                     prefix,
@@ -494,7 +494,7 @@ impl DescentState {
                     kind,
                 });
             }
-            (DescentFinding::Failed(_, failure), Some(prefix), Some(_)) => {
+            (PathFinding::Failed(_, failure), Some(prefix), Some(_)) => {
                 turn.say(Diagnostic::PendingPathLookFailed {
                     watch: turn.reference(),
                     prefix: prefix.clone(),
@@ -508,7 +508,7 @@ impl DescentState {
             }
             // The slot's own line may be long past, so the park says the refusal, as the Tree holds
             // it: a copy in the watch's rest would go stale at another watch's ask.
-            (DescentFinding::Refused(slot), prefix, _) => {
+            (PathFinding::Refused(slot), prefix, _) => {
                 let refusal = turn
                     .path_of(slot)
                     .zip(turn.tree().refusal(slot))
@@ -521,7 +521,7 @@ impl DescentState {
                 turn.say(Diagnostic::WatchParked { watch: turn.reference(), prefix, refusal });
             }
             // The line before said the denial.
-            (DescentFinding::Denied(_), prefix, _) => {
+            (PathFinding::Denied(_), prefix, _) => {
                 turn.say(Diagnostic::WatchParked {
                     watch: turn.reference(),
                     prefix,

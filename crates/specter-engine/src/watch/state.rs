@@ -11,8 +11,8 @@ mod debt;
 mod reaction;
 mod snapshot;
 
-pub(super) use anchor::{AnchorState, DescentState};
-pub(crate) use anchor::{DescentFinding, HeldAnchor};
+pub(super) use anchor::{AnchorState, PendingPath};
+pub(crate) use anchor::{HeldAnchor, PathFinding};
 pub use burst::RunEnd;
 pub(super) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, PostFirePhase, PreFireBurst, PreFirePhase, Reach, Walk,

@@ -7,7 +7,7 @@ use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
 use specter_core::testkit::Disk;
 use specter_core::{
-    ClaimKind, ClassSet, DescentWitness, DetachReason, Diagnostic, LossyPath, ProbeFailure,
+    ClaimKind, ClassSet, DetachReason, Diagnostic, LossyPath, PathWitness, ProbeFailure,
     ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
 };
 use specter_engine::testkit::{
@@ -251,7 +251,7 @@ fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() 
         disk.create("/foo/bar");
     });
 
-    assert_eq!(lifted(&replaced), Some((StateLabel::Parked, DescentWitness::Appeared)));
+    assert_eq!(lifted(&replaced), Some((StateLabel::Parked, PathWitness::Appeared)));
     assert_eq!(harness.watcher().held(), ["/foo", "/foo/bar"]);
 }
 
@@ -543,7 +543,7 @@ fn a_view_a_refused_widening_strands_is_compared_where_another_claim_binds_its_s
     assert!(!shows_x(&harness), "outer's view of src, read before x");
     harness.conclude("outer");
     assert!(shows_x(&harness), "its next read shows x");
-    assert_eq!(lifted(&attached), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(lifted(&attached), Some((StateLabel::Parked, PathWitness::Unobserved)));
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "P's Seed reads its anchor");
 }
 

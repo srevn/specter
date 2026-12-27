@@ -4,7 +4,7 @@ use crate::Engine;
 use crate::tree::ClaimKey;
 use crate::watch::Watch;
 use crate::watch::state::{
-    AbsorbWindow, ActiveBurst, AnchorState, Baseline, Deadline, DescentFinding, FireHistory,
+    AbsorbWindow, ActiveBurst, AnchorState, Baseline, Deadline, FireHistory, PathFinding,
     PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, ViewDebt,
     WindowOpening,
 };
@@ -98,13 +98,11 @@ impl<'e> WatchAccount<'e> {
             unwatchable,
         };
         match &self.watch.state.anchor {
-            AnchorState::Pending(descent) => match descent.finding() {
-                Some(DescentFinding::Absent(name)) => awaiting(name, None),
-                Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
+            AnchorState::Pending(pending) => match pending.finding() {
+                Some(PathFinding::Absent(name)) => awaiting(name, None),
+                Some(PathFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
                 Some(
-                    DescentFinding::Failed(..)
-                    | DescentFinding::Refused(_)
-                    | DescentFinding::Denied(_),
+                    PathFinding::Failed(..) | PathFinding::Refused(_) | PathFinding::Denied(_),
                 ) => StateAccount::Parked { resumes_at: self.watch.state.prefix().map(path) },
                 // It has taken no look yet, which a step's round always takes: it waits for its
                 // anchor.

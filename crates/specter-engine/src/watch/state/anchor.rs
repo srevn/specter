@@ -11,7 +11,7 @@ use crate::watch::state::debt::{EntryNote, PathScope, PathSet, ViewDebt};
 use crate::watch::state::reaction::SpawnState;
 use crate::watch::state::snapshot::TreeSnapshot;
 use specter_core::{
-    ClassSet, CorrelationId, DescentWitness, Diff, DirSnapshot, EffectOutcome, ProbeFailure,
+    ClassSet, CorrelationId, Diff, DirSnapshot, EffectOutcome, PathWitness, ProbeFailure,
     ResourceId, ResourceKind, SettleSpec, StateLabel, UnwatchableKind, WindowOrigin, WindowTrigger,
 };
 use std::num::NonZeroU32;
@@ -24,18 +24,18 @@ use std::time::Instant;
 pub(in crate::watch) enum AnchorState {
     /// It holds no anchor. Between steps it rests where its path stopped; inside a step's round it
     /// may hold a claim on its anchor that awaits its answer.
-    Pending(DescentState),
+    Pending(PendingPath),
     /// It holds its anchor.
     Held(HeldAnchor),
 }
 
 impl AnchorState {
     /// The word the watch reads, on `list` and `show`: its burst's phase, `idle` where it is in none,
-    /// and where it holds no anchor its descent's ([`DescentState::label`]).
+    /// and where it holds no anchor its path's ([`PendingPath::label`]).
     #[must_use]
     pub(in crate::watch) const fn label(&self) -> StateLabel {
         match self {
-            Self::Pending(descent) => descent.label(),
+            Self::Pending(pending) => pending.label(),
             Self::Held(held) => match held.burst() {
                 None => StateLabel::Idle,
                 Some(ActiveBurst::PreFire(burst)) => match &burst.phase {
@@ -749,46 +749,44 @@ enum AnchorView {
 }
 
 /// What a watch without its anchor last came to rest on, and what it has seen of its path.
-///
-/// Nothing of a look down its path is kept: a descent is a step's, and between steps the watch rests.
 #[derive(Debug)]
-pub(in crate::watch) struct DescentState {
+pub(in crate::watch) struct PendingPath {
     /// What stopped its path where it last came to rest: none until it has, since the watch was
     /// founded or lost its anchor. A prefix that moves or goes leaves it, so a watch that finds its
     /// anchor after it rested says so wherever it stood since.
-    finding: Option<DescentFinding>,
+    finding: Option<PathFinding>,
     /// `Appeared` once its path was seen incomplete: an anchor found after that appeared. Never back,
     /// and never by an event: a listing's event names no entry, so it cannot tell the awaited name
     /// from a sibling's.
-    witness: DescentWitness,
+    witness: PathWitness,
 }
 
-impl DescentState {
+impl PendingPath {
     /// The state of a watch that has not come to rest, having seen `witness` of its path.
-    pub(in crate::watch) const fn new(witness: DescentWitness) -> Self {
+    pub(in crate::watch) const fn new(witness: PathWitness) -> Self {
         Self { finding: None, witness }
     }
 
     #[must_use]
-    pub(in crate::watch) const fn finding(&self) -> Option<DescentFinding> {
+    pub(in crate::watch) const fn finding(&self) -> Option<PathFinding> {
         self.finding
     }
 
     #[must_use]
-    pub(in crate::watch) const fn witness(&self) -> DescentWitness {
+    pub(in crate::watch) const fn witness(&self) -> PathWitness {
         self.witness
     }
 
     /// The watch comes to rest on `finding`; returns whether that is news: `false` where it rested
     /// on it already.
     #[must_use]
-    pub(in crate::watch) fn wait_on(&mut self, finding: DescentFinding) -> bool {
+    pub(in crate::watch) fn wait_on(&mut self, finding: PathFinding) -> bool {
         self.finding.replace(finding) != Some(finding)
     }
 
     /// Its path was seen incomplete: an anchor it finds from now on appeared.
     pub(in crate::watch) const fn note_incomplete(&mut self) {
-        self.witness = DescentWitness::Appeared;
+        self.witness = PathWitness::Appeared;
     }
 
     /// The word the watch reads: `parked` where it rests on a refusal, `pending` where it waits for
@@ -805,7 +803,7 @@ impl DescentState {
 /// What stopped a watch's path, and the slot of the path it was met at: the watch stands on the
 /// directory above that slot, or on the nearest above it whose watch binds.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum DescentFinding {
+pub(crate) enum PathFinding {
     /// Nothing is at the name, or what is there the path cannot run through.
     Absent(ResourceId),
     /// The anchor's own name holds what no watch is put on.
@@ -818,7 +816,7 @@ pub(crate) enum DescentFinding {
     Denied(ResourceId),
 }
 
-impl DescentFinding {
+impl PathFinding {
     /// The slot it was met at.
     #[must_use]
     pub(in crate::watch) const fn resource(self) -> ResourceId {
@@ -845,10 +843,10 @@ impl DescentFinding {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActiveBurst, AnchorView, AwaitVerdict, Baseline, CorrelationId, DescentFinding,
-        DescentState, DescentWitness, EffectOutcome, HeldAnchor, NoteOrigin, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure, Reach, ResourceId, SpawnState,
-        StableReason, StateLabel, TreeSnapshot, UnwatchableKind, WindowOpening,
+        ActiveBurst, AnchorView, AwaitVerdict, Baseline, CorrelationId, EffectOutcome, HeldAnchor,
+        NoteOrigin, PathFinding, PathWitness, PendingPath, PostFireBurst, PostFirePhase,
+        PreFireBurst, PreFirePhase, ProbeFailure, Reach, ResourceId, SpawnState, StableReason,
+        StateLabel, TreeSnapshot, UnwatchableKind, WindowOpening,
     };
     use crate::testkit::{MAX_SETTLE, SETTLE, SETTLE_SPEC};
     use crate::watch::state::burst::Deadline;
@@ -896,17 +894,17 @@ mod tests {
     fn a_watch_without_its_anchor_reads_by_what_it_rests_on() {
         let resource = ResourceId::default();
         let denied = ProbeFailure::Denied { errno: 13 };
-        let mut descent = DescentState::new(DescentWitness::Unobserved);
-        assert_eq!(descent.label(), StateLabel::Pending, "not come to rest");
+        let mut pending = PendingPath::new(PathWitness::Unobserved);
+        assert_eq!(pending.label(), StateLabel::Pending, "not come to rest");
         for (finding, label) in [
-            (DescentFinding::Absent(resource), StateLabel::Pending),
-            (DescentFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
-            (DescentFinding::Failed(resource, denied), StateLabel::Parked),
-            (DescentFinding::Refused(resource), StateLabel::Parked),
-            (DescentFinding::Denied(resource), StateLabel::Parked),
+            (PathFinding::Absent(resource), StateLabel::Pending),
+            (PathFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
+            (PathFinding::Failed(resource, denied), StateLabel::Parked),
+            (PathFinding::Refused(resource), StateLabel::Parked),
+            (PathFinding::Denied(resource), StateLabel::Parked),
         ] {
-            assert!(descent.wait_on(finding), "news: {finding:?}");
-            assert_eq!(descent.label(), label, "{finding:?}");
+            assert!(pending.wait_on(finding), "news: {finding:?}");
+            assert_eq!(pending.label(), label, "{finding:?}");
         }
     }
 

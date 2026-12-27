@@ -381,7 +381,6 @@ mod tests {
     use proptest::prelude::*;
     use specter_core::testkit::key;
     use specter_core::{AttachPath, ClassSet, WatchFailure, WatchId};
-    use std::path::PathBuf;
 
     #[test]
     fn ensure_root_is_idempotent() {
@@ -663,19 +662,18 @@ mod tests {
             prop_assert_ne!(old_resource, new_resource);
         }
 
+        /// A slot's path is spelled as the one it was made by, `/`'s too: compared by bytes, as an
+        /// edit compares a watch's with its request's ([`crate::watch::Watch::sits_as`]), since
+        /// `Path` compares by components.
         #[test]
-        fn prop_path_of_inverse_of_walk(
+        fn prop_a_slots_path_is_spelled_as_the_one_it_was_made_by(
             segments in proptest::collection::vec(any_segment(), 0..6),
         ) {
+            let path = tree_path(&format!("/{}", segments.join("/")));
             let mut tree = Tree::default();
-            let mut current = tree.ensure_root();
-            let mut expected = PathBuf::from("/");
-            for segment in &segments {
-                current = tree.ensure_child(current, segment);
-                expected.push(segment);
-            }
-            let actual = tree.path_of(current);
-            prop_assert_eq!(actual.as_deref(), Some(expected.as_path()));
+            let slot = tree.ensure_path(&path);
+            let spelled = tree.path_of(slot).expect("just made");
+            prop_assert_eq!(spelled.as_os_str(), path.as_str());
         }
 
         /// Forward regression guard for the segment-store growth class. Populate N distinct-segment

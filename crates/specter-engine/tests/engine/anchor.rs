@@ -7,7 +7,7 @@
 use super::{chains, lifted, path, reads_in_ms, reads_whole, request, said, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, EffectOutcome, EntryStat, LossyPath, ProbeFailure,
+    ClassSet, Diagnostic, EffectOutcome, EntryStat, LossyPath, PathWitness, ProbeFailure,
     ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp, StateAccount, StateLabel, WatchOutcome,
     WindowAccount, WindowTrigger,
 };
@@ -443,7 +443,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
 
     let found = harness.edit(|disk| disk.create("/watch/app.log"));
     assert_eq!(said(&found), ["pending_path_materialized"], "{:?}", found.diagnostics);
-    assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(lifted(&found), Some((StateLabel::Pending, PathWitness::Appeared)));
     assert!(harness.watch("del-then-write").is_probing(), "the return's Seed reads at its birth");
     let fired = harness.conclude("del-then-write");
     assert_eq!(fired.effects.len(), 1, "the save runs once its anchor is back");

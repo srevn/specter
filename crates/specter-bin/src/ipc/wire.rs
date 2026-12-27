@@ -323,8 +323,8 @@ mod tests {
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
-        AbsorbMode, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, DiagnosticTag,
-        EffectScope, MintEntry, ResourceKind, StateLabel, UnwatchableKind, WindowTrigger,
+        AbsorbMode, ClaimKind, ClassSet, Departure, DetachReason, DiagnosticTag, EffectScope,
+        MintEntry, PathWitness, ResourceKind, StateLabel, UnwatchableKind, WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -494,8 +494,8 @@ mod tests {
             MintEntry::ALL,
         );
         assert_words(
-            [(DescentWitness::Unobserved, "unobserved"), (DescentWitness::Appeared, "appeared")],
-            DescentWitness::ALL,
+            [(PathWitness::Unobserved, "unobserved"), (PathWitness::Appeared, "appeared")],
+            PathWitness::ALL,
         );
         assert_words(
             [(ClaimKind::Anchor, "anchor"), (ClaimKind::Prefix, "prefix")],

@@ -8,12 +8,12 @@
 //! Whatever sends a watch down its path runs that one procedure: the sends differ in what the watch
 //! has seen of its path, or holds, when it starts. It converges from wherever the watch stands, so
 //! nothing of a look is kept between steps: only where the watch stands
-//! ([`crate::watch::WatchState::prefix`]), what it came to rest on ([`DescentFinding`]) and whether
-//! it has seen its path incomplete ([`specter_core::DescentWitness`]).
+//! ([`crate::watch::WatchState::prefix`]), what it came to rest on ([`PathFinding`]) and whether it
+//! has seen its path incomplete ([`specter_core::PathWitness`]).
 
 use crate::Engine;
 use crate::step::Step;
-use crate::watch::DescentFinding;
+use crate::watch::PathFinding;
 use smallvec::SmallVec;
 use specter_core::{EntryKind, LookOutcome, ResourceId, ResourceKind, Watcher};
 use std::collections::BTreeMap;
@@ -90,7 +90,7 @@ impl Engine {
     fn look_down(
         &self, anchor: ResourceId, watcher: &mut impl Watcher,
         seen: &mut BTreeMap<ResourceId, LookOutcome>,
-    ) -> Option<DescentFinding> {
+    ) -> Option<PathFinding> {
         // No other slot of its path can be gone, a live slot's ancestors being live. One the Tree
         // lost has none, and would pass for `/`, whose path nothing stops.
         debug_assert!(
@@ -110,17 +110,17 @@ impl Engine {
             match look(name) {
                 LookOutcome::Found(EntryKind::Dir) => {}
                 LookOutcome::Found(_) | LookOutcome::Vanished => {
-                    return Some(DescentFinding::Absent(name));
+                    return Some(PathFinding::Absent(name));
                 }
-                LookOutcome::Failed(failure) => return Some(DescentFinding::Failed(name, failure)),
+                LookOutcome::Failed(failure) => return Some(PathFinding::Failed(name, failure)),
             }
         }
         match look(anchor) {
             LookOutcome::Found(kind) => ResourceKind::try_from(kind)
                 .err()
-                .map(|unwatchable| DescentFinding::Unwatchable(anchor, unwatchable)),
-            LookOutcome::Vanished => Some(DescentFinding::Absent(anchor)),
-            LookOutcome::Failed(failure) => Some(DescentFinding::Failed(anchor, failure)),
+                .map(|unwatchable| PathFinding::Unwatchable(anchor, unwatchable)),
+            LookOutcome::Vanished => Some(PathFinding::Absent(anchor)),
+            LookOutcome::Failed(failure) => Some(PathFinding::Failed(anchor, failure)),
         }
     }
 }

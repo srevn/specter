@@ -99,7 +99,8 @@ impl Watches {
     /// ([`specter_core::AttachPath`]).
     pub(crate) fn attach(&mut self, tree: &mut Tree, request: &WatchRequest) -> (WatchId, &Watch) {
         let anchor = tree.ensure_path(request.target.path());
-        let id = self.insert(tree, Watch::requested(anchor, request));
+        let path = tree.path_of(anchor).expect("the slot was just made");
+        let id = self.insert(tree, Watch::requested(anchor, path, request));
         (id, &self.by_number[id])
     }
 
@@ -414,13 +415,13 @@ mod tests {
     use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
     use crate::tree::Tree;
     use crate::watch::state::{
-        AnchorState, AwaitVerdict, DISCOVERY_SETTLE, DescentFinding, DescentState, EntryNote,
-        FireHistory, HeldAnchor, MintNarration, NoteOrigin, Reach, Reaction, Run, RunEnd,
+        AnchorState, AwaitVerdict, DISCOVERY_SETTLE, EntryNote, FireHistory, HeldAnchor,
+        MintNarration, NoteOrigin, PathFinding, PendingPath, Reach, Reaction, Run, RunEnd,
     };
-    use crate::watch::tests::{reason, run, walk};
+    use crate::watch::tests::{reason, requested, run, walk};
     use crate::watch::{Watch, WatchOrigin, WatchState};
     use specter_core::{
-        CorrelationId, DescentWitness, EffectOutcome, EffectScope, Failures, MintEntry, ResourceId,
+        CorrelationId, EffectOutcome, EffectScope, Failures, MintEntry, PathWitness, ResourceId,
         ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
     };
     use std::num::NonZeroU32;
@@ -438,7 +439,7 @@ mod tests {
 
     /// The watch `name` a request declared at `resource`, as it is founded.
     fn declared(name: &str, resource: ResourceId) -> Watch {
-        Watch::requested(resource, &anchor_request(name, "/w"))
+        requested(resource, &anchor_request(name, "/w"))
     }
 
     /// [`declared`]'s watch, at rest holding its anchor as `kind`, none of it read.
@@ -449,7 +450,7 @@ mod tests {
 
     /// The dynamic watch `name` at `resource`, as it is founded.
     fn dynamic(name: &str, resource: ResourceId) -> Watch {
-        Watch::requested(resource, &discovery_request(name, "/srv/*"))
+        requested(resource, &discovery_request(name, "/srv/*"))
     }
 
     /// The match the dynamic watch `template`, which `watches` holds, mints at `resource`, the slot
@@ -478,10 +479,10 @@ mod tests {
     }
 
     /// A watch without its anchor, resting on `finding`.
-    fn resting(finding: DescentFinding) -> AnchorState {
-        let mut descent = DescentState::new(DescentWitness::Unobserved);
-        assert!(descent.wait_on(finding), "a first rest is news");
-        AnchorState::Pending(descent)
+    fn resting(finding: PathFinding) -> AnchorState {
+        let mut pending = PendingPath::new(PathWitness::Unobserved);
+        assert!(pending.wait_on(finding), "a first rest is news");
+        AnchorState::Pending(pending)
     }
 
     /// A burst is born of `watch`, which asks nothing for quiet, at `now`: it rests until its birth.
@@ -620,12 +621,8 @@ mod tests {
         assert_eq!(watches.len(), 1, "len() counts every watch");
 
         for (anchor, count, reads) in [
-            (resting(DescentFinding::Absent(resource)), 1, "one waiting for a name reads pending"),
-            (
-                resting(DescentFinding::Refused(resource)),
-                0,
-                "one resting on a refusal reads parked",
-            ),
+            (resting(PathFinding::Absent(resource)), 1, "one waiting for a name reads pending"),
+            (resting(PathFinding::Refused(resource)), 0, "one resting on a refusal reads parked"),
             (AnchorState::Held(HeldAnchor::new(ResourceKind::Dir)), 0, "one at rest is excluded"),
         ] {
             write_anchor(&mut watches, watch, anchor);
@@ -803,7 +800,7 @@ mod tests {
         start(&mut watches, watch, t0);
         write_burst(&mut watches, watch, drain);
         assert_eq!(filed(&watches), (vec![(bound, watch)], vec![watch]), "premise: in both");
-        write_anchor(&mut watches, watch, resting(DescentFinding::Absent(resource)));
+        write_anchor(&mut watches, watch, resting(PathFinding::Absent(resource)));
         assert_eq!(filed(&watches), (vec![], vec![]), "a loss takes it out of both");
         write_anchor(&mut watches, watch, AnchorState::Held(HeldAnchor::new(ResourceKind::Dir)));
         start(&mut watches, watch, t0);

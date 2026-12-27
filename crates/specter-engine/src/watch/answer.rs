@@ -4,7 +4,7 @@
 use crate::discovery::MatchSet;
 use crate::watch::graft::Commit;
 use crate::watch::state::{
-    AnchorState, Baseline, DescentFinding, EntryNote, HeldAnchor, NoteOrigin, PathSet, Reaction,
+    AnchorState, Baseline, EntryNote, HeldAnchor, NoteOrigin, PathFinding, PathSet, Reaction,
     StableReason, TreeSnapshot,
 };
 use crate::watch::turn::Turn;
@@ -95,7 +95,7 @@ impl HeldAnchor {
     /// its burst could take in, on either side of its fire.
     fn certify_answer(
         &self, root: &EntryPath, outcome: ProbeOutcome, turn: &mut Turn<'_>,
-    ) -> Result<WalkAnswer, DescentFinding> {
+    ) -> Result<WalkAnswer, PathFinding> {
         let (tree, authority) = match outcome {
             // One `lstat` has nothing to skip, so its answer carries no certificate.
             ProbeOutcome::AnchorOk(leaf) => {
@@ -129,7 +129,7 @@ impl HeldAnchor {
             ProbeOutcome::Failed(failure) => {
                 turn.say(Diagnostic::ProbeFailed { watch: turn.reference(), failure });
                 return match failure {
-                    ProbeFailure::Denied { .. } => Err(DescentFinding::Denied(turn.seat().anchor)),
+                    ProbeFailure::Denied { .. } => Err(PathFinding::Denied(turn.seat().anchor)),
                     ProbeFailure::Pressure { .. } => Ok(WalkAnswer::Unread(None)),
                 };
             }
