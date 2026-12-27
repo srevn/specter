@@ -22,15 +22,11 @@ use std::time::Instant;
 pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) watches: Watches,
-    /// Monotonic counter for [`ProbeCorrelation`] minting: each walk sent takes the next id, so the
-    /// answer of one displaced or let go echoes none in flight ([`crate::watch::HeldAnchor::walk`]).
-    /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
-    /// separate at the type level.
+    /// Numbers the walks: each sent takes the next number, so the answer of one displaced or let go
+    /// echoes none in flight ([`crate::watch::HeldAnchor::walk`]).
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
-    /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
-    /// one fire's Effects take consecutive ones — the [`crate::watch::Run`] its burst awaits.
-    /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
-    /// separate at the type level.
+    /// Numbers the Effects: one fire's take consecutive numbers, the [`crate::watch::Run`] its burst
+    /// awaits.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,
 }
 

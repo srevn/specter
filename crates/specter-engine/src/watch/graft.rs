@@ -140,12 +140,13 @@ fn release_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
 }
 
 /// Let go of each entry `diff` deleted or renamed away ([`Turn::release_entry`]): relative paths
-/// under `root`, itself one under the anchor. Where its slot stands still, its watch is asked for
-/// again ([`Turn::reask`]), and so is each below it that a watch stands on ([`Turn::reask_below`]).
+/// under `root`, itself one under the anchor. Where its slot stands still, its kernel watch is asked
+/// for again ([`Turn::reask`]), and so is that of each directory below it that a watch stands on
+/// ([`Turn::reask_below`]).
 ///
 /// A release reads the slot's claims, never [`watched_as`]: what the watch holds there is given back,
 /// so no change in what an install would decide — what the name holds since, or a rule that moved —
-/// can strand a kernel watch. An entry the watch asked no watch for has nothing to give back: a slot
+/// can strand a kernel watch. An entry the watch asked none for has nothing to give back: a slot
 /// the Tree holds at its name is another holder's, which the reap leaves.
 fn release_deleted(diff: &Diff, root: &EntryPath, turn: &mut Turn<'_>) {
     // Reversed, the chain yields every `renamed.from` and then every `deleted`, each list staged
@@ -180,13 +181,13 @@ fn claim_created(diff: &Diff, root: &EntryPath, answer: &DirSnapshot, turn: &mut
     }
 }
 
-/// Ask again for the watch of each slot at or under `root`, a path under the anchor, that the Tree
-/// holds departed — its object left its name, or an overflow lost word of it — while the watch's
-/// view kept the entry: a commit that still shows it claims it again, at the mask it holds there,
-/// and the slot's mark is what asks ([`crate::tree::Tree::claim`]). Identity cannot tell two objects
-/// under one name apart where the file system hands a freed inode number back, so an entry made again
-/// diffs as modified, or not at all, and no claim of it leaves or arrives. The anchor is no entry
-/// of the view: a hold in doubt asks for its watch ([`crate::Engine::descend`]).
+/// Ask again for the kernel watch of each slot at or under `root`, a path under the anchor, that
+/// the Tree holds departed while the watch's view kept the entry: a commit that still shows it claims
+/// it again, at the mask it holds there, and the slot's mark is what asks
+/// ([`crate::tree::Tree::claim`]). Identity cannot tell two objects under one name apart where the
+/// file system hands a freed inode number back, so an entry made again diffs as modified, or not at
+/// all, and no claim of it leaves or arrives. The anchor is no entry of the view: a hold in doubt
+/// asks for its kernel watch ([`crate::Engine::descend`]).
 ///
 /// A directory of `unread` the commit shows as it was last read, so of what lies at or under it it
 /// shows nothing: that is left departed for the answer that reads it. Asked for now it would be

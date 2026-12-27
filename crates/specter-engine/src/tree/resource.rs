@@ -32,8 +32,8 @@ pub(crate) enum ClaimKey {
     /// a step's round alone. Mask is `STRUCTURE`.
     Prefix(WatchId),
     /// The watch's view lists the entry at this Resource, below its anchor, and the commit that
-    /// showed it asked for this slot's watch. Mask is the classes of the watch's that the entry can
-    /// say, or none for a mount point, which is watched for its departure alone.
+    /// showed it asked for the slot's kernel watch. Mask is the classes of the watch's that the entry
+    /// can say, or none for a mount point, whose departure alone is asked for.
     Entry(WatchId),
 }
 
@@ -62,34 +62,19 @@ impl ClaimKey {
 #[derive(Debug)]
 pub(crate) struct Resource {
     pub(super) parent: Option<ResourceId>,
-    /// This slot's own path segment — the second half of the `(parent, segment)` identity. Owned
-    /// outright and **write-once**: set in `Resource::new`, never reparented (a rename mints a fresh
-    /// slot under a new `ResourceId`; the chain is append-only). The parent's `children` map holds
-    /// an equal key — the duplication is the intrusive-tree trade-off that buys O(1) self-naming
-    /// ([`crate::tree::Tree::name`]) without a reverse parent-map scan, and it is bounded by the
-    /// live-slot count: the segment dies with the slot, so there is no second arena to keep in
-    /// lockstep.
+    /// Its name under its parent, which holds it as its key too: so the slot says its own with no
+    /// search.
     pub(super) segment: CompactString,
-    /// Path from the root chain down to this slot, materialised once at construction.
-    /// **Function-of-data, by construction**: the equality `path == join(root..=self segments)` holds
-    /// because `(parent, segment)` are write-once — set only in [`Resource::new`] and never
-    /// reparented (a rename mints a fresh slot under a new `ResourceId`; the chain is append-only).
-    /// So `path` cannot drift from the chain it projects.
-    ///
-    /// `Arc<Path>` so every reader ([`crate::tree::Tree::path_of`], the engine's probe / watch
-    /// emission) is an `Arc::clone` refcount bump — never a parent-walk or re-allocation — and the
-    /// same allocation ships read-only across the engine→sensor actor boundary.
+    /// Its path from `/`, joined once, as the slot is made, and shared by whoever keeps it.
     pub(super) path: Arc<Path>,
-    /// Direct children keyed by segment string. Each key equals the child's own `segment`. `BTreeMap`
-    /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
-    /// dependency on global Tree attach history.
+    /// The slots directly below it, each by its own `segment`.
     pub(super) children: BTreeMap<CompactString, ResourceId>,
     /// The watches anchored at this slot, in attach order, and the number of each run kept past its
     /// watch here until it ends. Written by the Tree's edges alone
     /// ([`crate::tree::Tree::attach_watch`], [`crate::tree::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
-    /// The claims on this slot's watch, each beside its mask: what the watch is asked for is their
+    /// The claims on this slot's kernel watch, each beside its mask: what that is asked for is their
     /// union ([`Self::events_union`]), and who is told what it says is read off them. Written by
     /// the Tree's edges alone ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`]).
     pub(super) claims: BTreeMap<ClaimKey, ClassSet>,
@@ -108,10 +93,10 @@ impl Resource {
     }
 
     /// Whether anything holds this slot: a child, a watch anchored at it or a run kept past its watch
-    /// there, or a claim on the slot's watch. [`crate::tree::Tree::try_reap`] removes a slot below
-    /// `/` iff this is `false`, and nothing else removes one. No step leaves a slot below `/` that
-    /// nothing holds: each maker ([`crate::tree::Tree::ensure_child`]) holds what it makes before
-    /// its step ends, and each holder that lets go of one reaps it.
+    /// there, or a claim on the slot's kernel watch. [`crate::tree::Tree::try_reap`] removes a slot
+    /// below `/` iff this is `false`, and nothing else removes one. No step leaves a slot below `/`
+    /// that nothing holds: each maker ([`crate::tree::Tree::ensure_child`]) holds what it makes
+    /// before its step ends, and each holder that lets go of one reaps it.
     ///
     /// No one of the three stands for the others: a Pending watch's anchor is held by the watch alone
     /// until its path is on disk, and by its child alone a slot between that anchor and its prefix,
@@ -160,9 +145,7 @@ impl Resource {
         mask.classes().all(|class| self.claims.values().any(|asked| asked.contains(class)))
     }
 
-    /// Materialised path from the root chain to this slot. `Arc::clone` at the call site is a
-    /// refcount bump — the join was paid once at construction. See the field rustdoc for the
-    /// by-construction invariant.
+    /// Its path from `/`, shared by whoever keeps it.
     #[must_use]
     pub(crate) const fn path(&self) -> &Arc<Path> {
         &self.path

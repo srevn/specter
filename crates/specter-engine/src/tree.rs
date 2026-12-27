@@ -1,17 +1,10 @@
 //! `Tree` — the slots of watched paths, the claims on each slot's watch, and what the kernel last
 //! said of that watch.
 //!
-//! `Tree` is a **single-arena** structure: a generational `SlotMap` of `Resource`s, every one under
-//! the slot of `/`. Each `Resource` owns its `segment` string outright, so there is no second store
-//! to keep in lockstep with the slotmap — a slot's identity and its name live and die together, and
-//! the only growth class is bounded by the live-slot count.
-//!
-//! Identity model: `(parent, segment)` is the slot. The same `(parent, segment)` always returns the
-//! same `ResourceId`. Recreation at a slot something still holds reuses the id; a reaped slot mints
-//! a fresh id on the next `ensure_child`.
-//!
-//! Its API is `&str`-keyed; segment lookups are allocation-free (`CompactString: Borrow<str>`), and
-//! a segment string is materialised only when a slot is actually created.
+//! A slot is a place, a name under the slot of its directory, and nothing of what stands there. It
+//! keeps its number for as long as something holds it ([`Resource::is_held`]), whatever its name
+//! holds meanwhile: an object removed and made again is met at the same slot. One below `/` that
+//! nothing holds is reaped ([`Tree::try_reap`]), and the place has a new number when it is next made.
 
 mod resource;
 
@@ -33,10 +26,11 @@ const FS_ROOT_SEGMENT: &str = "/";
 /// it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum UnboundReason {
-    /// The watched object left its name — by an event, an ask that found nothing there, a look that
-    /// found a held anchor's path stopped short of it — or word of it is in doubt ([`Tree::reask`]):
-    /// the commit that still shows the entry asks again. It is said of the watch the slot's claims
-    /// lean on, and goes with the last of them.
+    /// The watched object left its name, as an event says, or an ask that found nothing there, or a
+    /// look that found a held anchor's path stopped short of it; or it may have, word of it being
+    /// in doubt ([`Tree::reask`]). One mark for the two: either way the commit that still shows the
+    /// entry asks again. It is said of the watch the slot's claims lean on, and goes with the last
+    /// of them.
     Departed,
     /// The sensor could not put the watch on the name's object, as its failure says: no commit asks
     /// again, and a claim that arrives does. It is the slot's last answer, whoever asked, and stands
@@ -112,10 +106,9 @@ impl Tree {
         if let Some(&child) = parent_resource.children.get(segment) {
             return child;
         }
-        // Slot creation — the only place the segment string is materialised. The key cannot borrow
-        // the slot's own `segment` (self-referential), so the name is copied twice: each copy is a
-        // heap allocation where the name is past `CompactString`'s 24 inline bytes, as nearly every
-        // name of a media library is.
+        // The key cannot borrow the slot's own `segment` (self-referential), so the name is copied
+        // twice: each copy is a heap allocation where the name is past `CompactString`'s 24 inline
+        // bytes, as nearly every name of a media library is.
         let key = CompactString::from(segment);
         let path = Self::build_child_path(&parent_resource.path, segment);
         let id = self.resources.insert(Resource::new(Some(parent), key.clone(), path));
@@ -123,19 +116,17 @@ impl Tree {
         id
     }
 
-    /// Look up a Resource at `(parent, segment)`. Returns `None` when no slot exists there — never
-    /// created, or created and since reaped. The lookup is allocation-free: `segment: &str` keys
-    /// the `BTreeMap<CompactString, _>` directly via `CompactString: Borrow<str>`.
+    /// The slot at `(parent, segment)`; `None` where the Tree holds none.
     #[must_use]
     pub(crate) fn find(&self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
         self.resources.get(parent)?.children.get(segment).copied()
     }
 
-    /// `key` claims `id`'s watch with `mask`, which stands as long as the claim does: one made again
-    /// is made with the same. Returns whether the sensor is owed a word of the slot: it held no claim
-    /// or is unbound, no claim there asked for a class of `mask`, or `key` has just arrived and its
-    /// holder reads the slot's entry ([`ClaimKey::reads`]). An unbound slot stays so until the answer
-    /// moves its mark. A stale `id` owes nothing.
+    /// `key` claims `id`'s kernel watch with `mask`, which stands as long as the claim does: one
+    /// made again is made with the same. Returns whether the sensor is owed a word of the slot: it
+    /// held no claim or is unbound, no claim there asked for a class of `mask`, or `key` has just
+    /// arrived and its holder reads the slot's entry ([`ClaimKey::reads`]). An unbound slot stays
+    /// so until the answer moves its mark. A stale `id` owes nothing.
     #[must_use]
     pub(crate) fn claim(&mut self, id: ResourceId, key: ClaimKey, mask: ClassSet) -> bool {
         let bound = self.is_bound(id);
@@ -144,9 +135,10 @@ impl Tree {
         };
         let widens = !resource.asks_for(mask);
         let arrived = resource.claims.insert(key, mask).is_none();
-        // Another claim's watch may be on an object the name no longer holds, its departure still
-        // to be told, and only a bind compares the two: a claim whose holder reads the entry asks
-        // for itself, so the read follows a watch on the object the name holds.
+        // The kernel watch another claim asked for may be on an object the name no longer holds,
+        // its departure still to be told, and only a bind compares the two: a claim whose holder
+        // reads the entry asks for itself, so the read follows a kernel watch on the object the name
+        // holds.
         !bound || widens || arrived && key.reads()
     }
 
@@ -201,11 +193,11 @@ impl Tree {
     }
 
     /// What `id`'s watch said is in doubt, its object's departure maybe among it. Returns whether
-    /// the sensor is owed a word of the slot again, by no claim: where a claim there is on its
-    /// holder's path, no read asks for that watch again, on a slot unbound as on a bound one. Any
-    /// other claimed slot is left to the commit that still shows its entry, which asks after its
-    /// read: a bound one is unbound for it, and a refusal stands. A stale `id`, or a slot no claim
-    /// holds, owes nothing.
+    /// the sensor is owed a word of the slot again, by no claim. It is where a claim there is on
+    /// its holder's path, the slot bound or not, for no read asks for that watch again. Any other
+    /// claimed slot is left to the commit that still shows its entry, which asks after its read: a
+    /// bound one is unbound for it, and a refusal stands. A stale `id`, or a slot no claim holds,
+    /// owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self.resources.get(id).filter(|resource| resource.is_claimed()) else {
@@ -227,8 +219,7 @@ impl Tree {
         }
     }
 
-    /// The claimed slots whose object left its name, or an overflow lost word of it
-    /// ([`Self::reask`]), and that no answer has bound or refused since.
+    /// The claimed slots held departed ([`UnboundReason::Departed`]).
     pub(crate) fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.unbound.iter().filter_map(|(&id, &why)| (why == UnboundReason::Departed).then_some(id))
     }
@@ -323,11 +314,7 @@ impl Tree {
         self.resources.get(id).into_iter().flat_map(|resource| resource.anchored.iter().copied())
     }
 
-    /// Segment string of `id`, if the slot exists.
-    ///
-    /// The returned `&str` borrows the slot's owned `segment`, so it is invalidated by any `&mut
-    /// self` Tree mutation or a reap of `id` — the borrow checker enforces this, so a
-    /// name-then-mutate misuse is a compile error rather than a runtime hazard.
+    /// The slot's own name; `None` where the slot is gone.
     #[must_use]
     pub(crate) fn name(&self, id: ResourceId) -> Option<&str> {
         Some(self.resources.get(id)?.segment.as_str())
@@ -352,12 +339,7 @@ impl Tree {
         Some(names)
     }
 
-    /// The slot's materialised path (`Arc::clone` of the field set at construction). O(1): a slotmap
-    /// get plus a refcount bump — no parent walk, no allocation.
-    ///
-    /// Stays honestly `Option`: `None` iff `id` is stale. The Resource owns its path, so a stale id
-    /// has no Resource and therefore no path — hence `None`. The empty-path-as-`Vanished` wire
-    /// sentinel is an engine-boundary concern, not this accessor's.
+    /// The slot's path, shared; `None` where the slot is gone.
     #[must_use]
     pub(crate) fn path_of(&self, id: ResourceId) -> Option<Arc<Path>> {
         self.resources.get(id).map(|resource| Arc::clone(&resource.path))
@@ -676,19 +658,13 @@ mod tests {
             prop_assert_eq!(spelled.as_os_str(), path.as_str());
         }
 
-        /// Forward regression guard for the segment-store growth class. Populate N distinct-segment
-        /// children under a parent kept alive by a claim (so the reap cascade cannot take the parent
-        /// out from under the assertion), then reap each child. Every child slot and every
-        /// children-map entry must return to the pre-population baseline. Together with the
-        /// structural guarantee — the Tree holds no second segment store, a compile-time fact — this
-        /// pins the unbounded-growth class shut: segment strings die with their slots by
-        /// construction, with no reclaim API required.
+        /// A slot reaped leaves nothing of itself, in the Tree or among its parent's children: here
+        /// each child of a parent that a claim holds, or the reap would take the parent with it.
         #[test]
         fn prop_reap_releases_segment(
             raw in proptest::collection::vec(any_segment(), 1..16),
         ) {
-            // `ensure_child` is idempotent on segment; dedup so the population count is exactly the
-            // distinct-segment count.
+            // A name asked for twice makes one slot, and the counts below are of slots.
             let mut segments: Vec<String> = raw;
             segments.sort();
             segments.dedup();
@@ -713,8 +689,6 @@ mod tests {
                 prop_assert!(tree.try_reap(id));
             }
 
-            // Every child slot released; the parent retained only by its claim; the children map
-            // fully drained.
             prop_assert_eq!(tree.len(), base_len);
             prop_assert!(tree.get(parent).unwrap().children.is_empty());
         }

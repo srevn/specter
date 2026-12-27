@@ -53,12 +53,11 @@ impl WatchState {
         held.note(&EntryNote::new(path, event), NoteOrigin::Event, turn);
     }
 
-    /// `news` of the watch of `entry`, an entry of its view, which answers the watch's own ask or
-    /// another's, as `origin` says ([`crate::Engine::tell_news`]). Where the view does not hold the
-    /// entry as the ask found it, that is said ([`Diagnostic::BoundNotAsRead`]), and noted for the
-    /// next read as an event is ([`HeldAnchor::note`]), whatever the mask: the entry's watch was
-    /// asked for, and a view that is not the disk with nothing stepped for it is the claim's own
-    /// falsifier.
+    /// `news` of the kernel watch of `entry`, an entry of its view, which answers the watch's own
+    /// ask or another's, as `origin` says ([`crate::Engine::tell_news`]). Where the view does not
+    /// hold the entry as the ask found it, that is said ([`Diagnostic::BoundNotAsRead`]), and noted
+    /// for the next read as an event is ([`HeldAnchor::note`]), whatever the mask: what moved before
+    /// the kernel watch stood, no event tells.
     pub(crate) fn on_entry_news(
         &mut self, entry: ResourceId, news: SlotNews, origin: NoteOrigin, turn: &mut Turn<'_>,
     ) {
@@ -221,9 +220,8 @@ impl HeldAnchor {
 
 /// What a read takes of the watch's view because no kernel watch speaks for it: the whole subtree
 /// where the mask leaves a class unannounced ([`Seat::unannounced`]), which holds every entry; else
-/// each entry whose own watch the Tree holds unbound, one the sensor refused, or one whose object
-/// left or may have. Every unbound slot of the Tree, another watch's among them, is tested for this
-/// watch's claim.
+/// each entry whose slot the Tree holds unbound, refused or departed. Every unbound slot of the Tree,
+/// another watch's among them, is tested for this watch's claim.
 ///
 /// Every closing read reads it, so an entry no event can name is quiet on two reads that bracket
 /// the window: the view before it, and the closing read at its end. The read after a run reads it
@@ -266,11 +264,9 @@ fn listed_ancestor(listing: &Arc<DirSnapshot>, below: &Path) -> EntryPath {
 /// - The whole subtree owed → the anchor, `Whole`.
 /// - Nothing to read → `None`, before the listing is asked for: a file anchor's empty read is no
 ///   read.
-/// - No listing to stand on → the anchor, `Whole`. A file anchor's view is a leaf: kqueue per-file
-///   FDs surface events at the file directly, and the walker's
-///   [`specter_core::ProbeRead::AnchorFile`] arm lstat's it, the whole of what the anchor is. A walk
-///   sent over no view — a Seed's, before its first fully read answer — has nothing to root at or
-///   to skip against, so it reads the whole subtree, and says so.
+/// - No listing to stand on → the anchor, `Whole`. A file anchor's read is one `lstat`
+///   ([`specter_core::ProbeRead::AnchorFile`]), and a walk over no view, a Seed's before its first
+///   fully read answer, has nothing to root at or to skip against.
 /// - Paths → their chains, rooted at the deepest directory on the way to their component-LCA that
 ///   the view lists as read ([`listed_ancestor`]); an LCA not under `base` starts no descent.
 ///   Graftability is read where it is defined: the response splices into the view at the root, which
@@ -453,10 +449,8 @@ mod tests {
         #[test]
         fn the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
             // The whole subtree owed reads the anchor whole, whatever its view lists; and so does a
-            // walk with no listing to root at or to skip against: over a file anchor, which is the
-            // whole of what it reads (kqueue per-file FDs surface events at the file directly, and
-            // rooting past it would route the probe outside the watch's coverage), or over an object
-            // none of which is read.
+            // walk with no listing to root at or to skip against: over a file anchor, whose read is
+            // one `lstat`, or over an object none of which is read.
             let whole = |view, read| {
                 matches!(
                     walk_over(view, read),

@@ -1,32 +1,13 @@
-//! Monotonic-id counter. Engine-internal abstraction shared by every correlation-token mint site —
-//! probe correlations ([`specter_core::ProbeCorrelation`]) and effect correlations
-//! ([`specter_core::CorrelationId`]). The two id types are declared by the `monotonic_id!` macro in
-//! `specter_core::ids`; their shared `From<u64>` impl is what this counter mints through.
-//!
-//! Counter saturation is treated as fatal. A 64-bit counter advanced one tick per nanosecond
-//! saturates after ~580 years, so the assertion exists to catch programming errors (a counter wired
-//! into an unbounded retry loop, a fuzzer running for weeks) rather than realistic workload
-//! exhaustion. Pausing the engine on saturation would be fictional recovery — at the saturation
-//! boundary the counter's identity space is already corrupted, so the only honest outcome is to panic
-//! and surface the bug.
+//! The counter that mints correlation tokens, each past the last: a walk's
+//! ([`specter_core::ProbeCorrelation`]) and an Effect's ([`specter_core::CorrelationId`]).
 
 use std::any::type_name;
 use std::marker::PhantomData;
 
-/// Engine-resident monotonic id counter.
-///
-/// `T` is the typed wrapper the counter produces — [`specter_core::ProbeCorrelation`] or
-/// [`specter_core::CorrelationId`]. The phantom marker pins the produced type at compile time:
-/// passing a `MonotonicCounter<ProbeCorrelation>` where a `MonotonicCounter<CorrelationId>` is
-/// expected is a type error, closing the cross-space-confusion hazard the typed wrappers were
-/// introduced to forbid.
-///
-/// `PhantomData<fn() -> T>` is the variance-correct marker for "produces `T`, never owns `T`" —
-/// covariant in `T` and `Send + Sync` regardless of `T`'s thread-safety. The choice keeps
-/// [`Engine`](crate::Engine) auto-derivable as `Send + Sync` without bubbling a `T: Send + Sync`
-/// bound up to the counter's owner.
+/// The count of the `T`s minted, the last one's number: `0` before the first.
 pub(crate) struct MonotonicCounter<T> {
     value: u64,
+    // `fn() -> T`, since it hands `T`s out and holds none: `Send` and `Sync` whatever `T` is.
     _marker: PhantomData<fn() -> T>,
 }
 
@@ -43,13 +24,11 @@ impl<T> std::fmt::Debug for MonotonicCounter<T> {
 }
 
 impl<T: From<u64>> MonotonicCounter<T> {
-    /// Mint the next id. Bumps the counter monotonically and wraps the new value via `T::from(u64)`.
+    /// Mint the next `T`, one past the last: the first is `1`.
     ///
-    /// **Panics** when the counter is already at [`u64::MAX`]. The assertion is unconditional (not
-    /// `debug_assert!`) so the check survives release builds — silent saturation (via
-    /// `saturating_add`) produces duplicate ids and corrupts every consumer that relies on
-    /// per-counter uniqueness: stale-response detection (probe) and a run's count of its completions
-    /// (effect).
+    /// Panics at [`u64::MAX`], in every build: a number handed out twice would have a stale answer
+    /// taken for the walk in flight's, or one run's completion counted toward another. Minting one
+    /// a nanosecond takes some 580 years to get there, so what does is a bug.
     #[must_use]
     pub(crate) fn next(&mut self) -> T {
         assert!(

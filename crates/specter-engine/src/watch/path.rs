@@ -1,12 +1,12 @@
 //! A watch's way to its anchor: the directory of its path it stands on, what it does with a look
-//! down that path, with a change of that directory, with a departure there and with news of the
-//! watches it claims there, its anchor held and lost by one act each, what it rests on where its
-//! path stops, and all it lets go of as it leaves.
+//! down that path, with a departure on it, with a change of that directory and with news of the
+//! kernel watches it claims there, its anchor held and lost by one act each, what it rests on where
+//! its path stops, and all it lets go of as it leaves.
 //!
 //! Without its anchor a watch stands by answers: on the directory it waits in by whichever claim's
-//! answer bound that ([`Prefix::stand`]), and at its anchor by its own, which it asks whoever else's
-//! watch stands there ([`WatchState::on_look`]). An answer that finds nothing at the name, or
-//! refuses, is what it rests on, standing on the directory above ([`WatchState::stop`]).
+//! answer bound that ([`Prefix::stand`]), and at its anchor by its own, asked for even where another
+//! claim's kernel watch stands there ([`WatchState::on_look`]). An answer that finds nothing at the
+//! name, or refuses, is what it rests on, standing on the directory above ([`WatchState::stop`]).
 //!
 //! While it holds its anchor it moves by findings alone. A departure says one object left one name,
 //! at some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
@@ -14,9 +14,9 @@
 //! the watch looks down its path in the same step ([`crate::Engine::descend`]). So does a read that
 //! finds the anchor's object gone from its name ([`Turn::doubt_path`]), and a word to look again,
 //! where the disk answers for the path ([`WatchState::on_look_again`]). A look says what a name
-//! holds, and a bind that its watch is on it: the anchor is held at the answer that finds another
-//! object there, and lost at the one that finds none or is refused ([`WatchState::hold_anchor`],
-//! [`WatchState::lose_anchor`]).
+//! holds, and a bind that its kernel watch is on that: the anchor is held at the answer that finds
+//! another object there, and lost at the one that finds none or is refused
+//! ([`WatchState::hold_anchor`], [`WatchState::lose_anchor`]).
 //!
 //! While its run is awaited a watch keeps what it holds: what is found of its anchor meanwhile, to
 //! hold it anew or to lose it, waits for the read after the run. So does another object found there
@@ -55,15 +55,16 @@ impl Prefix {
     /// Whether the watch stands on `dir`, a directory of its path, now: where it does, what stopped
     /// it below `dir` is something to rest on.
     ///
-    /// A name made after a directory's watch stood raises a note there, and one made before it is
-    /// in any look taken after. So a look is believed where the watch of the directory it stopped
-    /// in stood before it, and the watch that rests on it is told every event of that directory from
-    /// then on: its claim is made in the step of the look, whose events were all told before it.
+    /// A name made after a directory's kernel watch stood raises a note there, and one made before
+    /// it is in any look taken after. So a look is believed where the kernel watch of the directory
+    /// it stopped in stood before it, and the watch that rests on it is told every event of that
+    /// directory from then on: its claim is made in the step of the look, whose events were all told
+    /// before it.
     ///
-    /// - On its own prefix it stands: it came to stand there by an answer, and an ask out for that
-    ///   slot now is another claim's, for another class.
+    /// - On its own prefix it stands: an answer bound that, and what an ask out for it now finds is
+    ///   told to the watch as it answers ([`WatchState::on_prefix_news`]).
     /// - Elsewhere it claims `dir` for `structure`. Where that claim owes no ask and none is out,
-    ///   an answer put that watch there, whichever claim asked: its prefix moves to `dir`
+    ///   an answer put the kernel watch there, whichever claim asked: its prefix moves to `dir`
     ///   ([`Self::move_to`]), and it stands.
     /// - While an ask for `dir` is out, its own claim's or another's, it does not: the answer tells
     ///   it. From here to that answer, and no longer, it holds a claim on a slot that is not its
@@ -86,12 +87,13 @@ impl Prefix {
     }
 
     /// The watch, which holds its anchor, stands again on the nearest directory above it that has
-    /// not refused its watch ([`Self::stand`]). It stands there already, but where its path stopped
-    /// higher up while its run was awaited ([`WatchState::lose_anchor`]): left there, it would never
-    /// hear a directory between renamed away. A directory that refused is passed by, or its refusal
-    /// would be met again at each change of the one above it, and at each save of the anchor; but a
-    /// watch the news took its stand from asks its anchor's directory whatever that last answered,
-    /// as at its first hold.
+    /// not refused its kernel watch ([`Self::stand`]). It stands there already, unless it stood
+    /// higher up for something gone since: a cut in its path while its run was awaited
+    /// ([`WatchState::lose_anchor`]), or a refusal that another watch's ask has lifted. Left there,
+    /// it would never hear a directory between renamed away. A directory that refuses still is passed
+    /// by, or its refusal would be met again at each change of the one above it, and at each save
+    /// of the anchor; but a watch whose stand has gone asks for its anchor's directory whatever that
+    /// last answered, as at its first hold.
     fn stand_nearest(&mut self, turn: &mut Turn<'_>) {
         let nearest = turn
             .tree()
@@ -122,20 +124,20 @@ impl WatchState {
     /// A look down its path is over: `stopped` is what stopped it, nothing where its anchor is there,
     /// as a match's listing says with no look ([`crate::Engine::mint`]).
     ///
-    /// - A watch without its anchor claims the one that is there, which asks whoever else's watch
-    ///   stands there ([`crate::tree::Tree::claim`]): at the answer it holds it, or loses the claim
-    ///   to an absence or a refusal ([`Self::on_anchor_news`]). Where its path stopped, it is stopped
-    ///   too ([`Self::stop`]).
-    /// - One that holds its anchor, in doubt that it still does, has the anchor's watch asked again,
-    ///   by no claim: the answer says whether the anchor is the one it holds. It stands again nearest
-    ///   it ([`Prefix::stand_nearest`]). Where its path stopped, or a lookup was refused, the anchor
-    ///   is lost to that ([`Self::lose_anchor`]).
+    /// - A watch without its anchor claims the one that is there, which asks even where another
+    ///   claim's kernel watch stands there ([`crate::tree::Tree::claim`]): at the answer it holds
+    ///   it, or loses the claim to an absence or a refusal ([`Self::on_anchor_news`]). Where its
+    ///   path stopped, it is stopped too ([`Self::stop`]).
+    /// - One that holds its anchor, in doubt that it still does, has the anchor's kernel watch asked
+    ///   for again, by no claim: the answer says whether the anchor is the one it holds. It stands
+    ///   again nearest it ([`Prefix::stand_nearest`]). Where its path stopped, or a lookup was
+    ///   refused, the anchor is lost to that ([`Self::lose_anchor`]).
     pub(crate) fn on_look(&mut self, stopped: Option<PathFinding>, turn: &mut Turn<'_>) {
         match (&self.anchor, stopped) {
             // A lookup that wanted a resource observed nothing of the path, so the hold stands until
-            // the anchor's watch, asked again, says otherwise, as at a read that wanted one. The
-            // bind resolves the names above the anchor through a link a look stops at, so a link
-            // left at a moved directory's name keeps the hold to the next doubt.
+            // the anchor's kernel watch, asked for again, says otherwise, as at a read that wanted
+            // one. The bind resolves the names above the anchor through a link a look stops at, so
+            // a link left at a moved directory's name keeps the hold to the next doubt.
             (
                 AnchorState::Held(_),
                 None | Some(PathFinding::Failed(_, ProbeFailure::Pressure { .. })),
@@ -215,7 +217,7 @@ impl WatchState {
         }
     }
 
-    /// `news` of its anchor's watch, which it claims, as `origin` says
+    /// `news` of its anchor's kernel watch, which it claims, as `origin` says
     /// ([`crate::Engine::tell_news`]): a bind holds the anchor where the watch waited for it, and
     /// where what it bound is not what the view holds ([`Self::hold_anchor`]); and an answer that
     /// finds nothing there, or refuses, loses it, held or awaited ([`Self::lose_anchor`]).
@@ -228,9 +230,9 @@ impl WatchState {
             (AnchorState::Pending(_), SlotNews::Kept(bound) | SlotNews::Placed(bound)) => {
                 self.hold_anchor(bound.kind(), origin, turn);
             }
-            // The view is of another object where a run replaced its anchor, whose watch moved at
-            // once, and the read after it took nothing: the watch then holds what its anchor's watch
-            // is on. Past its fire the view is the tree its run was decided on, and the read to come
+            // The view is of another object where a run replaced its anchor, whose kernel watch moved
+            // at once, and the read after it took nothing: the watch then holds what that one is
+            // on. Past its fire the view is the tree its run was decided on, and the read to come
             // says what the name holds.
             (AnchorState::Held(held), SlotNews::Kept(bound)) => {
                 if !held.is_past_fire()
@@ -266,15 +268,15 @@ impl WatchState {
         }
     }
 
-    /// `news` of the watch of `dir`, a directory of its path, which it stands on or awaits an answer
-    /// of ([`crate::Engine::tell_news`]). By a bind it stands there. By an answer that finds nothing,
-    /// or refuses, it stands there no more, and is stopped at `dir` ([`Self::stop`]). A hold that
-    /// stood there is put in doubt by whatever says the directory may be another: a watch placed
-    /// anew, or an absence, which then stops nothing.
+    /// `news` of the kernel watch of `dir`, a directory of its path, which it stands on or awaits
+    /// an answer of ([`crate::Engine::tell_news`]). By a bind it stands there. By an answer that
+    /// finds nothing, or refuses, it stands there no more, and is stopped at `dir` ([`Self::stop`]).
+    /// A hold that stood there is put in doubt by whatever says the directory may be another: a
+    /// kernel watch placed anew, or an absence, which then stops nothing.
     pub(crate) fn on_prefix_news(&mut self, dir: ResourceId, news: SlotNews, turn: &mut Turn<'_>) {
         match news {
             // Its claim awaited this answer. A watch that waits looks again: its last look is older
-            // than the watch it now stands by.
+            // than the kernel watch it now stands by.
             SlotNews::Kept(_) | SlotNews::Placed(_) if self.prefix.dir() != Some(dir) => {
                 self.prefix.move_to(dir, turn);
                 if !self.holds_anchor() {
@@ -320,9 +322,9 @@ impl WatchState {
         }
     }
 
-    /// The anchor's watch is on an object of `kind` the watch has not read, as a bind found it
-    /// ([`Self::on_anchor_news`]): the anchor it waited for, or another under the name of the one
-    /// it held. The watch holds it, and reads it whole at once, asked for quiet where it appeared
+    /// The anchor's kernel watch is on an object of `kind` the watch has not read, as a bind found
+    /// it ([`Self::on_anchor_news`]): the anchor it waited for, or another under the name of the
+    /// one it held. The watch holds it, and reads it whole at once, asked for quiet where it appeared
     /// ([`HeldAnchor::read_whole_subtree`], [`crate::watch::state::Baseline::appearance`]).
     ///
     /// - Another under the name appeared. What was held of the last goes, the claims under its view
@@ -381,11 +383,11 @@ impl WatchState {
         }
     }
 
-    /// The anchor is not there, or refused the watch, as `finding` says: the watch gives up all it
-    /// held of it. The read in flight is cancelled and the claims under its view are let go; its
-    /// burst ends, with the quiet it waited for and the hold it kept on those above it. Its claim
-    /// on the anchor goes too, or, where it held none, the one that awaited the answer. Where the
-    /// anchor is gone, each directory below that a watch stands on is asked for again
+    /// The anchor is not there, or was refused, as `finding` says: the watch gives up all it held
+    /// of it. The read in flight is cancelled and the claims under its view are let go; its burst
+    /// ends, with the quiet it waited for and the hold it kept on those above it. Its claim on the
+    /// anchor goes too, or, where it held none, the one that awaited the answer. Where the anchor
+    /// is gone, each directory below that a watch stands on is asked for again
     /// ([`Turn::reask_below`]). The baseline stands, for the anchor's return to be measured against.
     /// While its run is awaited the finding waits, as at a hold ([`Self::hold_anchor`]), and the
     /// watch gives up nothing.
@@ -439,8 +441,8 @@ impl WatchState {
     /// its claim there awaits one ([`Self::on_prefix_news`]). So an ask's finding climbs: a watch
     /// refused the directory it would stand on, or told nothing is there, stands on the one above,
     /// and where it ends does not turn on where it stood. Where no directory is above, `/` having
-    /// refused its watch, it waits standing where it stood, deaf to its path until an overflow, its
-    /// anchor's slot bound anew ([`SlotNews::Placed`]), or a word to look again
+    /// refused its kernel watch, it waits standing where it stood, deaf to its path until an
+    /// overflow, its anchor's slot bound anew ([`SlotNews::Placed`]), or a word to look again
     /// ([`Self::on_look_again`]).
     ///
     /// A watch that holds its anchor rests on nothing: where it stands moves, and no more.

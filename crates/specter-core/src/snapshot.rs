@@ -1144,7 +1144,7 @@ fn diff_same_name(
 /// Stage `entry`, the entry `name` of the directory at `parent`, on one side of a diff, then every
 /// entry of the listing beneath it: the one gate that keeps a denied directory out of every diff.
 /// Depth-first pre-order: an entry precedes its subtree, and each level is lex-ordered by its
-/// `BTreeMap`. The output is a flat Diff for the Effect API, which does not care about reap order.
+/// `BTreeMap`.
 fn stage(
     parent: &EntryPath, name: &CompactString, entry: &ChildEntry,
     staged: &mut SmallVec<[EntryRef; 4]>,

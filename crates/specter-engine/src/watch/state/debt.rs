@@ -14,6 +14,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// What an event, or a bind's or a walk's finding, says of an entry.
+///
+/// It names the entry by its path from `/`: its slot shares that, and the walker and every line take
+/// it whole. What a listing holds is named from the listing down ([`EntryPath`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::watch) enum EntryNote {
     /// A directory's entry list moved.

@@ -347,7 +347,7 @@ pub enum Diagnostic {
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
     /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
     /// `event` is what of it the watch asked to hear. Not said under a run the deadline forced, which
-    /// absorbs nothing, nor of the anchor's own going, which has the watch look down its path.
+    /// absorbs nothing, nor of the anchor's own departure, which has the watch look down its path.
     EventAbsorbedByRun {
         #[serde(flatten)]
         watch: WatchRef,

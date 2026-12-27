@@ -172,11 +172,12 @@ impl Engine {
         }
     }
 
-    /// The kernel dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
-    /// them: each watch the Tree takes to be bound is asked for again — at once, or by the commit
-    /// that still shows its entry ([`crate::tree::Tree::reask`]) — and what its answer finds takes
-    /// its route ([`Self::on_watch_outcome`]). No watch stands on what it read before the loss, and
-    /// every burst in flight is kept: each watch is told in its turn ([`WatchState::on_overflow`]).
+    /// The kernel dropped notes (inotify's `IN_Q_OVERFLOW`), and an object's departure may be among
+    /// them: each kernel watch the Tree takes to be bound is asked for again — at once, or by the
+    /// commit that still shows its entry ([`crate::tree::Tree::reask`]) — and what its answer finds
+    /// takes its route ([`Self::on_watch_outcome`]). No watch stands on what it read before the loss,
+    /// and every burst in flight is kept: each watch is told in its turn
+    /// ([`WatchState::on_overflow`]).
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-watch annotation that they were triggered by overflow.

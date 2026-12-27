@@ -32,8 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Maximum events drained per `kevent` syscall. Excess sit in the kernel queue until the next call
-/// of `drain_ready`'s loop. 64 mirrors notify-rs and is well above the per-iteration burst the engine
-/// produces.
+/// of `drain_ready`'s loop. 64 mirrors notify-rs.
 const EVENT_BATCH: usize = 64;
 
 /// The flags a bind opens what it watches by. macOS's `O_EVTONLY` asks for event notifications alone,

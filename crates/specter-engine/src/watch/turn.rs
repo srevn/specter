@@ -35,10 +35,10 @@ pub(crate) struct Turn<'s> {
 }
 
 impl Engine {
-    /// `id`'s turn: its watch, found once and parted, its state lent to `write` beside all else it
-    /// may read or ask ([`Turn`]); hands back what `write` does. As it ends the watch is filed by
-    /// the burst it then holds ([`crate::watch::Watches::lend`]), and the step is told where the
-    /// hold it had on those above it dropped, or passed to another kind ([`Step::hold_dropped`]).
+    /// `id`'s turn: its watch parted, its state lent to `write` beside all else it may read or ask
+    /// ([`Turn`]); hands back what `write` does. As it ends the watch is filed by the burst it then
+    /// holds ([`crate::watch::Watches::lend`]), and the step is told where the hold it had on those
+    /// above it dropped, or passed to another kind ([`Step::hold_dropped`]).
     ///
     /// `None` for a number the registry lacks: one from outside the step may be stale, and any other
     /// is its caller's breach.
@@ -100,8 +100,8 @@ impl<'s> Turn<'s> {
         self.tree
     }
 
-    /// The watch claims `resource`'s watch with `mask`, in the role `key` names. The sensor is owed
-    /// a word of the slot, by that claim, where [`Tree::claim`] says so.
+    /// The watch claims `resource`'s kernel watch with `mask`, in the role `key` names. The sensor
+    /// is owed a word of the slot, by that claim, where [`Tree::claim`] says so.
     pub(super) fn claim(
         &mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey, mask: ClassSet,
     ) {
@@ -111,19 +111,20 @@ impl<'s> Turn<'s> {
         }
     }
 
-    /// The watch lets go of `resource`'s watch, in the role `key` names. The sensor is owed a word
-    /// of the slot, by no claim, where [`Tree::release`] says so: the watch let go where no claim
-    /// is left, or asked for again with the narrowed union. A claim that asked stays among those
-    /// that did: who an answer is told to is read off the slot as it comes ([`Engine::tell_news`]).
-    /// The slot stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]).
+    /// The watch lets go of `resource`'s kernel watch, in the role `key` names. The sensor is owed
+    /// a word of the slot, by no claim, where [`Tree::release`] says so: the kernel watch let go
+    /// where no claim is left, or asked for again with the narrowed union. A claim that asked stays
+    /// among those that did: who an answer is told to is read off the slot as it comes
+    /// ([`Engine::tell_news`]). The slot stays: what else holds it is the Tree's to weigh
+    /// ([`Tree::try_reap`]).
     pub(super) fn release(&mut self, resource: ResourceId, key: fn(WatchId) -> ClaimKey) {
         if self.tree.release(resource, key(self.id)) {
             self.step.ask(resource, None);
         }
     }
 
-    /// The watch claims, with `mask`, the watch of the entry `names` lead to from its anchor. Its
-    /// slot, and each on the way to it, is made here where the Tree holds none
+    /// The watch claims, with `mask`, the kernel watch of the entry `names` lead to from its anchor.
+    /// Its slot, and each on the way to it, is made here where the Tree holds none
     /// ([`Tree::ensure_descendant`]), and by no other act of a watch: so each stands by a claim, on
     /// it or below it.
     pub(super) fn claim_entry<'n>(
@@ -187,9 +188,9 @@ impl<'s> Turn<'s> {
 
     /// Each directory above the watch's anchor that a watch stands on or is anchored at is asked
     /// for again, for any may have left its name with no event told: answered before the look this
-    /// one then takes, since a look is believed where the watch of the directory it stops in stood
-    /// before it ([`crate::watch::path::Prefix::stand`]). Not this watch's stand alone: whoever is
-    /// told by these asks that its anchor is another, or gone, stands on a directory of the same
+    /// one then takes, since a look is believed where the kernel watch of the directory it stops in
+    /// stood before it ([`crate::watch::path::Prefix::stand`]). Not this watch's stand alone: whoever
+    /// is told by these asks that its anchor is another, or gone, stands on a directory of the same
     /// path.
     pub(super) fn reask_path(&mut self) {
         let dirs: SmallVec<[ResourceId; 4]> = self
@@ -206,11 +207,12 @@ impl<'s> Turn<'s> {
     /// all below it along: each directory below it that another watch stands on is asked for again,
     /// for that watch hears of none above its stand. [`Self::reask_path`]'s twin, downward.
     ///
-    /// An ask, so the disk answers: the name may hold another by now. And of what is found gone
-    /// alone: a watch that leaves, or is refused, has found nothing of the names below, and an ask
-    /// refused in its turn would take its stand from a watch that hears by it. Not of `resource`
-    /// itself: an anchor's claims have just been told, and an ask at each answer that finds another
-    /// directory there would keep the round going for as long as a writer replaces it
+    /// Each is asked for, and no watch is told that it left: its name may hold another directory by
+    /// now, and the disk says which. Nothing is asked for as a watch leaves, or is refused what it
+    /// held: it has found nothing of the names below, and an ask refused in its turn would take its
+    /// stand from a watch that hears by it. Nor is `resource` itself asked for here: an anchor's
+    /// claims have just been told, and asked for at each answer that finds another directory there,
+    /// it would keep the round going for as long as a writer replaces it
     /// ([`Engine::answer_watches`]).
     pub(super) fn reask_below(&mut self, resource: ResourceId) {
         let is_stand = |key: &ClaimKey| matches!(key, ClaimKey::Prefix(_));

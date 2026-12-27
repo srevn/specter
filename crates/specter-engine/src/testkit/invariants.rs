@@ -9,14 +9,15 @@ use std::iter;
 use std::path::{Path, PathBuf};
 
 /// Panics, naming the breach, as a step left `engine` with:
-/// - a claim on a slot's watch that is not where its watch says:
+/// - a claim on a slot's kernel watch that is not where its watch says:
 ///   - any claim, under a number the registry lacks: it outlives its watch;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
-/// - a watch that stands on a directory it claims no watch on: no note there would have it look down
-///   its path again;
-/// - a watch that holds its anchor and claims no watch there, or, but past its fire, one the kernel
-///   put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on reading;
+/// - a watch that stands on a directory it claims no kernel watch on: no note there would have it
+///   look down its path again;
+/// - a watch that holds its anchor and claims no kernel watch there, or, but past its fire, one the
+///   kernel put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on
+///   reading;
 /// - a watch whose claims on entries are not those its view takes (`entry_claims`): one on an entry
 ///   the view does not list, an entry it lists left unclaimed, or one claimed for other classes;
 /// - a draining watch whose burst runs nothing (`WatchState::holds_ancestors_as`): what drains has

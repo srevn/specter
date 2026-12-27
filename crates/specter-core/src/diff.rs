@@ -1,4 +1,4 @@
-//! `Diff`, `EntryRef`, `Rename` — the flat delta type the Effect API consumes.
+//! `Diff`, `EntryRef`, `Rename` — what one tree shows over another, entry by entry.
 //!
 //! [`crate::diff_dir_pair`] walks two listings lock-step and emits this flat shape, and
 //! [`crate::diff_leaf`] the two leaves of a file anchor.

@@ -106,13 +106,9 @@ impl Step {
     /// Record `op` under its owner, in place of the owner's last: the map's one writer, so a key is
     /// its op's owner.
     ///
-    /// The upsert silently swallows a `Cancel` when a `Probe` for the same owner lands in the same
-    /// step — an anchor lost cancels a walk in flight, and one found again before the step's round
-    /// ends sends its own. That is sound because probe submission *is* displacement:
-    /// `WorkerProber::submit` (specter-sensor) overwrites the owner's expected correlation, so the
-    /// superseded walk's late result drops at the pool exactly as an explicitly cancelled one would.
-    /// A prober that queued per-owner instead of displacing would need the Cancel preserved — revisit
-    /// this map's semantics before changing that contract.
+    /// A `Probe` may take a `Cancel`'s place, where an anchor lost in the step is found again before
+    /// its round ends: a prober takes an owner's new walk in place of its last, so nothing is left
+    /// to cancel.
     pub(crate) fn push_probe_op(&mut self, op: ProbeOp) {
         self.out.probe_ops.insert(op.owner(), op);
     }
@@ -130,9 +126,7 @@ mod tests {
     use specter_core::testkit::{anchor_file_request, key};
     use std::path::Path;
 
-    /// Last-writer-wins per owner: a second op for an owner *replaces* the first, isomorphic to the
-    /// sensor's `expected` map. This is what makes "at most one op per owner" structural — the
-    /// violation is unrepresentable, not asserted-against.
+    /// An owner's later op takes its earlier one's place, so a step hands on one an owner at most.
     #[test]
     fn push_probe_op_replaces_prior_op_for_same_owner() {
         let watch = key(1);
@@ -150,9 +144,7 @@ mod tests {
         );
     }
 
-    /// Distinct owners are independent keys: both survive, in owner order however they were pushed.
-    /// The map is owner-keyed, not a single slot — the per-owner replace must not collapse different
-    /// owners.
+    /// Two owners' ops both stand, in the owners' order however they were pushed.
     #[test]
     fn push_probe_op_keeps_distinct_owners() {
         let watch1 = key(1);

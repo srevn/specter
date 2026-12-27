@@ -286,8 +286,7 @@ impl FsWatcher for InotifyWatcher {
 
     /// Reads the queue (`InotifyWatcher::read_queue`), then makes one event a slot of every record
     /// read since the last drain, inside a call too. An `IN_Q_OVERFLOW` — the per-instance event
-    /// queue overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other events:
-    /// the engine reseeds every watch, and a reseed's whole read covers what they said.
+    /// queue overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other events.
     ///
     /// It reads on for as long as each read finds less than the one before. The drain gains on the
     /// writers then, and leaves the queue empty for what comes until the next one. Where it does

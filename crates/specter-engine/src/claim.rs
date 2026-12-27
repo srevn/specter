@@ -54,12 +54,12 @@ pub(crate) enum SlotNews {
 }
 
 impl Engine {
-    /// The claims on `resource`, each with its mask: who is told of its watch, read before any of
-    /// them acts on what it is told, since a claim that goes changes the map and moves its holder
-    /// out of the state that holds it. They come in the keys' order, an anchor's before a prefix's:
-    /// where one answer holds an anchor and moves another watch's stand off the anchor's directory,
-    /// the hold claims that directory first and stands on the watch still there, and the move's
-    /// release asks nothing.
+    /// The claims on `resource`, each with its mask: who is told of its kernel watch, read before
+    /// any of them acts on what it is told, since a claim that goes changes the map and moves its
+    /// holder out of the state that holds it. They come in the keys' order, an anchor's before a
+    /// prefix's: where one answer holds an anchor and moves another watch's stand off the anchor's
+    /// directory, the hold claims that directory first and stands by the kernel watch still there,
+    /// and the move's release asks nothing.
     ///
     /// A claim that outlives its watch is the breach of the removal that left it, loud in a debug
     /// build; in a release one it is told nothing.
@@ -135,12 +135,12 @@ impl Engine {
         }
     }
 
-    /// Put each slot `step` owes the sensor a word on to `watcher`, and handle its answer; then,
-    /// where none is owed, have the watches `step` sends down their paths look, a batch
+    /// The round of `step`: each slot it owes the sensor a word on is put to `watcher`, and its
+    /// answer handled; then, where none is owed, the watches it sends down their paths look, a batch
     /// ([`Self::descend`]); until neither is left. A slot is put once however many edges owed it,
-    /// as the Tree holds it then: its watch asked for its union where a claim holds it, let go where
-    /// none does. A batch runs only where no ask is left, so every look follows every bind asked
-    /// before it, and no claim awaits an answer as a batch starts.
+    /// as the Tree holds it then: its kernel watch asked for its union where a claim holds it, let
+    /// go where none does. A batch runs only where no ask is left, so every look follows every bind
+    /// asked before it, and no claim awaits an answer as a batch starts.
     ///
     /// The watcher may have less room than a step asks for, and says so by a refusal alone: on Linux
     /// the limit is the user's, whose other programs spend it too. So what the round starts with
@@ -149,28 +149,11 @@ impl Engine {
     /// the least slot is always next, one an answer has just owed among them. A file that views list
     /// ([`Resource::is_claimed_as_file`]) loses what is written in it in place, which the next read
     /// finds: the files wait until none of those is left.
-    ///
-    /// It ends. Between two batches the asks drain: an answer owes a word only by letting a claim
-    /// go, which removes one of the claims that exist, by a climb, a directory toward `/`, or by an
-    /// anchor found gone, of slots strictly below it ([`crate::watch::WatchState::on_anchor_news`]):
-    /// one owed without end would want one nearer `/` owed so too. No answer that finds nothing or
-    /// refuses sends a watch without its anchor down its path: it rests on the answer
-    /// ([`Self::on_watch_outcome`]). So over a disk that stands still a watch takes one descent,
-    /// one more after the bind of the directory it comes to wait in, one more for each directory a
-    /// climb binds above an absence or a refusal an ask met, and one more where another claim's ask
-    /// binds its anchor's slot anew ([`SlotNews::Placed`]); a further one needs the disk to move
-    /// between a bind and the look after it, or the sensor to refuse what it bound and bind it again.
-    /// A hold is put in doubt inside a round by a claim its watch stood on going, once a claim, by
-    /// a watch placed anew on the directory it stands on, once a slot on a disk that stands still,
-    /// by its anchor's slot departing, told once until an answer binds that slot again, or by a look
-    /// the input sent, of which the round takes each once and sends none ([`Step::looks`]). Its look
-    /// then owes two asks at most, its anchor's and its stand's, whose answers hold the anchor, lose
-    /// it, or wait for its run's end, and none puts the hold in doubt again. No answer commits a
-    /// view or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots owed as
-    /// the round starts, whatever the step reaped, and two asks of every slot for every watch,
-    /// between two batches; and as many batches. A writer that moves a watched path under its looks
-    /// that many times inside one step reaches it too.
     pub(crate) fn answer_watches(&mut self, watcher: &mut impl Watcher, step: &mut Step) {
+        // What a spin would reach: the slots owed as the round starts, whatever the step reaped,
+        // and two asks of every slot for every watch, between two batches; and as many batches. A
+        // writer that moves a watched path under its looks that many times inside one step reaches
+        // it too.
         let bound = step.asks.len() + 2 * (self.tree.len() + 1) * (self.watches.len() + 1);
         let (mut asked, mut batches) = (0, 0);
         for (id, _) in
@@ -185,6 +168,25 @@ impl Engine {
             .asks
             .extract_if(.., |&id, _| self.tree.get(id).is_some_and(Resource::is_claimed_as_file))
             .collect();
+        // The loop ends. Between two batches the asks drain: an answer owes a word only by letting
+        // a claim go, which removes one of the claims that exist, by a climb, a directory toward
+        // `/`, or by an anchor found gone, of slots strictly below it
+        // ([`crate::watch::WatchState::on_anchor_news`]): one owed without end would want one nearer
+        // `/` owed so too. No answer that finds nothing or refuses sends a watch without its anchor
+        // down its path: it rests on the answer ([`Self::on_watch_outcome`]). So over a disk that
+        // stands still a watch takes one descent, one more after the bind of the directory it comes
+        // to wait in, one more for each directory a climb binds above an absence or a refusal an
+        // ask met, and one more where another claim's ask binds its anchor's slot anew
+        // ([`SlotNews::Placed`]); a further one needs the disk to move between a bind and the look
+        // after it, or the sensor to refuse what it bound and bind it again.
+        //
+        // A hold is put in doubt inside a round where a claim its watch stood by goes, once a claim;
+        // where a kernel watch is placed anew on the directory it stands on, once a slot on a disk
+        // that stands still; where its anchor's slot departs, told once until an answer binds that
+        // slot again; or by a look the input sent, of which the round takes each once and sends none
+        // ([`Step::looks`]). Its look then owes two asks at most, its anchor's and its stand's, whose
+        // answers hold the anchor, lose it, or wait for its run's end, and none puts the hold in
+        // doubt again. No answer commits a view or fires.
         loop {
             if let Some((id, mut askers)) = step.asks.pop_first().or_else(|| files.pop_first()) {
                 // A file an answer owes a word on before its turn is put now, once, for each claim
@@ -210,11 +212,11 @@ impl Engine {
         }
     }
 
-    /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, says became of it:
-    /// written on the slot, and told to each claim there ([`Self::tell_news`]).
+    /// What `outcome`, the answer to `resource`'s kernel watch that `askers` asked for, says became
+    /// of it: written on the slot, and told to each claim there ([`Self::tell_news`]).
     ///
     /// A watch anchored there with no claim waits elsewhere, and looks down its path again where
-    /// the slot's watch is placed anew: the name may hold its anchor now. By an answer that finds
+    /// the kernel watch is placed anew: the name may hold its anchor now. By an answer that finds
     /// nothing there, or refuses, no watch without its anchor is sent down: one sent would look again
     /// at a name its look and its bind disagree on, without end, and two anchored at that name would
     /// send each other down. So where another object took the name as the ask was put, a watch may
