@@ -54,7 +54,7 @@ impl Seat {
     pub(super) fn unwatched_entries<'t>(
         &self, id: WatchId, tree: &'t Tree,
     ) -> UnwatchedEntries<impl Iterator<Item = &'t Arc<Path>>> {
-        let key = ClaimKey::Descendant(id);
+        let key = ClaimKey::Entry(id);
         UnwatchedEntries {
             unannounced: self.scan_config.proof_classes() - self.events,
             entries: tree.unbound().filter_map(move |slot| {

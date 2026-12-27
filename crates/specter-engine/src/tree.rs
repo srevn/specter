@@ -457,14 +457,14 @@ mod tests {
     }
 
     /// A claim whose holder reads the slot's entry asks when it arrives, whatever stands: an anchor's
-    /// and a descendant's, beside a bound watch whose union stands. The same claim again does not.
+    /// and an entry's, beside a bound watch whose union stands. The same claim again does not.
     #[test]
     fn a_claim_that_reads_its_entry_asks_when_it_arrives() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let watch = WatchId::default();
         let _ = tree.claim(resource, ClaimKey::Prefix(watch), ClassSet::CONTENT);
-        for key in [ClaimKey::Anchor(watch), ClaimKey::Descendant(watch)] {
+        for key in [ClaimKey::Anchor(watch), ClaimKey::Entry(watch)] {
             assert!(tree.claim(resource, key, ClassSet::CONTENT), "{key:?} arrives");
             assert!(!tree.claim(resource, key, ClassSet::CONTENT), "{key:?} again");
         }
@@ -478,7 +478,7 @@ mod tests {
         let resource = tree.ensure_root();
         let watch = WatchId::default();
         let (anchor, prefix, view) =
-            (ClaimKey::Anchor(watch), ClaimKey::Prefix(watch), ClaimKey::Descendant(watch));
+            (ClaimKey::Anchor(watch), ClaimKey::Prefix(watch), ClaimKey::Entry(watch));
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
         let _ = tree.claim(resource, prefix, ClassSet::STRUCTURE);
         let _ = tree.claim(resource, view, ClassSet::STRUCTURE);
@@ -511,7 +511,7 @@ mod tests {
     fn a_slot_is_departed_until_an_answer_or_its_last_release() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let key = ClaimKey::Descendant(WatchId::default());
+        let key = ClaimKey::Entry(WatchId::default());
         let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
         tree.depart(resource);
         assert_eq!(departed(&tree), [], "a slot no claim holds");
@@ -533,7 +533,7 @@ mod tests {
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let key = ClaimKey::Descendant(WatchId::default());
+        let key = ClaimKey::Entry(WatchId::default());
         let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
         assert_eq!(bound(&tree), [], "a slot no claim holds");
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
@@ -556,7 +556,7 @@ mod tests {
         let [anchored, viewed] =
             ["a", "v"].map(|name| tree.ensure_child(root, name).expect("a live /"));
         let watch = WatchId::default();
-        let view = ClaimKey::Descendant(watch);
+        let view = ClaimKey::Entry(watch);
         let _ = tree.claim(anchored, ClaimKey::Anchor(watch), ClassSet::CONTENT);
         let _ = tree.claim(anchored, view, ClassSet::STRUCTURE);
         let _ = tree.claim(viewed, view, ClassSet::CONTENT);
@@ -582,7 +582,7 @@ mod tests {
     fn a_refusal_and_a_departure_each_overwrite_the_other() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let _ = tree.claim(resource, ClaimKey::Descendant(WatchId::default()), ClassSet::CONTENT);
+        let _ = tree.claim(resource, ClaimKey::Entry(WatchId::default()), ClassSet::CONTENT);
         let held = |tree: &Tree| (tree.departed().count(), tree.refusal(resource));
         tree.depart(resource);
         assert_eq!(held(&tree), (1, None));
@@ -600,7 +600,7 @@ mod tests {
         let resource = tree.ensure_root();
         let unwatchable = WatchFailure::Unwatchable { errno: 13 };
         assert!(!tree.refuse(resource, PRESSURE), "a slot no claim holds");
-        let _ = tree.claim(resource, ClaimKey::Descendant(WatchId::default()), ClassSet::CONTENT);
+        let _ = tree.claim(resource, ClaimKey::Entry(WatchId::default()), ClassSet::CONTENT);
         assert!(tree.refuse(resource, PRESSURE), "the first");
         assert!(!tree.refuse(resource, PRESSURE), "the same again");
         assert!(tree.refuse(resource, unwatchable), "another failure");

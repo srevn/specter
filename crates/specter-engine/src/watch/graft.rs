@@ -110,22 +110,22 @@ fn claim_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
             continue;
         };
         let resource = turn.ensure_child(dir, name);
-        turn.claim(resource, ClaimKey::Descendant, mask);
+        turn.claim(resource, ClaimKey::Entry, mask);
         if let ChildEntry::Dir(DirChild::Covered(below)) = entry {
             claim_listed(below, resource, turn);
         }
     }
 }
 
-/// Give back the [`ClaimKey::Descendant`] claim the watch holds at each entry `listing` holds, at
-/// its slot under `dir`, the listing's own, and reap each slot nothing holds any more. Like
+/// Give back the [`ClaimKey::Entry`] claim the watch holds at each entry `listing` holds, at its
+/// slot under `dir`, the listing's own, and reap each slot nothing holds any more. Like
 /// [`release_deleted`], it reads the slot's claims, never [`watched_as`].
 fn release_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
     for (name, entry) in listing.entries() {
         let Some(resource) = turn.tree().find(dir, name) else {
             continue;
         };
-        turn.release(resource, ClaimKey::Descendant);
+        turn.release(resource, ClaimKey::Entry);
         // A slot that went had no child, so nothing below it holds a claim. Under one that stands,
         // the last reap below it may take it and `dir` with it, their claims given back first: the
         // entries after this one then find no slot, and hold none.
@@ -137,8 +137,8 @@ fn release_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
     }
 }
 
-/// Give back the [`ClaimKey::Descendant`] claim the watch holds at each entry `diff` deleted or
-/// renamed away, relative paths under `base`, and reap each slot nothing holds any more.
+/// Give back the [`ClaimKey::Entry`] claim the watch holds at each entry `diff` deleted or renamed
+/// away, relative paths under `base`, and reap each slot nothing holds any more.
 ///
 /// A release reads the slot's claims, never [`watched_as`]: what the watch holds there is given back,
 /// so no change in what an install would decide — what the name holds since, or a rule that moved —
@@ -152,7 +152,7 @@ fn release_deleted(diff: &Diff, base: ResourceId, turn: &mut Turn<'_>) {
     let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in deleted.rev() {
         if let Some(resource) = turn.tree().find_descendant(base, &entry.relative) {
-            turn.release(resource, ClaimKey::Descendant);
+            turn.release(resource, ClaimKey::Entry);
             turn.try_reap(resource);
         }
     }
@@ -206,7 +206,7 @@ fn claim_created(diff: &Diff, base: ResourceId, answer: &DirSnapshot, turn: &mut
             continue;
         };
         let resource = turn.ensure_child(dir, name);
-        turn.claim(resource, ClaimKey::Descendant, mask);
+        turn.claim(resource, ClaimKey::Entry, mask);
         if let ChildEntry::Dir(DirChild::Covered(below)) = read {
             frames.push((entry.relative.as_str(), resource, below));
         }
@@ -225,7 +225,7 @@ fn claim_created(diff: &Diff, base: ResourceId, answer: &DirSnapshot, turn: &mut
 /// shows nothing: that is left departed for the answer that reads it. Asked for now it would be
 /// refused, and a refused slot is asked for by no commit after.
 fn claim_departed(base: ResourceId, unread: &PathSet, turn: &mut Turn<'_>) {
-    let key = ClaimKey::Descendant(turn.id());
+    let key = ClaimKey::Entry(turn.id());
     let tree = turn.tree();
     let departed: SmallVec<[(ResourceId, ClassSet); 4]> = tree
         .departed()
@@ -237,7 +237,7 @@ fn claim_departed(base: ResourceId, unread: &PathSet, turn: &mut Turn<'_>) {
         })
         .collect();
     for (resource, mask) in departed {
-        turn.claim(resource, ClaimKey::Descendant, mask);
+        turn.claim(resource, ClaimKey::Entry, mask);
     }
 }
 
@@ -424,7 +424,7 @@ mod tests {
                 2 + slots.len(),
                 "`/` and `/root`, and no other beside them"
             );
-            let claim = ClaimKey::Descendant(watch);
+            let claim = ClaimKey::Entry(watch);
             let claimed: BTreeMap<_, _> =
                 step.asks.into_iter().filter(|(_, askers)| !askers.is_empty()).collect();
             assert_eq!(claimed, slots.into_iter().map(|slot| (slot, smallvec![claim])).collect());
@@ -526,7 +526,7 @@ mod tests {
                 ["sub", "sub/below", "sub/refused", "other/elsewhere"]
                     .map(|relative| slot(&engine, watch, relative).expect("a slot the view holds"));
             let theirs = engine.tree.ensure_child(sub, "theirs").expect("a live sub");
-            let another = ClaimKey::Descendant(WatchId::default());
+            let another = ClaimKey::Entry(WatchId::default());
             let _ = engine.tree.claim(theirs, another, ClassSet::CONTENT);
             for departed in [sub, below, theirs, elsewhere] {
                 engine.tree.depart(departed);
@@ -535,7 +535,7 @@ mod tests {
 
             let (_, step) = commit(&mut engine, watch, "sub", &listing(2, &entries));
 
-            let claim = ClaimKey::Descendant(watch);
+            let claim = ClaimKey::Entry(watch);
             assert_eq!(
                 step.asks,
                 BTreeMap::from([(sub, smallvec![claim]), (below, smallvec![claim])])

@@ -13,9 +13,9 @@ use std::iter;
 ///   - any claim, under a number the registry lacks: it outlives its watch;
 ///   - an anchor's, on a slot other than its watch's anchor, or on one its watch does not hold;
 ///   - the one above an anchor, on a directory other than its watch's prefix;
-///   - a descendant's, on an entry its watch's view does not list;
+///   - an entry's, on one its watch's view does not list;
 /// - a directory below an anchor that its watch's view lists as read, on no slot that holds the
-///   watch's descendant claim: a walk roots at such a directory, and is committed at its slot;
+///   watch's claim on the entry: a walk roots at such a directory, and is committed at its slot;
 /// - a watch whose anchor's slot spells its path otherwise: the watch keeps the path it was founded
 ///   on, and the Tree joins the slot's from its segments;
 /// - a watch that stands on a directory it claims no watch on: no note there would have it look down
@@ -52,7 +52,7 @@ pub fn assert_invariants(engine: &Engine) {
                         holder.state.holds_anchor() && holder.seat.anchor == id
                     }
                     ClaimKey::Prefix(_) => holder.state.prefix() == Some(id),
-                    ClaimKey::Descendant(_) => holder
+                    ClaimKey::Entry(_) => holder
                         .state
                         .held()
                         .and_then(HeldAnchor::view_dir)
@@ -70,7 +70,7 @@ pub fn assert_invariants(engine: &Engine) {
     for (id, watch) in watches.iter() {
         // The view and the Tree descended together from the anchor, each read directory by its slot
         // under its parent's.
-        let key = ClaimKey::Descendant(id);
+        let key = ClaimKey::Entry(id);
         let view = watch.state.held().and_then(HeldAnchor::view_dir);
         let mut dirs: Vec<_> = view.map(|view| (watch.seat.anchor, view)).into_iter().collect();
         while let Some((dir, listing)) = dirs.pop() {
@@ -264,11 +264,11 @@ mod tests {
 
     /// A watch whose view lists `a` alone, with a claim on `b`.
     #[test]
-    #[should_panic(expected = "a claim is not where its watch says: Descendant(")]
-    fn a_descendants_claim_on_an_entry_its_view_does_not_list() {
+    #[should_panic(expected = "a claim is not where its watch says: Entry(")]
+    fn an_entrys_claim_on_one_its_view_does_not_list() {
         let (mut engine, watch, _, w) = engine_of(resting());
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
-        let _ = engine.tree.claim(b, ClaimKey::Descendant(watch), NO_EVENTS);
+        let _ = engine.tree.claim(b, ClaimKey::Entry(watch), NO_EVENTS);
         assert_invariants(&engine);
     }
 
@@ -278,7 +278,7 @@ mod tests {
     fn a_directory_its_view_lists_as_read_with_no_claim() {
         let (mut engine, watch, _, w) = engine_of(resting());
         let a = engine.tree.find(w, "a").expect("a slot its claim holds");
-        let _ = engine.tree.release(a, ClaimKey::Descendant(watch));
+        let _ = engine.tree.release(a, ClaimKey::Entry(watch));
         assert_invariants(&engine);
     }
 
@@ -341,7 +341,7 @@ mod tests {
     fn a_refused_slot_held_by_nothing() {
         let (mut engine, watch, d, _) = engine_of(resting());
         let v = engine.tree.ensure_child(d, "v").expect("a live /d");
-        let key = ClaimKey::Descendant(watch);
+        let key = ClaimKey::Entry(watch);
         let _ = engine.tree.claim(v, key, NO_EVENTS);
         let _ = engine.tree.refuse(v, PRESSURE);
         let _ = engine.tree.release(v, key);

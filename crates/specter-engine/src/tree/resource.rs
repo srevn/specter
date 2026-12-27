@@ -10,17 +10,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The key of one claim in a Resource's claims map.
+/// The key of one claim in a Resource's claims map, whose value is the claim's mask, the classes
+/// the per-Resource union folds: the watch that holds it, and the role it claims in. A watch holds
+/// at most one claim of each role on one Resource.
 ///
-/// Each `(Resource, ClaimKey)` pair holds at most one entry — the value is the claim's `ClassSet`
-/// mask, which the per-Resource union OR-folds for the kqueue / inotify fflags. The variants
-/// partition the cross-layer "who claims me" graph by claim role: a watch holds at most one claim
-/// of each kind per Resource (anchor / prefix / descendant).
-///
-/// Each variant carries the owner id so the claim can be removed by key without re-deriving from
-/// owner state — claim attribution is **data**, not a derivation. The Tree's edges
-/// ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`]) write the map by key; there is no
-/// walk-the-registry recompute.
+/// The key carries the holder so that a claim is let go by it alone, and who claims a slot is read
+/// off the map, derived from no watch's state. The Tree's edges ([`crate::tree::Tree::claim`],
+/// [`crate::tree::Tree::release`]) write the map.
 ///
 /// The variants' order is the order a slot's news is told to its claims in, an anchor's before a
 /// prefix's ([`crate::Engine::claims`]): swapped, a hold and a stand's move that meet in one answer
@@ -38,9 +34,8 @@ pub(crate) enum ClaimKey {
     Prefix(WatchId),
     /// The watch's view lists the entry at this Resource, below its anchor, and the commit that
     /// showed it asked for this slot's watch. Mask is the watch's, or no class for a mount point,
-    /// which is watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot
-    /// but each (Resource, watch) pair holds at most one entry.
-    Descendant(WatchId),
+    /// which is watched for its departure alone.
+    Entry(WatchId),
 }
 
 impl ClaimKey {
@@ -48,20 +43,20 @@ impl ClaimKey {
     #[must_use]
     pub(crate) const fn holder(self) -> WatchId {
         match self {
-            Self::Anchor(watch) | Self::Prefix(watch) | Self::Descendant(watch) => watch,
+            Self::Anchor(watch) | Self::Prefix(watch) | Self::Entry(watch) => watch,
         }
     }
 
-    /// Whether its holder reads the slot's own entry: an anchor's does, by its watch's reads, and a
-    /// descendant's, by the walk that lists it. A prefix's holder looks at the names below it.
+    /// Whether its holder reads the slot's own entry: an anchor's does, by its watch's reads, and
+    /// an entry's, by the walk that lists it. A prefix's holder looks at the names below it.
     pub(super) const fn reads(self) -> bool {
-        matches!(self, Self::Anchor(_) | Self::Descendant(_))
+        matches!(self, Self::Anchor(_) | Self::Entry(_))
     }
 
-    /// Whether its holder reads the slot's entry before its watch is asked for: a descendant's does,
-    /// by the walk whose commit claims it. An anchor's read follows its watch.
+    /// Whether its holder reads the slot's entry before its watch is asked for: an entry's does, by
+    /// the walk whose commit claims it. An anchor's read follows its watch.
     pub(super) const fn reads_first(self) -> bool {
-        matches!(self, Self::Descendant(_))
+        matches!(self, Self::Entry(_))
     }
 }
 

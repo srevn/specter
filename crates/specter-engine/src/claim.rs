@@ -156,7 +156,7 @@ impl Engine {
                     }
                 }
                 // The note's dispatch tells them, to the watches that cover the slot.
-                ClaimKey::Anchor(_) | ClaimKey::Descendant(_) => {}
+                ClaimKey::Anchor(_) | ClaimKey::Entry(_) => {}
             }
         }
     }
@@ -283,7 +283,7 @@ impl Engine {
             self.lend(claim.holder(), step, |state, turn| match claim {
                 ClaimKey::Anchor(_) => state.on_anchor_news(news, origin, turn),
                 ClaimKey::Prefix(_) => state.on_prefix_news(resource, news, turn),
-                ClaimKey::Descendant(_) => state.on_entry_news(resource, news, origin, turn),
+                ClaimKey::Entry(_) => state.on_entry_news(resource, news, origin, turn),
             });
         }
     }
