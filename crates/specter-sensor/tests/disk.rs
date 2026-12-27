@@ -19,7 +19,9 @@ use specter_core::{
     WatchId, WatchOutcome, Watcher, WatcherEvent, splice,
 };
 use specter_sensor::testkit::{EngineIn, ModeGuard, kernel};
-use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WorkerProber, default_watcher};
+use specter_sensor::{
+    DefaultWatcher, Descriptors, FsWatcher, Prober, WorkerProber, default_watcher,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -261,12 +263,20 @@ struct Twin {
 }
 
 impl Twin {
-    fn new() -> Self {
+    /// Both kernels hold no more than `share` watches, where it says any: on kqueue alone, whose
+    /// share is the process's own. inotify's limit is the user's.
+    fn new(share: Option<usize>) -> Self {
         let (sink, answers) = unbounded();
         let scratch = tempfile::tempdir().expect("a scratch directory");
+        let mut stated = DiskWatcher::new(TREE);
+        let (mut watcher, descriptors) = default_watcher(0).expect("a watcher");
+        if let Some((share, Descriptors { left, .. })) = share.zip(descriptors) {
+            stated.disk_mut().limit_watches(share);
+            watcher = default_watcher(left - share).expect("a watcher").0;
+        }
         let twin = Self {
-            stated: DiskWatcher::new(TREE),
-            watcher: default_watcher(0).expect("a watcher").0,
+            stated,
+            watcher,
             prober: WorkerProber::new(EngineIn(sink), non_zero(1)).expect("a worker"),
             answers,
             sides: [Side::new("/".into()), Side::new(scratch.path().join("disk"))],
@@ -552,13 +562,14 @@ impl Twin {
 
 proptest! {
     /// Both sides answer alike, whatever is asked for over the tree they begin with, and whatever
-    /// is put to them after.
+    /// is put to them after; in one case of four where the kernel holds few watches.
     #[test]
     fn the_platform_answers_as_the_stated_disk(
+        share in prop::option::weighted(0.25, 0..PATHS.len()),
         asks in prop::collection::vec(any_ask(), 0..12),
         acts in prop::collection::vec(any_act(), 1..120),
     ) {
-        let mut twin = Twin::new();
+        let mut twin = Twin::new(share);
         for act in asks.iter().chain(&acts) {
             twin.put(act);
         }

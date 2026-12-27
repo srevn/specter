@@ -933,6 +933,31 @@ fn a_directory_an_outer_watch_finds_gone_is_told_to_a_watch_nested_below_it() {
     }
 }
 
+/// A step's files are asked for before any of its watches looks down its path. `outer`, which lists
+/// `/a` alone, reads another directory at `/a/b` and a file made beside it; `inner`, told so in that
+/// step, looks, and has the directory it finds at its own path asked for: after the file.
+#[test]
+fn a_steps_files_are_asked_for_before_its_watches_look() {
+    let mut harness = Harness::new(["/a/b/c/w/"]);
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/a", DEFAULT_EVENTS) });
+    harness.read("outer");
+    harness.attach(request("inner", "/a/b/c/w", DEFAULT_EVENTS));
+    harness.read("inner");
+    harness.edit(|disk| {
+        disk.rename("/a/b", "/left");
+        for made in ["/a/b/", "/a/b/c/", "/a/b/c/w/", "/a/f"] {
+            disk.create(made);
+        }
+    });
+    harness.advance_to_read("outer");
+    let asked = harness.watcher().asks().len();
+
+    harness.read("outer");
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/a/b/c", "/a/f", "/a/b/c/w"]);
+}
+
 /// Another directory that an outer watch reads at its own path took all below the last one along,
 /// what the outer leaves out among it: `inner`, in a hidden directory, is told as that read answers,
 /// whatever the outer hears, and is asked for nothing by a read of the directory it held. The outer's

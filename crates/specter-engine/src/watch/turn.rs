@@ -147,7 +147,8 @@ impl<'s> Turn<'s> {
         }
     }
 
-    /// Whether the step owes the sensor a word of `resource`, whoever asked: its answer is to come.
+    /// Whether the step owes the sensor a word of `resource`, a directory the watch has just claimed
+    /// to stand on, whoever asked: its answer is to come.
     #[must_use]
     pub(super) fn is_ask_out(&self, resource: ResourceId) -> bool {
         self.step.asks.contains_key(&resource)

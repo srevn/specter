@@ -36,6 +36,7 @@ use specter_core::{
     ClassSet, Diagnostic, EntryStat, FsEvent, ResourceId, WatchFailure, WatchId, WatchOutcome,
     Watcher,
 };
+use std::collections::BTreeMap;
 
 /// What became of a slot's watch, as each claim on the slot is told it ([`Engine::tell_news`]): an
 /// ask's answer, or a departure, which the Tree holds already.
@@ -111,11 +112,18 @@ impl Engine {
 
     /// Put each slot `step` owes the sensor a word on to `watcher`, and handle its answer; then,
     /// where none is owed, have the watches `step` sends down their paths look, a batch
-    /// ([`Self::descend`]); until neither is left. The least slot owed is always next, one an answer
-    /// has just owed among them, and is put once however many edges owed it, as the Tree holds it
-    /// then: its watch asked for its union where a claim holds it, let go where none does. A batch
-    /// runs only where no ask is left, so every look follows every bind asked before it, and no claim
-    /// awaits an answer as a batch starts.
+    /// ([`Self::descend`]); until neither is left. A slot is put once however many edges owed it,
+    /// as the Tree holds it then: its watch asked for its union where a claim holds it, let go where
+    /// none does. A batch runs only where no ask is left, so every look follows every bind asked
+    /// before it, and no claim awaits an answer as a batch starts.
+    ///
+    /// The watcher may have less room than a step asks for, and says so by a refusal alone: on Linux
+    /// the limit is the user's, whose other programs spend it too. So what the round starts with
+    /// goes by what a refusal would lose. What no claim holds is let go of first, for the room it
+    /// leaves. A path refused loses its whole watch, and a directory every entry made in it: of these
+    /// the least slot is always next, one an answer has just owed among them. A file that views list
+    /// ([`Resource::is_claimed_as_file`]) loses what is written in it in place, which the next read
+    /// finds: the files wait until none of those is left.
     ///
     /// It ends. Between two batches the asks drain: an answer owes a word only by letting a claim
     /// go, which removes one of the claims that exist, by a climb, a directory toward `/`, or by an
@@ -140,8 +148,23 @@ impl Engine {
     pub(crate) fn answer_watches(&mut self, watcher: &mut impl Watcher, step: &mut Step) {
         let bound = step.asks.len() + 2 * (self.tree.len() + 1) * (self.watches.len() + 1);
         let (mut asked, mut batches) = (0, 0);
+        for (id, _) in
+            step.asks.extract_if(.., |&id, _| !self.tree.get(id).is_some_and(Resource::is_claimed))
+        {
+            watcher.unwatch(id);
+        }
+        // A directory's ask stays among the step's: a watch that comes to stand there looks for it
+        // ([`crate::watch::turn::Turn::is_ask_out`]). Where a view lists the name as a file still,
+        // that watch's own claim owes the slot a word anew, the first there for a listing.
+        let mut files: BTreeMap<_, _> = step
+            .asks
+            .extract_if(.., |&id, _| self.tree.get(id).is_some_and(Resource::is_claimed_as_file))
+            .collect();
         loop {
-            if let Some((id, askers)) = step.asks.pop_first() {
+            if let Some((id, mut askers)) = step.asks.pop_first().or_else(|| files.pop_first()) {
+                // A file an answer owes a word on before its turn is put now, once, for each claim
+                // that asked.
+                askers.extend(files.remove(&id).into_iter().flatten());
                 asked += 1;
                 debug_assert!(asked <= bound, "the answers keep asking: {asked} asks");
                 match self.tree.get(id).filter(|resource| resource.is_claimed()) {

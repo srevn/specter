@@ -176,13 +176,14 @@ fn an_overflow_asks_again_for_each_bound_watch() {
     assert_eq!(harness.watcher().asks()[asked..], ["/w/departed", "/w/viewed"], "at its commit");
 }
 
-/// A step's asks are put least slot first, and a slot an answer owes a word on is put in its turn
-/// among those still owed. Two watches wait in `/q/a` and `/r/b`, which refuse their watches from
-/// now on; an overflow owes both a word, and each refusal has its watch claim the directory above:
-/// `/q`, which `/q/a`'s answer owes, is put before `/r/b`, owed since the step began, its slot being
-/// the lesser. The looks that follow those binds ask for the refusing directories once more.
+/// A step's asks of directories are put least slot first, and one an answer owes a word on is put
+/// in its turn among those still owed. Two watches wait in `/q/a` and `/r/b`, which refuse their
+/// watches from now on; an overflow owes both a word, and each refusal has its watch claim the
+/// directory above: `/q`, which `/q/a`'s answer owes, is put before `/r/b`, owed since the step
+/// began, its slot being the lesser. The looks that follow those binds ask for the refusing
+/// directories once more.
 #[test]
-fn a_steps_asks_are_put_least_slot_first_an_answers_among_them() {
+fn directories_are_asked_for_least_slot_first_an_answers_among_them() {
     let mut harness = Harness::new(["/q/a/", "/r/b/"]);
     harness.attach(request("a", "/q/a/x"));
     harness.attach(request("b", "/r/b/y"));

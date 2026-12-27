@@ -264,8 +264,7 @@ impl Tree {
     pub(crate) fn try_reap(&mut self, id: ResourceId) -> bool {
         let mut current = id;
         // One gate, for the caller's slot and for each ancestor. Its last clause is the root's: a
-        // slot is reaped off its parent, and `/` has none, so no step makes it again under another
-        // number and asks its watch there before the first number's let-go.
+        // slot is reaped off its parent, and `/` has none.
         while let Some(resource) = self.resources.get(current)
             && !resource.is_held()
             && let Some(parent) = resource.parent

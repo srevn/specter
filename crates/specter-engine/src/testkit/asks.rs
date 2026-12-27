@@ -4,9 +4,9 @@ use crate::step::Step;
 use crate::tree::{Resource, Tree};
 use specter_core::{ClassSet, ResourceId};
 
-/// What `step` asks the sensor, in slot order, as the round puts it against `tree`: each slot it
-/// owes a word on, beside the union the slot's watch is asked for, or `None` where no claim holds
-/// the slot and it is let go ([`crate::Engine::answer_watches`]).
+/// What `step` asks the sensor: each slot it owes a word on, in slot order, beside what the round
+/// puts to it against `tree` ([`crate::Engine::answer_watches`]): the union the slot's watch is asked
+/// for, or `None` where no claim holds the slot and it is let go.
 pub(crate) fn asks(tree: &Tree, step: &Step) -> Vec<(ResourceId, Option<ClassSet>)> {
     step.asks
         .keys()

@@ -147,6 +147,18 @@ impl Resource {
         !self.claims.is_empty()
     }
 
+    /// Whether this slot's watch is claimed for a regular file that views list, and for nothing else:
+    /// each claim there is an entry's, for a class that a file's own watch says ([`ClassSet`]). A
+    /// file that is a watch's own path is claimed as that path, and a mount point for no class.
+    #[must_use]
+    pub(crate) fn is_claimed_as_file(&self) -> bool {
+        self.is_claimed()
+            && self.claims.iter().all(|(key, mask)| {
+                matches!(key, ClaimKey::Entry(_))
+                    && mask.intersects(ClassSet::CONTENT | ClassSet::METADATA)
+            })
+    }
+
     /// OR-fold of every claim's `ClassSet` mask — the per-Resource events mask the sensor is asked
     /// to watch the slot for. `ClassSet::EMPTY` when the Resource has no claims.
     #[must_use]
@@ -182,6 +194,7 @@ impl Resource {
 mod tests {
     use super::{ClaimKey, ClassSet, Resource};
     use compact_str::CompactString;
+    use specter_core::testkit::key;
     use specter_core::{Departure, FsEvent, ResourceId, WatchId};
 
     fn dummy_segment() -> CompactString {
@@ -221,6 +234,30 @@ mod tests {
             assert_eq!(changes, heard.map(FsEvent::changed), "{claim:?} for {mask:?}");
             let going = claim.hears_as(mask, gone);
             assert_eq!(going, hears_going.then_some(gone), "{claim:?} for {mask:?}");
+        }
+    }
+
+    /// A slot is claimed as a file where each claim on it is a listed file's: not where one is a
+    /// directory's or a mount point's, nor where one is of a watch's own path, whatever it asks for.
+    #[test]
+    fn a_slot_is_claimed_as_a_file_where_each_claim_is_a_listed_files() {
+        let [anchor, entry, other] =
+            [ClaimKey::Anchor(key(1)), ClaimKey::Entry(key(2)), ClaimKey::Entry(key(3))];
+        let [none, structure, content, metadata] =
+            [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
+        for (claims, is_claimed_as_file) in [
+            (&[(entry, content)][..], true),
+            (&[(entry, metadata)], true),
+            (&[(entry, content), (other, metadata)], true),
+            (&[(entry, structure)], false),
+            (&[(entry, none)], false),
+            (&[(entry, content), (other, structure)], false),
+            (&[(entry, content), (anchor, content)], false),
+            (&[], false),
+        ] {
+            let mut resource = Resource::new(None, dummy_segment(), dummy_path());
+            resource.claims.extend(claims.iter().copied());
+            assert_eq!(resource.is_claimed_as_file(), is_claimed_as_file, "{claims:?}");
         }
     }
 

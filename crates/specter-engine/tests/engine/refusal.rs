@@ -1,6 +1,7 @@
 //! A watch the kernel refuses: the slot's line said where the refusal is news, each claim a watch
 //! stood on purged with a line of its own, the watch stopped at the slot and standing on the
-//! directory above, where one without its anchor rests on the refusal, and a view's claim kept.
+//! directory above, where one without its anchor rests on the refusal, and a view's claim kept; and
+//! which of a step's asks a kernel that holds few watches refuses.
 
 use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
@@ -593,7 +594,8 @@ fn a_refused_entry_that_leaves_and_returns_as_itself_is_asked_for_again() {
 /// An outer watch's first read widens what an inner watch's anchor and one of its files are watched
 /// for, in one step; the kernel refuses the anchor's. Its answer parks the inner watch, which lets
 /// its claim on the file go before the file's turn: the file is asked for once, for the union the
-/// Tree holds then, what the outer watch hears of a file alone.
+/// Tree holds then, what the outer watch hears of a file alone. It is the outer's own ask still, so
+/// what that watch read of the file before it is compared: here the file was written since.
 #[test]
 fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
     let mut harness = Harness::new(["/p/w/f"]);
@@ -601,11 +603,53 @@ fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
     harness.read("inner");
     harness.attach(request("outer", "/p", ClassSet::STRUCTURE | ClassSet::METADATA));
     harness.refuse_next("/p/w", PRESSURE);
+    let read = harness.disk().probe(harness.request("outer"));
+    harness.disk_mut().write("/p/w/f", 1);
     let asked = harness.watcher().asks().len();
 
-    harness.read("outer");
+    let answered = harness.answer("outer", read);
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w", "/p/w/f"]);
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
     assert_eq!(harness.watcher().watched("/p/w/f"), Some(ClassSet::METADATA));
+    let line = Diagnostic::BoundNotAsRead {
+        watch: harness.watch("outer").reference(),
+        path: path("/p/w/f"),
+    };
+    assert!(answered.diagnostics.contains(&line), "{:?}", answered.diagnostics);
+}
+
+/// Where a kernel holds fewer watches than a first read asks for, the files go without: each
+/// directory the read lists takes its watch before any of them, `a`, listed ahead of both, included.
+#[test]
+fn a_reads_directories_take_their_watches_before_its_files() {
+    let mut harness = Harness::new(["/w/a", "/w/b/c", "/w/d/"]);
+    harness.disk_mut().limit_watches(4);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+
+    let read = harness.read("w");
+
+    assert_eq!(harness.watcher().held(), ["/", "/w", "/w/b", "/w/d"]);
+    assert_eq!(refusals(&read), ["/w/a", "/w/b/c"].map(path));
+}
+
+/// What a step lets go of leaves its place to what the step asks for: a directory renamed, where
+/// the kernel holds all the watches it may, is heard on. The file removed with it holds no watch,
+/// and is there for the slot it leaves: the directory's new one takes that number, under its old
+/// one's, so by their numbers its watch would be asked for while the old one stands.
+#[test]
+fn a_renamed_directory_takes_the_place_its_old_slot_leaves() {
+    let mut harness = Harness::new(["/w/a", "/w/d/"]);
+    harness.disk_mut().limit_watches(3);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    assert_eq!(harness.watcher().held(), ["/", "/w", "/w/d"], "fixture: `a` goes without");
+    harness.edit(|disk| {
+        disk.remove("/w/a");
+        disk.rename("/w/d", "/w/e");
+    });
+
+    harness.conclude("w");
+
+    assert_eq!(harness.watcher().held(), ["/", "/w", "/w/e"]);
 }

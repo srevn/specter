@@ -23,6 +23,13 @@ const EACCES: i32 = 13;
 /// An ask refused by a directory closed to the daemon.
 const CLOSED: WatchOutcome = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: EACCES });
 
+/// What a process that holds all the descriptors it may is refused another with: `EMFILE`, 24 on
+/// every supported kernel.
+const EMFILE: i32 = 24;
+
+/// An ask refused where the kernel holds all the watches it may.
+const PAST_ITS_SHARE: WatchOutcome = WatchOutcome::Failed(WatchFailure::Pressure { errno: EMFILE });
+
 /// What a test states the world is: every path it holds, each naming an object of its own, and the
 /// watches a kernel holds on those objects.
 ///
@@ -56,6 +63,8 @@ pub struct Disk {
     clock: SystemTime,
     /// The watches a kernel holds on the disk's objects, by the slot each was put for.
     watches: BTreeMap<ResourceId, WatchedObject>,
+    /// The most of them the kernel holds ([`Self::limit_watches`]).
+    share: usize,
     /// What each watch heard since the last drain, in the order it was raised.
     notes: Vec<(ResourceId, FsEvent)>,
 }
@@ -92,8 +101,14 @@ impl Disk {
     /// A disk holding `paths` and their ancestors ([`Disk`]).
     fn new<const N: usize>(paths: [&str; N]) -> Self {
         let root = Object::Dir(Dir::new(FsIdentity::synthetic(1, 0), UNIX_EPOCH));
-        let mut disk =
-            Self { root, inode: 1, clock: UNIX_EPOCH, watches: BTreeMap::new(), notes: Vec::new() };
+        let mut disk = Self {
+            root,
+            inode: 1,
+            clock: UNIX_EPOCH,
+            watches: BTreeMap::new(),
+            share: usize::MAX,
+            notes: Vec::new(),
+        };
         for path in paths {
             // Each directory on the way, as its path to the `/` that ends it, then a file's own.
             let dirs = path.match_indices('/').skip(1).map(|(end, _)| &path[..=end]);
@@ -196,6 +211,13 @@ impl Disk {
         self.dir_mut(path).closed = false;
     }
 
+    /// The kernel holds at most `share` watches on the disk from now on, those it holds already
+    /// standing: past them a slot that holds none is refused one. There is no limit until a test
+    /// states one.
+    pub const fn limit_watches(&mut self, share: usize) {
+        self.share = share;
+    }
+
     /// What a walk of the disk answers `request`, as the walker answers it: a subtree by its root's
     /// listing under the request's scan, each entry's place counted from the anchor, `Vanished` where
     /// the root is no directory, or, below the anchor, another than the walk's earlier listing is
@@ -271,6 +293,7 @@ impl Disk {
         match self.watches.get(&resource) {
             // With no open of its object, which a closed directory refuses.
             Some(watch) if watch.stat.fs_id() == stat.fs_id() => WatchOutcome::Kept(stat),
+            None if self.watches.len() >= self.share => PAST_ITS_SHARE,
             _ if matches!(object, Object::Dir(dir) if dir.closed) => CLOSED,
             _ => WatchOutcome::Placed(stat),
         }
@@ -554,7 +577,8 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 /// An ask takes the answer set for its path, once ([`Self::answer_next`]), or the refusal its path
 /// is under ([`Self::refuse`]). Else nothing at the path is [`WatchOutcome::Vanished`], and what is
 /// there is bound with its stat, a directory's or a regular file's: kept where the slot's watch
-/// stands on that identity, placed where the slot holds none or one on another. A directory closed
+/// stands on that identity, placed where the slot holds none or one on another. A slot that holds
+/// none is refused past the watches the kernel may hold ([`Disk::limit_watches`]). A directory closed
 /// to the daemon refuses each ask below it, and an ask at itself that would place a watch
 /// ([`Disk::close`]). A kept or placed watch holds the slot; a vanished or failed one leaves it as
 /// it was, and a let-go drops it, or an event that ends it ([`Self::drain`]). A look takes the answer
@@ -565,12 +589,13 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 /// The sensor's `tests/disk.rs` holds it, and the walks of [`Disk::probe`], to the platforms' own
 /// watcher and walker. The kernels part in places. As kqueue has it, a slot hears here what it asked
 /// for alone, where an inotify watch is its object's and each slot hears by it what any has asked
-/// for; and a closed directory the slot's watch stands on is kept whatever is asked, where inotify
-/// opens it again for a class the watch did not hear, and is refused. As inotify has it, a drain
-/// looks at a file by its watch's name, where kqueue looks by the descriptor, wherever the file went.
+/// for; a limit counts each slot's watch, where inotify counts an object's once; and a closed
+/// directory the slot's watch stands on is kept whatever is asked, where inotify opens it again for
+/// a class the watch did not hear, and is refused. As inotify has it, a drain looks at a file by
+/// its watch's name, where kqueue looks by the descriptor, wherever the file went.
 ///
 /// Not modelled:
-/// - a leaf that is no regular file, and a limit on watches: an ask there is the test's to answer;
+/// - a leaf that is no regular file: an ask there is the test's to answer;
 /// - the look a kernel has a drain take at a file watched for `content` alone as its mode changes:
 ///   it finds a write that an earlier mask left unheard, and the mode is told where the watch is
 ///   widened to `metadata` before the drain;
