@@ -2,7 +2,7 @@
 //!
 //! A dynamic watch walks its pattern's chain and runs nothing: it holds a watch a match, minted and
 //! reaped here, which runs for itself. What its view lists is read whole into a [`MatchSet`], beside
-//! the Tree and the baseline, in the turn that takes an answer in, which says what that owes
+//! the baseline, in the turn that takes an answer in, which says what that owes
 //! ([`crate::watch::HeldAnchor::match_view`]): while the tree moves, a watch on each match that stood
 //! there as the dynamic watch attached ([`Engine::mint_matches`]); once nothing moves, a pass
 //! ([`Engine::reconcile_matches`]). The pass holds `T`, the matches the view lists, against `M`,
@@ -23,24 +23,20 @@
 
 use crate::Engine;
 use crate::step::Step;
-use crate::tree::Tree;
-use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, DetachReason, DirChild, DirSnapshot, MintEntry, PriorDir, ResourceId, ResourceKind,
-    UnwatchableKind, WatchId,
+    ChildEntry, DetachReason, DirChild, DirSnapshot, EntryPath, MintEntry, PriorDir, ResourceId,
+    ResourceKind, UnwatchableKind, WatchId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-/// A match a watch can anchor: its name in the directory at the slot `dir`, and the kind that lists
-/// it as. Its own slot is made as it is minted, for its watch to hold: until then nothing would hold
-/// it.
+/// A match a watch can anchor: its path under the dynamic watch's anchor, and the kind it is listed
+/// as. Its slot is made as it is minted, for its watch to hold: until then nothing would hold it.
 #[derive(Debug, Eq, PartialEq)]
 struct Match {
-    dir: ResourceId,
-    name: CompactString,
+    relative: EntryPath,
     kind: ResourceKind,
     /// How it enters where its dynamic watch holds none there: as its directory does
     /// ([`MatchSet::resolve_level`]).
@@ -48,18 +44,18 @@ struct Match {
 }
 
 /// A match no watch can anchor ([`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]), by
-/// its directory's slot and its name: it takes no slot, and its path is spelled only for the line a
-/// dynamic watch makes once.
+/// its path under the dynamic watch's anchor.
 #[derive(Debug)]
 pub(crate) struct UnsupportedMatch {
-    pub(crate) dir: ResourceId,
-    pub(crate) name: CompactString,
+    pub(crate) relative: EntryPath,
     pub(crate) kind: UnwatchableKind,
 }
 
 /// What a dynamic watch's view says of its pattern.
 #[derive(Debug)]
 pub(crate) struct MatchSet {
+    /// The slot of the anchor the matches' paths are under.
+    anchor: ResourceId,
     /// The matches a watch can anchor, in path order: the order they are minted in.
     matched: Vec<Match>,
     /// The first match no watch can anchor, in path order.
@@ -71,43 +67,40 @@ pub(crate) struct MatchSet {
 }
 
 impl MatchSet {
-    /// What a view that is a file, the anchor's at `path`, says of the pattern: nothing of any match,
-    /// there or gone. `entry` is how one would enter ([`Self::resolve`]).
-    pub(crate) fn from_file(path: Arc<Path>, entry: MintEntry) -> Self {
+    /// What a view that is a file, that of `anchor` at `path`, says of the pattern: nothing of any
+    /// match, there or gone. `entry` is how one would enter ([`Self::resolve`]).
+    pub(crate) fn from_file(anchor: ResourceId, path: Arc<Path>, entry: MintEntry) -> Self {
         let unlisted = BTreeMap::from([(path, entry)]);
-        Self { matched: Vec::new(), unsupported: None, unlisted }
+        Self { anchor, matched: Vec::new(), unsupported: None, unlisted }
     }
 
-    /// Walk `listing`, the Tree under its slot `anchor` and `prior` — what the baseline holds for
-    /// `listing`'s root — in lockstep, down to the terminus `terminus_depth` levels below the anchor
-    /// (at least one, by the pattern's parser). `entry` is how a match enters where the baseline
-    /// holds nothing of the way to it.
+    /// Walk `listing`, that of `anchor` at `base`, beside `prior`, what the baseline holds for its
+    /// root, down to the terminus `terminus_depth` levels below (at least one, by the pattern's
+    /// parser). `entry` is how a match enters where the baseline holds nothing of the way to it.
     pub(crate) fn resolve(
-        tree: &Tree, anchor: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
+        anchor: ResourceId, base: &Path, listing: &DirSnapshot, prior: PriorDir<'_>,
         entry: MintEntry, terminus_depth: u32,
     ) -> Self {
-        let mut set = Self { matched: Vec::new(), unsupported: None, unlisted: BTreeMap::new() };
-        set.resolve_level(tree, anchor, listing, prior, entry, terminus_depth);
+        let mut set =
+            Self { anchor, matched: Vec::new(), unsupported: None, unlisted: BTreeMap::new() };
+        set.resolve_level(base, &EntryPath::BASE, listing, prior, entry, terminus_depth);
         set
     }
 
-    /// One level of [`Self::resolve`]: `listing` is listed at `dir`, the baseline holds `prior` for
-    /// it, what it lists enters as `entry`, and its entries are matches at `depth` one.
-    ///
-    /// Panics where the Tree holds no slot for a directory the view lists: a chain is walked under
-    /// a mask that hears listings, so its watch claims each it lists.
+    /// One level of [`Self::resolve`]: `listing` is listed at `dir`, a path under `base`, the
+    /// baseline holds `prior` for it, what it lists enters as `entry`, and its entries are matches
+    /// at `depth` one.
     fn resolve_level(
-        &mut self, tree: &Tree, dir: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
+        &mut self, base: &Path, dir: &EntryPath, listing: &DirSnapshot, prior: PriorDir<'_>,
         entry: MintEntry, depth: u32,
     ) {
         if depth == 1 {
             for (name, child) in listing.entries() {
                 match ResourceKind::try_from(child.kind()) {
-                    Ok(kind) => self.matched.push(Match { dir, name: name.clone(), kind, entry }),
+                    Ok(kind) => self.matched.push(Match { relative: dir.child(name), kind, entry }),
                     Err(kind) => {
                         self.unsupported.get_or_insert_with(|| UnsupportedMatch {
-                            dir,
-                            name: name.clone(),
+                            relative: dir.child(name),
                             kind,
                         });
                     }
@@ -127,12 +120,10 @@ impl MatchSet {
             };
             match child {
                 DirChild::Covered(below) => {
-                    let dir = tree.find(dir, name).expect("a chain claims each directory it lists");
-                    self.resolve_level(tree, dir, below, prior, entry, depth - 1);
+                    self.resolve_level(base, &dir.child(name), below, prior, entry, depth - 1);
                 }
                 DirChild::Denied(_) => {
-                    let above = tree.path_of(dir).expect("a chain claims each directory it lists");
-                    self.unlisted.insert(Arc::from(above.join(name.as_str())), entry);
+                    self.unlisted.insert(Arc::from(dir.child(name).under(base)), entry);
                 }
                 DirChild::Uncovered(_) => {}
             }
@@ -166,8 +157,8 @@ impl Engine {
         &mut self, template: WatchId, matches: &MatchSet, step: &mut Step,
     ) -> BTreeSet<ResourceId> {
         let mut listed = BTreeSet::new();
-        for &Match { dir, ref name, kind, entry } in &matches.matched {
-            let terminus = self.tree.ensure_child(dir, name);
+        for &Match { ref relative, kind, entry } in &matches.matched {
+            let terminus = self.tree.ensure_descendant(matches.anchor, relative.segments());
             // What it minted here is held at this slot, whatever its watch holds of it: a match that
             // waits for its anchor, or rests on a refusal, is held there still.
             if self.watches.minted_at(template, terminus).is_none() {
@@ -224,30 +215,32 @@ mod tests {
     //! lives in `tests/engine/discovery.rs`.
 
     use super::{Match, MatchSet};
-    use crate::tree::Tree;
     use specter_core::testkit::{
-        covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
+        covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, entry_path, leaf, uncovered,
     };
     use specter_core::{
         DirSnapshot, EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, UnwatchableKind,
     };
     use std::path::Path;
-    use std::sync::Arc;
 
-    /// A Tree holding the FS root and the anchor `/srv` beneath it.
-    fn anchored() -> (Tree, ResourceId) {
-        let mut tree = Tree::default();
-        let root = tree.ensure_root();
-        let srv = tree.ensure_child(root, "srv");
-        (tree, srv)
+    /// What `listing`, the anchor's at `/srv`, says beside `prior` of a pattern whose terminus lies
+    /// `depth` levels below, each match it lists entering as one that appeared where `prior` holds
+    /// nothing of the way.
+    fn resolve(listing: &DirSnapshot, prior: PriorDir<'_>, depth: u32) -> MatchSet {
+        let (anchor, base) = (ResourceId::default(), Path::new("/srv"));
+        MatchSet::resolve(anchor, base, listing, prior, MintEntry::Appeared, depth)
+    }
+
+    /// The match at `relative`, listed as `kind`, which enters as `entry`.
+    fn matched(relative: &str, kind: ResourceKind, entry: MintEntry) -> Match {
+        Match { relative: entry_path(relative), kind, entry }
     }
 
     /// At depth one every entry of the anchor is a match. Those a watch can anchor come in path
     /// order, kinded as listed; of the others the walk keeps the first by path, and goes on past
-    /// each. It makes a slot for none.
+    /// each.
     #[test]
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
-        let (tree, srv) = anchored();
         let listing = dir_snapshot(&[
             ("c", EntryKind::Special, 3),
             ("a", EntryKind::Dir, 1),
@@ -256,42 +249,27 @@ mod tests {
             ("e", EntryKind::Dir, 5),
         ]);
 
-        let set = MatchSet::resolve(&tree, srv, &listing, PriorDir::Unseen, MintEntry::Appeared, 1);
+        let set = resolve(&listing, PriorDir::Unseen, 1);
 
-        let matched = |name: &str, kind| Match {
-            dir: srv,
-            name: name.into(),
-            kind,
-            entry: MintEntry::Appeared,
-        };
         assert_eq!(
             set.matched,
             [
-                matched("a", ResourceKind::Dir),
-                matched("b.log", ResourceKind::File),
-                matched("e", ResourceKind::Dir),
+                matched("a", ResourceKind::Dir, MintEntry::Appeared),
+                matched("b.log", ResourceKind::File, MintEntry::Appeared),
+                matched("e", ResourceKind::Dir, MintEntry::Appeared),
             ],
         );
         let skipped = set.unsupported.expect("a fifo and a symlink match");
-        assert_eq!(
-            (skipped.dir, skipped.name.as_str(), skipped.kind),
-            (srv, "c", UnwatchableKind::Special),
-        );
-        assert_eq!(tree.len(), 2, "`/` and `/srv` alone");
+        assert_eq!((skipped.relative.as_str(), skipped.kind), ("c", UnwatchableKind::Special));
     }
 
-    /// At depth three the walk descends the directories the view lists, each at the slot its claim
-    /// holds, and passes by what the walker never lists above a terminus; one listed at the terminus
-    /// is a match, not a level. What a directory lists enters as it does: with what stood where the
-    /// baseline holds that very directory denied, however many levels beneath, and otherwise as the
-    /// directory above. One the view holds denied is told how it enters the same way.
+    /// At depth three the walk descends the directories the view lists, and passes by what the walker
+    /// never lists above a terminus; one listed at the terminus is a match, not a level. What a
+    /// directory lists enters as it does: with what stood where the baseline holds that very
+    /// directory denied, however many levels beneath, and otherwise as the directory above. One the
+    /// view holds denied is told how it enters the same way.
     #[test]
-    fn depth_three_walks_the_chain_beside_the_tree_and_the_baseline() {
-        let (mut tree, srv) = anchored();
-        let mut slot =
-            |path: [&str; 2]| path.iter().fold(srv, |dir, name| tree.ensure_child(dir, name));
-        let [read, inner, outer, swapped] =
-            [["read", "d"], ["read", "inner"], ["outer", "d"], ["swapped", "d"]].map(&mut slot);
+    fn depth_three_walks_the_chain_beside_the_baseline() {
         let m = |inode| [("m", uncovered(inode))];
         // Closed as the dynamic watch attached: `outer`, `shut`, `swapped` and `read/inner`.
         let baseline = dir_snapshot_nested(&[
@@ -315,32 +293,31 @@ mod tests {
             // Another directory under the name of one that stood closed.
             ("swapped", covered_at(41, &[("d", covered_at(42, &m(43))), ("shut", denied(44))])),
         ]);
-        let resolve = |view: &Arc<DirSnapshot>| {
-            let prior = PriorDir::root(Some(&baseline), view.root_metadata().fs_id());
-            MatchSet::resolve(&tree, srv, view, prior, MintEntry::Appeared, 3)
-        };
+        let prior = PriorDir::root(Some(&baseline), view.root_metadata().fs_id());
 
-        let set = resolve(&view);
+        let set = resolve(&view, prior, 3);
 
-        let matched = |dir, name: &str, kind, entry| Match { dir, name: name.into(), kind, entry };
+        let stood = [
+            matched("outer/d/m", ResourceKind::Dir, MintEntry::Enumerated),
+            matched("read/inner/m", ResourceKind::Dir, MintEntry::Enumerated),
+        ];
         assert_eq!(
             set.matched,
             [
-                matched(outer, "m", ResourceKind::Dir, MintEntry::Enumerated),
-                matched(read, "l.txt", ResourceKind::File, MintEntry::Appeared),
-                matched(read, "w", ResourceKind::Dir, MintEntry::Appeared),
-                matched(inner, "m", ResourceKind::Dir, MintEntry::Enumerated),
-                matched(swapped, "m", ResourceKind::Dir, MintEntry::Appeared),
+                matched("outer/d/m", ResourceKind::Dir, MintEntry::Enumerated),
+                matched("read/d/l.txt", ResourceKind::File, MintEntry::Appeared),
+                matched("read/d/w", ResourceKind::Dir, MintEntry::Appeared),
+                matched("read/inner/m", ResourceKind::Dir, MintEntry::Enumerated),
+                matched("swapped/d/m", ResourceKind::Dir, MintEntry::Appeared),
             ],
         );
         let unlisted = |entry| set.unlisted(entry).map(AsRef::as_ref).collect::<Vec<_>>();
-        let stood = ["/srv/outer/shut", "/srv/shut"].map(Path::new);
-        assert_eq!(unlisted(MintEntry::Enumerated), stood);
+        let shut = ["/srv/outer/shut", "/srv/shut"].map(Path::new);
+        assert_eq!(unlisted(MintEntry::Enumerated), shut);
         assert_eq!(
             unlisted(MintEntry::Appeared),
             ["/srv/came", "/srv/swapped/shut"].map(Path::new)
         );
-        let stood: Vec<_> = resolve(&view).enumerated().matched.iter().map(|m| m.dir).collect();
-        assert_eq!(stood, [outer, inner]);
+        assert_eq!(set.enumerated().matched, stood);
     }
 }

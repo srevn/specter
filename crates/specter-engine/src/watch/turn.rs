@@ -2,16 +2,15 @@
 
 use crate::Engine;
 use crate::counter::MonotonicCounter;
-use crate::discovery::MatchSet;
 use crate::step::{ProbeOp, Step};
 use crate::tree::{ClaimKey, Tree};
 use crate::watch::read::walk;
-use crate::watch::state::{Baseline, HeldAnchor, PathScope, Walk};
+use crate::watch::state::{HeldAnchor, PathScope, Walk};
 use crate::watch::{Seat, Watch, WatchOrigin, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, Diagnostic, PriorDir, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId,
-    ResourceKind, SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
+    ClassSet, Diagnostic, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId, ResourceKind,
+    SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -173,16 +172,16 @@ impl<'s> Turn<'s> {
 
     /// The hold the watch has of its anchor is in doubt: it looks down its path once no ask is left,
     /// to say whether it still does ([`Step::doubts`]).
-    pub(super) fn doubt_hold(&mut self) {
+    pub(super) fn doubt_anchor(&mut self) {
         self.step.doubts.insert(self.id);
     }
 
     /// The path of the watch, which holds its anchor, is in doubt: a read found the anchor's object
     /// gone from its name, nothing there or another. The path is asked for again
-    /// ([`Self::reask_path`]), and the hold is in doubt ([`Self::doubt_hold`]).
+    /// ([`Self::reask_path`]), and the hold is in doubt ([`Self::doubt_anchor`]).
     pub(super) fn doubt_path(&mut self) {
         self.reask_path();
-        self.doubt_hold();
+        self.doubt_anchor();
     }
 
     /// Each directory above the watch's anchor that a watch stands on or is anchored at is asked
@@ -226,27 +225,6 @@ impl<'s> Turn<'s> {
             .collect();
         for dir in dirs {
             self.reask(dir);
-        }
-    }
-
-    /// What the view of a dynamic watch says of its pattern, `held` being what it holds of its
-    /// anchor: each match entering by what `baseline`, the watch's, holds of the way to it
-    /// ([`MatchSet::resolve`]). So it is asked before the baseline is moved to that view
-    /// ([`Baseline::note_view`]).
-    #[must_use]
-    pub(super) fn resolve_matches(&self, held: &HeldAnchor, baseline: &Baseline) -> MatchSet {
-        let (chain, entry) = (self.seat.scan_config.match_chain(), baseline.mint_entry());
-        debug_assert!(chain.is_some(), "a dynamic watch walks a chain (watch = {:?})", self.id);
-        match held.view_dir().zip(chain) {
-            Some((listing, chain)) => MatchSet::resolve(
-                self.tree,
-                self.seat.anchor,
-                listing,
-                PriorDir::root(baseline.dir(), listing.root_metadata().fs_id()),
-                entry,
-                chain.terminus_depth(),
-            ),
-            None => MatchSet::from_file(Arc::clone(&self.seat.path), entry),
         }
     }
 

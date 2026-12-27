@@ -170,7 +170,7 @@ impl WatchState {
         match &mut self.anchor {
             AnchorState::Pending(_) => turn.look_for_anchor(),
             AnchorState::Held(held) => {
-                turn.doubt_hold();
+                turn.doubt_anchor();
                 // A dynamic watch's tree is paths too: a directory of its chain opened, or a volume
                 // mounted on one, is told by no kernel either.
                 if matches!(self.reaction, Reaction::Mint { .. }) {
@@ -196,7 +196,7 @@ impl WatchState {
             // the command's own writes run on. One no run kept is in doubt already, by the departure
             // the same drain told.
             (AnchorState::Held(held), false) if !held.awaits_run() => {}
-            (AnchorState::Held(_), _) => turn.doubt_hold(),
+            (AnchorState::Held(_), _) => turn.doubt_anchor(),
         }
     }
 
@@ -249,7 +249,7 @@ impl WatchState {
                 }
                 self.lose_anchor(DescentFinding::Refused(anchor), turn);
             }
-            (_, SlotNews::Departed) => turn.doubt_hold(),
+            (_, SlotNews::Departed) => turn.doubt_anchor(),
         }
     }
 
@@ -275,7 +275,7 @@ impl WatchState {
             // in doubt what it knows by that: its hold, or the absence it rests on. A refusal it
             // rests on is no word of the path, and stands.
             SlotNews::Placed(_) => match &self.anchor {
-                AnchorState::Held(_) => turn.doubt_hold(),
+                AnchorState::Held(_) => turn.doubt_anchor(),
                 AnchorState::Pending(descent) => {
                     if descent.finding().is_some_and(|finding| !finding.is_refusal()) {
                         turn.look_for_anchor();
@@ -286,7 +286,7 @@ impl WatchState {
             // that holds its anchor and only awaited `dir` is in no doubt, and climbs.
             SlotNews::Vanished => {
                 if self.prefix.leave(dir, turn) && self.holds_anchor() {
-                    turn.doubt_hold();
+                    turn.doubt_anchor();
                 } else {
                     self.stop(DescentFinding::Absent(dir), turn);
                 }
@@ -308,7 +308,7 @@ impl WatchState {
             SlotNews::Departed => {
                 self.prefix.leave(dir, turn);
                 match &mut self.anchor {
-                    AnchorState::Held(_) => turn.doubt_hold(),
+                    AnchorState::Held(_) => turn.doubt_anchor(),
                     AnchorState::Pending(descent) => {
                         descent.note_incomplete();
                         turn.look_for_anchor();

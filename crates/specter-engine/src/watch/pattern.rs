@@ -2,11 +2,11 @@
 //! due, and when the directories it could not read are asked for no more; and what it says as a pass
 //! over its matches closes.
 
-use crate::discovery::UnsupportedMatch;
+use crate::discovery::{MatchSet, UnsupportedMatch};
 use crate::watch::state::{Baseline, HeldAnchor, MintNarration, PathSet, Reaction};
 use crate::watch::turn::Turn;
 use crate::watch::{AnswerVerdict, WatchState};
-use specter_core::{Diagnostic, MintEntry, WindowOrigin};
+use specter_core::{Diagnostic, LossyPath, MintEntry, PriorDir, WindowOrigin};
 use std::sync::Arc;
 
 /// A dynamic watch that holds more matches than this makes [`Diagnostic::DiscoveryFanoutThreshold`],
@@ -29,7 +29,7 @@ impl HeldAnchor {
         &mut self, origin: Option<WindowOrigin>, unread: &PathSet, baseline: &mut Baseline,
         turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
-        let matches = turn.resolve_matches(self, baseline);
+        let matches = self.resolve_matches(baseline, turn);
         let came = matches.unlisted(MintEntry::Appeared).map(Arc::clone).collect();
         baseline.note_view(self, came, &turn.seat().path);
         // The walker names no directory its earlier listing holds denied: one the burst found so is
@@ -56,6 +56,26 @@ impl HeldAnchor {
         }
         AnswerVerdict::OwesPass(matches)
     }
+
+    /// What the view of a dynamic watch says of its pattern: each match entering by what `baseline`,
+    /// the watch's, holds of the way to it ([`MatchSet::resolve`]). So it is asked before the
+    /// baseline is moved to that view ([`Baseline::note_view`]).
+    fn resolve_matches(&self, baseline: &Baseline, turn: &Turn<'_>) -> MatchSet {
+        let seat = turn.seat();
+        let (chain, entry) = (seat.scan_config.match_chain(), baseline.mint_entry());
+        debug_assert!(chain.is_some(), "a dynamic watch walks a chain (watch = {:?})", turn.id());
+        match self.view_dir().zip(chain) {
+            Some((listing, chain)) => MatchSet::resolve(
+                seat.anchor,
+                &seat.path,
+                listing,
+                PriorDir::root(baseline.dir(), listing.root_metadata().fs_id()),
+                entry,
+                chain.terminus_depth(),
+            ),
+            None => MatchSet::from_file(seat.anchor, Arc::clone(&seat.path), entry),
+        }
+    }
 }
 
 impl WatchState {
@@ -70,13 +90,12 @@ impl WatchState {
             debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
             return;
         };
-        if let Some(UnsupportedMatch { dir, name, kind }) = unsupported
+        if let Some(UnsupportedMatch { relative, kind }) = unsupported
             && state.narrate_once(MintNarration::UnsupportedAnchorKind)
-            && let Some(dir) = turn.path_of(dir)
         {
             turn.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
                 watch: turn.reference(),
-                path: dir.join(name.as_str()).into(),
+                path: LossyPath::from(&*relative.under(&turn.seat().path)),
                 kind,
             });
         }

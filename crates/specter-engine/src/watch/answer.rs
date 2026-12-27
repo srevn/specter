@@ -252,7 +252,7 @@ impl HeldAnchor {
         // on an object that left the name, or another have taken it since that was read. Asked before
         // the answer ends the burst that says so.
         if self.is_in_doubt() {
-            turn.doubt_hold();
+            turn.doubt_anchor();
         }
         match answer {
             // Never sorted: what the commands wrote unannounced, owed, would restart a burst after
