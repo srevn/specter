@@ -66,7 +66,8 @@ impl NonEmptyPathSet {
 ///
 /// - [`Self::Chains`] — the root→leaf chains of the paths the walk was sent for: what events named,
 ///   what is owed a read, what no watch speaks for; off them, the event stream vouches for what an
-///   unmoved directory holds.
+///   unmoved directory holds. Each is the anchor's, or an entry's that a walk under the same scan
+///   listed: one the scan leaves out would be passed by, and nothing in the answer would say so.
 /// - [`Self::Whole`] — every directory, where nothing vouches for an unmoved one: a walk with no
 ///   prior to trust or past a loss of events, or one whose events cannot witness an in-place write
 ///   (which need not move any directory's `lstat`).

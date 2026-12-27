@@ -48,12 +48,11 @@
 //! only remaining panic surface is `out.send` (which returns `SendError`, never panics) and the
 //! channel-disconnect path (the clean-shutdown signal).
 
-use crate::prober::PROBER_FAULT;
 use crate::prober::walk::{probe_anchor_file, probe_subtree};
 use crate::{Prober, ProberResponseSender};
 use crossbeam::channel::{Receiver, Sender};
 use specter_core::{
-    ProbeCorrelation, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, WatchId,
+    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, WatchId,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -61,6 +60,11 @@ use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+/// What a probe whose worker panicked answers, though the filesystem refused no read: `Denied` with
+/// `EIO`, which no syscall returned. The engine routes it as it routes any refusal, the loud answer
+/// a path that should never run deserves.
+const PROBER_FAULT: ProbeFailure = ProbeFailure::Denied { errno: libc::EIO };
 
 /// Production default for [`WorkerProber::new`] when the bin's `--probe-concurrency` CLI flag is
 /// unset: a fixed `4`.

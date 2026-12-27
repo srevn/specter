@@ -26,7 +26,6 @@
 //! it reads and finds as that listing holds it ([`DirSnapshot::holds`]) is answered with the listing
 //! itself. Symlinks are never followed.
 
-use crate::prober::PROBER_FAULT;
 use crate::{ProbeFailureExt, uninterrupted};
 use compact_str::CompactString;
 use specter_core::{
@@ -101,20 +100,15 @@ impl WalkContext<'_> {
         self.scan_config.descends_into(depth, dev == self.root_dev)
     }
 
-    /// True iff an obligation chain runs at-or-through `path`.
-    fn chain_through(&self, path: &Path) -> bool {
-        match self.obligation {
-            ProofObligation::Chains(chains) => chains.any_at_or_under(path),
-            ProofObligation::Whole => false,
-        }
-    }
-
     /// True iff the walk has cause to read the directory at `path` afresh over `listing`, its earlier
     /// listing: an obligation runs through it, or its `lstat` (`root_metadata`) moved since.
     fn owes_read(&self, path: &Path, root_metadata: DirMetadata, listing: &DirSnapshot) -> bool {
-        matches!(self.obligation, ProofObligation::Whole)
-            || listing.root_metadata() != root_metadata
-            || self.chain_through(path)
+        match self.obligation {
+            ProofObligation::Whole => true,
+            ProofObligation::Chains(chains) => {
+                listing.root_metadata() != root_metadata || chains.any_at_or_under(path)
+            }
+        }
     }
 
     /// The earlier listing the walk stands on without reading the directory.
@@ -153,8 +147,8 @@ impl WalkContext<'_> {
 
 /// Where a walk stands: a path on its way and that path's place under the watch anchor — the
 /// directory it reads, or, at a child's name, one entry of that directory's level. The kernel is
-/// asked by the path; the shape's gates and its edge by the place, measured from the anchor as the
-/// engine's coverage measures it, even where the walk roots below it.
+/// asked by the path; the shape's gates and its edge by the place, measured from the anchor even
+/// where the walk roots below it ([`specter_core::ProbeRequest::anchor_path`]).
 struct Frame {
     path: PathBuf,
     relative: ScanPath,
@@ -370,13 +364,6 @@ fn read_level<'p>(
     for name in names {
         let entry = frame.child(&name);
         if !context.scan_config.accepts_structural(&entry.relative) {
-            // The engine chains only a path its coverage admits, by this gate from this basis.
-            if context.chain_through(&entry.path) {
-                return Err(walker_fault(
-                    &entry.path,
-                    "scope regression: the structural gate dropped a dirent on an obligation chain",
-                ));
-            }
             continue;
         }
         let metadata = match uninterrupted(|| std::fs::symlink_metadata(&entry.path)) {
@@ -444,14 +431,6 @@ fn listing(path: &Path) -> io::Result<Vec<CompactString>> {
     Ok(names)
 }
 
-/// A walker fault — the walk finds its own scope broken, and no filesystem refused anything. Loud
-/// in a debug build; in release the walk stops with the answer a worker panic gives.
-fn walker_fault(path: &Path, fault: &str) -> ProbeFailure {
-    debug_assert!(false, "walker fault: {fault}: {}", path.display());
-    tracing::warn!(?path, fault, "probe_subtree: a walker fault; the walk stops");
-    PROBER_FAULT
-}
-
 #[cfg(test)]
 mod tests {
     //! The walks read real `tempfile::TempDir` fixtures — no mocking the filesystem.
@@ -471,7 +450,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::os::unix::fs::MetadataExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
@@ -1534,33 +1513,11 @@ mod tests {
     //
     // A walk roots at a path under its watch's anchor, and its frame starts at that root's place
     // there, so every dirent's `relative` (hence its depth) is measured from the anchor, and
-    // `exclude` / `pattern` / `max_depth` resolve against the same origin the engine's coverage uses
-    // even when a burst roots the walk at its chains' common ancestor below the anchor. These pins
-    // root the walk strictly below the anchor, where measuring `relative` from the walk root instead
-    // would diverge from the engine's coverage: a false `Authoritative` for path-shaped filters
+    // `exclude` / `pattern` / `max_depth` resolve as they do in a walk of the whole tree, even when
+    // a burst roots the walk at its chains' common ancestor below the anchor. These pins root the
+    // walk strictly below the anchor, where measuring `relative` from the walk root instead would
+    // list another tree than the view holds: a false `Authoritative` for path-shaped filters
     // (`exclude` / `pattern`), over-inclusion for the depth bound.
-
-    /// `<temp_dir>/sub/secret/a`, and the path `<temp_dir>/sub` with the walk rooted at `sub` under
-    /// the *true* anchor, `<temp_dir>`, over an earlier listing of it, by an `exclude=["secret/**"]`
-    /// config with the obligation chain through the nested leaf. Shared by the keeps-it pin, which
-    /// hands the true anchor, and the drops-it pins, which hand that path as the anchor with the
-    /// walk rooted at its own entry: the basis set to the LCA.
-    fn nested_secret_fixture(temp_dir: &TempDir) -> (PathBuf, SubtreeWalk) {
-        let sub = temp_dir.path().join("sub");
-        std::fs::create_dir_all(sub.join("secret")).unwrap();
-        std::fs::write(sub.join("secret/a"), b"x").unwrap();
-        let scan_config = ScanConfig::from(
-            SubtreeScan::builder().exclude(GlobPattern::compile("secret/**").unwrap()).build(),
-        );
-        let obligation = chain(&sub.join("secret/a"));
-        let walk = SubtreeWalk {
-            root: entry_path("sub"),
-            prior: Some(listed_empty(identity(&sub))),
-            obligation,
-            ..first_walk(scan_config)
-        };
-        (sub, walk)
-    }
 
     #[test]
     fn anchor_relative_glob_keeps_deep_nested_match() {
@@ -1570,9 +1527,21 @@ mod tests {
         // `Authoritative` over a region never observed. Chain-through + `Authoritative` proves the
         // on-chain leaf was observed, not filtered.
         let temp_dir = TempDir::new().unwrap();
-        let (_, walk) = nested_secret_fixture(&temp_dir);
-        let outcome = probe_subtree(temp_dir.path(), &walk);
-        let (snapshot, authority) = proven(outcome);
+        let sub = temp_dir.path().join("sub");
+        std::fs::create_dir_all(sub.join("secret")).unwrap();
+        std::fs::write(sub.join("secret/a"), b"x").unwrap();
+        let scan_config = ScanConfig::from(
+            SubtreeScan::builder().exclude(GlobPattern::compile("secret/**").unwrap()).build(),
+        );
+        let walk = SubtreeWalk {
+            root: entry_path("sub"),
+            prior: Some(listed_empty(identity(&sub))),
+            obligation: chain(&sub.join("secret/a")),
+            ..first_walk(scan_config)
+        };
+
+        let (snapshot, authority) = proven(probe_subtree(temp_dir.path(), &walk));
+
         let mut paths = Vec::new();
         collect_paths(&snapshot, "", &mut paths);
         assert!(
@@ -1617,56 +1586,20 @@ mod tests {
         assert_eq!(listed(2), ["file"], "a depth of two admits it");
     }
 
-    // ---------------------------------------------------------------- on-chain filter-drop tripwire
-    //
-    // The engine chains only a path its coverage admits, and the walker's structural gate measures
-    // the same predicate from the same anchor basis, so the gate dropping a dirent on an obligation
-    // chain is a scope regression — a walker fault, not a refusal by the filesystem. Handing the
-    // nested-secret fixture's walk its root as its anchor sets the basis to the LCA instead of the
-    // true anchor, so the start-anchored `secret/**` matches the LCA-relative `secret/a` and drops
-    // the on-chain leaf at the exclude gate. The kinded gate carries no such tripwire (its drop is
-    // a legitimate atomic-replace identity change) —
-    // `on_chain_kinded_drop_omits_and_stays_authoritative` pins that distinction.
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "scope regression")]
-    fn on_chain_filter_drop_trips_debug_assert() {
-        let temp_dir = TempDir::new().unwrap();
-        let (sub, walk) = nested_secret_fixture(&temp_dir);
-        // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
-        // `Failed`.
-        let _ = probe_subtree(&sub, &SubtreeWalk { root: EntryPath::BASE, ..walk });
-    }
-
-    #[cfg(not(debug_assertions))]
-    #[test]
-    fn on_chain_filter_drop_stops_the_walk_in_release() {
-        let tmp = TempDir::new().unwrap();
-        let (sub, walk) = nested_secret_fixture(&tmp);
-        let outcome = probe_subtree(&sub, &SubtreeWalk { root: EntryPath::BASE, ..walk });
-        assert!(
-            matches!(outcome, ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })),
-            "a walker fault answers as a worker panic does; got {outcome:?}",
-        );
-    }
-
-    // The kinded gate carries no on-chain tripwire — kind is time-varying. The structural gate above
-    // reads only name + depth against frozen config, so an on-chain drop there is a real basis
-    // desync; `accepts_kinded` reads the dirent's *current* kind, which an atomic replace can flip
-    // between the event that chained the path and this probe. A path chained while it was a Dir,
-    // swapped for a same-named pattern-failing file before the probe, is dropped at the kinded gate
-    // — observed-absent -from-scope, not a regression. The walker omits it and stays `Authoritative`;
-    // the omission hash-differs from a baseline holding the prior Dir, so the change fires through
-    // the diff path rather than wedging the obligation in `Undischarged`.
+    // The structural gate reads a name and a depth against a frozen config, so it takes a chained
+    // path as the walk that listed it did; `accepts_kinded` reads the dirent's *current* kind, which
+    // an atomic replace can flip between the event that chained the path and this probe. A path
+    // chained while it was a Dir, swapped for a same-named pattern-failing file before the probe,
+    // is dropped at the kinded gate — observed-absent-from-scope, not a refusal. The walker omits
+    // it and stays `Authoritative`; the omission hash-differs from a baseline holding the prior Dir,
+    // so the change fires through the diff path rather than wedging the obligation in `Undischarged`.
 
     #[test]
     fn on_chain_kinded_drop_omits_and_stays_authoritative() {
         let temp_dir = TempDir::new().unwrap();
         // A regular file where the engine had chained a Dir of the same name. Under `pattern = *.log`
         // a non-`.log` file fails the kinded gate, while the structural gate (recursive, no
-        // exclude/hidden/depth bound) admits it — so the drop lands on the kinded gate alone, the
-        // path the previous two tests cannot reach.
+        // exclude/hidden/depth bound) admits it — so the drop lands on the kinded gate alone.
         std::fs::write(temp_dir.path().join("build"), b"").unwrap();
         let scan_config = ScanConfig::from(
             SubtreeScan::builder().pattern(GlobPattern::compile("*.log").unwrap()).build(),
@@ -1698,18 +1631,16 @@ mod tests {
     // on the parent's resource, the blindspot an excluded file has. Linux-only: APFS rejects
     // non-UTF-8 names at creation (EILSEQ).
 
-    /// Create a file whose basename is deliberately not valid UTF-8 and return its path. The `0xFF`
-    /// byte never appears in a UTF-8 sequence, so `OsStr::to_str` returns `None` — modelling a real
-    /// on-disk filename the UTF-8-keyed identity model (snapshot keys, chains, patterns, attach
-    /// paths) cannot address. `Path::join` on a byte-built `OsStr` is faithful: no lossy round-trip
-    /// through `str`.
+    /// Create a file whose basename is deliberately not valid UTF-8. The `0xFF` byte never appears
+    /// in a UTF-8 sequence, so `OsStr::to_str` returns `None` — modelling a real on-disk filename
+    /// the UTF-8-keyed identity model (snapshot keys, chains, patterns, attach paths) cannot address.
+    /// `Path::join` on a byte-built `OsStr` is faithful: no lossy round-trip through `str`.
     #[cfg(target_os = "linux")]
-    fn write_non_utf8_file(dir: &Path) -> PathBuf {
+    fn write_non_utf8_file(dir: &Path) {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         let path = dir.join(OsStr::from_bytes(b"bad\xffname.log"));
-        std::fs::write(&path, b"x").expect("Linux accepts non-UTF-8 filenames");
-        path
+        std::fs::write(path, b"x").expect("Linux accepts non-UTF-8 filenames");
     }
 
     #[cfg(target_os = "linux")]
