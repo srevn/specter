@@ -3,7 +3,7 @@
 use crate::Engine;
 use crate::counter::MonotonicCounter;
 use crate::step::{ProbeOp, Step};
-use crate::tree::{ClaimKey, Tree};
+use crate::tree::{ClaimKey, Resource, Tree};
 use crate::watch::read::walk;
 use crate::watch::state::{HeldAnchor, PathScope, Walk};
 use crate::watch::{Seat, Watch, WatchOrigin, WatchState};
@@ -192,13 +192,10 @@ impl<'s> Turn<'s> {
     /// told by these asks that its anchor is another, or gone, stands on a directory of the same
     /// path.
     pub(super) fn reask_path(&mut self) {
-        let on_a_path = |key: &ClaimKey| matches!(key, ClaimKey::Anchor(_) | ClaimKey::Prefix(_));
         let dirs: SmallVec<[ResourceId; 4]> = self
             .tree
             .ancestors(self.seat.anchor)
-            .filter(|&dir| {
-                self.tree.get(dir).is_some_and(|slot| slot.claims().keys().any(on_a_path))
-            })
+            .filter(|&dir| self.tree.get(dir).is_some_and(Resource::is_claimed_on_path))
             .collect();
         for dir in dirs {
             self.reask(dir);

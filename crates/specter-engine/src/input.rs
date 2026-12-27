@@ -81,23 +81,23 @@ impl Engine {
         }
     }
 
-    /// Dispatch `event`, which the watch of `id` says of its object, to the claims there that asked
-    /// to hear it ([`Self::tell_event`]). A departure is the slot's news too, and told as that first
-    /// ([`Self::depart`]).
+    /// Dispatch `event`, which the kernel watch at `resource` says of its object, to the claims
+    /// there: a change to those that asked for it ([`Self::tell_change`]), a departure to each by
+    /// its role ([`Self::depart`]).
     ///
     /// At a slot that is gone, or that no claim leans on, it is said, and moves nothing
     /// ([`Diagnostic::EventOnUnwatchedResource`]). No watcher tells of one: a watch let go tells
     /// nothing after ([`specter_core::Watcher::unwatch`]), a step lets none go before its events
     /// are told, and a slot whose own departure leaves it unclaimed is named no more in its drain.
-    fn on_fs_event(&mut self, id: ResourceId, event: FsEvent, step: &mut Step) {
-        if !self.tree.get(id).is_some_and(Resource::is_claimed) {
-            step.say(Diagnostic::EventOnUnwatchedResource { resource: id });
+    fn on_fs_event(&mut self, resource: ResourceId, event: FsEvent, step: &mut Step) {
+        if !self.tree.get(resource).is_some_and(Resource::is_claimed) {
+            step.say(Diagnostic::EventOnUnwatchedResource { resource });
             return;
         }
-        if let FsEvent::Gone(_) = event {
-            self.depart(id, step);
+        match event {
+            FsEvent::Changed(classes) => self.tell_change(resource, classes, step),
+            FsEvent::Gone(departure) => self.depart(resource, Some(departure), step),
         }
-        self.tell_event(id, event, step);
     }
 
     /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]),

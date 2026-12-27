@@ -1,7 +1,7 @@
 //! A watch's way to its anchor: the directory of its path it stands on, what it does with a look
-//! down that path, with a change of that directory and with news of the watches it claims there,
-//! its anchor held and lost by one act each, what it rests on where its path stops, and all it lets
-//! go of as it leaves.
+//! down that path, with a change of that directory, with a departure there and with news of the
+//! watches it claims there, its anchor held and lost by one act each, what it rests on where its
+//! path stops, and all it lets go of as it leaves.
 //!
 //! Without its anchor a watch stands by answers: on the directory it waits in by whichever claim's
 //! answer bound that ([`Prefix::stand`]), and at its anchor by its own, which it asks whoever else's
@@ -181,7 +181,7 @@ impl WatchState {
     }
 
     /// The listing of the directory it stands on moved, as an event says
-    /// ([`crate::Engine::tell_event`]). A watch that waits looks down its path again. One that holds
+    /// ([`crate::Engine::tell_change`]). A watch that waits looks down its path again. One that holds
     /// its anchor does, to say whether it still does, where that listing is its one word of it: of
     /// a directory gone between the two, where it stands above its anchor's own; and of its anchor's
     /// return, while the run that keeps it held is awaited.
@@ -189,7 +189,7 @@ impl WatchState {
         let anchor = turn.seat().anchor;
         match (&self.anchor, turn.tree().is_bound(anchor)) {
             (AnchorState::Pending(_), _) => turn.look_for_anchor(),
-            // Of the anchor's own going its own watch says, and there is no directory between.
+            // Of the anchor's own departure its own watch says, and there is no directory between.
             (AnchorState::Held(_), true) if turn.tree().parent(anchor) == self.prefix.dir() => {}
             // A hold its run kept is put in doubt by the read after the run, as that answers. Asked
             // for before it, the anchor would be compared with the tree the run was decided on, and
@@ -200,11 +200,25 @@ impl WatchState {
         }
     }
 
+    /// The object at `resource`, its anchor or the directory it stands on, left its name
+    /// ([`crate::Engine::depart`]): it stands there no more. A hold is put in doubt, and a watch
+    /// that waits looks down its path again, seen incomplete.
+    pub(crate) fn on_path_departure(&mut self, resource: ResourceId, turn: &mut Turn<'_>) {
+        // At its anchor it stands on nothing, and there is no claim to let go.
+        self.prefix.leave(resource, turn);
+        match &mut self.anchor {
+            AnchorState::Held(_) => turn.doubt_anchor(),
+            AnchorState::Pending(descent) => {
+                descent.note_incomplete();
+                turn.look_for_anchor();
+            }
+        }
+    }
+
     /// `news` of its anchor's watch, which it claims, as `origin` says
     /// ([`crate::Engine::tell_news`]): a bind holds the anchor where the watch waited for it, and
-    /// where what it bound is not what the view holds ([`Self::hold_anchor`]); an answer that finds
-    /// nothing there, or refuses, loses it, held or awaited ([`Self::lose_anchor`]); and a departure
-    /// puts the hold in doubt.
+    /// where what it bound is not what the view holds ([`Self::hold_anchor`]); and an answer that
+    /// finds nothing there, or refuses, loses it, held or awaited ([`Self::lose_anchor`]).
     pub(crate) fn on_anchor_news(
         &mut self, news: SlotNews, origin: NoteOrigin, turn: &mut Turn<'_>,
     ) {
@@ -249,16 +263,14 @@ impl WatchState {
                 }
                 self.lose_anchor(DescentFinding::Refused(anchor), turn);
             }
-            (_, SlotNews::Departed) => turn.doubt_anchor(),
         }
     }
 
     /// `news` of the watch of `dir`, a directory of its path, which it stands on or awaits an answer
-    /// of ([`crate::Engine::tell_news`]). By a bind it stands there. By any other news it stands
-    /// there no more: an answer that finds nothing, or refuses, stops it at `dir` ([`Self::stop`]),
-    /// and after a departure it looks down its path again. A hold that stood there is put in doubt,
-    /// in place of either, by whatever says the directory may be another: a watch placed anew, an
-    /// absence, a departure.
+    /// of ([`crate::Engine::tell_news`]). By a bind it stands there. By an answer that finds nothing,
+    /// or refuses, it stands there no more, and is stopped at `dir` ([`Self::stop`]). A hold that
+    /// stood there is put in doubt by whatever says the directory may be another: a watch placed
+    /// anew, or an absence, which then stops nothing.
     pub(crate) fn on_prefix_news(&mut self, dir: ResourceId, news: SlotNews, turn: &mut Turn<'_>) {
         match news {
             // Its claim awaited this answer. A watch that waits looks again: its last look is older
@@ -304,16 +316,6 @@ impl WatchState {
                     });
                 }
                 self.stop(DescentFinding::Refused(dir), turn);
-            }
-            SlotNews::Departed => {
-                self.prefix.leave(dir, turn);
-                match &mut self.anchor {
-                    AnchorState::Held(_) => turn.doubt_anchor(),
-                    AnchorState::Pending(descent) => {
-                        descent.note_incomplete();
-                        turn.look_for_anchor();
-                    }
-                }
             }
         }
     }

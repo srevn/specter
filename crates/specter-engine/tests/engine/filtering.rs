@@ -3,16 +3,18 @@
 //! go with the last claim on it — at a detach, a loss or a read.
 
 use super::{chains, detached, path, request};
-use specter_core::testkit::{Disk, dir_snapshot_nested, proven, uncovered};
+use specter_core::testkit::{Disk, proven};
 use specter_core::{
-    ClassSet, DetachReason, Diagnostic, EffectOutcome, FsEvent, ProbeFailure, ProbeOutcome,
-    StateAccount, StateLabel, SubtreeScan, WatchRequest, WatcherEvent,
+    ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirMetadata, DirSnapshot,
+    EffectOutcome, FsEvent, FsIdentity, ProbeFailure, ProbeOutcome, StateAccount, StateLabel,
+    SubtreeScan, WatchRequest, WatcherEvent,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// A mask that hears a file's content watches each file its first read lists, for that alone, all
 /// of the mask a file can say, beside the anchor and its parent.
@@ -235,21 +237,38 @@ fn an_entry_watched_for_another_alone_tells_a_watch_nothing() {
     }
 }
 
-/// A volume mounted in a watch's tree is listed, and not read into: what a watch in the volume hears
-/// is no word to it, though its scan takes the path, or a writer there would hold its run back until
-/// its deadline.
+/// A volume mounted in a watch's tree is listed, and not read into: what a watch in the volume hears,
+/// at its top as below it, is no word to the watch outside, though its scan takes the path, or a
+/// writer there would hold its run back until its deadline. The mount point's departure is one.
 #[test]
-fn a_change_in_a_volume_mounted_in_its_tree_tells_a_watch_nothing() {
-    let mut harness = Harness::new(["/w/mnt/x/"]);
-    harness.attach(request("outer", "/w", DEFAULT_EVENTS));
-    harness.answer("outer", proven(dir_snapshot_nested(&[("mnt", uncovered(2))])));
-    harness.attach(request("inner", "/w/mnt/x", DEFAULT_EVENTS));
-    harness.read("inner");
+fn a_volume_mounted_in_its_tree_tells_a_watch_that_it_left_and_nothing_else() {
+    for inside in ["/w/mnt", "/w/mnt/x"] {
+        let mut harness = Harness::new(["/w/mnt/x/"]);
+        harness.attach(request("inner", inside, DEFAULT_EVENTS));
+        harness.read("inner");
+        harness.attach(request("outer", "/w", DEFAULT_EVENTS));
+        // The stated disk is one device, so the listing says that a volume begins at `mnt`: it is
+        // of a directory on another device than `mnt`'s.
+        let mnt = harness
+            .watcher()
+            .bound()
+            .find_map(|(_, path, stat)| (path == Path::new("/w/mnt")).then(|| stat.fs_id()))
+            .expect("the inner leans on it");
+        let outside = DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(2, 1));
+        let mount = ChildEntry::Dir(DirChild::Uncovered(mnt));
+        let listing = DirSnapshot::new(outside, [("mnt".into(), mount)].into());
+        harness.answer("outer", proven(Arc::new(listing)));
 
-    harness.edit(|disk| disk.create("/w/mnt/x/made"));
+        harness.edit(|disk| disk.create(&format!("{inside}/made")));
+        assert_eq!(harness.watch("inner").label(), StateLabel::Batching, "{inside}");
+        assert_eq!(harness.watch("outer").label(), StateLabel::Idle, "{inside}");
 
-    assert_eq!(harness.watch("inner").label(), StateLabel::Batching);
-    assert_eq!(harness.watch("outer").label(), StateLabel::Idle);
+        harness.disk_mut().remove("/w/mnt");
+        let drained = harness.watcher_mut().drain();
+        let (_listing, departures) = drained.split_last().expect("`/w`'s listing, told last");
+        harness.step(Input::WatcherEvents(departures.to_vec()));
+        assert_eq!(harness.watch("outer").label(), StateLabel::Batching, "{inside}");
+    }
 }
 
 /// While its command runs a watch says absorbed what it hears of an event, and no more: the write

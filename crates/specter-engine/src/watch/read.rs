@@ -28,10 +28,11 @@ impl Seat {
 }
 
 impl WatchState {
-    /// The kernel says `event` of the object at `resource`, its anchor or an entry of its view, as
-    /// its claim there hears it ([`ClaimKey::hears_as`]): it is noted for the watch's next read
-    /// ([`HeldAnchor::note`]), and said absorbed ([`Diagnostic::EventAbsorbedByRun`]) where the run
-    /// absorbs it ([`HeldAnchor::absorbs`]).
+    /// The kernel watch at `resource`, its anchor's or that of an entry of its view, says `event`
+    /// of its object: a change in classes the watch's claim there asked for
+    /// ([`crate::Engine::tell_change`]), or an entry's departure ([`crate::Engine::depart`]). It is
+    /// noted for the watch's next read ([`HeldAnchor::note`]), and said absorbed
+    /// ([`Diagnostic::EventAbsorbedByRun`]) where the run absorbs it ([`HeldAnchor::absorbs`]).
     pub(crate) fn on_event(&mut self, resource: ResourceId, event: FsEvent, turn: &mut Turn<'_>) {
         // An anchor's claim that awaits its answer hears none: a drain's events are told before its
         // round.
@@ -76,9 +77,8 @@ impl WatchState {
                 .and_then(|verdict| EntryNote::from_verdict(&path, verdict)),
             (SlotNews::Vanished, _) => Some(EntryNote::Gone(Arc::clone(&path))),
             // A refused entry stays in the view, unwatched, and every closing read reads it
-            // ([`unwatched`]). A departure is told by the event that says it, which the kernel still
-            // owes where a look found it.
-            (SlotNews::Kept(_) | SlotNews::Refused(_) | SlotNews::Departed, _) => return,
+            // ([`unwatched`]).
+            (SlotNews::Kept(_) | SlotNews::Refused(_), _) => return,
         };
         if let Some(note) = note {
             turn.say(Diagnostic::BoundNotAsRead { watch: turn.reference(), path: path.into() });

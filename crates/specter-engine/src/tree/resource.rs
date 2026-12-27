@@ -5,7 +5,7 @@
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
-use specter_core::{ClassSet, FsEvent, ResourceId, WatchId};
+use specter_core::{ClassSet, ResourceId, WatchId};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -52,29 +52,10 @@ impl ClaimKey {
         matches!(self, Self::Anchor(_) | Self::Entry(_))
     }
 
-    /// Whether its holder reads the slot's entry before its watch is asked for: an entry's does, by
-    /// the walk whose commit claims it. An anchor's read follows its watch.
-    pub(super) const fn reads_first(self) -> bool {
-        matches!(self, Self::Entry(_))
-    }
-
-    /// What its holder, which asked for `mask`, hears of `event`, said of the object the slot's watch
-    /// is on: of a change its own classes, for the watch says those of every claim there; and the
-    /// object's going where the claim is an entry's, unless it asked for a file's attributes alone,
-    /// which a going is none of.
-    ///
-    /// An entry's going is told each time it is said: where an ask finds the name empty first, that
-    /// finding may be folded into a run, and the event is not ([`crate::watch::NoteOrigin`]). To a
-    /// claim on its holder's path, the anchor's or the one above it, a going is the slot's news,
-    /// told once until an answer says otherwise ([`crate::Engine::depart`]): told each time, the
-    /// watch would look down its path at the going of an object that had left its name already, and
-    /// run on what its own command had put there since.
-    pub(crate) fn hears_as(self, mask: ClassSet, event: FsEvent) -> Option<FsEvent> {
-        match (self, event) {
-            (_, FsEvent::Changed(classes)) => FsEvent::changed(classes & mask),
-            (Self::Entry(_), FsEvent::Gone(_)) if mask != ClassSet::METADATA => Some(event),
-            (_, FsEvent::Gone(_)) => None,
-        }
+    /// Whether it is on its holder's path: an anchor's is, and the one above it. An entry's lies
+    /// below.
+    const fn is_on_path(self) -> bool {
+        matches!(self, Self::Anchor(_) | Self::Prefix(_))
     }
 }
 
@@ -147,6 +128,12 @@ impl Resource {
         !self.claims.is_empty()
     }
 
+    /// Whether a claim here is on its holder's path ([`ClaimKey::is_on_path`]).
+    #[must_use]
+    pub(crate) fn is_claimed_on_path(&self) -> bool {
+        self.claims.keys().copied().any(ClaimKey::is_on_path)
+    }
+
     /// Whether this slot's watch is claimed for a regular file that views list, and for nothing else:
     /// each claim there is an entry's, for a class that a file's own watch says ([`ClassSet`]). A
     /// file that is a watch's own path is claimed as that path, and a mount point for no class.
@@ -154,8 +141,7 @@ impl Resource {
     pub(crate) fn is_claimed_as_file(&self) -> bool {
         self.is_claimed()
             && self.claims.iter().all(|(key, mask)| {
-                matches!(key, ClaimKey::Entry(_))
-                    && mask.intersects(ClassSet::CONTENT | ClassSet::METADATA)
+                !key.is_on_path() && mask.intersects(ClassSet::CONTENT | ClassSet::METADATA)
             })
     }
 
@@ -195,7 +181,7 @@ mod tests {
     use super::{ClaimKey, ClassSet, Resource};
     use compact_str::CompactString;
     use specter_core::testkit::key;
-    use specter_core::{Departure, FsEvent, ResourceId, WatchId};
+    use specter_core::{ResourceId, WatchId};
 
     fn dummy_segment() -> CompactString {
         CompactString::const_new("seg")
@@ -203,38 +189,6 @@ mod tests {
 
     fn dummy_path() -> std::sync::Arc<std::path::Path> {
         std::sync::Arc::from(std::path::Path::new(""))
-    }
-
-    /// A claim a row, by its role and the classes it asked for: what it hears of a change in each
-    /// class and in both of a file's, and whether it hears the object go.
-    #[test]
-    fn a_claim_hears_what_it_asked_for() {
-        let watch = WatchId::default();
-        let [anchor, prefix, entry] =
-            [ClaimKey::Anchor, ClaimKey::Prefix, ClaimKey::Entry].map(|key| key(watch));
-        let [none, structure, content, metadata] =
-            [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
-        let both = content | metadata;
-        let gone = FsEvent::Gone(Departure::Removed);
-        for (claim, mask, heard, hears_going) in [
-            (entry, structure, [structure, none, none, none], true),
-            (entry, content, [none, content, none, content], true),
-            (entry, both, [none, content, metadata, both], true),
-            // A file's going is none of its attributes'.
-            (entry, metadata, [none, none, metadata, metadata], false),
-            // A mount point's, which asks for no class: to hear it go is all it is for.
-            (entry, none, [none; 4], true),
-            // On the watch's path the object's going is the slot's news.
-            (anchor, structure | content, [structure, content, none, content], false),
-            (anchor, none, [none; 4], false),
-            (prefix, structure, [structure, none, none, none], false),
-        ] {
-            let changes = [structure, content, metadata, both]
-                .map(|classes| claim.hears_as(mask, FsEvent::Changed(classes)));
-            assert_eq!(changes, heard.map(FsEvent::changed), "{claim:?} for {mask:?}");
-            let going = claim.hears_as(mask, gone);
-            assert_eq!(going, hears_going.then_some(gone), "{claim:?} for {mask:?}");
-        }
     }
 
     /// A slot is claimed as a file where each claim on it is a listed file's: not where one is a

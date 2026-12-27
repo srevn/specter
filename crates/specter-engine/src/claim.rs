@@ -18,14 +18,11 @@
 //! last ask — every view on the slot, and every read in flight there, which may have read the object
 //! the registration left.
 //!
-//! What the watch says of its object is an event, told to each claim that asked to hear it
-//! ([`Engine::tell_event`]). What became of the watch is one word ([`SlotNews`]), written on the
-//! Tree and then told to each claim ([`Engine::tell_news`]). The engine says who hears, and in what
-//! order; what a watch does with it is the watch's, by what its claim is for: its anchor or an entry
-//! of its view, whose events are one to it, for it reads both
-//! ([`crate::watch::WatchState::on_event`], [`crate::watch::WatchState::on_anchor_news`],
-//! [`crate::watch::WatchState::on_entry_news`]), or the directory of its path it stands on
-//! ([`crate::watch::WatchState::on_prefix_event`], [`crate::watch::WatchState::on_prefix_news`]).
+//! The claims on a slot are told three things, each by a function of its own, and no other watch is
+//! told any: a change of the object there, to each claim that asked for it ([`Engine::tell_change`]);
+//! that the object left its name, by each claim's role ([`Engine::depart`]); and what an ask's answer
+//! says became of the slot's watch, to every claim ([`Engine::tell_news`]). The engine says who
+//! hears, and in what order; what a watch does with it is the watch's.
 
 use crate::Engine;
 use crate::step::Step;
@@ -33,17 +30,13 @@ use crate::tree::{ClaimKey, Resource};
 use crate::watch::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, Diagnostic, EntryStat, FsEvent, ResourceId, WatchFailure, WatchId, WatchOutcome,
-    Watcher,
+    ClassSet, Departure, Diagnostic, EntryStat, FsEvent, ResourceId, WatchFailure, WatchId,
+    WatchOutcome, Watcher,
 };
 use std::collections::BTreeMap;
 
-/// What became of a slot's watch, as each claim on the slot is told it ([`Engine::tell_news`]): an
-/// ask's answer, or a departure, which the Tree holds already.
-///
-/// A change of the object the watch is on is none: it moves neither the slot nor what a watch holds
-/// by its claim there, and is told as the event it is ([`Engine::tell_event`]). The object's going
-/// is told as both ([`ClaimKey::hears_as`]).
+/// What an ask's answer says became of a slot's watch, as each claim on the slot is told it
+/// ([`Engine::tell_news`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SlotNews {
     /// The watch stood on the object the name holds, found so. To a claim that awaited it the
@@ -58,9 +51,6 @@ pub(crate) enum SlotNews {
     Vanished,
     /// The sensor refused the ask.
     Refused(WatchFailure),
-    /// The object the watch was on left the name, as an event says, or a look: one object left one
-    /// name, at some instant past, and nothing is said of what the name holds now.
-    Departed,
 }
 
 impl Engine {
@@ -96,17 +86,52 @@ impl Engine {
         })
     }
 
-    /// The object at `resource` left its name — an event said so, or a look found a held anchor's
-    /// path stopped short of it ([`Self::descend`]): the slot is unbound
-    /// ([`crate::tree::Tree::depart`]), and each claim there is told it departed
-    /// ([`SlotNews::Departed`]), once, until an answer says otherwise.
+    /// The object at `resource` changed in `classes`, as its kernel watch says: each claim there is
+    /// told of those it asked for, since the one watch is asked for what every claim wants.
+    pub(crate) fn tell_change(&mut self, resource: ResourceId, classes: ClassSet, step: &mut Step) {
+        for (claim, mask) in self.claims(resource) {
+            let Some(event) = FsEvent::changed(classes & mask) else {
+                continue;
+            };
+            self.lend(claim.holder(), step, |state, turn| match claim {
+                ClaimKey::Anchor(_) | ClaimKey::Entry(_) => state.on_event(resource, event, turn),
+                ClaimKey::Prefix(_) => state.on_prefix_event(turn),
+            });
+        }
+    }
+
+    /// The object at `resource` left its name. Its kernel watch says so, `departure` being how; or,
+    /// where that is `None`, a look does, which found a held anchor's path stopped short of it
+    /// ([`Self::descend`]). The slot is unbound ([`crate::tree::Tree::depart`]), and each claim there
+    /// is told by its role:
     ///
-    /// Neither sayer meets a claim that awaits its answer: a step's events are told before its round,
-    /// and a batch of looks starts with none, its doubts claiming only directories their looks found,
-    /// before any anchor is claimed.
-    pub(crate) fn depart(&mut self, resource: ResourceId, step: &mut Step) {
-        if self.tree.depart(resource) {
-            self.tell_news(resource, SlotNews::Departed, &[], step);
+    /// - One on its holder's path, at its anchor or where it stands, once, until an answer says
+    ///   otherwise. Told each time, the watch would look down its path at the departure of an object
+    ///   that had left its name already, and run on what its own command had put there since.
+    /// - An entry's, each time its kernel watch says so, unless it asked for a file's attributes
+    ///   alone, which a departure is none of. What an ask finds of the name first may be folded into
+    ///   a run, and the event is not ([`NoteOrigin`]). A look tells it nothing: that is another
+    ///   watch's, down its own path, and a watch hears of its entries what it would alone.
+    ///
+    /// Neither sayer meets a claim that awaits its answer, so an anchor's here is a held anchor's:
+    /// a step's events are told before its round, and a batch of looks starts with none, its doubts
+    /// claiming only directories their looks found, before any anchor is claimed.
+    pub(crate) fn depart(
+        &mut self, resource: ResourceId, departure: Option<Departure>, step: &mut Step,
+    ) {
+        let is_news = self.tree.depart(resource);
+        for (claim, mask) in self.claims(resource) {
+            match (claim, departure) {
+                (ClaimKey::Anchor(watch) | ClaimKey::Prefix(watch), _) if is_news => {
+                    self.lend(watch, step, |state, turn| state.on_path_departure(resource, turn));
+                }
+                (ClaimKey::Entry(watch), Some(departure)) if mask != ClassSet::METADATA => {
+                    self.lend(watch, step, |state, turn| {
+                        state.on_event(resource, FsEvent::Gone(departure), turn);
+                    });
+                }
+                (ClaimKey::Anchor(_) | ClaimKey::Prefix(_) | ClaimKey::Entry(_), _) => {}
+            }
         }
     }
 
@@ -170,7 +195,7 @@ impl Engine {
                 match self.tree.get(id).filter(|resource| resource.is_claimed()) {
                     Some(resource) => {
                         let outcome = watcher.watch(id, resource.path(), resource.events_union());
-                        self.on_watch_outcome(id, &askers, outcome, step);
+                        self.on_watch_outcome(id, outcome, &askers, step);
                     }
                     None => watcher.unwatch(id),
                 }
@@ -197,7 +222,7 @@ impl Engine {
     /// down; and a name whose look and bind disagree for good is said to be awaited while the disk
     /// holds it.
     fn on_watch_outcome(
-        &mut self, resource: ResourceId, askers: &[ClaimKey], outcome: WatchOutcome,
+        &mut self, resource: ResourceId, outcome: WatchOutcome, askers: &[ClaimKey],
         step: &mut Step,
     ) {
         let news = match outcome {
@@ -243,20 +268,6 @@ impl Engine {
                 ClaimKey::Anchor(_) => state.on_anchor_news(news, origin, turn),
                 ClaimKey::Prefix(_) => state.on_prefix_news(resource, news, turn),
                 ClaimKey::Entry(_) => state.on_entry_news(resource, news, origin, turn),
-            });
-        }
-    }
-
-    /// The kernel says `event` of the object `resource`'s watch is on: each claim there is told what
-    /// it hears of that ([`ClaimKey::hears_as`]), in a turn of its holder's, by its role.
-    pub(crate) fn tell_event(&mut self, resource: ResourceId, event: FsEvent, step: &mut Step) {
-        for (claim, mask) in self.claims(resource) {
-            let Some(event) = claim.hears_as(mask, event) else {
-                continue;
-            };
-            self.lend(claim.holder(), step, |state, turn| match claim {
-                ClaimKey::Anchor(_) | ClaimKey::Entry(_) => state.on_event(resource, event, turn),
-                ClaimKey::Prefix(_) => state.on_prefix_event(turn),
             });
         }
     }

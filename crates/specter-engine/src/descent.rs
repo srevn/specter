@@ -26,9 +26,9 @@ impl Engine {
     ///    Where it does the watch looks in the next batch too, as one of the two below, once what
     ///    it then asks for is answered ([`crate::watch::WatchState::on_look_again`]).
     /// 2. In doubt that it still holds its anchor ([`Step::doubts`]), to say whether it does. An
-    ///    absence that stops its path is the anchor slot's departure too, told as an event's is
-    ///    ([`Self::depart`]), where a refusal says nothing of what the name holds and is this watch's
-    ///    alone.
+    ///    absence that stops its path is the anchor slot's departure too, told to each claim there
+    ///    that is on its holder's path ([`Self::depart`]), where a refusal says nothing of what the
+    ///    name holds and is this watch's alone.
     /// 3. For its anchor, which it does not hold ([`Step::descents`]).
     ///
     /// A send outlives the state it was made in, so the last two are each read for the state their
@@ -62,9 +62,9 @@ impl Engine {
             };
             let anchor = watch.seat.anchor;
             let stopped = self.look_down(anchor, watcher, &mut seen);
-            // Unbound before the anchor's claim goes, as by the event of its going.
+            // Unbound before the anchor's claim goes, as by the event of its departure.
             if stopped.is_some_and(|finding| !finding.is_refusal()) {
-                self.depart(anchor, step);
+                self.depart(anchor, None, step);
             }
             self.lend(id, step, |state, turn| state.on_look(stopped, turn));
         }

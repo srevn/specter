@@ -201,21 +201,21 @@ impl Tree {
     }
 
     /// What `id`'s watch said is in doubt, its object's departure maybe among it. Returns whether
-    /// the sensor is owed a word of the slot again, by no claim: where a claim there reads its entry
-    /// after its watch, no read asks for that watch again, on a slot unbound as on a bound one. A
-    /// slot whose claims all read first is left to the commit that still shows its entry, which asks
-    /// after its read: a bound one is unbound for it, and a refusal stands. A stale `id`, or a slot
-    /// no claim holds, owes nothing.
+    /// the sensor is owed a word of the slot again, by no claim: where a claim there is on its
+    /// holder's path, no read asks for that watch again, on a slot unbound as on a bound one. Any
+    /// other claimed slot is left to the commit that still shows its entry, which asks after its
+    /// read: a bound one is unbound for it, and a refusal stands. A stale `id`, or a slot no claim
+    /// holds, owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self.resources.get(id).filter(|resource| resource.is_claimed()) else {
             return false;
         };
-        if resource.claims.keys().all(|key| key.reads_first()) {
-            self.unbound.entry(id).or_insert(UnboundReason::Departed);
-            return false;
+        if resource.is_claimed_on_path() {
+            return true;
         }
-        true
+        self.unbound.entry(id).or_insert(UnboundReason::Departed);
+        false
     }
 
     /// What the sensor refused `id`'s last ask with; `None` where the slot is not held refused.
@@ -535,8 +535,8 @@ mod tests {
         assert_eq!(bound(&tree), [], "refused");
     }
 
-    /// A slot in doubt is asked again at once, bound or refused, where a claim there reads its entry
-    /// after its watch; one whose claims all read first is unbound, for the commit that shows it to
+    /// A slot in doubt is asked again at once, bound or refused, where a claim there is on its
+    /// holder's path; one that views alone claim is unbound, for the commit that shows its entry to
     /// ask, and a refusal there stands.
     #[test]
     fn a_slot_in_doubt_asks_now_where_no_read_would_and_is_left_to_its_commit_elsewhere() {
