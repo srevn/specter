@@ -758,7 +758,7 @@ pub(in crate::watch) struct DescentState {
     /// anchor after it rested says so wherever it stood since.
     finding: Option<DescentFinding>,
     /// `Appeared` once its path was seen incomplete: an anchor found after that appeared. Never back,
-    /// and never by an event: a listing's note names no entry, so it cannot tell the awaited name
+    /// and never by an event: a listing's event names no entry, so it cannot tell the awaited name
     /// from a sibling's.
     witness: DescentWitness,
 }

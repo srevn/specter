@@ -65,12 +65,12 @@ impl Engine {
         step
     }
 
-    /// Dispatch a drain of the watcher: each of `events` is told in its turn, and the step's round
-    /// asks and looks for them all after the last, what it finds an event's to say
-    /// ([`Step::origin`]). Asks put between two could let go of the slot the second names, which
-    /// would then reach nobody, or place another watch there, which never raised it. So neither what
-    /// a watch holds past a drain nor what it runs on turns on the order the kernel queued the events
-    /// in.
+    /// Dispatch a drain of the watcher: each of `events` is told in its turn, and only after the
+    /// last does the step's round ask and look for what they owe; what it finds is told as an event's
+    /// word too ([`Step::origin`]). Asks put between two could let go of the slot the second names,
+    /// which would then reach nobody, or place another watch there, which never raised it. So neither
+    /// what a watch holds past a drain nor what it runs on turns on the order the kernel queued the
+    /// events in.
     fn on_watcher_events(&mut self, events: Vec<WatcherEvent>, step: &mut Step) {
         step.origin = NoteOrigin::Event;
         for event in events {
@@ -172,7 +172,7 @@ impl Engine {
         }
     }
 
-    /// The sensor dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
+    /// The kernel dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
     /// them: each watch the Tree takes to be bound is asked for again — at once, or by the commit
     /// that still shows its entry ([`crate::tree::Tree::reask`]) — and what its answer finds takes
     /// its route ([`Self::on_watch_outcome`]). No watch stands on what it read before the loss, and

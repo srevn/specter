@@ -1,15 +1,14 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what those claims
 //! are told: what the watch says of its object, and what became of it.
 //!
-//! A claim's arrival or release, an overflow, a path in doubt, a hold in doubt found whole, and the
-//! slot's name, or one above it, found gone owe the sensor a word of the slot where the Tree's edge
-//! says so ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`],
-//! [`crate::tree::Tree::reask`]), and what the kernel says of it moves it: an answer binds it
-//! ([`crate::tree::Tree::bind`]), and a departure or a refusal unbinds it
-//! ([`crate::tree::Tree::depart`], [`crate::tree::Tree::refuse`]). A step's asks are the slots it
-//! owes a word on, each beside the claims that asked: the step's round puts each to the watcher the
-//! engine is lent once, as the Tree holds the slot at its turn, and handles its answer where it is
-//! put; where no ask is left, the watches the step sent down their paths look, a batch at a time
+//! The sensor is owed a word of a slot where the Tree's edge says so: as a claim comes or goes, or
+//! what the slot's watch said is in doubt ([`crate::tree::Tree::claim`],
+//! [`crate::tree::Tree::release`], [`crate::tree::Tree::reask`]). What the kernel says of the slot
+//! moves it: an answer binds it ([`crate::tree::Tree::bind`]), and a departure or a refusal unbinds
+//! it ([`crate::tree::Tree::depart`], [`crate::tree::Tree::refuse`]). A step's asks are the slots
+//! it owes a word on, each beside the claims that asked: the step's round puts each to the watcher
+//! the engine is lent once, as the Tree holds the slot at its turn, and handles its answer where it
+//! is put; where no ask is left, the watches the step sent down their paths look, a batch at a time
 //! ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a failure; a
 //! failure routes one way, whatever the install met; and a watch that binds answers with the stat
 //! taken once its registration stood, which the engine compares with the views the registration
@@ -21,10 +20,10 @@
 //!
 //! What the watch says of its object is an event, told to each claim that asked to hear it
 //! ([`Engine::tell_event`]). What became of the watch is one word ([`SlotNews`]), written on the
-//! Tree and then told to each claim ([`Engine::tell_news`]). Neither is told to any other watch.
-//! The engine says who hears, and in what order; what a watch does with it is the watch's, by what
-//! its claim is for: its anchor or an entry of its view, whose events are one to it, for it reads
-//! both ([`crate::watch::WatchState::on_event`], [`crate::watch::WatchState::on_anchor_news`],
+//! Tree and then told to each claim ([`Engine::tell_news`]). The engine says who hears, and in what
+//! order; what a watch does with it is the watch's, by what its claim is for: its anchor or an entry
+//! of its view, whose events are one to it, for it reads both
+//! ([`crate::watch::WatchState::on_event`], [`crate::watch::WatchState::on_anchor_news`],
 //! [`crate::watch::WatchState::on_entry_news`]), or the directory of its path it stands on
 //! ([`crate::watch::WatchState::on_prefix_event`], [`crate::watch::WatchState::on_prefix_news`]).
 
@@ -99,7 +98,7 @@ impl Engine {
     /// The object at `resource` left its name — an event said so, or a look found a held anchor's
     /// path stopped short of it ([`Self::descend`]): the slot is unbound
     /// ([`crate::tree::Tree::depart`]), and each claim there is told it departed
-    /// ([`SlotNews::Departed`]), once, until an answer binds the slot again.
+    /// ([`SlotNews::Departed`]), once, until an answer says otherwise.
     ///
     /// Neither sayer meets a claim that awaits its answer: a step's events are told before its round,
     /// and a batch of looks starts with none, its doubts claiming only directories their looks found,
@@ -171,7 +170,7 @@ impl Engine {
     /// nothing there, or refuses, no watch without its anchor is sent down: one sent would look again
     /// at a name its look and its bind disagree on, without end, and two anchored at that name would
     /// send each other down. So where another object took the name as the ask was put, a watch may
-    /// rest a step on a name that is not empty, the directory above owing the note that sends it
+    /// rest a step on a name that is not empty, the directory above owing the event that sends it
     /// down; and a name whose look and bind disagree for good is said to be awaited while the disk
     /// holds it.
     fn on_watch_outcome(

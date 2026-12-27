@@ -33,10 +33,10 @@ const FS_ROOT_SEGMENT: &str = "/";
 /// it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum UnboundReason {
-    /// The watched object left its name — a departure note, an ask that found nothing there, a look
-    /// that found a held anchor's path stopped short of it — or word of it is in doubt
-    /// ([`Tree::reask`]): the commit that still shows the entry asks again. It is said of the watch
-    /// the slot's claims lean on, and goes with the last of them.
+    /// The watched object left its name — by an event, an ask that found nothing there, a look that
+    /// found a held anchor's path stopped short of it — or word of it is in doubt ([`Tree::reask`]):
+    /// the commit that still shows the entry asks again. It is said of the watch the slot's claims
+    /// lean on, and goes with the last of them.
     Departed,
     /// The sensor could not put the watch on the name's object, as its failure says: no commit asks
     /// again, and a claim that arrives does. It is the slot's last answer, whoever asked, and stands
@@ -52,7 +52,7 @@ pub(crate) struct Tree {
     /// stands ([`Self::try_reap`]).
     root: Option<ResourceId>,
     /// The slots held unbound, by what the kernel last said of each. Only its word moves a mark —
-    /// an answer, a note, the look that finds a held anchor gone ([`Self::bind`], [`Self::depart`],
+    /// an answer, an event, the look that finds a held anchor gone ([`Self::bind`], [`Self::depart`],
     /// [`Self::refuse`]) — or that word in doubt ([`Self::reask`]): a claim asks, and leaves the
     /// mark to its answer. A claimed slot absent from it is taken for bound, from its first claim
     /// on. A departed slot holds a claim; a refused one may hold none, and its mark goes with the
@@ -181,7 +181,7 @@ impl Tree {
         self.unbound.remove(&id);
     }
 
-    /// The object at `id` left its name, or nothing is there, as a note, a look or an answer says:
+    /// The object at `id` left its name, or nothing is there, as an event, a look or an answer says:
     /// a claimed slot is departed, a refused one included, whose refusal was of what the name held.
     /// Returns whether that is news to the slot: `false` where its last word was a departure, and
     /// for a slot no claim holds or a stale `id`.
@@ -200,13 +200,12 @@ impl Tree {
             && self.unbound.insert(id, refused) != Some(refused)
     }
 
-    /// What `id`'s watch said is in doubt, its object's departure maybe among it: an overflow lost
-    /// some of it, a watch is in doubt of its path, which ends there or leads through it, or one
-    /// found what stood there, or above it, gone. Returns whether the sensor is owed a word of the
-    /// slot again, by no claim: where a claim there reads its entry after its watch, no read asks
-    /// for that watch again, on a slot unbound as on a bound one. A slot whose claims all read first
-    /// is left to the commit that still shows its entry, which asks after its read: a bound one is
-    /// unbound for it, and a refusal stands. A stale `id`, or a slot no claim holds, owes nothing.
+    /// What `id`'s watch said is in doubt, its object's departure maybe among it. Returns whether
+    /// the sensor is owed a word of the slot again, by no claim: where a claim there reads its entry
+    /// after its watch, no read asks for that watch again, on a slot unbound as on a bound one. A
+    /// slot whose claims all read first is left to the commit that still shows its entry, which asks
+    /// after its read: a bound one is unbound for it, and a refusal stands. A stale `id`, or a slot
+    /// no claim holds, owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self.resources.get(id).filter(|resource| resource.is_claimed()) else {

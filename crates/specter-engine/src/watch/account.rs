@@ -152,10 +152,10 @@ impl<'e> WatchAccount<'e> {
         }
     }
 
-    /// What no kernel watch speaks for on its tree: the classes no event announces at any of its
-    /// entries, and the entries the kernel refused a watch, counted, the first few named. One whose
-    /// object left, or that an overflow lost word of, is no such entry: the read that shows it asks
-    /// for its watch again.
+    /// What of its tree goes on unwatched: the classes no event announces at any of its entries,
+    /// and the entries the kernel refused a watch, counted, the first few named. One whose object
+    /// left, or that an overflow lost word of, is not counted, though a read takes it for unwatched
+    /// too: the read that shows it asks for its watch again.
     #[must_use]
     pub fn unwatched(self) -> UnwatchedAccount {
         let (tree, key) = (&self.engine.tree, ClaimKey::Entry(self.id));

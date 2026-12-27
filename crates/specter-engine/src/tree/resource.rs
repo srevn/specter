@@ -14,9 +14,8 @@ use std::sync::Arc;
 /// the per-Resource union folds: the watch that holds it, and the role it claims in. A watch holds
 /// at most one claim of each role on one Resource.
 ///
-/// The key carries the holder so that a claim is let go by it alone, and who claims a slot is read
-/// off the map, derived from no watch's state. The Tree's edges ([`crate::tree::Tree::claim`],
-/// [`crate::tree::Tree::release`]) write the map.
+/// The key carries the holder, so a claim is let go by its key alone, and who claims a slot is read
+/// off the map.
 ///
 /// The variants' order is the order a slot's claims are told in, an anchor's before a prefix's
 /// ([`crate::Engine::claims`]): swapped, a hold and a stand's move that meet in one answer ask for
@@ -67,7 +66,7 @@ impl ClaimKey {
     /// An entry's going is told each time it is said: where an ask finds the name empty first, that
     /// finding may be folded into a run, and the event is not ([`crate::watch::NoteOrigin`]). To a
     /// claim on its holder's path, the anchor's or the one above it, a going is the slot's news,
-    /// told once until an answer binds the slot ([`crate::Engine::depart`]): told each time, the
+    /// told once until an answer says otherwise ([`crate::Engine::depart`]): told each time, the
     /// watch would look down its path at the going of an object that had left its name already, and
     /// run on what its own command had put there since.
     pub(crate) fn hears_as(self, mask: ClassSet, event: FsEvent) -> Option<FsEvent> {
@@ -109,15 +108,9 @@ pub(crate) struct Resource {
     /// ([`crate::tree::Tree::attach_watch`], [`crate::tree::Tree::detach_watch`]). Inline cap 1
     /// covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) anchored: SmallVec<[WatchId; 1]>,
-    /// Per-Resource map of the claims that make the kernel-watch demand. `claims.len()` is the
-    /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
-    /// the slot for. Written by the Tree's edges alone ([`crate::tree::Tree::claim`],
-    /// [`crate::tree::Tree::release`]).
-    ///
-    /// **Source of truth.** What the slot's watch is asked for, and who is told what it says, are
-    /// read off the map: no watch's scan or state is walked for either. Each call site that bumps
-    /// or releases a claim passes the explicit [`ClaimKey`], so removal is O(log k) by key, not
-    /// O(registry).
+    /// The claims on this slot's watch, each beside its mask: what the watch is asked for is their
+    /// union ([`Self::events_union`]), and who is told what it says is read off them. Written by
+    /// the Tree's edges alone ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`]).
     pub(super) claims: BTreeMap<ClaimKey, ClassSet>,
 }
 

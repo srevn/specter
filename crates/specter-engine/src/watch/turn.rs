@@ -186,7 +186,7 @@ impl<'s> Turn<'s> {
     }
 
     /// Each directory above the watch's anchor that a watch stands on or is anchored at is asked
-    /// for again, for any may have left its name with no note told: answered before the look this
+    /// for again, for any may have left its name with no event told: answered before the look this
     /// one then takes, since a look is believed where the watch of the directory it stops in stood
     /// before it ([`crate::watch::path::Prefix::stand`]). Not this watch's stand alone: whoever is
     /// told by these asks that its anchor is another, or gone, stands on a directory of the same

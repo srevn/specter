@@ -109,7 +109,7 @@ impl HeldAnchor {
                 turn.doubt_path();
                 return Ok(WalkAnswer::Vanished);
             }
-            // An `rm -rf` racing the walk, or a swap no note told: it says nothing of the anchor,
+            // An `rm -rf` racing the walk, or a swap no event told: it says nothing of the anchor,
             // and no line is said.
             ProbeOutcome::Vanished => {
                 return Ok(WalkAnswer::Gone(Arc::from(root.under(&turn.seat().path))));

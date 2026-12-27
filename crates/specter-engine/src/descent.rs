@@ -5,13 +5,11 @@
 //! a descriptor or raises a note. What the watch then does is its turn's: claims its anchor, asks
 //! for it again, loses it, or waits where its path stopped ([`crate::watch::WatchState::on_look`]).
 //!
-//! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow, a hold in
-//! doubt and, where the disk answers for the path, a word to look again ([`crate::Input::LookAgain`])
-//! all run that one procedure, and differ in what the watch has seen of its path, or holds, when it
-//! starts. It converges from wherever the watch stands, so nothing of a look is kept between steps:
-//! only where the watch stands ([`crate::watch::WatchState::prefix`]), what it came to rest on
-//! ([`DescentFinding`]) and whether it has seen its path incomplete
-//! ([`specter_core::DescentWitness`]).
+//! Whatever sends a watch down its path runs that one procedure: the sends differ in what the watch
+//! has seen of its path, or holds, when it starts. It converges from wherever the watch stands, so
+//! nothing of a look is kept between steps: only where the watch stands
+//! ([`crate::watch::WatchState::prefix`]), what it came to rest on ([`DescentFinding`]) and whether
+//! it has seen its path incomplete ([`specter_core::DescentWitness`]).
 
 use crate::Engine;
 use crate::step::Step;
@@ -28,7 +26,7 @@ impl Engine {
     ///    Where it does the watch looks in the next batch too, as one of the two below, once what
     ///    it then asks for is answered ([`crate::watch::WatchState::on_look_again`]).
     /// 2. In doubt that it still holds its anchor ([`Step::doubts`]), to say whether it does. An
-    ///    absence that stops its path is the anchor slot's departure too, told as its note is
+    ///    absence that stops its path is the anchor slot's departure too, told as an event's is
     ///    ([`Self::depart`]), where a refusal says nothing of what the name holds and is this watch's
     ///    alone.
     /// 3. For its anchor, which it does not hold ([`Step::descents`]).
@@ -64,7 +62,7 @@ impl Engine {
             };
             let anchor = watch.seat.anchor;
             let stopped = self.look_down(anchor, watcher, &mut seen);
-            // Unbound before the anchor's claim goes, as its own note does.
+            // Unbound before the anchor's claim goes, as by the event of its going.
             if stopped.is_some_and(|finding| !finding.is_refusal()) {
                 self.depart(anchor, step);
             }

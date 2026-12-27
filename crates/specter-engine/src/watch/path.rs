@@ -8,8 +8,8 @@
 //! watch stands there ([`WatchState::on_look`]). An answer that finds nothing at the name, or
 //! refuses, is what it rests on, standing on the directory above ([`WatchState::stop`]).
 //!
-//! While it holds its anchor it moves by findings alone. A note says one object left one name, at
-//! some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
+//! While it holds its anchor it moves by findings alone. A departure says one object left one name,
+//! at some instant past, and nothing of what the names hold now: so one at its anchor's name, or at
 //! the directory it stands on by whichever claim bound that, puts the hold in doubt at most, and
 //! the watch looks down its path in the same step ([`crate::Engine::descend`]). So does a read that
 //! finds the anchor's object gone from its name ([`Turn::doubt_path`]), and a word to look again,
@@ -57,8 +57,8 @@ impl Prefix {
     ///
     /// A name made after a directory's watch stood raises a note there, and one made before it is
     /// in any look taken after. So a look is believed where the watch of the directory it stopped
-    /// in stood before it, and the watch that rests on it is told every note that directory raises
-    /// from then on: its claim is made in the step of the look, whose notes were all told before it.
+    /// in stood before it, and the watch that rests on it is told every event of that directory from
+    /// then on: its claim is made in the step of the look, whose events were all told before it.
     ///
     /// - On its own prefix it stands: it came to stand there by an answer, and an ask out for that
     ///   slot now is another claim's, for another class.
