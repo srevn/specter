@@ -90,9 +90,8 @@ impl Engine {
         })
     }
 
-    /// A slot's watch said something of its object other than its departure — its listing moved, or
-    /// what an anchor's name holds did: each watch that stands there without its anchor, and each
-    /// anchored there without it, looks down its path again.
+    /// A slot's watch said something of its object other than its departure: each watch that stands
+    /// there without its anchor looks down its path again.
     ///
     /// A watch that holds its anchor looks down its path to say whether it still does
     /// ([`Self::descend`]) where the listing is its one word of that. While the anchor's slot is
@@ -102,7 +101,6 @@ impl Engine {
     /// awaited: the read after that run says what the name holds. A hold no run kept is in doubt
     /// already, by the departure the same drain told.
     pub(crate) fn reobserve(&self, resource: ResourceId, step: &mut Step) {
-        step.descents.extend(self.anchored_without_claim(resource));
         for claim in self.claims(resource) {
             match claim {
                 ClaimKey::Prefix(id) => {
@@ -132,15 +130,13 @@ impl Engine {
     /// The object at `resource` left its name — a note said so, or a look found a held anchor's path
     /// stopped short of it ([`Self::descend`]): the slot is unbound ([`crate::tree::Tree::depart`]),
     /// and each claim there is told it departed ([`SlotNews::Departed`]), once, until an answer binds
-    /// the slot again. Each watch anchored there with no claim looks down its path again: the name
-    /// may hold its anchor now.
+    /// the slot again.
     ///
     /// Neither sayer meets a claim that awaits its answer: a step's notes are told before its round,
     /// and a batch of looks starts with none, its doubts claiming only directories their looks found,
     /// before any anchor is claimed.
     pub(crate) fn depart(&mut self, resource: ResourceId, step: &mut Step) {
         if self.tree.depart(resource) {
-            step.descents.extend(self.anchored_without_claim(resource));
             self.tell(resource, SlotNews::Departed, &[], step);
         }
     }

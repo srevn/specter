@@ -96,9 +96,8 @@ fn classify(
 /// ([`crate::watch::WatchState::on_event`]): one slot may be a boundary to one watch and interior
 /// to another. They come as the ascent from `target` meets their anchors.
 ///
-/// A watch that holds no anchor is none of them. Its anchor's slot may be kernel-watched by another
-/// claim, so a note there reaches this query: it sends such a watch down its path instead
-/// ([`crate::Engine::reobserve`], [`crate::Engine::depart`]).
+/// A watch that holds no anchor is none of them, though another claim may have its anchor's slot
+/// kernel-watched, whose events reach this query.
 #[must_use]
 pub(crate) fn covering_watches(
     tree: &Tree, watches: &Watches, target: ResourceId, target_kind: ResourceKind,

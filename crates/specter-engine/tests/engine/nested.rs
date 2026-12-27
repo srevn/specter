@@ -496,8 +496,7 @@ fn a_nested_watch_whose_anchor_is_replaced_goes_on_holding_the_outer_that_drains
 /// that read's answer ends its burst, and the look the step then takes finds the second directory,
 /// which it holds anew and asks for quiet. It lets go and takes hold inside one step, and what drains
 /// is rested by the holds a step leaves, so the outer watch drains on, sent for no read. The watch
-/// between them, parked until its directory's listing tells of the first, holds nobody itself: its
-/// first read, in flight since then, is asked for quiet by nothing.
+/// between them, parked on a denied read, holds nobody itself.
 #[test]
 fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held() {
     let mut harness = Harness::new(["/src/f", "/src/mid/foo/g"]);
@@ -531,9 +530,8 @@ fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held()
 /// A nested watch on a directory holds the outer watch through a watch between them that takes files
 /// by a pattern. A file put at that directory's name, which the pattern refuses, is the nested
 /// watch's to hold, its burst going on over it, and the outer is released: nothing in its tree holds
-/// it any longer. The watch between has read nothing, so its scan alone says where its tree would
-/// reach: it is parked until its directory's listing tells of the swap, and its first read, in flight
-/// since then, holds nobody.
+/// it any longer. The watch between has read nothing, parked on a denied read, so its scan alone
+/// says where its tree would reach.
 #[test]
 fn a_nested_directory_replaced_by_a_file_a_pattern_refuses_releases_the_outer() {
     let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);

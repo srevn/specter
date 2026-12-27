@@ -1,7 +1,7 @@
 //! A watch a refusal stopped — a read that could not read its anchor, a watch the kernel refused —
-//! reads `parked`: it rests on the directory above what refused it, and a change there or at its
-//! own anchor's name, or an overflow, sends it down its path again. A read that fails for want of a
-//! resource is no refusal: the watch keeps its anchor.
+//! reads `parked`: it rests on the directory above what refused it, and a change there, or an
+//! overflow, sends it down its path again. What another watch hears at that path is no word to it.
+//! A read that fails for want of a resource is no refusal: the watch keeps its anchor.
 
 use super::{lifted, path, said};
 use specter_core::{
@@ -58,12 +58,12 @@ fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
     }
 }
 
-/// A parked watch whose anchor another watch keeps watched hears its anchor's own changes: an entry
-/// made there sends it down its path, and it finds its anchor in that step, said as a wait lifted,
-/// never a run. The refusal's own release, which narrows that watch on the object it stands on, ends
-/// nothing.
+/// A parked watch hears the directory it stands on, and nothing by the watch another keeps on its
+/// anchor: an entry made in its anchor leaves it parked, and one made beside its anchor sends it
+/// down its path, to find its anchor in that step, said as a wait lifted, never a run. The refusal's
+/// own release, which narrows its anchor's watch on the object it stands on, ends nothing.
 #[test]
-fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
+fn a_parked_watch_resumes_where_it_stands_and_not_at_its_own_anchor() {
     let mut harness = Harness::new(["/var/log/app/", "/var/log/syslog"]);
     // `R`'s anchor is under `P`'s: its claim above its anchor holds `/var/log` once `P` parks.
     harness.attach(request("R", "/var/log/app"));
@@ -79,7 +79,11 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     let watched = harness.watcher().watched("/var/log");
     assert_eq!(watched, Some(ClassSet::STRUCTURE), "narrowed to R's claim above its anchor");
 
-    let found = harness.edit(|disk| disk.create("/var/log/new"));
+    let within = harness.edit(|disk| disk.create("/var/log/new"));
+    assert!(within.diagnostics.is_empty(), "{:?}", within.diagnostics);
+    assert_eq!(harness.watch("P").state(harness.now()), parked);
+
+    let found = harness.edit(|disk| disk.create("/var/beside"));
 
     assert_eq!(lifted(&found), Some((StateLabel::Parked, DescentWitness::Unobserved)));
     assert!(found.effects.is_empty(), "a wait lifts into a Seed, never a run");
@@ -88,26 +92,31 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     assert_eq!(watched, Some(ClassSet::STRUCTURE | ClassSet::CONTENT), "its anchor's claim back");
 }
 
-/// A parked watch whose anchor another watch's view keeps watched finds what took its anchor's name
-/// in the step that hears the anchor leave: `/var/log`, swapped for a new directory, is found there,
-/// said as a wait lifted. The listing it waits at tells of the swap in the same drain.
+/// A parked watch stands above its path's directory where that refused its watch, and hears nothing
+/// of its path's going, though another watch there does: it waits for a change where it stands, as
+/// it would by itself, and finds its path gone at that one.
 #[test]
-fn a_departure_of_a_parked_watchs_own_anchor_finds_what_took_its_name() {
-    let mut harness = Harness::new(["/var/log/"]);
-    harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request("T", "/var") });
-    harness.read("T");
-    harness.attach(request("P", "/var/log"));
+fn a_parked_watch_standing_further_up_is_told_nothing_of_its_paths_going() {
+    let mut harness = Harness::new(["/g/p/w/"]);
+    harness.watcher_mut().refuse("/g/p", PRESSURE);
+    for name in ["P", "beside"] {
+        harness.attach(request(name, "/g/p/w"));
+    }
+    harness.read("beside");
     harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
-    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
+    harness.watcher_mut().accept("/g/p");
+    let parked = StateAccount::Parked { resumes_at: Some(path("/g")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked);
 
-    let departed = harness.edit(|disk| {
-        disk.rename("/var/log", "/var/old");
-        disk.create("/var/log/");
-    });
+    harness.edit(|disk| disk.remove("/g/p/w"));
 
-    assert_eq!(lifted(&departed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
-    assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
+    assert_eq!(harness.watch("P").state(harness.now()), parked);
+    let waiting =
+        StateAccount::Pending { awaits: "w".into(), under: path("/g/p"), unwatchable: None };
+    assert_eq!(harness.watch("beside").state(harness.now()), waiting);
+
+    harness.edit(|disk| disk.create("/g/made"));
+    assert_eq!(harness.watch("P").state(harness.now()), waiting);
 }
 
 /// An overflow sends a parked watch down its path, where it reseeds a watch at rest, and the anchor

@@ -538,12 +538,12 @@ fn a_name_placed_anew_sends_down_a_watch_waiting_for_it() {
 
 /// A watch sent down its path again while its anchor's answer is out looks once: `waits` rests on
 /// `/p/d/n` not there, standing on `/p/d`, and `parked` at `/p/d` rests on its read's refusal,
-/// standing on `/p`. An entry is made in `/p/d`, which is renamed away and made again holding `n`
-/// once that is drained, and the note of its listing sends both down, in one batch: `waits` claims
-/// its anchor, and `parked` claims `/p/d`, whose watch is placed anew on the new directory before
-/// `waits`' anchor answers. The placement sends `waits` down again, its anchor's answer holds it,
-/// and the next batch passes it by. It rests on `/p/d` being asked before `/p/d/n`, the order their
-/// slots were made in.
+/// standing on `/p`. An entry is made in each of the two directories, and `/p/d` is renamed away
+/// and made again holding `n` once that is drained: each is sent down by the listing it stands on,
+/// in one batch. `waits` claims its anchor, and `parked` claims `/p/d`, whose watch is placed anew
+/// on the new directory before `waits`' anchor answers. The placement sends `waits` down again, its
+/// anchor's answer holds it, and the next batch passes it by. It rests on `/p/d` being asked before
+/// `/p/d/n`, the order their slots were made in.
 #[test]
 fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
     let mut harness = Harness::new(["/p/d/"]);
@@ -551,7 +551,9 @@ fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
     harness.attach(request("parked", "/p/d", NO_EVENTS));
     harness.answer("parked", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     assert_eq!(harness.watch("parked").label(), StateLabel::Parked);
-    harness.disk_mut().create("/p/d/e");
+    for made in ["/p/d/e", "/p/e"] {
+        harness.disk_mut().create(made);
+    }
     let listed = harness.watcher_mut().drain();
     harness.disk_mut().rename("/p/d", "/old");
     for made in ["/p/d/", "/p/d/n"] {
@@ -568,8 +570,9 @@ fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
 
 /// A watch stopped below the directory it stands on rests there at once, whoever's ask is out for
 /// that directory: `parked`, denied its read of `/p`, and `waits`, which stands there for `/p/x`,
-/// are sent down by one change, a link made at that name. `parked` claims its anchor first, so `/p`
-/// is asked for as `waits` is stopped, and the answer, kept, is news to `parked` alone.
+/// are sent down by one drain, of a link made at that name and an entry made beside `/p`. `parked`
+/// claims its anchor first, so `/p` is asked for as `waits` is stopped, and the answer, kept, is
+/// news to `parked` alone.
 #[test]
 fn a_watch_rests_where_it_stands_as_another_asks_there() {
     let mut harness = Harness::new(["/p/"]);
@@ -578,7 +581,10 @@ fn a_watch_rests_where_it_stands_as_another_asks_there() {
     harness.answer("parked", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     let asked = harness.watcher().asks().len();
 
-    let linked = harness.edit(|disk| disk.symlink("/p/x"));
+    let linked = harness.edit(|disk| {
+        disk.symlink("/p/x");
+        disk.create("/beside");
+    });
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p"], "`parked`'s, for its anchor");
     assert_eq!(said(&linked), ["pending_path_unwatchable", "pending_path_materialized"]);

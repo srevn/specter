@@ -546,8 +546,9 @@ fn a_view_a_refused_widening_strands_is_compared_where_another_claim_binds_its_s
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "P's Seed reads its anchor");
 }
 
-/// A refusal of a name whose object left, heard through the registration the refusal left standing,
-/// and came back is said again: the watch that waited for the name rests on it, told why.
+/// A refusal of a name whose object left and came back is said again, for the registration the
+/// refusal left standing says that the object left: the watch that waits for the name, sent there
+/// by the listing that held it, rests on the refusal, told why.
 #[test]
 fn a_refusal_of_a_name_whose_object_left_and_came_back_is_told_again() {
     let mut harness = Harness::new(["/watch/src/"]);

@@ -89,10 +89,10 @@ impl Engine {
     ///    No watcher tells of one: a watch let go tells nothing after
     ///    ([`specter_core::Watcher::unwatch`]), a step lets none go before its events are told, and
     ///    a slot whose own departure leaves it unclaimed is named no more in its drain.
-    /// 2. The watches that stand or wait at the slot: a departure is the slot's object leaving its
-    ///    name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads
-    ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
-    ///    of another class reaches it only at a slot a wider claim shares, and has it look as a
+    /// 2. The watches that stand at the slot: a departure is the slot's object leaving its name
+    ///    ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads the
+    ///    note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note of
+    ///    another class reaches it only at a slot a wider claim shares, and has it look as a
     ///    listing's does.
     /// 3. Each watch whose tree covers the slot ([`covering_watches`]) is told the event in its turn
     ///    ([`WatchState::on_event`]).
@@ -256,8 +256,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// An event at a slot no claim leans on, which no watcher tells of, is said and moves nothing:
-    /// at a slot that is gone, and at the anchor of a watch its read was denied, which an event there
-    /// would otherwise send down its path.
+    /// at a slot that is gone, and at the anchor of a watch that gave up its claim there, its read
+    /// denied.
     #[test]
     fn an_event_at_a_slot_no_claim_leans_on_is_said_and_moves_nothing() {
         let mut harness = Harness::new(["/p/w/"]);
