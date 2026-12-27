@@ -230,13 +230,6 @@ impl<'s> Turn<'s> {
         }
     }
 
-    /// What a read takes of the watch's view because no kernel watch speaks for it
-    /// ([`Seat::unwatched_entries`]).
-    #[must_use]
-    pub(super) fn unwatched(&self) -> PathScope {
-        self.seat.unwatched_entries(self.id, self.tree).into_scope()
-    }
-
     /// What the view of a dynamic watch says of its pattern, `held` being what it holds of its
     /// anchor: each match entering by what `baseline`, the watch's, holds of the way to it
     /// ([`MatchSet::resolve`]). So it is asked before the baseline is moved to that view

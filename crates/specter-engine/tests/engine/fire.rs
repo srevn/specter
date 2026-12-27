@@ -191,11 +191,15 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
 }
 
 /// A run that absorbed nothing and left nothing owed still reads after it what no kernel watch speaks
-/// for: a file whose watch the kernel refused, its chain alone, where a run whose every entry is
-/// watched sends no read (`fire_cycle_terminates_in_one_run_for_idempotent_command`).
+/// for: a file whose watch the kernel refused, its chain alone, and none of another watch's, where
+/// a run whose every entry is watched sends no read
+/// (`fire_cycle_terminates_in_one_run_for_idempotent_command`).
 #[test]
 fn a_run_over_an_entry_no_watch_speaks_for_reads_it_after_the_run() {
-    let mut harness = Harness::new(["/src/"]);
+    let mut harness = Harness::new(["/src/", "/beside/b.rs"]);
+    harness.attach(request("beside", "/beside"));
+    harness.refuse_next("/beside/b.rs", PRESSURE);
+    harness.read("beside");
     harness.attach(request("test", "/src"));
     harness.read("test");
     harness.edit(|disk| disk.create("/src/a.rs"));

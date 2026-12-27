@@ -143,8 +143,8 @@ one. A watch the kernel refuses at an entry of a tree is not asked again
 while the entry stays, but by `disable` and `enable`; one refused at a
 watch's own path, or at a directory on the way to it, is asked again at each
 change beside it. The daemon warns at its first refusal for want of a
-resource, once, and `show`'s `unwatched` counts the entries of each watch
-that hold none.
+resource, once, and `show`'s `unwatched` counts the entries refused, watch
+by watch.
 
 **A change nothing hears is found later.** Without `structure`, a file
 or a directory made, a directory renamed, or an empty one removed wakes

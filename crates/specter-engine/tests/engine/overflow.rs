@@ -10,7 +10,7 @@ use specter_core::{
     WindowTrigger,
 };
 use specter_engine::StepOutput;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request};
 use std::path::Path;
 use std::time::Duration;
 
@@ -45,6 +45,23 @@ fn an_overflow_reseeds_a_watch_at_rest() {
     };
     assert_eq!(burst.opened, None, "nothing asked it for quiet");
     assert!(reads_whole(&harness, "w"), "{:?}", harness.request("w"));
+}
+
+/// What an overflow lost word of holds its kernel watch still, and is counted with what holds none
+/// no more than before it: the entry the kernel refused is, alone.
+#[test]
+fn an_overflow_counts_no_entry_unwatched_but_the_one_refused() {
+    let mut harness = Harness::new(["/w/a", "/w/b", "/w/d/"]);
+    harness.attach(request("w", "/w"));
+    harness.refuse_next("/w/b", PRESSURE);
+    harness.read("w");
+    let refused = Sample { count: 1, first: vec![path("/w/b")] };
+    assert_eq!(harness.watch("w").unwatched().entries, refused);
+
+    harness.overflow();
+
+    assert_eq!(harness.watch("w").unwatched().entries, refused, "its read in flight");
+    assert_eq!(harness.watcher().held(), ["/", "/w", "/w/a", "/w/d"], "each held still");
 }
 
 /// A file whose write's note the overflow lost is found changed by the reseed's read, and nothing

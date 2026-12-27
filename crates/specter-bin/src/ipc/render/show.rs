@@ -306,8 +306,8 @@ fn events_line(out: &mut String, styler: Styler, label: &str, events: ClassSet) 
     out.push('\n');
 }
 
-/// Write the `unwatched` line where any entry holds no kernel watch: how many do, then the first
-/// few, each on a line of its own.
+/// Write the `unwatched` line where any entry was refused its kernel watch: how many were, then the
+/// first few, each on a line of its own.
 fn unwatched_lines(out: &mut String, styler: Styler, unwatched: &UnwatchedAccount) {
     let entries = &unwatched.entries;
     if entries.count > 0 {

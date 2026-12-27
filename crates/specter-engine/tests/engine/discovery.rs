@@ -4,7 +4,7 @@
 //! is gone. A match's watch runs as any watch does; it outlives its match's loss, and finds its
 //! anchor again itself.
 
-use super::{detached, path, reads_whole, request, said};
+use super::{chains, detached, path, reads_whole, request, said};
 use specter_core::testkit::{Disk, root_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
@@ -993,7 +993,8 @@ fn a_match_heard_below_a_directory_that_closed_is_found_once_it_opens() {
 
 /// What an overflow puts in doubt at or below a directory that closed is asked for by the answer
 /// that reads it, and by none before: refused on a way that is closed, no commit would ask for it
-/// again. What lies beside it is asked for at once.
+/// again. What lies beside it is asked for at once. Each then holds its watch, and no closing read
+/// takes it for want of one.
 #[test]
 fn an_entry_in_doubt_below_a_closed_directory_is_watched_again_once_it_opens() {
     let mut harness = Harness::new(["/srv/a/b/", "/srv/x/y/"]);
@@ -1011,7 +1012,11 @@ fn an_entry_in_doubt_below_a_closed_directory_is_watched_again_once_it_opens() {
     let asks = harness.watcher().asks();
     assert_eq!(asks[settled..first], ["/srv/a", "/srv/a/b"].map(Path::new));
     assert_eq!(asks[first..], ["/srv/x", "/srv/x/y"].map(Path::new));
-    assert_eq!(harness.watch("disc").unwatched().entries.count, 0, "each holds its watch");
+    harness.edit(|disk| disk.create("/srv/new"));
+    harness.advance_to_read("disc");
+    harness.read("disc");
+    harness.advance_to_read("disc");
+    assert_eq!(chains(&harness, "disc"), [Path::new("/srv")], "the closing read");
 }
 
 /// A walk rooted at a directory it cannot even look up, one above it closed, is short of that one

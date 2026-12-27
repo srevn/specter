@@ -4,7 +4,7 @@
 
 use crate::claim::SlotNews;
 use crate::coverage::CoverageClass;
-use crate::tree::{ClaimKey, Tree};
+use crate::tree::ClaimKey;
 use crate::watch::state::{
     AnchorState, EntryNote, HeldAnchor, NoteOrigin, PathScope, Reach, ViewVerdict,
 };
@@ -12,56 +12,19 @@ use crate::watch::turn::Turn;
 use crate::watch::{Seat, WatchState};
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, EntryPath, EntryStat, FsEvent, NonEmptyPathSet,
-    ProofObligation, ResourceId, ResourceKind, WatchId, WindowOrigin, WindowTrigger,
+    ProofObligation, ResourceId, ResourceKind, WindowOrigin, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
 
-/// What a watch's view holds that no kernel watch speaks for ([`Seat::unwatched_entries`]): the
-/// classes no kernel watch speaks for at any entry, and the entries whose own watch the Tree holds
-/// unbound.
-#[derive(Debug)]
-pub(super) struct UnwatchedEntries<I> {
+impl Seat {
     /// The classes of the shape's proof object ([`specter_core::ScanConfig::proof_classes`]) the
     /// mask does not announce: none where a watch speaks for each entry it is on. In each it holds,
     /// no watch speaks for any entry — every leaf, without `content`; every listing, without
     /// `structure`.
-    pub(super) unannounced: ClassSet,
-    /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
-    /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
-    /// another watch's among them, is tested for this watch's claim.
-    pub(super) entries: I,
-}
-
-impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
-    /// What a read takes of it: the whole subtree where the mask leaves a class unannounced, which
-    /// holds every entry, so the entries are never scanned there; each entry's path otherwise.
-    pub(super) fn into_scope(self) -> PathScope {
-        if self.unannounced.is_empty() {
-            PathScope::Paths(self.entries.cloned().collect())
-        } else {
-            PathScope::Whole
-        }
-    }
-}
-
-impl Seat {
-    /// What the view of its watch, numbered `id`, holds that no kernel watch speaks for. Every
-    /// closing read reads it, so an entry no event can name is quiet on two reads that bracket the
-    /// window: the view before it, and the closing read at its end. The read after a run reads it
-    /// too: no event names what such an entry did while the command ran.
     #[must_use]
-    pub(super) fn unwatched_entries<'t>(
-        &self, id: WatchId, tree: &'t Tree,
-    ) -> UnwatchedEntries<impl Iterator<Item = &'t Arc<Path>>> {
-        let key = ClaimKey::Entry(id);
-        UnwatchedEntries {
-            unannounced: self.scan_config.proof_classes() - self.events,
-            entries: tree.unbound().filter_map(move |slot| {
-                let resource = tree.get(slot)?;
-                resource.claims().contains_key(&key).then_some(resource.path())
-            }),
-        }
+    pub(super) fn unannounced(&self) -> ClassSet {
+        self.scan_config.proof_classes() - self.events
     }
 }
 
@@ -150,8 +113,8 @@ impl WatchState {
                 .and_then(|verdict| EntryNote::from_verdict(&path, verdict)),
             (SlotNews::Vanished, _) => Some(EntryNote::Gone(Arc::clone(&path))),
             // A refused entry stays in the view, unwatched, and every closing read reads it
-            // ([`Seat::unwatched_entries`]). A departure is told by the event that says it, which
-            // the kernel still owes where a look found it.
+            // ([`unwatched`]). A departure is told by the event that says it, which the kernel still
+            // owes where a look found it.
             (SlotNews::Kept(_) | SlotNews::Refused(_) | SlotNews::Departed, _) => return,
         };
         if let Some(note) = note {
@@ -267,7 +230,7 @@ impl HeldAnchor {
     fn send_read(&mut self, reach: Reach, turn: &mut Turn<'_>) {
         // Had of the burst before the prober is asked, which takes a walk in place of its owner's
         // last: one sent past a fire would lose the read that burst waits for.
-        if let Some(read) = self.take_read(reach, || turn.unwatched())
+        if let Some(read) = self.take_read(reach, || unwatched(turn))
             && let Some(walk) = turn.send_walk(self, read)
         {
             self.wait_for_read(reach, walk);
@@ -283,7 +246,7 @@ impl HeldAnchor {
     /// It is sent again where its walk says nothing of what the run left: for the listing that held
     /// a root found gone, and, from a root below an anchor found replaced, for the whole subtree.
     pub(super) fn read_after_run(&mut self, turn: &mut Turn<'_>) {
-        let Some(read) = self.take_rebase(|| turn.unwatched()) else {
+        let Some(read) = self.take_rebase(|| unwatched(turn)) else {
             return;
         };
         match turn.send_walk(self, read) {
@@ -291,6 +254,27 @@ impl HeldAnchor {
             None => self.end_burst(turn.now(), turn.spec()),
         }
     }
+}
+
+/// What a read takes of the watch's view because no kernel watch speaks for it: the whole subtree
+/// where the mask leaves a class unannounced ([`Seat::unannounced`]), which holds every entry; else
+/// each entry whose own watch the Tree holds unbound, one the sensor refused, or one whose object
+/// left or may have. Every unbound slot of the Tree, another watch's among them, is tested for this
+/// watch's claim.
+///
+/// Every closing read reads it, so an entry no event can name is quiet on two reads that bracket
+/// the window: the view before it, and the closing read at its end. The read after a run reads it
+/// too: no event names what such an entry did while the command ran.
+fn unwatched(turn: &Turn<'_>) -> PathScope {
+    if !turn.seat().unannounced().is_empty() {
+        return PathScope::Whole;
+    }
+    let (tree, key) = (turn.tree(), ClaimKey::Entry(turn.id()));
+    let entries = tree
+        .unbound()
+        .filter_map(|slot| tree.get(slot))
+        .filter(|resource| resource.claims().contains_key(&key));
+    PathScope::Paths(entries.map(|resource| Arc::clone(resource.path())).collect())
 }
 
 /// Descend `listing` along `below`, a path under the directory it lists, and return the path where
@@ -350,17 +334,15 @@ pub(super) fn walk(
 
 #[cfg(test)]
 mod tests {
-    /// The classes a mask leaves unannounced ([`Seat::unwatched_entries`]), by the shape's proof.
+    /// The classes a mask leaves unannounced ([`Seat::unannounced`]), by the shape's proof.
     mod unannounced {
         use crate::testkit::{anchor_request, discovery_request};
-        use crate::tree::Tree;
         use crate::watch::Watch;
-        use specter_core::{ClassSet, ResourceId, WatchId, WatchRequest};
+        use specter_core::{ClassSet, ResourceId, WatchRequest};
 
         /// What no kernel watch speaks for at any entry of the tree of the watch `request` founds.
         fn unannounced(request: &WatchRequest) -> ClassSet {
-            let seat = Watch::requested(ResourceId::default(), request).seat;
-            seat.unwatched_entries(WatchId::default(), &Tree::default()).unannounced
+            Watch::requested(ResourceId::default(), request).seat.unannounced()
         }
 
         /// Over a subtree, what [`ClassSet::SUBTREE_CHANGES`] holds beyond the mask: `metadata` is

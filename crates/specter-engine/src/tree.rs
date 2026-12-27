@@ -238,6 +238,13 @@ impl Tree {
         self.unbound.iter().filter_map(|(&id, &why)| (why == UnboundReason::Departed).then_some(id))
     }
 
+    /// The slots whose watch the sensor refused, by the last word of each. One may hold no claim.
+    pub(crate) fn refused(&self) -> impl Iterator<Item = ResourceId> + '_ {
+        self.unbound
+            .iter()
+            .filter_map(|(&id, why)| matches!(why, UnboundReason::Refused(_)).then_some(id))
+    }
+
     /// The slots whose watch is not taken to be on the object under their name, whatever the reason:
     /// no watch speaks for what such a slot's entry does. A refused one may hold no claim.
     pub(crate) fn unbound(&self) -> impl Iterator<Item = ResourceId> + '_ {

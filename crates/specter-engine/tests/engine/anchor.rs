@@ -4,7 +4,7 @@
 //! the baseline the watch keeps. A read rooted below the anchor that finds its root gone or denied
 //! loses nothing.
 
-use super::{lifted, path, reads_in_ms, reads_whole, request, said, unreadable};
+use super::{chains, lifted, path, reads_in_ms, reads_whole, request, said, unreadable};
 use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, DescentWitness, Diagnostic, EffectOutcome, EntryStat, LossyPath, ProbeFailure,
@@ -496,22 +496,27 @@ fn another_directory_at_the_anchors_name_is_held_though_the_answer_is_not_taken(
 
 /// A read that finds no anchor at its name has each directory of its path asked for again that a
 /// watch stands on or is anchored at, whichever watch: here `inner`'s own stand, the anchor of
-/// `outer` and its stand, and not `/a/b`, which `outer`'s view alone lists.
+/// `outer` and its stand, and not `/a/b`, which `outer`'s view alone lists. That one is not put in
+/// doubt either: `outer`'s next closing read takes the file that woke it, and nothing beside it.
 #[test]
 fn a_path_in_doubt_is_asked_for_at_each_directory_a_watch_leans_on() {
-    let mut harness = Harness::new(["/a/b/w/f"]);
-    for (name, anchor) in [("outer", "/a"), ("inner", "/a/b/w/f")] {
-        harness.attach(request(name, anchor, DEFAULT_EVENTS));
-        harness.read(name);
+    let mut harness = Harness::new(["/a/b/w/f", "/a/g"]);
+    let inner = request("inner", "/a/b/w/f", ClassSet::METADATA);
+    for watch in [request("outer", "/a", DEFAULT_EVENTS), inner] {
+        let name = watch.name.clone();
+        harness.attach(watch);
+        harness.read(&name);
     }
-    harness.edit(|disk| disk.write("/a/b/w/f", 1));
+    harness.edit(|disk| disk.chmod("/a/b/w/f"));
     harness.advance_to_read("inner");
     let asked = harness.watcher().asks().len();
 
     harness.answer("inner", ProbeOutcome::Vanished);
 
     assert_eq!(harness.watcher().asks()[asked..], ["/", "/a", "/a/b/w", "/a/b/w/f"]);
-    assert_eq!(harness.watch("outer").unwatched().entries.count, 0, "nor put in doubt");
+    harness.edit(|disk| disk.write("/a/g", 1));
+    harness.advance_to_read("outer");
+    assert_eq!(chains(&harness, "outer"), [Path::new("/a/g")]);
 }
 
 /// `w` on `/w`, whose view lists `d/e/f`: a write at `f` heard, and the closing read it rests for

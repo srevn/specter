@@ -131,7 +131,7 @@ pub enum Holder {
 }
 
 /// What no kernel watch speaks for on a watch's tree: the classes of change no event announces at
-/// any of its entries, and the entries that hold no kernel watch.
+/// any of its entries, and the entries the kernel refused one.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UnwatchedAccount {
     pub unannounced: ClassSet,

@@ -2,8 +2,8 @@
 
 use crate::Engine;
 use crate::coverage::{holding_descendants, holding_runs};
+use crate::tree::ClaimKey;
 use crate::watch::Watch;
-use crate::watch::read::UnwatchedEntries;
 use crate::watch::state::{
     AbsorbWindow, ActiveBurst, AnchorState, Baseline, Deadline, DescentFinding, FireHistory,
     PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, ViewDebt,
@@ -152,14 +152,19 @@ impl<'e> WatchAccount<'e> {
     }
 
     /// What no kernel watch speaks for on its tree: the classes no event announces at any of its
-    /// entries, and the entries that hold no kernel watch, counted, the first few named.
+    /// entries, and the entries the kernel refused a watch, counted, the first few named. One whose
+    /// object left, or that an overflow lost word of, is no such entry: the read that shows it asks
+    /// for its watch again.
     #[must_use]
     pub fn unwatched(self) -> UnwatchedAccount {
-        let UnwatchedEntries { unannounced, entries } =
-            self.watch.seat.unwatched_entries(self.id, &self.engine.tree);
+        let (tree, key) = (&self.engine.tree, ClaimKey::Entry(self.id));
+        let refused = tree
+            .refused()
+            .filter_map(|slot| tree.get(slot))
+            .filter(|resource| resource.claims().contains_key(&key));
         UnwatchedAccount {
-            unannounced,
-            entries: Sample::new(entries, |path| Arc::clone(path).into()),
+            unannounced: self.watch.seat.unannounced(),
+            entries: Sample::new(refused, |resource| Arc::clone(resource.path()).into()),
         }
     }
 
