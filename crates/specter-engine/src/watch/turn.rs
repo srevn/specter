@@ -142,8 +142,7 @@ impl<'s> Turn<'s> {
         self.tree.try_reap(resource)
     }
 
-    /// `resource`'s watch, on a slot of the watch's path, is asked for again, by no claim, where
-    /// [`Tree::reask`] says so.
+    /// `resource`'s watch is asked for again, by no claim, where [`Tree::reask`] says so.
     pub(super) fn reask(&mut self, resource: ResourceId) {
         if self.tree.reask(resource) {
             self.step.ask(resource, None);
@@ -200,6 +199,30 @@ impl<'s> Turn<'s> {
             .ancestors(self.seat.anchor)
             .filter(|&dir| {
                 self.tree.get(dir).is_some_and(|slot| slot.claims().keys().any(on_a_path))
+            })
+            .collect();
+        for dir in dirs {
+            self.reask(dir);
+        }
+    }
+
+    /// What stood at `resource`, the watch's anchor or an entry of its view, is found gone, and took
+    /// all below it along: each directory below it that another watch stands on is asked for again,
+    /// for that watch hears of none above its stand. [`Self::reask_path`]'s twin, downward.
+    ///
+    /// An ask, so the disk answers: the name may hold another by now. And of what is found gone
+    /// alone: a watch that leaves, or is refused, has found nothing of the names below, and an ask
+    /// refused in its turn would take its stand from a watch that hears by it. Not of `resource`
+    /// itself: an anchor's claims have just been told, and an ask at each answer that finds another
+    /// directory there would keep the round going for as long as a writer replaces it
+    /// ([`Engine::answer_watches`]).
+    pub(super) fn reask_below(&mut self, resource: ResourceId) {
+        let is_stand = |key: &ClaimKey| matches!(key, ClaimKey::Prefix(_));
+        let dirs: SmallVec<[ResourceId; 4]> = self
+            .tree
+            .descendants(resource)
+            .filter(|&dir| {
+                self.tree.get(dir).is_some_and(|slot| slot.claims().keys().any(is_stand))
             })
             .collect();
         for dir in dirs {

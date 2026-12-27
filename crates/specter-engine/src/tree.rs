@@ -19,7 +19,7 @@ pub(crate) use resource::{ClaimKey, Resource};
 
 use compact_str::CompactString;
 use slotmap::SlotMap;
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use specter_core::{AttachPath, ClassSet, ResourceId, ResourceKind, WatchFailure, WatchId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -205,12 +205,12 @@ impl Tree {
     }
 
     /// What `id`'s watch said is in doubt, its object's departure maybe among it: an overflow lost
-    /// some of it, or a watch is in doubt of its path, which ends there or leads through it. Returns
-    /// whether the sensor is owed a word of the slot again, by no claim: where a claim there reads
-    /// its entry after its watch, no read asks for that watch again, on a slot unbound as on a bound
-    /// one. A slot whose claims all read first is left to the commit that still shows its entry,
-    /// which asks after its read: a bound one is unbound for it, and a refusal stands. A stale `id`,
-    /// or a slot no claim holds, owes nothing.
+    /// some of it, a watch is in doubt of its path, which ends there or leads through it, or one
+    /// found what stood there, or above it, gone. Returns whether the sensor is owed a word of the
+    /// slot again, by no claim: where a claim there reads its entry after its watch, no read asks
+    /// for that watch again, on a slot unbound as on a bound one. A slot whose claims all read first
+    /// is left to the commit that still shows its entry, which asks after its read: a bound one is
+    /// unbound for it, and a refusal stands. A stale `id`, or a slot no claim holds, owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self.resources.get(id).filter(|resource| resource.is_claimed()) else {
@@ -290,6 +290,17 @@ impl Tree {
     /// to the root.
     pub(crate) fn ancestors(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
+    }
+
+    /// Iterator over the slots below `id` (excludes `id` itself), in no order.
+    pub(crate) fn descendants(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
+        let mut left: SmallVec<[ResourceId; 8]> = smallvec![id];
+        std::iter::from_fn(move || {
+            let next = left.pop()?;
+            left.extend(self.resources.get(next)?.children.values().copied());
+            Some(next)
+        })
+        .skip(1)
     }
 
     /// Record `watch`, founded at `id`, after every number listed there. Panics where `id` is no

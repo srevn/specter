@@ -130,7 +130,8 @@ fn release_listed(listing: &DirSnapshot, dir: ResourceId, turn: &mut Turn<'_>) {
 }
 
 /// Let go of each entry `diff` deleted or renamed away ([`Turn::release_entry`]): relative paths
-/// under `root`, itself one under the anchor.
+/// under `root`, itself one under the anchor. Where its slot stands still, its watch is asked for
+/// again ([`Turn::reask`]), and so is each below it that a watch stands on ([`Turn::reask_below`]).
 ///
 /// A release reads the slot's claims, never [`watched_as`]: what the watch holds there is given back,
 /// so no change in what an install would decide — what the name holds since, or a rule that moved —
@@ -144,8 +145,13 @@ fn release_deleted(diff: &Diff, root: &EntryPath, turn: &mut Turn<'_>) {
     let deleted = diff.deleted.iter().chain(diff.renamed.iter().map(|r| &r.from));
     for entry in deleted.rev() {
         let names = root.segments().chain(entry.relative.segments());
-        if let Some(resource) = turn.tree().find_descendant(turn.seat().anchor, names) {
-            turn.release_entry(resource);
+        if let Some(resource) = turn.tree().find_descendant(turn.seat().anchor, names)
+            && !turn.release_entry(resource)
+        {
+            // The listing may be all that says it went: the watch on a removed directory that a
+            // process sits in is told nothing until that leaves (Linux `fs/dcache.c d_delete`).
+            turn.reask(resource);
+            turn.reask_below(resource);
         }
     }
 }

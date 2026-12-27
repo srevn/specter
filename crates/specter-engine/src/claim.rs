@@ -1,14 +1,15 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what became of it,
 //! told to each claim there by its role.
 //!
-//! A claim's arrival or release, an overflow, a path in doubt, and a hold in doubt found whole owe
-//! the sensor a word of the slot where the Tree's edge says so ([`crate::tree::Tree::claim`],
-//! [`crate::tree::Tree::release`], [`crate::tree::Tree::reask`]), and what the kernel says of it
-//! moves it: an answer binds it ([`crate::tree::Tree::bind`]), and a departure or a refusal unbinds
-//! it ([`crate::tree::Tree::depart`], [`crate::tree::Tree::refuse`]). A step's asks are the slots
-//! it owes a word on, each beside the claims that asked: the step's round puts each to the watcher
-//! the engine is lent once, as the Tree holds the slot at its turn, and handles its answer where it
-//! is put; where no ask is left, the watches the step sent down their paths look, a batch at a time
+//! A claim's arrival or release, an overflow, a path in doubt, a hold in doubt found whole, and the
+//! slot's name, or one above it, found gone owe the sensor a word of the slot where the Tree's edge
+//! says so ([`crate::tree::Tree::claim`], [`crate::tree::Tree::release`],
+//! [`crate::tree::Tree::reask`]), and what the kernel says of it moves it: an answer binds it
+//! ([`crate::tree::Tree::bind`]), and a departure or a refusal unbinds it
+//! ([`crate::tree::Tree::depart`], [`crate::tree::Tree::refuse`]). A step's asks are the slots it
+//! owes a word on, each beside the claims that asked: the step's round puts each to the watcher the
+//! engine is lent once, as the Tree holds the slot at its turn, and handles its answer where it is
+//! put; where no ask is left, the watches the step sent down their paths look, a batch at a time
 //! ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a failure; a
 //! failure routes one way, whatever the install met; and a watch that binds answers with the stat
 //! taken once its registration stood, which the engine compares with the views the registration
@@ -153,23 +154,25 @@ impl Engine {
     /// awaits an answer as a batch starts.
     ///
     /// It ends. Between two batches the asks drain: an answer owes a word only by letting a claim
-    /// go, which removes one of the claims that exist, or by a climb, a directory toward `/`. No
-    /// answer that finds nothing or refuses sends a watch without its anchor down its path: it rests
-    /// on the answer ([`Self::on_watch_outcome`]). So over a disk that stands still a watch takes
-    /// one descent, one more after the bind of the directory it comes to wait in, one more for each
-    /// directory a climb binds above an absence or a refusal an ask met, and one more where another
-    /// claim's ask binds its anchor's slot anew ([`SlotNews::Placed`]); a further one needs the disk
-    /// to move between a bind and the look after it, or the sensor to refuse what it bound and bind
-    /// it again. A hold is put in doubt inside a round by a claim its watch stood on going, once a
-    /// claim, by a watch placed anew on the directory it stands on, once a slot on a disk that stands
-    /// still, by its anchor's slot departing, told once until an answer binds that slot again, or
-    /// by a look the input sent, of which the round takes each once and sends none ([`Step::looks`]).
-    /// Its look then owes two asks at most, its anchor's and its stand's, whose answers hold the
-    /// anchor, lose it, or wait for its run's end, and none puts the hold in doubt again. No answer
-    /// commits a view or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots
-    /// owed as the round starts, whatever the step reaped, and two asks of every slot for every
-    /// watch, between two batches; and as many batches. A writer that moves a watched path under
-    /// its looks that many times inside one step reaches it too.
+    /// go, which removes one of the claims that exist, by a climb, a directory toward `/`, or by an
+    /// anchor found gone, of slots strictly below it ([`crate::watch::WatchState::on_anchor_news`]):
+    /// one owed without end would want one nearer `/` owed so too. No answer that finds nothing or
+    /// refuses sends a watch without its anchor down its path: it rests on the answer
+    /// ([`Self::on_watch_outcome`]). So over a disk that stands still a watch takes one descent,
+    /// one more after the bind of the directory it comes to wait in, one more for each directory a
+    /// climb binds above an absence or a refusal an ask met, and one more where another claim's ask
+    /// binds its anchor's slot anew ([`SlotNews::Placed`]); a further one needs the disk to move
+    /// between a bind and the look after it, or the sensor to refuse what it bound and bind it again.
+    /// A hold is put in doubt inside a round by a claim its watch stood on going, once a claim, by
+    /// a watch placed anew on the directory it stands on, once a slot on a disk that stands still,
+    /// by its anchor's slot departing, told once until an answer binds that slot again, or by a look
+    /// the input sent, of which the round takes each once and sends none ([`Step::looks`]). Its look
+    /// then owes two asks at most, its anchor's and its stand's, whose answers hold the anchor, lose
+    /// it, or wait for its run's end, and none puts the hold in doubt again. No answer commits a
+    /// view or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots owed as
+    /// the round starts, whatever the step reaped, and two asks of every slot for every watch,
+    /// between two batches; and as many batches. A writer that moves a watched path under its looks
+    /// that many times inside one step reaches it too.
     pub(crate) fn answer_watches(&mut self, watcher: &mut impl Watcher, step: &mut Step) {
         let bound = step.asks.len() + 2 * (self.tree.len() + 1) * (self.watches.len() + 1);
         let (mut asked, mut batches) = (0, 0);
@@ -275,13 +278,23 @@ mod tests {
         use std::sync::Arc;
         use std::time::Instant;
 
-        /// A watcher whose disk loses `dir` as a watch is put there and holds it again before the
-        /// next look, `moves` times: a writer that removes and makes a directory under the round,
-        /// or, moved without end, a name whose look and bind disagree for good.
+        /// A watcher whose disk moves `dir` as a watch is put there, `moves` times: a writer that
+        /// removes a directory and makes it again under the round.
         struct Moving {
             watcher: DiskWatcher,
             dir: String,
+            finds: Finds,
             moves: usize,
+        }
+
+        /// What a watch put at a moved directory finds there.
+        #[derive(Clone, Copy)]
+        enum Finds {
+            /// Nothing: the directory is there again before the next look. Moved without end, it is
+            /// a name whose look and bind disagree for good.
+            Nothing,
+            /// Another directory than the last one there.
+            Another,
         }
 
         impl Watcher for Moving {
@@ -293,9 +306,18 @@ mod tests {
                 }
                 self.moves -= 1;
                 self.watcher.disk_mut().remove(&self.dir);
-                let outcome = self.watcher.watch(resource, path, events);
-                self.watcher.disk_mut().create(&format!("{}/", self.dir));
-                outcome
+                let made = format!("{}/", self.dir);
+                match self.finds {
+                    Finds::Nothing => {
+                        let outcome = self.watcher.watch(resource, path, events);
+                        self.watcher.disk_mut().create(&made);
+                        outcome
+                    }
+                    Finds::Another => {
+                        self.watcher.disk_mut().create(&made);
+                        self.watcher.watch(resource, path, events)
+                    }
+                }
             }
 
             fn unwatch(&mut self, resource: ResourceId) {
@@ -326,8 +348,9 @@ mod tests {
                 let dir = "/d".repeat(depth);
                 let parent = if depth == 1 { "/".to_owned() } else { "/d".repeat(depth - 1) };
                 for moves in 0..=8 {
+                    let watcher = DiskWatcher::new([]);
                     let mut watcher =
-                        Moving { watcher: DiskWatcher::new([]), dir: dir.clone(), moves };
+                        Moving { watcher, dir: dir.clone(), finds: Finds::Nothing, moves };
                     for level in 1..=depth {
                         watcher.watcher.disk_mut().create(&format!("{}/", "/d".repeat(level)));
                     }
@@ -360,6 +383,7 @@ mod tests {
             let mut watcher = Moving {
                 watcher: DiskWatcher::new(["/w/a/"]),
                 dir: "/w/a".into(),
+                finds: Finds::Nothing,
                 moves: usize::MAX,
             };
             let mut engine = Engine::new();
@@ -385,8 +409,12 @@ mod tests {
         /// would find at the name.
         #[test]
         fn a_held_anchor_its_bind_never_finds_again_rests_in_the_step() {
-            let mut watcher =
-                Moving { watcher: DiskWatcher::new(["/w/a/"]), dir: "/w/a".into(), moves: 0 };
+            let mut watcher = Moving {
+                watcher: DiskWatcher::new(["/w/a/"]),
+                dir: "/w/a".into(),
+                finds: Finds::Nothing,
+                moves: 0,
+            };
             let mut engine = Engine::new();
             let now = Instant::now();
             let _ = engine.step(watches([anchor_request("a", "/w/a")]), now, &mut watcher);
@@ -399,6 +427,33 @@ mod tests {
 
             assert_eq!(watcher.watcher.asks()[asked..], ["/w", "/w/a"]);
             assert_eq!(engine.watch("a").expect("attached").state(now), waiting("a", "/w"));
+        }
+
+        /// A held anchor replaced under each ask there, a watch nested in it standing on the same
+        /// directory: each answer has the outer watch hold another, and ask again for what is
+        /// strictly below it, so the slot is asked for once and the round ends. Asked for again at
+        /// each, it would go on for as long as the writer does.
+        #[test]
+        fn an_anchor_replaced_under_each_ask_is_asked_for_once() {
+            let mut watcher = Moving {
+                watcher: DiskWatcher::new(["/v/x/"]),
+                dir: "/v".into(),
+                finds: Finds::Another,
+                moves: 0,
+            };
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let wanted = watches([anchor_request("n", "/v"), anchor_request("x", "/v/x")]);
+            let _ = engine.step(wanted, now, &mut watcher);
+            watcher.moves = usize::MAX;
+            let asked = watcher.watcher.asks().len();
+
+            let overflow = Input::WatcherEvents(vec![watcher.watcher.overflow()]);
+            let _ = engine.step(overflow, now, &mut watcher);
+
+            assert_eq!(watcher.watcher.asks()[asked..], ["/", "/v", "/v/x"]);
+            assert_eq!(engine.watch("n").expect("attached").label(), StateLabel::Verifying);
+            assert_eq!(engine.watch("x").expect("attached").state(now), waiting("x", "/v"));
         }
 
         /// A held anchor asked for again as its walk is sent, and refused: the walk never leaves.

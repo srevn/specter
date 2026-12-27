@@ -302,8 +302,9 @@ impl WatchState {
     /// ([`HeldAnchor::read_whole_subtree`], [`crate::watch::state::Baseline::appearance`]).
     ///
     /// - Another under the name appeared. What was held of the last goes, the claims under its view
-    ///   let go ([`HeldAnchor::replace`]), but for its burst before its fire: that stands, its
-    ///   deadline and what woke it as they were, for a replaced anchor is a change like another.
+    ///   let go ([`HeldAnchor::replace`]), and each directory below that a watch stands on is asked
+    ///   for again ([`Turn::reask_below`]). Its burst before its fire stands, its deadline and what
+    ///   woke it as they were, for a replaced anchor is a change like another.
     /// - One it waited for appeared where its path was seen incomplete. The watch comes to stand on
     ///   its anchor's directory, where it has one ([`Prefix::stand`]), and where it had come to rest
     ///   [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read.
@@ -331,6 +332,7 @@ impl WatchState {
             }
             AnchorState::Held(held) => {
                 held.replace(kind).release_view(turn);
+                turn.reask_below(turn.seat().anchor);
                 baseline.note_appeared();
                 held.read_whole_subtree(baseline.appearance(&turn.seat().path), turn);
             }
@@ -358,9 +360,11 @@ impl WatchState {
     /// The anchor is not there, or refused the watch, as `finding` says: the watch gives up all it
     /// held of it. The read in flight is cancelled and the claims under its view are let go; its
     /// burst ends, with the quiet it waited for and the hold it kept on those above it. Its claim
-    /// on the anchor goes too, or, where it held none, the one that awaited the answer. The baseline
-    /// stands, for the anchor's return to be measured against. While its run is awaited the finding
-    /// waits, as at a hold ([`Self::hold_anchor`]), and the watch gives up nothing.
+    /// on the anchor goes too, or, where it held none, the one that awaited the answer. Where the
+    /// anchor is gone, each directory below that a watch stands on is asked for again
+    /// ([`Turn::reask_below`]). The baseline stands, for the anchor's return to be measured against.
+    /// While its run is awaited the finding waits, as at a hold ([`Self::hold_anchor`]), and the
+    /// watch gives up nothing.
     ///
     /// Either way it is stopped at `finding` ([`Self::stop`]).
     pub(super) fn lose_anchor(&mut self, finding: DescentFinding, turn: &mut Turn<'_>) {
@@ -374,6 +378,10 @@ impl WatchState {
                 }
                 held.release_view(turn);
                 turn.release(turn.seat().anchor, ClaimKey::Anchor);
+                // A refusal says nothing of what the names below hold.
+                if !finding.is_refusal() {
+                    turn.reask_below(turn.seat().anchor);
+                }
                 self.anchor = AnchorState::Pending(DescentState::new(DescentWitness::Unobserved));
             }
             AnchorState::Pending(_) => turn.release(turn.seat().anchor, ClaimKey::Anchor),

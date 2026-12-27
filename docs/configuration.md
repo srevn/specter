@@ -79,11 +79,12 @@ directory it is in. Some things move a path and wake no watch:
   sits in it.
 
 The watch goes on reading `idle`, `pending` or `parked` until a change it
-still hears has it look at its path, or until you ask: `specter reload`, or
-a SIGHUP, looks at every watched path again, and a watch runs on what
-changed there, by its own command too. The reload an edit of the config
-file brings does not look. Where a path is on a volume mounted at boot,
-start specter after it (systemd: `RequiresMountsFor=`).
+still hears has it look at its path, until another watch finds the path, or
+a directory on the way, gone from its own tree, or until you ask: `specter
+reload`, or a SIGHUP, looks at every watched path again, and a watch runs
+on what changed there, by its own command too. The reload an edit of the
+config file brings does not look. Where a path is on a volume mounted at
+boot, start specter after it (systemd: `RequiresMountsFor=`).
 
 ### `scope`
 

@@ -1545,6 +1545,31 @@ fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above(
     }
 }
 
+/// A pattern's prefix renamed away takes each match's path along, which no match hears: each stands
+/// on a directory below the prefix, whose object lives on. The dynamic watch finds the prefix gone,
+/// and the directory each match stands on is asked for again, once, and nothing else is: each waits
+/// for the prefix's name in that step.
+#[test]
+fn a_prefix_renamed_away_leaves_each_match_waiting_for_it_in_that_step() {
+    let mut harness = Harness::new(["/p/w/a/log/", "/p/w/b/log/"]);
+    harness.attach(discovery_request("disc", "/p/w/*/log"));
+    harness.read("disc");
+    let matches = ["disc@/p/w/a/log", "disc@/p/w/b/log"];
+    for name in matches {
+        harness.read(name);
+    }
+    let asked = harness.watcher().asks().len();
+
+    harness.edit(|disk| disk.rename("/p/w", "/old"));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w/a", "/p/w/b"]);
+    let waiting =
+        StateAccount::Pending { awaits: "w".into(), under: path("/p"), unwatchable: None };
+    for name in std::iter::once("disc").chain(matches) {
+        assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
+    }
+}
+
 /// Loss and recovery, three times over, leave the kernel holding what one leaves it holding, each
 /// watch registered as before: no recovery leaks a watch or lets one go twice. The match's watch
 /// finds its own anchor each time.

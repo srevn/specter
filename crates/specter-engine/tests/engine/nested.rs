@@ -2,7 +2,8 @@
 //! back, while the nested watch's burst may run a command, or its commands run on past its removal,
 //! and its own deadline runs it past the hold; one attached under a removed watch's name drains alike
 //! while that watch's commands run. Two trees on one anchor share its watch, and each reads a change
-//! there itself.
+//! there itself. What an outer watch finds gone took the nested watch's path along, and that one is
+//! told; what an outer watch is refused is its own.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
 use specter_core::testkit::true_program;
@@ -878,4 +879,107 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
     harness.advance(Duration::ZERO);
     assert!(reads_whole(&harness, "parent"), "its reconfirm: {:?}", harness.request("parent"));
     assert!(harness.watch("parent").view().is_some(), "its view kept across the overflow");
+}
+
+/// A watch hears of no directory above the one it stands on, but from another watch that finds one
+/// gone: `outer` on `/a`, whatever it hears and however few of its levels it lists, as it reads its
+/// tree, for `/a/b`, or as its own path goes from under it. `inner`, two names or more below what
+/// left, is told in that step: it waits for the name, or holds what was made again at its path. An
+/// `outer` that hears no listing reads its tree as `f` changes.
+#[test]
+fn a_directory_an_outer_watch_finds_gone_is_told_to_a_watch_nested_below_it() {
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+    let hears = |events| request("outer", "/a", events);
+    for outer in [
+        hears(DEFAULT_EVENTS),
+        hears(ClassSet::STRUCTURE),
+        hears(ClassSet::CONTENT),
+        hears(ClassSet::METADATA),
+        WatchRequest { scan: one_level, ..hears(DEFAULT_EVENTS) },
+    ] {
+        for (left, awaits, under) in [("/a/b", "b", "/a"), ("/a", "a", "/")] {
+            for remade in [false, true] {
+                let mut harness = Harness::new(["/a/b/c/w/", "/a/f"]);
+                for watch in [outer.clone(), request("inner", "/a/b/c/w", DEFAULT_EVENTS)] {
+                    let name = watch.name.clone();
+                    harness.attach(watch);
+                    harness.read(&name);
+                }
+
+                harness.edit(|disk| {
+                    disk.write("/a/f", 1);
+                    disk.chmod("/a/f");
+                    disk.rename(left, "/left");
+                    for made in ["/a/", "/a/b/", "/a/b/c/", "/a/b/c/w/"] {
+                        if remade && made.starts_with(left) {
+                            disk.create(made);
+                        }
+                    }
+                });
+                if left == "/a/b" {
+                    harness.advance_to_read("outer");
+                    harness.read("outer");
+                }
+
+                let inner = harness.watch("inner").state(harness.now());
+                let (awaits, under) = (awaits.into(), path(under));
+                let waiting = StateAccount::Pending { awaits, under, unwatchable: None };
+                let told = if remade {
+                    matches!(inner, StateAccount::Verifying { .. })
+                } else {
+                    inner == waiting
+                };
+                assert!(told, "{left} left, made again {remade}: {inner:?} below {outer:?}");
+            }
+        }
+    }
+}
+
+/// On Linux a removed directory that a process sits in says nothing until that leaves, so its
+/// listing's is the one word of it. `outer`, which lists `/a` alone, reads there that `b` went, and
+/// the watch at that name is asked for again, `inner` anchored at it or standing on it.
+#[test]
+fn a_removal_its_listing_alone_says_is_told_to_whoever_leans_on_the_name() {
+    for anchor in ["/a/b", "/a/b/w"] {
+        let mut harness = Harness::new(["/a/b/w/"]);
+        let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+        harness.attach(WatchRequest { scan: one_level, ..request("outer", "/a", DEFAULT_EVENTS) });
+        harness.read("outer");
+        harness.attach(request("inner", anchor, DEFAULT_EVENTS));
+        harness.read("inner");
+        harness.disk_mut().remove("/a/b");
+        let listing = harness.watcher_mut().drain().pop().expect("`/a`'s, told last");
+
+        harness.step(Input::WatcherEvents(vec![listing]));
+        assert_eq!(harness.watch("inner").label(), StateLabel::Idle, "fixture: told nothing");
+        harness.advance_to_read("outer");
+        harness.read("outer");
+
+        let waiting =
+            StateAccount::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };
+        assert_eq!(harness.watch("inner").state(harness.now()), waiting, "{anchor}");
+    }
+}
+
+/// An outer watch refused its read, a directory above its path closed, lets its view go and has found
+/// nothing of the names in it: `inner`, which waits in one of its directories, is asked for nothing
+/// there, where the ask would be refused too and park it.
+#[test]
+fn an_outer_watch_refused_its_tree_leaves_a_watch_waiting_in_it_where_it_stands() {
+    let mut harness = Harness::new(["/p/a/b/"]);
+    harness.attach(request("outer", "/p/a", ClassSet::STRUCTURE));
+    harness.read("outer");
+    harness.attach(request("inner", "/p/a/b/w", DEFAULT_EVENTS));
+    harness.edit(|disk| {
+        disk.create("/p/a/f");
+        disk.close("/p");
+    });
+    harness.advance_to_read("outer");
+
+    harness.read("outer");
+
+    assert_eq!(harness.watch("outer").label(), StateLabel::Parked);
+    let waiting =
+        StateAccount::Pending { awaits: "w".into(), under: path("/p/a/b"), unwatchable: None };
+    assert_eq!(harness.watch("inner").state(harness.now()), waiting);
 }
