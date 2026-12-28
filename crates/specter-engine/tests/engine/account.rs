@@ -3,9 +3,9 @@
 use super::{path, reads_in_ms};
 use compact_str::CompactString;
 use specter_core::{
-    AbsorbMode, BurstAccount, ClassSet, EffectOutcome, Holder, ProbeFailure, ProbeOutcome, Sample,
-    ScopeAccount, SettleSpec, StateAccount, UnwatchableKind, UnwatchedAccount, WatchRequest,
-    WindowAccount, WindowTrigger,
+    AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, EffectOutcome, Holder, ProbeFailure,
+    ProbeOutcome, Sample, ScopeAccount, SettleSpec, StateAccount, UnwatchableKind,
+    UnwatchedAccount, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, discovery_request, watches,
@@ -292,25 +292,28 @@ fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
     assert_eq!((history.fire_count, suppressed_count), (0, 1));
 }
 
-/// An `absorb` window armed for a duration is lent while it is live, `expiry > now`, and persists
-/// until then; arming it folds nothing.
+/// Over a watch at rest an `absorb` window is told by what is left of it, and at its end no more;
+/// arming it folds nothing.
 #[test]
-fn an_absorb_window_is_lent_while_it_is_live() {
+fn an_absorb_window_is_told_by_what_is_left_of_it() {
     let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(200)));
+    harness.read("w");
     let window = Duration::from_mins(1);
     harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration: Some(window) });
 
     let armed = harness.now();
     let w = harness.watch("w");
-    let live: Vec<AbsorbMode> = w.absorb_windows(armed).map(|window| window.mode).collect();
-    assert_eq!(live, [AbsorbMode::PersistUntil], "a duration persists until its expiry");
+    let left = |left_ms| Some(AbsorbAccount { left_ms, mode: AbsorbMode::PersistUntil });
+    for (since, told) in
+        [(Duration::ZERO, left(60_000)), (Duration::from_secs(45), left(15_000)), (window, None)]
+    {
+        assert_eq!(w.absorb_windows(armed + since).next(), told, "{since:?} on");
+    }
     let ReactionAccount::Spawn { absorb_count, .. } = w.reaction() else {
         panic!("a watch runs its actions")
     };
     assert_eq!(absorb_count, 0, "arming folds nothing");
-    let lapsed = armed + window + Duration::from_secs(1);
-    assert_eq!(w.absorb_windows(lapsed).count(), 0, "a window past its expiry is lent none");
 }
 
 /// A dynamic watch counts the watches it minted, one a match its walk found.

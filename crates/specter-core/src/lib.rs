@@ -26,8 +26,8 @@ mod watcher;
 mod words;
 
 pub use account::{
-    BurstAccount, Holder, Sample, ScopeAccount, StateAccount, StateLabel, UnwatchedAccount,
-    WindowAccount, millis,
+    AbsorbAccount, BurstAccount, Holder, Sample, ScopeAccount, StateAccount, StateLabel,
+    UnwatchedAccount, WindowAccount, millis,
 };
 pub use action::{Action, ExecAction, MultiStage};
 pub use diagnostic::{

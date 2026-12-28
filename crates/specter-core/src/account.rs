@@ -1,6 +1,6 @@
 //! What a watch says of itself when asked, in the words and the numbers the operator is told.
 
-use crate::diagnostic::{LossyPath, WindowTrigger};
+use crate::diagnostic::{AbsorbMode, LossyPath, WindowTrigger};
 use crate::snapshot::UnwatchableKind;
 use crate::watcher::ClassSet;
 use compact_str::CompactString;
@@ -111,6 +111,14 @@ pub struct WindowAccount {
     pub quiet_ms: u64,
     pub opened_by: WindowTrigger,
     pub opened_path: Option<LossyPath>,
+}
+
+/// A watch's `absorb` window, for as long as it takes a change in: how long it goes on, `0` once it
+/// has ended and what came inside it has still to settle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AbsorbAccount {
+    pub left_ms: u64,
+    pub mode: AbsorbMode,
 }
 
 /// Paths owed a read, or the whole tree.

@@ -74,8 +74,8 @@ pub enum AbsorbMode {
     /// folds. A burst whose view equals its baseline would have run nothing, and does **not** consume
     /// it — the window survives for the first burst that would genuinely have fired.
     ConsumeOnFirst,
-    /// Persist until `expiry`, folding every fireable burst in between. Untouched by burst completion
-    /// — rides across sequential bursts and goes inert by time alone.
+    /// Persist until the window ends, folding every fireable burst in between. Untouched by burst
+    /// completion — rides across sequential bursts and goes inert by time alone.
     PersistUntil,
 }
 
@@ -420,9 +420,8 @@ pub enum Diagnostic {
     },
     /// An operator `absorb` armed a window on a watch: one line per watch it reached, so a `tail`
     /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes
-    /// a one-shot consume-on-first window from a time-boxed persist window; the expiry instant is
-    /// **not** carried (an `Instant` has no clean wire wall-clock at this layer — `show` renders
-    /// the expiry from live watch state instead).
+    /// a one-shot consume-on-first window from a time-boxed persist window. How long the window goes
+    /// on is `show`'s to say, as it is asked ([`crate::AbsorbAccount`]).
     AbsorbArmed {
         #[serde(flatten)]
         watch: WatchRef,

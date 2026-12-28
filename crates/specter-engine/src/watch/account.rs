@@ -4,14 +4,14 @@ use crate::Engine;
 use crate::tree::ClaimKey;
 use crate::watch::Watch;
 use crate::watch::state::{
-    AbsorbWindow, ActiveBurst, AnchorState, Baseline, Deadline, FireHistory, PathFinding,
-    PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot, ViewDebt,
-    WindowOpening,
+    AbsorbWindow, ActiveBurst, AnchorState, Baseline, Deadline, FireHistory, HeldAnchor,
+    PathFinding, PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Reaction, TreeSnapshot,
+    ViewDebt, WindowOpening,
 };
 use specter_core::{
-    BurstAccount, ClassSet, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount, SettleSpec,
-    StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters, WatchRef, WindowAccount,
-    millis,
+    AbsorbAccount, BurstAccount, ClassSet, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount,
+    SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters, WatchRef,
+    WindowAccount, millis,
 };
 use std::convert::identity;
 use std::path::Path;
@@ -187,13 +187,20 @@ impl<'e> WatchAccount<'e> {
         }
     }
 
-    /// The `absorb` windows live at `now` on the trees it fires on: its own, or, a dynamic watch's,
-    /// each of its matches', in their slots' order.
-    pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
+    /// The `absorb` windows on the trees it fires on, its own, or, a dynamic watch's, each of its
+    /// matches', in their slots' order: each that is live at `now`, and each that has ended while
+    /// what came inside it has still to settle, which it takes in.
+    pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = AbsorbAccount> {
         let watches = &self.engine.watches;
-        watches.firing(self.id).filter_map(move |watch| match &watches.get(watch)?.state.reaction {
-            Reaction::Spawn(state) => state.absorb_window_if_live(now),
-            Reaction::Mint { .. } => None,
+        watches.firing(self.id).filter_map(move |watch| {
+            let state = &watches.get(watch)?.state;
+            let Reaction::Spawn(spawn) = &state.reaction else { return None };
+            let woken = state.held().and_then(HeldAnchor::burst).and_then(ActiveBurst::woken);
+            // Asked at the earlier of the two alone: a window live now is live at every instant
+            // before.
+            let AbsorbWindow { expiry, mode } =
+                spawn.absorb_window_if_live(woken.unwrap_or(now))?;
+            Some(AbsorbAccount { left_ms: millis(expiry.saturating_duration_since(now)), mode })
         })
     }
 

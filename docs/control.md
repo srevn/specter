@@ -149,7 +149,7 @@ One watch in detail. Three outcomes:
   watch wakes for and which entries were refused a kernel watch (below),
   last-fired, fire / suppress / absorb counters, how the last run ended
   (`last run <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4
-  commands`), any live `absorb` window, and what it runs (`program`): its
+  commands`), any `absorb` window, and what it runs (`program`): its
   `actions` in the file's keys, a line a command, each argument quoted and
   each `timeout` said, a default one too. For a dynamic watch the block
   says what its walk for matches is timed by (`settle`, `max_settle`),
@@ -157,9 +157,9 @@ One watch in detail. Three outcomes:
   (`unwatched`), what each match runs (`minted settle`, `minted
   max_settle`, `minted scope`, `minted events`, `minted program`), how many
   matches it holds (`minted live`), and while any of them is absorbing, how
-  many and until when (`absorbing 2 of 3 matches, until <T> (persist)`). A
-  match's own name shows the match, as any watch, with the dynamic watch's
-  number beside it (`minted_by`).
+  many and for how long (`absorbing 2 of 3 matches, for 28s more
+  (persist)`). A match's own name shows the match, as any watch, with the
+  dynamic watch's number beside it (`minted_by`).
 - `disabled` — the watch is operator-declared but not attached; the
   response carries the `source` (`runtime` / `toml`) so the operator
   knows what to do next.
@@ -242,18 +242,20 @@ specter absorb my-watch --for 30s    # absorb every change for the next 30s
 
 Arming again replaces the window.
 
-While a window is live, `show <name>` adds an `absorbing until <T>
-(<mode>)` line; the `fires` line's `absorbed: <n>` counts the changes
-windows have taken in. A change made while the watch's command runs is
-absorbed by the run instead, and counted nowhere
-([configuration.md](configuration.md#when-a-watch-runs)); where
+While a window is open, `show <name>` says how long it goes on
+(`absorbing for 28s more (persist)`). Once it has ended,
+`absorbing until settled` stands while what came inside it has still to
+settle: that does not run the watch either. The `fires` line's
+`absorbed: <n>` counts the changes windows have taken in. A change made
+while the watch's command runs is absorbed by the run instead, and counted
+nowhere ([configuration.md](configuration.md#when-a-watch-runs)); where
 `max_settle` forced that run, the window takes it in. On the `tail` stream
 an arm emits `absorb_armed` and each change taken in emits
 `quiescence_absorbed`.
 
 On a dynamic watch, `absorb` arms a window on each match it holds when it
 is asked — one `absorb_armed` each — and `show` reports how many are
-absorbing and until when. A match that appears afterwards is not covered,
+absorbing and for how long. A match that appears afterwards is not covered,
 and a dynamic watch that holds no match arms nothing and still answers ok.
 
 A match's own name is refused with `minted_watch_no_op`, as by `disable`; a

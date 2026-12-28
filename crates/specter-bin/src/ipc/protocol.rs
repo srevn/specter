@@ -8,7 +8,7 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbMode, ClassSet, DiagnosticTag, EffectScope, Failures, LossyPath, StateAccount,
+    AbsorbAccount, ClassSet, DiagnosticTag, EffectScope, Failures, LossyPath, StateAccount,
     StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
 };
 
@@ -422,9 +422,9 @@ pub(crate) enum WireReaction {
         fire_count: u64,
         /// Cumulative bursts that woke and owed no run, the view equal to the baseline.
         dedup_suppressed_count: u64,
-        /// The watch's armed `absorb` window, live-gated: `None` once its expiry has passed, though
-        /// the engine's lazy expiry leaves it resident.
-        absorb: Option<WireAbsorbWindow>,
+        /// The watch's `absorb` window; `None` where it takes in nothing
+        /// ([`specter_engine::WatchAccount::absorb_windows`]).
+        absorb: Option<AbsorbAccount>,
         /// Folds the watch has absorbed — the fold counterpart of `fire_count`.
         absorb_count: u64,
     },
@@ -442,7 +442,7 @@ pub(crate) enum WireReaction {
         minted_program: Vec<String>,
         /// How many matches it holds ([`specter_engine::ReactionAccount::Mint`]'s `minted_count`).
         minted_live: usize,
-        /// The live `absorb` windows across the matches; `None` while none is.
+        /// The `absorb` windows across the matches; `None` where there is none.
         minted_absorbing: Option<WireMintedAbsorbing>,
     },
 }
@@ -479,42 +479,23 @@ pub(crate) struct WireLastRun {
     pub(crate) failures: Option<Failures>,
 }
 
-/// `show`-detail projection of an armed [`specter_engine::AbsorbWindow`].
-///
-/// Constructed field-by-field in the `show` projection (`crate::driver::ipc::project`) rather than
-/// through a `From`: the window's expiry is an engine-monotonic [`std::time::Instant`] with no
-/// wall-clock of its own, so the projection threads it through the driver's startup-anchor pair
-/// (`project_wall`) to reach a [`WireTime`]. The door lends a live window alone
-/// ([`specter_engine::WatchAccount::absorb_windows`]): an inert one (`expiry <= now`) is never
-/// projected. Surfaces as a spawn row's `absorb` ([`WireReaction::Spawn`]) and, as the window that
-/// lapses last, in [`WireMintedAbsorbing`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireAbsorbWindow {
-    /// Wall-clock projection of the window's expiry instant.
-    pub(crate) expiry: WireTime,
-    /// Retirement discipline — see [`AbsorbMode`].
-    pub(crate) mode: AbsorbMode,
-}
-
-/// The live `absorb` windows across a template's matches: how many, and the one that lapses last —
-/// its expiry says when absorbing ends, and its mode is that window's own. A mint row's
-/// `minted_absorbing` ([`WireReaction::Mint`]), beside the `minted_live` that bounds `armed`.
+/// The `absorb` windows across a template's matches: how many, and the one that ends last. A mint
+/// row's `minted_absorbing` ([`WireReaction::Mint`]), beside the `minted_live` that bounds `armed`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireMintedAbsorbing {
-    /// Matches whose watch holds a live window.
+    /// Matches whose watch tells of a window.
     pub(crate) armed: usize,
-    /// The window that lapses last, its keys inline beside `armed`.
+    /// The window that ends last, its keys inline beside `armed`.
     #[serde(flatten)]
-    pub(crate) last: WireAbsorbWindow,
+    pub(crate) last: AbsorbAccount,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ReloadTrigger, ResponsePayload, ShowResponse,
-        StatusResponse, WatchDetails, WireAbsorbWindow, WireConfigWatch, WireErrorCode,
-        WireLastReload, WireLastRun, WireMintedAbsorbing, WireReaction, WireReactionKind,
-        WireRequest,
+        StatusResponse, WatchDetails, WireConfigWatch, WireErrorCode, WireLastReload, WireLastRun,
+        WireMintedAbsorbing, WireReaction, WireReactionKind, WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
@@ -523,9 +504,9 @@ mod tests {
     use serde_json::{Value, json};
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbMode, BurstAccount, ClassSet, DiagnosticTag, EffectScope, Failures, Holder,
-        LossyPath, Sample, ScopeAccount, StateAccount, StateLabel, Termination, UnwatchableKind,
-        UnwatchedAccount, WindowAccount, WindowTrigger,
+        AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, DiagnosticTag, EffectScope, Failures,
+        Holder, LossyPath, Sample, ScopeAccount, StateAccount, StateLabel, Termination,
+        UnwatchableKind, UnwatchedAccount, WindowAccount, WindowTrigger,
     };
     use std::ffi::OsStr;
     use std::num::NonZeroU32;
@@ -1126,8 +1107,8 @@ mod tests {
                         }),
                         fire_count: 7,
                         dedup_suppressed_count: 2,
-                        absorb: Some(WireAbsorbWindow {
-                            expiry: at(3_600),
+                        absorb: Some(AbsorbAccount {
+                            left_ms: 28_000,
                             mode: AbsorbMode::PersistUntil,
                         }),
                         absorb_count: 1,
@@ -1143,7 +1124,7 @@ mod tests {
                         "failed": 1, "last": {"kind": "exit", "code": 1},
                     },
                     "fire_count": 7, "dedup_suppressed_count": 2,
-                    "absorb": {"expiry": "1970-01-01T01:00:00Z", "mode": "persist_until"},
+                    "absorb": {"left_ms": 28_000, "mode": "persist_until"},
                     "absorb_count": 1,
                 })),
             ),
@@ -1188,10 +1169,7 @@ mod tests {
                         minted_live: 3,
                         minted_absorbing: Some(WireMintedAbsorbing {
                             armed: 2,
-                            last: WireAbsorbWindow {
-                                expiry: at(3_600),
-                                mode: AbsorbMode::ConsumeOnFirst,
-                            },
+                            last: AbsorbAccount { left_ms: 0, mode: AbsorbMode::ConsumeOnFirst },
                         }),
                     },
                     ..details(idle())
@@ -1207,7 +1185,7 @@ mod tests {
                     "minted_events": ["structure", "content", "metadata"],
                     "minted_program": ["exec [\"true\"] (timeout 4h)"], "minted_live": 3,
                     "minted_absorbing": {
-                        "armed": 2, "expiry": "1970-01-01T01:00:00Z", "mode": "consume_on_first",
+                        "armed": 2, "left_ms": 0, "mode": "consume_on_first",
                     },
                 }),
             ),

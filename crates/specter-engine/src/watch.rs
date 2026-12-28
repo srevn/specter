@@ -23,7 +23,7 @@ mod watches;
 
 pub use account::{ReactionAccount, WatchAccount};
 pub(crate) use answer::AnswerVerdict;
-pub use state::{AbsorbWindow, Baseline, FireHistory, RunEnd, TreeSnapshot};
+pub use state::{Baseline, FireHistory, RunEnd, TreeSnapshot};
 pub(crate) use state::{HeldAnchor, NoteOrigin, PathFinding, Run, StableReason};
 pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 

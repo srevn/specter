@@ -19,9 +19,7 @@ mod watch;
 pub use engine::Engine;
 pub use input::Input;
 pub use step::{ProbeOp, StepOutput};
-pub use watch::{
-    AbsorbWindow, Baseline, FireHistory, ReactionAccount, RunEnd, TreeSnapshot, WatchAccount,
-};
+pub use watch::{Baseline, FireHistory, ReactionAccount, RunEnd, TreeSnapshot, WatchAccount};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

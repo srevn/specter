@@ -4,9 +4,9 @@
 //! wakes the next burst is the first change the run leaves it, whenever that burst starts.
 
 use super::request;
-use specter_core::{AbsorbMode, Diagnostic, EffectOutcome, StateLabel};
+use specter_core::{AbsorbAccount, AbsorbMode, Diagnostic, EffectOutcome, StateLabel, millis};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
-use specter_engine::{AbsorbWindow, Baseline, Input, ReactionAccount, StepOutput};
+use specter_engine::{Baseline, Input, ReactionAccount, StepOutput};
 use std::time::Duration;
 
 /// `w` on `/w`, hearing its tree's listings and its files' content, at rest.
@@ -87,9 +87,13 @@ fn counts(harness: &Harness, name: &str) -> (u64, u64) {
     }
 }
 
-/// The windows live on `w`'s tree at the clock.
-fn windows(harness: &Harness) -> Vec<AbsorbWindow> {
-    harness.watch("w").absorb_windows(harness.now()).copied().collect()
+/// The window of an `absorb` for no duration, once it has ended and what came inside it has still
+/// to settle.
+const ENDED: AbsorbAccount = AbsorbAccount { left_ms: 0, mode: AbsorbMode::ConsumeOnFirst };
+
+/// The windows `w` tells of at the clock.
+fn windows(harness: &Harness) -> Vec<AbsorbAccount> {
+    harness.watch("w").absorb_windows(harness.now()).collect()
 }
 
 /// A burst born under a live window folds where it would run: no Effect, the fold said, its view
@@ -187,7 +191,7 @@ fn an_absorb_over_a_file_saved_twice_folds_once_on_itself_as_on_its_directory() 
         // The file the first save left is watched from the read that finds it.
         harness.read("w");
         save(&mut harness);
-        assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
+        assert_eq!(windows(&harness), [ENDED], "fixture: the window lapsed between the two");
         harness.conclude("w");
 
         assert_eq!(counts(&harness, "w"), (0, 1), "on {anchor}");
@@ -270,7 +274,8 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
 /// the burst it wakes is in starting: of two acts the second comes once the window has lapsed, and
 /// the read after the run, or a forced run's command, ends later still. Two files made, the watched
 /// directory replaced, or a file whose note an overflow lost, is taken in whole. A path gone inside
-/// the window and back past it is not: that change begins at its return.
+/// the window and back past it is not: that change begins at its return. The watch tells of the
+/// window just so: past its end while what it takes in has still to settle, and over nothing else.
 #[test]
 fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
     type Act = fn(&mut Harness);
@@ -292,7 +297,7 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
     let make_again: Act = |harness| {
         harness.edit(|disk| disk.create("/w/"));
     };
-    let scenes: [(&str, [Act; 2], u64); 5] = [
+    let scenes: [(&str, [Act; 2], usize); 5] = [
         ("two files made", [|h| make(h, "b.rs"), |h| make(h, "c.rs")], 1),
         ("the directory replaced", [replace, nothing], 1),
         ("a file made, then the directory replaced", [|h| make(h, "b.rs"), replace], 1),
@@ -310,7 +315,7 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
                 harness.advance(SETTLE * 3 / 5);
                 act(&mut harness);
             }
-            assert_eq!(windows(&harness), [], "fixture: the window lapsed between the two");
+            assert_eq!(windows(&harness), vec![ENDED; folds], "past its end: {scene}, {stand}");
             harness.advance(SETTLE);
             if harness.watch("w").label() == StateLabel::Awaiting {
                 harness.end_run("w", EffectOutcome::Ok);
@@ -321,7 +326,8 @@ fn a_window_takes_in_past_a_run_what_it_does_at_rest() {
 
             harness.conclude("w");
 
-            assert_eq!(counts(&harness, "w").1, folds, "{scene}, {stand}");
+            assert_eq!(counts(&harness, "w").1, folds as u64, "{scene}, {stand}");
+            assert_eq!(windows(&harness), [], "settled: {scene}, {stand}");
         }
     }
 }
@@ -357,16 +363,16 @@ fn a_window_a_runs_command_alone_wrote_in_lapses() {
 #[test]
 fn an_absorb_arms_a_window_of_a_settle_or_of_its_duration() {
     let mut harness = watching();
-    let (watch, armed_at) = (harness.watch("w").reference(), harness.now());
+    let watch = harness.watch("w").reference();
 
     let once = absorb(&mut harness, None);
 
     let mode = AbsorbMode::ConsumeOnFirst;
-    assert_eq!(windows(&harness), [AbsorbWindow { expiry: armed_at + SETTLE, mode }]);
+    assert_eq!(windows(&harness), [AbsorbAccount { left_ms: millis(SETTLE), mode }]);
     assert!(once.diagnostics.contains(&Diagnostic::AbsorbArmed { watch: watch.clone(), mode }));
     let duration = Duration::from_secs(30);
     let lasting = absorb(&mut harness, Some(duration));
     let mode = AbsorbMode::PersistUntil;
-    assert_eq!(windows(&harness), [AbsorbWindow { expiry: armed_at + duration, mode }]);
+    assert_eq!(windows(&harness), [AbsorbAccount { left_ms: millis(duration), mode }]);
     assert!(lasting.diagnostics.contains(&Diagnostic::AbsorbArmed { watch, mode }));
 }

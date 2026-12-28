@@ -5,14 +5,15 @@
 //! dynamic watch among them; `disable` and `absorb` take a watch's own name alone
 //! ([`crate::driver::ipc`]).
 
+use std::cmp::max_by_key;
 use std::time::Instant;
 
 use specter_core::{SettleSpec, millis};
-use specter_engine::{AbsorbWindow, Engine, ReactionAccount, WatchAccount};
+use specter_engine::{Engine, ReactionAccount, WatchAccount};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{
-    DisabledSource, ShowResponse, WatchDetails, WireAbsorbWindow, WireMintedAbsorbing, WireReaction,
+    DisabledSource, ShowResponse, WatchDetails, WireMintedAbsorbing, WireReaction,
 };
 use crate::ipc::render::show::action_lines;
 use crate::loader::Loader;
@@ -53,10 +54,7 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
                 last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
                 fire_count: history.fire_count,
                 dedup_suppressed_count: suppressed_count,
-                absorb: watch
-                    .absorb_windows(now)
-                    .max_by_key(|window| window.expiry)
-                    .map(|window| wire_window(driver_state, window)),
+                absorb: watch.absorb_windows(now).next(),
                 absorb_count,
             }
         }
@@ -67,7 +65,7 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
             minted_events: events,
             minted_program: action_lines(&parameters.spawn.actions),
             minted_live: minted_count,
-            minted_absorbing: minted_absorbing(watch, driver_state, now),
+            minted_absorbing: minted_absorbing(watch, now),
         },
     };
     let SettleSpec { settle, max_settle } = watch.settle_spec();
@@ -84,31 +82,28 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
     }
 }
 
-/// How many of a dynamic watch's matches hold a live `absorb` window, and the window that lapses
-/// last; `None` while none does.
-fn minted_absorbing(
-    watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant,
-) -> Option<WireMintedAbsorbing> {
-    let last = watch.absorb_windows(now).max_by_key(|window| window.expiry)?;
-    Some(WireMintedAbsorbing {
-        armed: watch.absorb_windows(now).count(),
-        last: wire_window(driver_state, last),
-    })
-}
-
-fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
-    WireAbsorbWindow { expiry: project_wall(driver_state, window.expiry), mode: window.mode }
+/// The `absorb` windows across a dynamic watch's matches: how many, and the one that ends last;
+/// `None` where there is none.
+fn minted_absorbing(watch: WatchAccount<'_>, now: Instant) -> Option<WireMintedAbsorbing> {
+    watch.absorb_windows(now).map(|last| WireMintedAbsorbing { armed: 1, last }).reduce(
+        |sum, one| WireMintedAbsorbing {
+            armed: sum.armed + one.armed,
+            last: max_by_key(sum.last, one.last, |window| window.left_ms),
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{project_wall, show};
     use crate::ipc::protocol::{
-        DisabledSource, ShowResponse, WireAbsorbWindow, WireLastRun, WireReaction,
+        DisabledSource, ShowResponse, WireLastRun, WireMintedAbsorbing, WireReaction,
     };
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state, minted, ran};
     use specter_config::Config;
-    use specter_core::{AbsorbMode, ClassSet, EffectOutcome, Failures, StateAccount, Termination};
+    use specter_core::{
+        AbsorbAccount, AbsorbMode, ClassSet, EffectOutcome, Failures, StateAccount, Termination,
+    };
     use specter_engine::{Engine, Input, ReactionAccount};
     use std::num::NonZeroU32;
     use std::str::FromStr;
@@ -168,16 +163,16 @@ mod tests {
         assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
     }
 
-    /// A watch that fired and holds a live `absorb` window says when it fired and when the window
-    /// lapses, each on the wall clock.
+    /// A watch that fired and holds an `absorb` window says when it fired, on the wall clock, and
+    /// how long the window goes on.
     #[test]
-    fn show_says_when_a_watch_fired_and_when_its_window_lapses() {
+    fn show_says_when_a_watch_fired_and_how_long_its_window_goes_on() {
         let (mut harness, config, fired) = ran(EffectOutcome::Ok);
-        let (watch, ended) = (harness.watch("w").id(), harness.now());
-        let window = Duration::from_mins(1);
-        harness.step(Input::ArmAbsorb { watch, duration: Some(window) });
+        let watch = harness.watch("w").id();
+        harness.step(Input::ArmAbsorb { watch, duration: Some(Duration::from_mins(1)) });
         let driver_state = fresh_state();
-        let response = show(harness.engine(), &driver_state, &fresh_loader(config), "w", ended);
+        let asked = harness.now() + Duration::from_secs(2);
+        let response = show(harness.engine(), &driver_state, &fresh_loader(config), "w", asked);
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
@@ -185,8 +180,8 @@ mod tests {
             panic!("a static watch projects Spawn")
         };
         assert_eq!(last_fired_at, Some(project_wall(&driver_state, fired)));
-        let expiry = project_wall(&driver_state, ended + window);
-        assert_eq!(absorb, Some(WireAbsorbWindow { expiry, mode: AbsorbMode::PersistUntil }));
+        let mode = AbsorbMode::PersistUntil;
+        assert_eq!(absorb, Some(AbsorbAccount { left_ms: 58_000, mode }));
     }
 
     /// A name `disable` holds off returns `Disabled { Runtime }`: the engine holds no watch of it,
@@ -262,11 +257,11 @@ mod tests {
         );
     }
 
-    /// A template's row sums up the live windows across its matches: of three windows, one past its
-    /// expiry, two are counted and the one that lapses last is shown; past every expiry there is no
+    /// A template's row sums up the windows across its matches, each at rest: of three, one past
+    /// its end, two are counted and the one that ends last is shown; past every end there is no
     /// summary.
     #[test]
-    fn show_template_sums_up_its_matches_live_windows() {
+    fn show_template_sums_up_its_matches_windows() {
         let mut harness = minted(["a", "b", "c"]);
         let armed_at = harness.now();
         for (name, window) in [
@@ -274,6 +269,7 @@ mod tests {
             ("disc@/srv/b", Duration::from_mins(2)),
             ("disc@/srv/c", Duration::from_secs(1)),
         ] {
+            harness.read(name);
             let watch = harness.watch(name).id();
             harness.step(Input::ArmAbsorb { watch, duration: Some(window) });
         }
@@ -290,19 +286,16 @@ mod tests {
                 other => panic!("expected Active, got {other:?}"),
             };
 
-        let summary = minted_absorbing(armed_at + Duration::from_secs(2)).expect("two are live");
-        assert_eq!(summary.armed, 2, "a window past its expiry is not counted");
+        let last = AbsorbAccount { left_ms: 118_000, mode: AbsorbMode::PersistUntil };
         assert_eq!(
-            summary.last,
-            WireAbsorbWindow {
-                expiry: project_wall(&driver_state, armed_at + Duration::from_mins(2)),
-                mode: AbsorbMode::PersistUntil,
-            },
-            "the window that lapses last",
+            minted_absorbing(armed_at + Duration::from_secs(2)),
+            Some(WireMintedAbsorbing { armed: 2, last }),
+            "one past its end is not counted, and the last to end is shown",
         );
-        assert!(
-            minted_absorbing(armed_at + Duration::from_mins(3)).is_none(),
-            "no summary once every window has lapsed",
+        assert_eq!(
+            minted_absorbing(armed_at + Duration::from_mins(3)),
+            None,
+            "no summary once every window has ended",
         );
     }
 

@@ -565,6 +565,16 @@ impl ActiveBurst {
             },
         }
     }
+
+    /// When what its watch has still to settle came: what woke it; past its fire, the first change
+    /// its run leaves the burst that follows, `None` where it has left none.
+    #[must_use]
+    pub(in crate::watch) const fn woken(&self) -> Option<Instant> {
+        match self {
+            Self::PreFire(burst) => Some(burst.woken),
+            Self::PostFire(burst) => burst.woken,
+        }
+    }
 }
 
 #[cfg(test)]

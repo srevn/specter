@@ -12,8 +12,8 @@
 //! arm is [`style::ERROR`].
 
 use specter_core::{
-    AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Holder, LossyPath, Sample,
-    ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
+    AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Holder,
+    LossyPath, Sample, ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::iter;
@@ -23,9 +23,7 @@ use serde_json::Value;
 use specter_config::DisplayDuration;
 use specter_core::{Failures, Termination};
 
-use crate::ipc::protocol::{
-    ShowResponse, WatchDetails, WireAbsorbWindow, WireLastRun, WireReaction,
-};
+use crate::ipc::protocol::{ShowResponse, WatchDetails, WireLastRun, WireReaction};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell, unwatchable_kind};
 
@@ -70,7 +68,7 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// fires               7 (suppressed: 2, absorbed: 1)
 /// last fired          2026-05-23T11:43:00Z
 /// last run            2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
-/// absorbing           until 2026-05-23T11:50:00Z (persist)
+/// absorbing           for 28s more (persist)
 /// id                  1234
 ///
 /// program:
@@ -99,7 +97,7 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// minted max_settle   1h
 /// minted scope        subtree-root
 /// minted events       structure, content
-/// absorbing           2 of 3 matches, until 2026-05-23T11:50:00Z (persist)
+/// absorbing           2 of 3 matches, for 28s more (persist)
 /// id                  1234
 ///
 /// minted program:
@@ -168,7 +166,7 @@ fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
                 None => missing_line(out, styler, "last run"),
             }
             if let Some(window) = absorb {
-                absorbing_line(out, styler, "", window);
+                absorbing_line(out, styler, "", *window);
             }
             (program, "program")
         }
@@ -213,7 +211,7 @@ fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
             if let Some(absorbing) = minted_absorbing {
                 let matches = counted(*minted_live, "match", "matches");
                 let lead = format_args!("{} of {matches}, ", absorbing.armed);
-                absorbing_line(out, styler, lead, &absorbing.last);
+                absorbing_line(out, styler, lead, absorbing.last);
             }
             (minted_program, "minted program")
         }
@@ -390,16 +388,19 @@ const fn measured(millis: u64) -> DisplayDuration {
     DisplayDuration(if millis < 1_000 { duration } else { Duration::from_secs(duration.as_secs()) })
 }
 
-/// Write the `absorbing` line for a live window — the projection drops an inert one: `lead` (a mint
-/// row's count of its matches), then when the window ends and how it retires.
-fn absorbing_line(out: &mut String, styler: Styler, lead: impl Display, window: &WireAbsorbWindow) {
-    let _ = writeln!(
-        out,
-        "{}{lead}until {} ({})",
-        label_cell(styler, "absorbing"),
-        window.expiry,
-        absorb_mode_str(window.mode),
-    );
+/// Write the `absorbing` line: `lead` (a mint row's count of its matches), then how long `window`
+/// goes on and how it retires, or, once it has ended, that what came inside it has still to settle.
+fn absorbing_line(out: &mut String, styler: Styler, lead: impl Display, window: AbsorbAccount) {
+    let label = label_cell(styler, "absorbing");
+    let _ = match window.left_ms {
+        0 => writeln!(out, "{label}{lead}until settled"),
+        left => writeln!(
+            out,
+            "{label}{lead}for {} more ({})",
+            measured(left),
+            absorb_mode_str(window.mode),
+        ),
+    };
 }
 
 /// Write a `label   -` line for a value the projection surfaced as `None` — the `-` painted
@@ -433,10 +434,10 @@ fn ending(ended: Termination) -> impl Display {
     })
 }
 
-/// View-local mode label for the `absorbing until …` line. Hyphenated to match this view's label
-/// table (`subtree-root`, `per-stable-file`); `persist` is the bare form since the expiry instant
-/// already sits on the same line. The wire's own word is [`AbsorbMode::as_str`]'s, which `diagnostic`
-/// and `tail` print through `Display`.
+/// View-local mode label for the `absorbing for …` line. Hyphenated to match this view's label table
+/// (`subtree-root`, `per-stable-file`); `persist` is the bare form since how long already sits on
+/// the same line. The wire's own word is [`AbsorbMode::as_str`]'s, which `diagnostic` and `tail`
+/// print through `Display`.
 const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
     match mode {
         AbsorbMode::ConsumeOnFirst => "consume-on-first",
@@ -482,31 +483,22 @@ fn exec_line(exec: &ExecAction) -> String {
 mod tests {
     use super::{action_lines, render};
     use crate::ipc::protocol::{
-        DisabledSource, ShowResponse, WatchDetails, WireAbsorbWindow, WireLastRun,
-        WireMintedAbsorbing, WireReaction,
+        DisabledSource, ShowResponse, WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction,
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
     use specter_core::testkit::{exec, key};
     use specter_core::{
-        AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Failures, Holder,
-        LossyPath, MultiStage, Sample, ScopeAccount, StateAccount, Termination, UnwatchableKind,
-        UnwatchedAccount, WindowAccount, WindowTrigger,
+        AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction,
+        Failures, Holder, LossyPath, MultiStage, Sample, ScopeAccount, StateAccount, Termination,
+        UnwatchableKind, UnwatchedAccount, WindowAccount, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::time::{Duration, UNIX_EPOCH};
 
+    /// The detail block of a watch at rest that never fired and holds no window: a `Spawn` row, where
+    /// [`mint_details`] builds a template's.
     fn details(name: &str, program: Vec<String>) -> WatchDetails {
-        details_full(name, program, None, 0)
-    }
-
-    /// `details` with explicit `absorb` window + `absorb_count` — the fold-surface fields the
-    /// absorb-render tests exercise; the zero-arg `details` threads `None, 0` for every other test.
-    /// The reaction is a never-fired `Spawn`; mint-arm tests build their payload through
-    /// [`mint_details`].
-    fn details_full(
-        name: &str, program: Vec<String>, absorb: Option<WireAbsorbWindow>, absorb_count: u64,
-    ) -> WatchDetails {
         WatchDetails {
             name: name.to_string(),
             id: key(1),
@@ -527,8 +519,8 @@ mod tests {
                 last_run: None,
                 fire_count: 0,
                 dedup_suppressed_count: 0,
-                absorb,
-                absorb_count,
+                absorb: None,
+                absorb_count: 0,
             },
         }
     }
@@ -649,39 +641,6 @@ mod tests {
         assert!(
             !out.lines().any(|l| l.starts_with("fires") || l.starts_with("last fired")),
             "a template renders no fire lines at all: {out}",
-        );
-    }
-
-    /// A template whose matches hold live windows renders one `absorbing` line: how many of its
-    /// matches, then when the last window ends and its mode — the noun counted in the number its
-    /// matches call for.
-    #[test]
-    fn show_human_mint_renders_its_matches_absorbing() {
-        let absorbing = |live: usize, armed: usize| {
-            let mut details = mint_details("disc", vec![]);
-            let WireReaction::Mint { minted_live, minted_absorbing, .. } = &mut details.reaction
-            else {
-                unreachable!("mint_details builds a mint row")
-            };
-            *minted_live = live;
-            *minted_absorbing = Some(WireMintedAbsorbing {
-                armed,
-                last: WireAbsorbWindow {
-                    expiry: WireTime::from(UNIX_EPOCH),
-                    mode: AbsorbMode::PersistUntil,
-                },
-            });
-            let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
-            out.lines().find(|l| l.starts_with("absorbing")).map(str::to_owned)
-        };
-        assert_eq!(
-            absorbing(3, 2).as_deref(),
-            Some("absorbing           2 of 3 matches, until 1970-01-01T00:00:00Z (persist)"),
-        );
-        assert!(
-            absorbing(1, 1).is_some_and(|l| l.contains("1 of 1 match, until")),
-            "one match is counted as one",
         );
     }
 
@@ -1001,66 +960,62 @@ mod tests {
         assert_eq!(line(mint, "minted settle").as_deref(), Some("minted settle       1s 500ms"));
     }
 
-    /// An armed `absorb` window renders an `absorbing   until <T> (mode)` line with the hyphenated
-    /// mode label, and the `fires` line always carries the `absorbed: <n>` fold counter. A `None`
-    /// window omits the `absorbing` line entirely (the projection already dropped an inert window,
-    /// so a present `Some` is always operator-meaningful).
+    /// The `absorbing` line says how long a window goes on and how it retires, or, once it has ended,
+    /// that what came inside it has still to settle; on a dynamic watch's block, behind how many of
+    /// its matches hold one. Where there is no window there is no line.
     #[test]
-    fn show_human_active_renders_absorb_window_and_count() {
-        let details = details_full(
-            "foo",
-            vec![],
-            Some(WireAbsorbWindow {
-                expiry: WireTime::from(UNIX_EPOCH),
-                mode: AbsorbMode::ConsumeOnFirst,
-            }),
-            4,
-        );
-        let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
-        let absorbing = out
-            .lines()
-            .find(|l| l.starts_with("absorbing"))
-            .expect("absorbing line present when window is Some");
-        assert!(
-            absorbing.contains("until 1970-01-01T00:00:00Z"),
-            "absorbing line carries the expiry: {absorbing:?}",
-        );
-        assert!(
-            absorbing.contains("(consume-on-first)"),
-            "absorbing line carries the hyphenated mode label: {absorbing:?}",
-        );
-        let fires = out.lines().find(|l| l.starts_with("fires")).expect("fires line present");
-        assert!(fires.contains("absorbed: 4"), "fires line carries the fold counter: {fires:?}");
+    fn show_human_says_how_long_an_absorb_goes_on() {
+        let spawn = |window| {
+            let mut details = details("foo", vec![]);
+            let WireReaction::Spawn { absorb, .. } = &mut details.reaction else {
+                unreachable!("details builds a spawn row")
+            };
+            *absorb = window;
+            details
+        };
+        let mint = |live, absorbing| {
+            let mut details = mint_details("disc", vec![]);
+            let WireReaction::Mint { minted_live, minted_absorbing, .. } = &mut details.reaction
+            else {
+                unreachable!("mint_details builds a mint row")
+            };
+            (*minted_live, *minted_absorbing) = (live, absorbing);
+            details
+        };
+        let once = |left_ms| AbsorbAccount { left_ms, mode: AbsorbMode::ConsumeOnFirst };
+        let persist = |left_ms| AbsorbAccount { left_ms, mode: AbsorbMode::PersistUntil };
+        let armed = |armed, last| Some(WireMintedAbsorbing { armed, last });
+        for (details, expected) in [
+            (spawn(None), None),
+            (spawn(Some(once(585))), Some("for 585ms more (consume-on-first)")),
+            (spawn(Some(persist(28_900))), Some("for 28s more (persist)")),
+            (spawn(Some(persist(0))), Some("until settled")),
+            (mint(3, None), None),
+            (mint(3, armed(2, persist(28_000))), Some("2 of 3 matches, for 28s more (persist)")),
+            (mint(1, armed(1, once(0))), Some("1 of 1 match, until settled")),
+        ] {
+            let mut out = String::new();
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
+            let said = out.lines().find_map(|line| line.strip_prefix("absorbing           "));
+            assert_eq!(said, expected);
+        }
     }
 
-    /// `PersistUntil` renders the bare `persist` mode label (the expiry instant already sits on the
-    /// same line), and a `None` window omits the `absorbing` line.
+    /// The `fires` line counts what the watch ran, what it woke for and owed no run, and what an
+    /// `absorb` took in.
     #[test]
-    fn show_human_active_persist_label_and_absent_window() {
-        let with = details_full(
-            "foo",
-            vec![],
-            Some(WireAbsorbWindow {
-                expiry: WireTime::from(UNIX_EPOCH),
-                mode: AbsorbMode::PersistUntil,
-            }),
-            0,
-        );
+    fn show_human_counts_what_ran_and_what_did_not() {
+        let mut details = details("foo", vec![]);
+        let WireReaction::Spawn { fire_count, dedup_suppressed_count, absorb_count, .. } =
+            &mut details.reaction
+        else {
+            unreachable!("details builds a spawn row")
+        };
+        (*fire_count, *dedup_suppressed_count, *absorb_count) = (7, 2, 4);
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(with)), Styler::Plain);
-        assert!(
-            out.lines().any(|l| l.starts_with("absorbing") && l.contains("(persist)")),
-            "PersistUntil renders the bare `persist` label: {out}",
-        );
-
-        let without = details("foo", vec![]);
-        let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(without)), Styler::Plain);
-        assert!(
-            !out.lines().any(|l| l.starts_with("absorbing")),
-            "None window omits the absorbing line entirely: {out}",
-        );
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
+        let fires = out.lines().find(|line| line.starts_with("fires"));
+        assert_eq!(fires, Some("fires               7 (suppressed: 2, absorbed: 4)"));
     }
 
     /// `Disabled` arm renders a one-liner naming the source.

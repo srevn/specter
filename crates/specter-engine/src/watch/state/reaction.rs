@@ -52,8 +52,8 @@ impl SpawnState {
     /// Its `absorb` window, where it is live at `at`, now or an instant past (`at < expiry`): the
     /// one home of the liveness test.
     #[must_use]
-    pub(in crate::watch) fn absorb_window_if_live(&self, at: Instant) -> Option<&AbsorbWindow> {
-        self.absorb.as_ref().filter(|window| at < window.expiry)
+    pub(in crate::watch) fn absorb_window_if_live(&self, at: Instant) -> Option<AbsorbWindow> {
+        self.absorb.filter(|window| at < window.expiry)
     }
 
     /// The bursts an `absorb` folded.
@@ -122,14 +122,13 @@ pub struct FireHistory {
 /// Operator `absorb` window — the per-watch record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
-/// Plain data, lent only while live. Nothing is due at its expiry: an un-consumed window needs no
-/// wake-up to go inert.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct AbsorbWindow {
+/// Nothing is due at its expiry: an un-consumed window needs no wake-up to go inert.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::watch) struct AbsorbWindow {
     /// The instant it ends: a burst woken then or after is not taken in.
-    pub expiry: Instant,
+    pub(in crate::watch) expiry: Instant,
     /// Retirement discipline — see [`AbsorbMode`].
-    pub mode: AbsorbMode,
+    pub(in crate::watch) mode: AbsorbMode,
 }
 
 /// What a dynamic watch stamps on each match: the scan its tree is read under, and the mask it hears

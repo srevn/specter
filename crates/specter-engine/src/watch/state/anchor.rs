@@ -275,14 +275,15 @@ impl HeldAnchor {
         self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some())
     }
 
-    /// Whether its burst before its fire folds where it would run: the `absorb` window `state` holds
-    /// ends past what woke that burst ([`PreFireBurst::woken`]), whether the window was live then
-    /// or was armed since, as the burst went on. The burst may outlast the window: what began inside
-    /// it is taken in whole.
+    /// Whether what its watch has still to settle folds where it would run: the `absorb` window
+    /// `state` holds ends past when that came ([`ActiveBurst::woken`]), whether the window was live
+    /// then or was armed since. What settles may outlast the window: what began inside it is taken
+    /// in whole.
     #[must_use]
     pub(in crate::watch) fn folds(&self, state: &SpawnState) -> bool {
-        self.pre_fire_burst()
-            .is_some_and(|burst| state.absorb_window_if_live(burst.woken).is_some())
+        self.burst()
+            .and_then(ActiveBurst::woken)
+            .is_some_and(|woken| state.absorb_window_if_live(woken).is_some())
     }
 
     /// `note` is said, from `origin`, at `now`.
@@ -962,7 +963,8 @@ mod tests {
 
         /// A burst before its fire folds by a window that ends past what woke it: one live then, or
         /// one armed since, were it of no width. One woken as its window ends runs, as one with no
-        /// window does; and a watch at rest, or past its fire, has no burst to fold.
+        /// window does; and a watch at rest has nothing to fold, nor has one past a fire whose run
+        /// has left no change.
         #[test]
         fn a_burst_folds_by_a_window_that_ends_past_what_woke_it() {
             let before = Instant::now();
@@ -986,7 +988,7 @@ mod tests {
             assert!(!woken(armed).folds(&SpawnState::default()), "no window");
             let live = window(Instant::now() + MAX_SETTLE);
             assert!(!HeldAnchor::new(ResourceKind::Dir).folds(&live), "at rest");
-            assert!(!awaiting(&reason(None)).folds(&live), "past its fire");
+            assert!(!awaiting(&reason(None)).folds(&live), "past a fire, no change left");
         }
 
         /// A completion counts toward the run the watch awaits, and nowhere else: `Unawaited` at

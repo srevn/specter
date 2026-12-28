@@ -20,9 +20,9 @@ pub(super) use burst::{
 };
 pub(crate) use burst::{NoteOrigin, Run, StableReason};
 pub(super) use debt::{EntryNote, PathScope, PathSet, ViewDebt};
-pub use reaction::{AbsorbWindow, FireHistory};
+pub use reaction::FireHistory;
 pub(super) use reaction::{
-    DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, Reaction, SpawnState,
+    AbsorbWindow, DISCOVERY_SETTLE, MintNarration, MintSpec, MintState, Reaction, SpawnState,
 };
 pub use snapshot::TreeSnapshot;
 pub(super) use snapshot::{ViewVerdict, diff_tree};
