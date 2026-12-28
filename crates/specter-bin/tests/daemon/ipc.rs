@@ -248,11 +248,11 @@ enabled   = false
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- show round-trip (Active) ---------------------------------
+// ---------- show round-trip ------------------------------------------
 
-/// End-to-end `show <name>` for an attached watch. Returns `Show { status: "active", name: ... }`.
+/// End-to-end `show <name>` for an attached watch: its answer's `status`, and its name.
 #[test]
-fn show_round_trip_active_path() {
+fn show_round_trip_attached_watch() {
     let sb = Sandbox::new();
     let config = format!(
         r#"
@@ -271,10 +271,10 @@ actions   = [{{ exec = ["true"] }}]
     let line = one_shot(&sb.socket, r#"{"op":"show","name":"watched"}"#).expect("show request");
     let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
     match response {
-        ResponseSnapshot::Show(ShowResponseSnapshot::Active { name }) => {
+        ResponseSnapshot::Show(ShowResponseSnapshot::Attached { name }) => {
             assert_eq!(name, "watched");
         }
-        other => panic!("expected Show::Active, got {other:?}"),
+        other => panic!("expected an attached watch, got {other:?}"),
     }
 
     let exit = terminate(child);

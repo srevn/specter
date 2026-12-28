@@ -288,7 +288,8 @@ mod tests {
     use super::{EngineDriver, Hub, Reactor, Stop, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
-        DisabledSource, ListRow, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
+        DisabledSource, ListRow, ResponsePayload, ShowResponse, WatchStatus, WireErrorCode,
+        WireRequest,
     };
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
     use crate::testkit::{MockLog, attached, config_from_watches, idle};
@@ -2054,14 +2055,15 @@ actions = [{{ exec = ["{exec}"] }}]
                 .collect()
         }
 
-        /// `answer` as its client prints it, a watch's block by the name it opens with alone.
+        /// `answer` as its client prints it, a watch's screen by the name it opens with, and by whose
+        /// word it is off.
         fn told(answer: ResponsePayload) -> String {
             match answer {
                 ResponsePayload::Ok => "ok".to_owned(),
-                ResponsePayload::Show(ShowResponse::Active(details)) => details.name.to_string(),
-                ResponsePayload::Show(ShowResponse::Disabled { name, source }) => {
-                    format!("{name}: disabled ({source})")
-                }
+                ResponsePayload::Show(ShowResponse { name, status, .. }) => match status {
+                    WatchStatus::Attached(_) => name.to_string(),
+                    WatchStatus::Disabled { disabled } => format!("{name}: disabled ({disabled})"),
+                },
                 ResponsePayload::Err { code, error } => format!("{code}: {error}"),
                 other => panic!("no answer of a verb that takes a name: {other:?}"),
             }

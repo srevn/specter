@@ -1,12 +1,19 @@
 //! What a watch runs: its `actions`, as the config file has them.
 
+use crate::account::millis;
 use crate::template::{ArgPart, ArgTemplate};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// One entry of a `[[watch]]`'s `actions`, which a run goes through in turn.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// It crosses in the file's keys, a `timeout` as its milliseconds, and under no tag: each kind has
+/// a key the others lack.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum Action {
     /// One process, whose failure ends the run.
     Exec(ExecAction),
@@ -20,6 +27,7 @@ pub enum Action {
         when: ExecAction,
         then: Arc<[Self]>,
         /// Empty where the file has no `else`.
+        #[serde(rename = "else")]
         otherwise: Arc<[Self]>,
     },
 }
@@ -49,35 +57,51 @@ impl Action {
 }
 
 /// A pipe's stages, in the pipe's order: two at least.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MultiStage(Arc<[ExecAction]>);
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MultiStage {
+    #[serde(rename = "pipe", deserialize_with = "read_stages")]
+    stages: Arc<[ExecAction]>,
+}
 
 impl MultiStage {
     /// `None` of fewer than two: one alone is an [`Action::Exec`].
     #[must_use]
     pub fn new(stages: Vec<ExecAction>) -> Option<Self> {
-        (stages.len() > 1).then(|| Self(stages.into()))
+        (stages.len() > 1).then(|| Self { stages: stages.into() })
     }
 
     #[must_use]
     pub fn stages(&self) -> &[ExecAction] {
-        &self.0
+        &self.stages
     }
+}
+
+/// A pipe's stages read back, by the rule that makes one ([`MultiStage::new`]).
+fn read_stages<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[ExecAction]>, D::Error> {
+    MultiStage::new(Vec::deserialize(deserializer)?)
+        .map(|pipe| pipe.stages)
+        .ok_or_else(|| D::Error::custom("a pipe of fewer than two stages"))
 }
 
 /// One process, run by its argv and read by no shell: an action by itself, a pipe's stage, or a
 /// conditional's `when`.
 ///
 /// The config's reader refuses an empty argv and a timeout of zero, and no type here does.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExecAction {
     /// Shared: each process that runs holds its exec.
+    #[serde(rename = "exec")]
     pub argv: Arc<[ArgTemplate]>,
     /// The deadline its process is stopped at, counted from the process's start: SIGTERM then, and
     /// SIGKILL after the actuator's stop grace. It then ends [`Termination::Stopped`], however its
     /// process did. An `exec` that sets none takes its watch's default.
     ///
     /// [`Termination::Stopped`]: crate::Termination::Stopped
+    #[serde(
+        rename = "timeout_ms",
+        serialize_with = "write_millis",
+        deserialize_with = "read_millis"
+    )]
     pub timeout: Duration,
 }
 
@@ -92,6 +116,14 @@ impl ExecAction {
     fn names_diff(&self) -> bool {
         self.argv.iter().flat_map(ArgTemplate::parts).any(ArgPart::is_diff_derived)
     }
+}
+
+fn write_millis<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u64(millis(*duration))
+}
+
+fn read_millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    u64::deserialize(deserializer).map(Duration::from_millis)
 }
 
 #[cfg(test)]

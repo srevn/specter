@@ -3,6 +3,7 @@
 //! and each refusal in words.
 
 use compact_str::CompactString;
+use serde::{Deserialize, Serialize, Serializer};
 use smallvec::{SmallVec, smallvec};
 use std::fmt;
 
@@ -22,8 +23,9 @@ const NAMESPACE_ENV: &str = "${env.";
 const ENV_DEFAULT_SEPARATOR: &str = ":-";
 
 /// One argument of an `exec`: its text, and the parts of it that the resolver renders into zero or
-/// more argv strings.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// more argv strings. It crosses as its text, and is parsed again where it is read.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(try_from = "CompactString")]
 pub struct ArgTemplate {
     source: CompactString,
     /// A function of `source`: [`Self::parse`] is the one constructor.
@@ -296,6 +298,19 @@ impl ArgTemplate {
     #[must_use]
     pub fn parts(&self) -> &[ArgPart] {
         &self.parts
+    }
+}
+
+impl TryFrom<CompactString> for ArgTemplate {
+    type Error = TemplateError;
+    fn try_from(source: CompactString) -> Result<Self, TemplateError> {
+        Self::parse(&source)
+    }
+}
+
+impl Serialize for ArgTemplate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.source)
     }
 }
 

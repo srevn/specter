@@ -11,9 +11,7 @@ use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
 use crate::ipc::framing::parse_strict;
-use crate::ipc::protocol::{
-    DisabledSource, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
-};
+use crate::ipc::protocol::{DisabledSource, ResponsePayload, WireErrorCode, WireRequest};
 use mio::Token;
 use specter_config::WatchBlock;
 use specter_core::{DiagnosticTag, ReloadTrigger};
@@ -151,15 +149,16 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         })
     }
 
-    /// Tell of the watch `name` names, or, where its block is off, by whose word: an operator asks
-    /// by it whether the config has a name, so a block that is off is an answer here and no refusal.
+    /// Tell of the watch `name` names and of its block, or, where that is off, by whose word, and
+    /// of it all the same: an operator asks by it what the config has under a name, so a block that
+    /// is off is an answer here and no refusal.
     fn on_show(&self, name: &str, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
         let show = if let Some(block) = self.loader.current_config().blocks().get(name)
             && let Some(source) = self.loader.disabled_source(block)
         {
-            ShowResponse::Disabled { name: block.request.name.clone(), source }
+            project::show_disabled(&block.request, source)
         } else {
-            ShowResponse::Active(Box::new(project::details(self.find_watch(name)?, now.instant)))
+            project::show_attached(self.find_watch(name)?, now.instant)
         };
         Ok(ResponsePayload::Show(show))
     }

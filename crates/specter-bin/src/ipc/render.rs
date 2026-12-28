@@ -25,6 +25,7 @@ use std::fmt::{self, Display, Write as _};
 use specter_core::UnwatchableKind;
 
 use self::style::{PadRight, Styler};
+use crate::ipc::protocol::DisabledSource;
 
 pub(crate) mod diagnostic;
 pub(crate) mod list;
@@ -51,9 +52,14 @@ pub(crate) fn counted(count: usize, one: &'static str, many: &'static str) -> im
     fmt::from_fn(move |f| write!(f, "{count} {}", if count == 1 { one } else { many }))
 }
 
+/// A line of a key/value screen: `label`, then `value`, which is not painted.
+fn value_line(out: &mut String, styler: Styler, label: &str, value: impl Display) {
+    let _ = writeln!(out, "{}{value}", label_cell(styler, label));
+}
+
 /// A line under the one before it, in the value column.
-fn continued_line(out: &mut String, text: impl Display) {
-    let _ = writeln!(out, "{:LABEL_WIDTH$}{text}", "");
+fn continued_line(out: &mut String, value: impl Display) {
+    let _ = writeln!(out, "{:LABEL_WIDTH$}{value}", "");
 }
 
 /// Each of `named` on a line of its own in the value column, then how many more there are.
@@ -86,6 +92,11 @@ impl fmt::Write for EscapeWriter<'_, '_> {
             _ => self.0.write_char(character),
         })
     }
+}
+
+/// A watch that is off, as a screen says it: by whose word.
+fn disabled(by: DisabledSource) -> impl Display {
+    fmt::from_fn(move |f| write!(f, "disabled ({by})"))
 }
 
 /// What holds a pending watch's name that no watch is put on, as a screen says it.

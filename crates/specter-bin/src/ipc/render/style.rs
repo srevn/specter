@@ -165,8 +165,8 @@ macro_rules! leaf {
 // The exact set of types passed as `body` to `paint` across the renderers, the stderr helpers and
 // the log's line. Two are reached only as shared borrows via the reference blanket above — never by
 // value: `str` (`&str` literals + keys), and `WireTime` (a line's time). The rest are painted by
-// value (`fmt::Arguments` from the stderr helpers and the log line's time and level, `PadRight` /
-// `Rule` from the layout primitives, the two enums painted directly).
+// value (`fmt::Arguments` for a body put together where it is painted, `PadRight` / `Rule` from the
+// layout primitives, the two enums painted directly).
 leaf!(str, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, WireErrorCode);
 
 // --- Paintable layout primitives. ------------------------------------

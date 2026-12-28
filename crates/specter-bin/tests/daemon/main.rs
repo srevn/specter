@@ -353,10 +353,10 @@ enum DisabledSourceSnapshot {
     Toml,
 }
 
-/// `ShowResponse`'s arms the tests read, internally tagged on `status`: an answer of another arm
+/// `ShowResponse`'s statuses the tests read, internally tagged on `status`: an answer of another
 /// fails the parse, which names it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum ShowResponseSnapshot {
-    Active { name: String },
+    Attached { name: String },
 }

@@ -158,30 +158,59 @@ A row's `DISABLED` column distinguishes the two disable sources:
 
 ### `show <name>`
 
-One watch in detail. Two outcomes:
+One watch in detail: what the daemon knows of it, then its block.
 
-- `active` — the watch's block: its state and what it waits for
-  ([States](#states)), anchor, scope, `settle`, `max_settle`, what the
-  watch wakes for and which entries were refused a kernel watch (below),
-  last-fired, fire / suppress / absorb counters, how the last run ended
-  (`last run <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4
-  commands`), any `absorb` window, and what it runs (`program`): its
-  `actions` in the file's keys, a line a command, each argument quoted and
-  each `timeout` said, a default one too. For a dynamic watch the block
-  says what its walk for matches is timed by (`settle`, `max_settle`),
-  which directories it looks in for matches were refused a kernel watch
-  (`unwatched`), what each match runs (`minted settle`, `minted
-  max_settle`, `minted scope`, `minted events`, `minted program`), how many
-  matches it holds (`minted live`), and while any of them is absorbing, how
-  many and for how long (`absorbing 2 of 3 matches, for 28s more
-  (persist)`). A match's own name shows the match, as any watch.
-- `disabled` — the watch is off, and by whose word: `runtime` or `toml`, as
-  `list` says it.
+```text
+$ specter show build
+build
+────────────────────────────────────────
+state               batching   quiet 37s of 2m
+                    deadline in 41m 12s
+last                an event announced a change
+                    /srv/repo/src/main.c
+fires               7 (suppressed: 2, absorbed: 0)
+last fired          2026-05-26T11:43:00Z
+last run            2026-05-26T11:43:05Z  failed: 1 of 1 command (exit 1)
 
-A name nothing has is refused, as by every verb
+path                /srv/repo
+scope               subtree-root
+events              structure, content
+include             **/*.{c,h}
+exclude             *.tmp, target/**
+settle              2m
+max_settle          1h
+actions             exec ["make", "all"] (timeout 10m)
+                    when exec ["test", "-s", "err"] (timeout 4h)
+                    then exec ["notify", "failed"] (timeout 4h)
+```
+
+First comes what the watch is doing and waits for ([States](#states));
+which entries were refused a kernel watch (`unwatched`, below); how often
+it ran, when it last did, and how its last run ended (`failed: 2 of 4
+commands (exit 1)`, or `ok: 4 commands`); and any `absorb` window
+(`absorbing for 28s more (persist)`). `anchor` is the place it watches, and
+has a line where the path does not say it: for a path through a symlink, for
+a match, and for a dynamic watch, whose anchor is the directory it looks for
+matches under.
+
+Then comes its block, in the file's keys, each as it runs: a key the file
+leaves out stands at its default, a command's `timeout` too, and
+`recursive = false` reads `max_depth 1`. Only `include`, `exclude`, `hidden`
+and `max_depth` have no line at their default. A match's block is its
+dynamic watch's.
+
+A dynamic watch runs nothing itself, so in place of its runs it says how
+many matches it holds (`matches`), and, while any of them is absorbing, how
+many and for how long (`absorbing 2 of 3 matches, for 28s more
+(persist)`). Its state and its `unwatched` are of its search for matches;
+each match says its own.
+
+A watch that is off says by whose word, `disabled (runtime)` or
+`disabled (toml)`, as [`list`](#list) has it, and then the block it would
+run. A name nothing has is refused, as by every verb
 ([`unknown_watch`](#error-codes)).
 
-Before its run — `batching`, `verifying`, `draining` — the block also says
+Before its run — `batching`, `verifying`, `draining` — the screen also says
 when `max_settle` falls (`deadline in 41m 12s`, or `deadline reached`),
 what last restarted the quiet — a change that was reported, or one a read
 found that nothing reported — and where, and the directories the watch
@@ -195,6 +224,12 @@ counts the entries refused a kernel watch — at the daemon's limit of
 descriptors or watches, or on an entry it may not read — and names the
 first three: what is written or made in one wakes nothing by itself, and is
 found the next time something else wakes the watch.
+
+Under `-o json` the two parts are one object, and every key of the block is
+there, at its default too. `watch_kind` is `static`, `dynamic` or `match`;
+`status` is `attached`, or `disabled` beside whose word it is; `anchor` is
+told of every watch that is on; a duration is in milliseconds (`settle_ms`,
+`timeout_ms`); and `actions` holds each action under the file's own keys.
 
 ### `disable <name>`
 
@@ -413,7 +448,9 @@ it `show` says what the watch waits for.
   change it hears starts the count again. Where its next read is due
   later, as one of a directory it could not read, or no window is open, it
   says `reads again in 19s`. Its next read ends it, and `max_settle` takes
-  that read at once.
+  that read at once. A dynamic watch searches for matches the same way, at a
+  pace of its own and not its block's: `looking for matches: quiet 0s of
+  150ms`.
 - **`verifying`** — a read is under way (`reading for 3s`). It ends in a
   run (`awaiting`), in nothing to run (`idle`), in another wait
   (`batching`, `draining`), or, its path gone or refused, in `pending` or

@@ -8,6 +8,7 @@ use crate::snapshot::ResourceKind;
 use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use globset::{Glob, GlobMatcher};
+use serde::{Deserialize, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -19,7 +20,10 @@ use std::sync::Arc;
 ///
 /// `source` is the sole identity axis across `PartialEq`/`Eq`/`Ord`. `matcher` is a transient
 /// compiled artifact derived from `source` — never key any of those three on it.
-#[derive(Clone)]
+///
+/// It crosses as its text, and is compiled again where it is read.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "CompactString")]
 pub struct GlobPattern {
     source: CompactString,
     matcher: GlobMatcher,
@@ -51,6 +55,19 @@ impl GlobPattern {
     }
 }
 
+impl TryFrom<CompactString> for GlobPattern {
+    type Error = GlobError;
+    fn try_from(source: CompactString) -> Result<Self, GlobError> {
+        Self::compile(source)
+    }
+}
+
+impl Serialize for GlobPattern {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.source)
+    }
+}
+
 impl PartialEq for GlobPattern {
     fn eq(&self, other: &Self) -> bool {
         self.source == other.source
@@ -79,12 +96,13 @@ impl fmt::Debug for GlobPattern {
 }
 
 /// A `[[watch]]`'s scan knobs: what one walk of a subtree lists, each knob narrowing it. The default
-/// is a block that writes none: every entry but a dotfile, at every depth.
+/// is a block that writes none: every entry but a dotfile, at every depth. It crosses in the file's
+/// keys.
 ///
 /// Each list of globs is a set, so blocks that name the same ones, in any order and however often,
 /// ask for one scan; and is shared, so a scan's copy, and an Effect's of its `exclude`, is a count's
 /// bump.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubtreeScan {
     /// The files it lists: each that one of these matches, by its whole path below the anchor, or
     /// every one where there is none. A directory is listed all the same: the walk goes through it.

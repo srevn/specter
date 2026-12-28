@@ -12,6 +12,7 @@ use crate::pattern::{MatchChain, PatternSpec};
 use crate::scan::SubtreeScan;
 use crate::watcher::ClassSet;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,6 +69,16 @@ impl WatchTarget {
         match self {
             Self::Path(_) => None,
             Self::Pattern(pattern) => Some(&pattern.chain),
+        }
+    }
+}
+
+/// The path a `[[watch]]` writes, a pattern whole.
+impl fmt::Display for WatchTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(path) => f.write_str(path.as_str()),
+            Self::Pattern(pattern) => pattern.fmt(f),
         }
     }
 }

@@ -99,6 +99,17 @@ impl PatternSpec {
     }
 }
 
+/// The pattern whole, as [`Self::parse`] reads one.
+impl fmt::Display for PatternSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // By its segments: the text of `/`, which has none, ends in the separator already.
+        for segment in self.prefix.segments() {
+            write!(f, "/{segment}")?;
+        }
+        write!(f, "/{}", self.chain.source)
+    }
+}
+
 impl MatchChain {
     /// The chain `source` spells, a component a segment: a glob where the segment holds a glob
     /// character, a name where it holds none. A segment no listed entry is named is refused where
@@ -192,6 +203,15 @@ mod tests {
                 PatternComponent::Literal(log),
             ] if data == "data" && log == "log",
         ));
+    }
+
+    /// A pattern prints whole, by its text: at the root behind one `/`, which a second parse would
+    /// not tell from two.
+    #[test]
+    fn a_pattern_prints_as_it_is_written() {
+        for source in ["/srv/staging/*/data/*/log", "/{a,b}/log"] {
+            assert_eq!(PatternSpec::parse(source).expect("valid pattern").to_string(), source);
+        }
     }
 
     /// Without a `/` before its first glob a pattern is not absolute, whatever precedes the glob.

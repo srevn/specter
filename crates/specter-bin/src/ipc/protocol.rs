@@ -8,13 +8,15 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbAccount, ClassSet, ConfigRefusal, DiagnosticTag, EffectScope, Failures, LossyPath,
-    ReloadTrigger, Sample, StateAccount, StateLabel, UnwatchableKind, UnwatchedAccount, WatchName,
+    AbsorbAccount, Action, ClassSet, ConfigRefusal, DiagnosticTag, EffectScope, Failures,
+    LossyPath, ReloadTrigger, Sample, StateAccount, StateLabel, SubtreeScan, UnwatchableKind,
+    UnwatchedAccount, WatchName,
 };
 
 use super::framing::InfallibleSerialize;
 use super::wire::WireTime;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 /// Operator-facing wire request — the shape the daemon parses from the socket and the client
 /// constructs at write time.
@@ -70,6 +72,12 @@ pub(crate) enum WireRequest {
     },
 }
 
+/// A request cannot fail to serialize: a verb's word, a name and a tag are a `serialize_str`, a
+/// duration a `serialize_u64`, and no field uses a `serialize_with` adapter that could fail. Every
+/// shape a request takes is a pinned row, which `a_request_crosses_the_wire_and_back_as_its_row`
+/// writes through [`crate::ipc::framing::encode_line`].
+impl InfallibleSerialize for WireRequest {}
+
 /// Operator-facing response.
 ///
 /// Internally tagged on `kind`, `snake_case`. Every variant serializes as a flat JSON object —
@@ -89,7 +97,7 @@ pub(crate) enum WireRequest {
 pub(crate) enum ResponsePayload {
     /// What was asked is done: a verb that moves something, or a subscribe, whose lines follow.
     Ok,
-    /// Boxed, as [`ShowResponse::Active`] is: it outweighs every other many times over.
+    /// Boxed, as [`WatchStatus::Attached`] is: it outweighs every other many times over.
     Status(Box<StatusResponse>),
     List(ListResponse),
     Show(ShowResponse),
@@ -100,6 +108,15 @@ pub(crate) enum ResponsePayload {
         error: String,
     },
 }
+
+/// An answer cannot fail to serialize: a string it carries — a time, a word, a name, a glob, an
+/// argument — is a `serialize_str`, a path a `collect_str` of a `Display` that fails only where its
+/// writer does, a number, a command's `timeout` among them, a `serialize_u64` or a derive's, and a
+/// mask a sequence of its words; a payload a tag goes beside, and a value flattened into another,
+/// is written as an object. Every shape an answer takes is a pinned row, which
+/// `an_answer_crosses_the_wire_and_back_as_its_row` writes through
+/// [`crate::ipc::framing::encode_line`].
+impl InfallibleSerialize for ResponsePayload {}
 
 /// Closed-set error vocabulary for [`ResponsePayload::Err::code`]: a client prints a code as the
 /// word the daemon sent (`specter <verb>: <code>: <error>`), and scripts branch on it.
@@ -277,89 +294,65 @@ pub(crate) struct ListRow {
     pub(crate) disabled: Option<DisabledSource>,
 }
 
-/// `specter show <name>` response — internally tagged on `status` so the two outcomes (Active /
-/// Disabled) carry their own field set without an outer envelope. A name nothing has is refused, as
-/// by every verb ([`WireErrorCode::UnknownWatch`]).
+/// `specter show <name>` response: what the daemon knows of the watch, then its block, whole. A name
+/// nothing has is refused, as by every verb ([`WireErrorCode::UnknownWatch`]).
 ///
-/// The outer envelope is [`ResponsePayload::Show`], which tags on `kind`; the inner `status` tag
-/// flattens alongside. Both tags appear in the same JSON object (`{"kind":"show","status":"active",
-/// "name":"foo",…}`) — they do not collide, and the operator can dispatch on either independently.
+/// One flat object: `kind` is the answer's tag, `status` the watch's, and no key stands for two of
+/// its parts.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum ShowResponse {
-    /// The engine holds a watch by the name — the full [`WatchDetails`] block, boxed: it outweighs
-    /// the other arm many times over.
-    Active(Box<WatchDetails>),
-    /// The block of the name is off, by `source`'s word.
-    Disabled { name: WatchName, source: DisabledSource },
+pub(crate) struct ShowResponse {
+    pub(crate) name: WatchName,
+    pub(crate) watch_kind: WireWatchKind,
+    #[serde(flatten)]
+    pub(crate) status: WatchStatus,
+    #[serde(flatten)]
+    pub(crate) block: WireBlock,
 }
 
-/// A request cannot fail to serialize: a verb's word, a name and a tag are a `serialize_str`, a
-/// duration a `serialize_u64`, and no field uses a `serialize_with` adapter that could fail. Every
-/// shape a request takes is a pinned row, which `a_request_crosses_the_wire_and_back_as_its_row`
-/// writes through [`crate::ipc::framing::encode_line`].
-impl InfallibleSerialize for WireRequest {}
+/// What a watch is of: one path, a pattern, or one match of a pattern.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WireWatchKind {
+    Static,
+    Dynamic,
+    Match,
+}
 
-/// An answer cannot fail to serialize: a string it carries — a time, a word, a name — is a
-/// `serialize_str`, a path a `collect_str` of a `Display` that fails only where its writer does, a
-/// number a `serialize_u64` or a derive's, and a mask a sequence of its words; a payload a tag goes
-/// beside, and a value flattened into another, is written as an object. Every shape an answer takes
-/// is a pinned row, which `an_answer_crosses_the_wire_and_back_as_its_row` writes through
-/// [`crate::ipc::framing::encode_line`].
-impl InfallibleSerialize for ResponsePayload {}
+specter_core::words!(WireWatchKind { Static: "static", Dynamic: "dynamic", Match: "match" });
 
-/// `specter show <name>` detail block for an attached watch.
-///
-/// The per-reaction payload (`scope` / `program` / fire and absorb stats, or the mint knobs and the
-/// matches' windows) lives on the flattened [`WireReaction`], internally tagged `reaction` — a third
-/// inline tag alongside `kind` and `status`, same one-flat-object discipline. The top-level fields
-/// are exactly the ones that hold for *any* attached watch.
+/// Whether a watch is on.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum WatchStatus {
+    /// The engine holds it. Boxed: it outweighs the other many times over.
+    Attached(Box<WatchDetails>),
+    /// It is off, by `disabled`'s word.
+    Disabled { disabled: DisabledSource },
+}
+
+/// What the engine says of a watch it holds.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct WatchDetails {
-    pub(crate) name: WatchName,
-    /// The state and what it waits for, flattened — see [`StateAccount`].
+    /// Its state and what it waits for. A dynamic watch's is of its walk for matches, whose pace is
+    /// the daemon's own and not its block's.
     #[serde(flatten)]
     pub(crate) state: StateAccount,
-    /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
-    /// one's.
+    /// The path it watches, there or not: where its block's leads, a pattern's up to its first glob,
+    /// or, a match's, its own place.
     pub(crate) anchor: LossyPath,
-    /// What no kernel watch speaks for on the watch's tree. On a `mint` row the tree is the discovery
-    /// walk's; each match says its own.
+    /// What no kernel watch speaks for on its tree. A dynamic watch's tree is the directories it
+    /// looks for matches in; each match says its own.
     pub(crate) unwatched: UnwatchedAccount,
-    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle_spec`]): on a `mint`
-    /// row its walk's, distinct from `minted_settle_ms`, which its matches take.
-    pub(crate) settle_ms: u64,
-    /// Its own `max_settle` in milliseconds: on a `mint` row its walk's, as `settle_ms` is.
-    pub(crate) max_settle_ms: u64,
-    /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
     pub(crate) reaction: WireReaction,
 }
 
-/// Per-reaction `show` payload — the wire projection of what a watch does
-/// ([`specter_engine::ReactionAccount`]), honest per variant: a `spawn` row reports its own actions,
-/// fire history and absorb window; a `mint` row (a dynamic watch) reports the knobs its matches
-/// inherit, how many it holds and the absorb windows across them, and carries no fire or fold stats
-/// of its own — a template fires attachments, never Effects, and its own watch, which reconciles,
-/// is never armed.
-///
-/// Internally tagged `reaction` and flattened into [`WatchDetails`], so every payload key lands in
-/// the same flat JSON object as the rest of the detail block. The `spawn` keys are bare (they
-/// describe *this* watch's reaction); every `mint` key carries the `minted_` prefix (they describe
-/// its *matches*) — the prefix keeps each key self-describing and keeps the template knobs
-/// `minted_settle_ms` and `minted_max_settle_ms` from colliding with the top-level `settle_ms` and
-/// `max_settle_ms` in the flattened object.
+/// What a watch's reaction has left ([`specter_engine::ReactionAccount`]): its runs, or, of a dynamic
+/// watch, which runs nothing itself, the matches it holds. No tag parts the two: each has a key the
+/// other lacks.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "reaction", rename_all = "snake_case")]
+#[serde(untagged)]
 pub(crate) enum WireReaction {
     Spawn {
-        /// `SpawnSpec.scope`.
-        scope: EffectScope,
-        /// The watch's mask: the classes of change that wake the watch.
-        events: ClassSet,
-        /// What it runs, its `actions` in the config's keys: a line a process
-        /// ([`action_lines`](crate::ipc::render::show::action_lines)).
-        program: Vec<String>,
         /// Wall-clock of the last Effect emission. `None` until the first fire.
         last_fired_at: Option<WireTime>,
         /// How the last run ended, and when. `None` until a first run has ended.
@@ -367,56 +360,34 @@ pub(crate) enum WireReaction {
         /// Cumulative fires — per-leaf for `PerStableFile`, per-burst for `SubtreeRoot`.
         fire_count: u64,
         /// Cumulative bursts that woke and owed no run, the view equal to the baseline.
-        dedup_suppressed_count: u64,
+        suppressed_count: u64,
+        /// Folds the watch has absorbed — the fold counterpart of `fire_count`.
+        absorb_count: u64,
         /// The watch's `absorb` window; `None` where it takes in nothing
         /// ([`specter_engine::WatchAccount::absorb_windows`]).
         absorb: Option<AbsorbAccount>,
-        /// Folds the watch has absorbed — the fold counterpart of `fire_count`.
-        absorb_count: u64,
     },
     Mint {
-        /// The matches' debounce — the template's `settle` knob (the `[[watch]].settle` the operator
-        /// declared; the template's own debounce is the top-level `settle_ms`).
-        minted_settle_ms: u64,
-        /// The matches' `max_settle`, which bounds each one's bursts.
-        minted_max_settle_ms: u64,
-        /// The matches' effect scope.
-        minted_scope: EffectScope,
-        /// The matches' mask, which each hears its tree by.
-        minted_events: ClassSet,
-        /// What each match runs, rendered like the `spawn` payload's `program`.
-        minted_program: Vec<String>,
-        /// How many matches it holds ([`specter_engine::ReactionAccount::Mint`]'s `minted_count`).
-        minted_live: usize,
-        /// The `absorb` windows across the matches; `None` where there is none.
-        minted_absorbing: Option<WireMintedAbsorbing>,
+        /// How many matches it holds.
+        matches: usize,
+        /// The `absorb` windows across them; `None` where there is none.
+        absorb: Option<WireMatchesAbsorb>,
     },
 }
 
-impl WireReaction {
-    /// The kind of watch it describes.
-    pub(crate) const fn kind(&self) -> WireReactionKind {
-        match self {
-            Self::Spawn { .. } => WireReactionKind::Spawn,
-            Self::Mint { .. } => WireReactionKind::Mint,
-        }
-    }
+/// The `absorb` windows across a dynamic watch's matches: how many, and the one that ends last.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireMatchesAbsorb {
+    /// Matches whose watch tells of a window.
+    pub(crate) armed: usize,
+    /// The window that ends last, its keys inline beside `armed`.
+    #[serde(flatten)]
+    pub(crate) last: AbsorbAccount,
 }
-
-/// Which kind of watch a row describes, without its payload: `list`'s `reaction`, which says why a
-/// `mint` row's fire columns are empty. Its word is the one [`WireReaction`] is tagged with, as
-/// `tests::the_pinned_blocks_say_every_state_and_reaction_in_its_word` pins.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WireReactionKind {
-    Spawn,
-    Mint,
-}
-
-specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
 
 /// How a watch's last run ended, and when its last command completed: how many commands it handed
-/// out, and beside them the failures among them, where any failed. A spawn row's `last_run` on `show`
-/// and `list` ([`WireReaction::Spawn`], [`ListRow`]).
+/// out, and beside them the failures among them, where any failed. The `last_run` of a watch that
+/// runs actions, on `show` and `list` ([`WireReaction::Spawn`], [`ListRow`]).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastRun {
     pub(crate) at: WireTime,
@@ -425,39 +396,59 @@ pub(crate) struct WireLastRun {
     pub(crate) failures: Option<Failures>,
 }
 
-/// The `absorb` windows across a template's matches: how many, and the one that ends last. A mint
-/// row's `minted_absorbing` ([`WireReaction::Mint`]), beside the `minted_live` that bounds `armed`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireMintedAbsorbing {
-    /// Matches whose watch tells of a window.
-    pub(crate) armed: usize,
-    /// The window that ends last, its keys inline beside `armed`.
+/// A `[[watch]]` in the file's keys, each as it runs: one the file leaves out at its default, a list
+/// of globs sorted, each once, `recursive = false` as the one level of `max_depth` it is, and a
+/// duration in milliseconds. A match's is its dynamic watch's.
+///
+/// Each conditional its `actions` nest is two levels of JSON, and a client's reader takes 128: past
+/// some sixty deep, the answer cannot be read.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct WireBlock {
+    /// Its path, or its pattern whole.
+    pub(crate) path: String,
+    pub(crate) scope: EffectScope,
+    pub(crate) events: ClassSet,
     #[serde(flatten)]
-    pub(crate) last: AbsorbAccount,
+    pub(crate) scan: SubtreeScan,
+    pub(crate) settle_ms: u64,
+    pub(crate) max_settle_ms: u64,
+    pub(crate) actions: Arc<[Action]>,
 }
+
+/// Which kind of watch a row describes, without its payload: `list`'s `reaction`, which says why a
+/// `mint` row's fire columns are empty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WireReactionKind {
+    Spawn,
+    Mint,
+}
+
+specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
 
 #[cfg(test)]
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        WatchDetails, WireConfigWatch, WireErrorCode, WireLastRefusal, WireLastReload, WireLastRun,
-        WireMintedAbsorbing, WireReaction, WireReactionKind, WireRequest,
+        WatchDetails, WatchStatus, WireBlock, WireConfigWatch, WireErrorCode, WireLastRefusal,
+        WireLastReload, WireLastRun, WireMatchesAbsorb, WireReaction, WireReactionKind,
+        WireRequest, WireWatchKind,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
     use compact_str::CompactString;
     use serde_json::{Value, json};
-    use specter_core::testkit::watch_name;
+    use specter_core::testkit::{exec, globs, watch_name};
     use specter_core::{
-        AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, ConfigRefusal, DiagnosticTag,
-        EffectScope, Failures, Holder, LossyPath, ReloadTrigger, Sample, ScopeAccount,
-        StateAccount, StateLabel, Termination, UnwatchableKind, UnwatchedAccount, WindowAccount,
-        WindowTrigger,
+        AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, ConfigRefusal, DiagnosticTag,
+        EffectScope, ExecAction, Failures, Holder, LossyPath, MultiStage, ReloadTrigger, Sample,
+        ScopeAccount, StateAccount, StateLabel, SubtreeScan, Termination, UnwatchableKind,
+        UnwatchedAccount, WindowAccount, WindowTrigger,
     };
     use std::ffi::OsStr;
     use std::num::NonZeroU32;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+    use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// Each shape a request takes crosses the wire as the JSON its row spells, in the bytes a client
@@ -551,13 +542,15 @@ mod tests {
 
     /// Each shape an answer takes crosses the wire as the JSON its row spells, in the bytes the
     /// daemon frames, and what a client's strict read takes from those bytes writes them again: no
-    /// shape fails to serialize, and none reads back as another.
+    /// shape fails to serialize, none writes a key twice, and none reads back as another.
     #[test]
     fn an_answer_crosses_the_wire_and_back_as_its_row() {
         for (answer, json) in answers() {
             let bytes = encode_line(&answer);
             let written: Value = serde_json::from_slice(&bytes).expect("an answer is JSON");
             assert_eq!(written, json, "{answer:?}");
+            // A `Value` keeps one of a key two flattened parts write, and says it in fewer bytes.
+            assert_eq!(written.to_string().len() + 1, bytes.len(), "{answer:?}");
             let read: ResponsePayload = parse_strict(&bytes).expect("a client reads it");
             assert_eq!(str::from_utf8(&encode_line(&read)), str::from_utf8(&bytes));
         }
@@ -577,48 +570,60 @@ mod tests {
         assert_eq!(rows, WireErrorCode::ALL.map(WireErrorCode::as_str));
     }
 
-    /// A watch's block says its state in its label's word and its reaction in its kind's word, the
-    /// words `list` says them in, and the rows show every state and every reaction: one with no row
-    /// fails here.
+    /// A watch's answer says its state in its label's word, the word `list` says it in, and the rows
+    /// show every state: one with no row fails here.
     #[test]
-    fn the_pinned_blocks_say_every_state_and_reaction_in_its_word() {
+    fn the_pinned_answers_say_every_state_in_its_word() {
         let mut labels = Vec::new();
-        let mut kinds = Vec::new();
         for (answer, json) in answers() {
-            let ResponsePayload::Show(ShowResponse::Active(details)) = answer else { continue };
+            let ResponsePayload::Show(ShowResponse {
+                status: WatchStatus::Attached(details), ..
+            }) = answer
+            else {
+                continue;
+            };
             let label = details.state.label();
             assert_eq!(json["state"], label.as_str(), "{json}");
             labels.push(label);
-            let kind = details.reaction.kind();
-            assert_eq!(json["reaction"], kind.as_str(), "{json}");
-            kinds.push(kind);
         }
         for label in StateLabel::ALL {
             assert!(labels.contains(&label), "no row shows a watch {label}");
         }
-        for kind in WireReactionKind::ALL {
-            assert!(kinds.contains(&kind), "no row shows a watch whose reaction is {kind}");
-        }
     }
 
-    /// A cross-variant stray key — a `mint` payload key on a `spawn` row — fails the strict boundary
-    /// parse. Serde's flatten machinery silently ignores keys the matched variant doesn't consume
-    /// (the deny-unknown-fields gap `parse_strict` exists to close), so the round-trip walk is the
-    /// only wall against a daemon emitting, or an operator script forging, a chimera row.
+    /// A client refuses an answer to `show` that its types do not hold: a key they lack, as one of
+    /// another kind of watch is, however deep its actions nest; and what no config makes, a pipe of
+    /// one stage, an action of no kind, an argument or a glob that is none. Serde passes over a key
+    /// where a type is flattened or reads under no tag, so the walk of [`parse_strict`] is all that
+    /// holds the first.
     #[test]
-    fn watch_details_cross_variant_key_caught_at_boundary() {
-        let (_, mut block) = answers()
+    fn a_show_answer_its_types_do_not_hold_is_refused() {
+        let (_, whole) = answers()
             .into_iter()
-            .find(|(_, json)| json["reaction"] == "spawn")
-            .expect("a row shows a watch that runs actions");
-        block["minted_live"] = Value::from(3);
-        let bytes = serde_json::to_vec(&block).expect("JSON");
-        let error = parse_strict::<ResponsePayload>(&bytes)
-            .expect_err("strict parse rejects cross-variant key");
-        assert!(
-            error.to_string().contains("unknown field `minted_live`"),
-            "rejection names the stray key; got {error}",
-        );
+            .find(|(_, json)| json["max_depth"].is_u64())
+            .expect("a row's block writes every key");
+        let stage = || json!({"exec": ["tar"], "timeout_ms": 1});
+        let no_action = "data did not match any variant of untagged enum Action";
+        for (object, key, value, why) in [
+            ("", "matches", json!(3), "unknown field `matches` at ``"),
+            ("/actions/0", "stray", json!(1), "unknown field `stray` at `.actions[0]`"),
+            (
+                "/actions/1/then/0/pipe/1",
+                "stray",
+                json!(1),
+                "unknown field `stray` at `.actions[1].then[0].pipe[1]`",
+            ),
+            ("/actions/1/then/0", "pipe", json!([stage()]), no_action),
+            ("", "actions", json!([{"run": ["tar"]}]), no_action),
+            ("/actions/0", "exec", json!(["${specter.paht}"]), no_action),
+            ("", "include", json!(["[bad"]), "is no glob: unclosed character class; missing ']'"),
+        ] {
+            let mut forged = whole.clone();
+            forged.pointer_mut(object).expect("the answer holds the object")[key] = value;
+            let refusal = parse_strict::<ResponsePayload>(forged.to_string().as_bytes())
+                .expect_err("the strict read refuses it");
+            assert_eq!(refusal.to_string(), why, "{object}/{key}");
+        }
     }
 
     /// Each shape a request takes, beside the JSON a client writes for it: a verb a row, in the order
@@ -661,10 +666,10 @@ mod tests {
     /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
     /// the order its type declares its variants in. A `status` row is a daemon's that never reloaded
     /// and watches its config file, but for what the row sets: a reload; each other state of that
-    /// watch; the file refused, read or not. A block's rows are one watch's, which runs actions and
-    /// never fired, but for what each row sets, in the order the block declares its fields: each
-    /// state; what holds no kernel watch; a run; a dynamic watch. Every path ends in a byte that is
-    /// not UTF-8, which the answer says as U+FFFD.
+    /// watch; the file refused, read or not. A `show` row is a static watch's that never fired, its
+    /// block bare, but for what the row sets: each state; what holds no kernel watch; a run; each
+    /// other kind of watch; one that is off; a block that writes every key. Every path ends in a
+    /// byte that is not UTF-8, which the answer says as U+FFFD, but for a block's, which is text.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -674,26 +679,34 @@ mod tests {
         let at = |secs| WireTime::from(UNIX_EPOCH + Duration::from_secs(secs));
         let commands = NonZeroU32::new(4).expect("four");
         let details = |state| WatchDetails {
-            name: watch_name("foo"),
             state,
             anchor: path(b"/srv/app\xff"),
             unwatched: UnwatchedAccount { unannounced: ClassSet::EMPTY, entries: paths(0, &[]) },
-            settle_ms: 500,
-            max_settle_ms: 3_600_000,
             reaction: WireReaction::Spawn {
-                scope: EffectScope::SubtreeRoot,
-                events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                program: vec![],
                 last_fired_at: None,
                 last_run: None,
                 fire_count: 0,
-                dedup_suppressed_count: 0,
-                absorb: None,
+                suppressed_count: 0,
                 absorb_count: 0,
+                absorb: None,
             },
         };
         let idle = || StateAccount::Idle { left_unread: None };
-        let answer = |details| ResponsePayload::Show(ShowResponse::Active(Box::new(details)));
+        let watched = |details| ShowResponse {
+            name: watch_name("foo"),
+            watch_kind: WireWatchKind::Static,
+            status: WatchStatus::Attached(Box::new(details)),
+            block: WireBlock {
+                path: "/srv/app".to_owned(),
+                scope: EffectScope::SubtreeRoot,
+                events: ClassSet::DEFAULT_SUBTREE_ROOT,
+                scan: SubtreeScan::default(),
+                settle_ms: 500,
+                max_settle_ms: 3_600_000,
+                actions: Arc::default(),
+            },
+        };
+        let show = |details| ResponsePayload::Show(watched(details));
         let opening =
             |opened_by, opened_path| Some(WindowAccount { quiet_ms: 37, opened_by, opened_path });
         let burst =
@@ -733,6 +746,9 @@ mod tests {
             reaction: Some(reaction),
             disabled: None,
         };
+        let due = |argv: &[&str]| ExecAction { timeout: Duration::from_secs(90), ..exec(argv) };
+        let pipe = MultiStage::new(vec![due(&["tar"]), due(&["ssh", "it's \"x\"\n"])]);
+        let pipe = pipe.expect("two stages");
         vec![
             (ResponsePayload::Ok, json!({"kind": "ok"})),
             (status(fresh()), status_answer(json!({}))),
@@ -869,19 +885,19 @@ mod tests {
                     },
                 ]}),
             ),
-            (answer(details(idle())), block(json!({"state": "idle", "left_unread": null}))),
+            (show(details(idle())), attached_answer(json!({"state": "idle", "left_unread": null}))),
             (
-                answer(details(StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) })),
-                block(json!({"state": "idle", "left_unread": {"of": "whole"}})),
+                show(details(StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) })),
+                attached_answer(json!({"state": "idle", "left_unread": {"of": "whole"}})),
             ),
             (
-                answer(details(StateAccount::Idle {
+                show(details(StateAccount::Idle {
                     left_unread: Some(ScopeAccount::Paths(paths(
                         5,
                         &[b"/w/a\xff", b"/w/b\xff", b"/w/c\xff"],
                     ))),
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "idle",
                     "left_unread": {
                         "of": "paths", "count": 5,
@@ -890,44 +906,44 @@ mod tests {
                 })),
             ),
             (
-                answer(details(StateAccount::Parked { resumes_at: None })),
-                block(json!({"state": "parked", "resumes_at": null})),
+                show(details(StateAccount::Parked { resumes_at: None })),
+                attached_answer(json!({"state": "parked", "resumes_at": null})),
             ),
             (
-                answer(details(StateAccount::Parked { resumes_at: Some(path(b"/srv\xff")) })),
-                block(json!({"state": "parked", "resumes_at": "/srv\u{fffd}"})),
+                show(details(StateAccount::Parked { resumes_at: Some(path(b"/srv\xff")) })),
+                attached_answer(json!({"state": "parked", "resumes_at": "/srv\u{fffd}"})),
             ),
             (
-                answer(details(StateAccount::Pending {
+                show(details(StateAccount::Pending {
                     awaits: "incoming".into(),
                     under: path(b"/srv/data\xff"),
                     unwatchable: None,
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "pending", "awaits": "incoming", "under": "/srv/data\u{fffd}",
                     "unwatchable": null,
                 })),
             ),
             (
-                answer(details(StateAccount::Pending {
+                show(details(StateAccount::Pending {
                     awaits: "incoming".into(),
                     under: path(b"/srv/data\xff"),
                     unwatchable: Some(UnwatchableKind::Symlink),
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "pending", "awaits": "incoming", "under": "/srv/data\u{fffd}",
                     "unwatchable": "symlink",
                 })),
             ),
             (
-                answer(details(StateAccount::Batching {
+                show(details(StateAccount::Batching {
                     burst: burst(
                         opening(WindowTrigger::Event, Some(path(b"/srv/media/new\xff"))),
                         paths(4, &[b"/w/p\xff"]),
                     ),
                     reads_in_ms: 163,
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "batching", "quiet_ms": 37, "opened_by": "event",
                     "opened_path": "/srv/media/new\u{fffd}", "window_ms": 200,
                     "deadline_in_ms": 9_000, "unread": {"count": 4, "first": ["/w/p\u{fffd}"]},
@@ -935,28 +951,28 @@ mod tests {
                 })),
             ),
             (
-                answer(details(StateAccount::Batching {
+                show(details(StateAccount::Batching {
                     burst: burst(None, paths(0, &[])),
                     reads_in_ms: 0,
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "batching", "window_ms": 200, "deadline_in_ms": 9_000,
                     "unread": {"count": 0, "first": []}, "reads_in_ms": 0,
                 })),
             ),
             (
-                answer(details(StateAccount::Verifying {
+                show(details(StateAccount::Verifying {
                     burst: burst(opening(WindowTrigger::Surprise, None), paths(0, &[])),
                     read_ms: 3_456,
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "verifying", "quiet_ms": 37, "opened_by": "surprise",
                     "opened_path": null, "window_ms": 200, "deadline_in_ms": 9_000,
                     "unread": {"count": 0, "first": []}, "read_ms": 3_456,
                 })),
             ),
             (
-                answer(details(StateAccount::Draining {
+                show(details(StateAccount::Draining {
                     burst: burst(None, paths(0, &[])),
                     held_by: Sample {
                         count: 1_000,
@@ -966,29 +982,29 @@ mod tests {
                         ],
                     },
                 })),
-                block(json!({
+                attached_answer(json!({
                     "state": "draining", "window_ms": 200, "deadline_in_ms": 9_000,
                     "unread": {"count": 0, "first": []},
                     "held_by": {"count": 1_000, "first": [{"watch": "inner"}, {"removed": "old"}]},
                 })),
             ),
             (
-                answer(details(StateAccount::Awaiting { commands, ended: 2 })),
-                block(json!({"state": "awaiting", "commands": 4, "ended": 2})),
+                show(details(StateAccount::Awaiting { commands, ended: 2 })),
+                attached_answer(json!({"state": "awaiting", "commands": 4, "ended": 2})),
             ),
             (
-                answer(details(StateAccount::Rebasing { read_ms: 12 })),
-                block(json!({"state": "rebasing", "read_ms": 12})),
+                show(details(StateAccount::Rebasing { read_ms: 12 })),
+                attached_answer(json!({"state": "rebasing", "read_ms": 12})),
             ),
             (
-                answer(WatchDetails {
+                show(WatchDetails {
                     unwatched: UnwatchedAccount {
                         unannounced: ClassSet::CONTENT,
                         entries: paths(181, &[b"/w/d219\xff", b"/w/d220\xff", b"/w/d221\xff"]),
                     },
                     ..details(idle())
                 }),
-                block(json!({
+                attached_answer(json!({
                     "state": "idle", "left_unread": null,
                     "unwatched": {
                         "unannounced": ["content"], "count": 181,
@@ -997,11 +1013,8 @@ mod tests {
                 })),
             ),
             (
-                answer(WatchDetails {
+                show(WatchDetails {
                     reaction: WireReaction::Spawn {
-                        scope: EffectScope::SubtreeRoot,
-                        events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                        program: vec!["exec [\"true\"] (timeout 4h)".to_string()],
                         last_fired_at: Some(at(60)),
                         last_run: Some(WireLastRun {
                             at: at(65),
@@ -1012,95 +1025,128 @@ mod tests {
                             }),
                         }),
                         fire_count: 7,
-                        dedup_suppressed_count: 2,
+                        suppressed_count: 2,
+                        absorb_count: 1,
                         absorb: Some(AbsorbAccount {
                             left_ms: 28_000,
                             mode: AbsorbMode::PersistUntil,
                         }),
-                        absorb_count: 1,
                     },
                     ..details(idle())
                 }),
-                block(json!({
+                attached_answer(json!({
                     "state": "idle", "left_unread": null,
-                    "program": ["exec [\"true\"] (timeout 4h)"],
                     "last_fired_at": "1970-01-01T00:01:00Z",
                     "last_run": {
                         "at": "1970-01-01T00:01:05Z", "commands": 4,
                         "failed": 1, "last": {"kind": "exit", "code": 1},
                     },
-                    "fire_count": 7, "dedup_suppressed_count": 2,
+                    "fire_count": 7, "suppressed_count": 2, "absorb_count": 1,
                     "absorb": {"left_ms": 28_000, "mode": "persist_until"},
-                    "absorb_count": 1,
                 })),
             ),
             (
-                answer(WatchDetails {
-                    settle_ms: 150,
-                    max_settle_ms: 2_000,
-                    reaction: WireReaction::Mint {
-                        minted_settle_ms: 500,
-                        minted_max_settle_ms: 7_200_000,
-                        minted_scope: EffectScope::PerStableFile,
-                        minted_events: ClassSet::DEFAULT_PER_FILE,
-                        minted_program: vec!["exec [\"true\"] (timeout 4h)".to_string()],
-                        minted_live: 3,
-                        minted_absorbing: None,
-                    },
-                    ..details(idle())
+                ResponsePayload::Show(ShowResponse {
+                    watch_kind: WireWatchKind::Dynamic,
+                    ..watched(WatchDetails {
+                        reaction: WireReaction::Mint { matches: 3, absorb: None },
+                        ..details(idle())
+                    })
                 }),
-                json!({
-                    "kind": "show", "status": "active", "name": "foo",
-                    "state": "idle", "left_unread": null,
-                    "anchor": "/srv/app\u{fffd}",
+                show_answer(json!({
+                    "watch_kind": "dynamic", "status": "attached",
+                    "state": "idle", "left_unread": null, "anchor": "/srv/app\u{fffd}",
                     "unwatched": {"unannounced": [], "count": 0, "first": []},
-                    "settle_ms": 150, "max_settle_ms": 2_000, "reaction": "mint",
-                    "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
-                    "minted_scope": "per-stable-file",
-                    "minted_events": ["structure", "content", "metadata"],
-                    "minted_program": ["exec [\"true\"] (timeout 4h)"], "minted_live": 3,
-                    "minted_absorbing": null,
-                }),
+                    "matches": 3, "absorb": null,
+                })),
             ),
             (
-                answer(WatchDetails {
-                    settle_ms: 150,
-                    max_settle_ms: 2_000,
-                    reaction: WireReaction::Mint {
-                        minted_settle_ms: 500,
-                        minted_max_settle_ms: 7_200_000,
-                        minted_scope: EffectScope::PerStableFile,
-                        minted_events: ClassSet::DEFAULT_PER_FILE,
-                        minted_program: vec!["exec [\"true\"] (timeout 4h)".to_string()],
-                        minted_live: 3,
-                        minted_absorbing: Some(WireMintedAbsorbing {
-                            armed: 2,
-                            last: AbsorbAccount { left_ms: 0, mode: AbsorbMode::ConsumeOnFirst },
-                        }),
-                    },
-                    ..details(idle())
+                ResponsePayload::Show(ShowResponse {
+                    watch_kind: WireWatchKind::Dynamic,
+                    ..watched(WatchDetails {
+                        reaction: WireReaction::Mint {
+                            matches: 3,
+                            absorb: Some(WireMatchesAbsorb {
+                                armed: 2,
+                                last: AbsorbAccount {
+                                    left_ms: 0,
+                                    mode: AbsorbMode::ConsumeOnFirst,
+                                },
+                            }),
+                        },
+                        ..details(idle())
+                    })
                 }),
-                json!({
-                    "kind": "show", "status": "active", "name": "foo",
-                    "state": "idle", "left_unread": null,
-                    "anchor": "/srv/app\u{fffd}",
+                show_answer(json!({
+                    "watch_kind": "dynamic", "status": "attached",
+                    "state": "idle", "left_unread": null, "anchor": "/srv/app\u{fffd}",
                     "unwatched": {"unannounced": [], "count": 0, "first": []},
-                    "settle_ms": 150, "max_settle_ms": 2_000, "reaction": "mint",
-                    "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
-                    "minted_scope": "per-stable-file",
-                    "minted_events": ["structure", "content", "metadata"],
-                    "minted_program": ["exec [\"true\"] (timeout 4h)"], "minted_live": 3,
-                    "minted_absorbing": {
-                        "armed": 2, "left_ms": 0, "mode": "consume_on_first",
-                    },
-                }),
+                    "matches": 3,
+                    "absorb": {"armed": 2, "left_ms": 0, "mode": "consume_on_first"},
+                })),
             ),
             (
-                ResponsePayload::Show(ShowResponse::Disabled {
-                    name: watch_name("foo"),
-                    source: DisabledSource::Runtime,
+                ResponsePayload::Show(ShowResponse {
+                    name: watch_name("foo@/srv/app"),
+                    watch_kind: WireWatchKind::Match,
+                    ..watched(details(idle()))
                 }),
-                json!({"kind": "show", "status": "disabled", "name": "foo", "source": "runtime"}),
+                attached_answer(json!({
+                    "name": "foo@/srv/app", "watch_kind": "match",
+                    "state": "idle", "left_unread": null,
+                })),
+            ),
+            (
+                ResponsePayload::Show(ShowResponse {
+                    status: WatchStatus::Disabled { disabled: DisabledSource::Runtime },
+                    ..watched(details(idle()))
+                }),
+                show_answer(json!({"status": "disabled", "disabled": "runtime"})),
+            ),
+            (
+                ResponsePayload::Show(ShowResponse {
+                    block: WireBlock {
+                        path: "/srv/*/logs".to_owned(),
+                        scope: EffectScope::PerStableFile,
+                        events: ClassSet::DEFAULT_PER_FILE,
+                        scan: SubtreeScan {
+                            include: globs(["*.log", "*.gz"]),
+                            exclude: globs(["cache/**"]),
+                            hidden: true,
+                            max_depth: NonZeroU32::new(4),
+                        },
+                        settle_ms: 700,
+                        max_settle_ms: 600_000,
+                        actions: [
+                            Action::Exec(due(&["gzip", "${specter.path}"])),
+                            Action::Conditional {
+                                when: due(&["test", "-d", "out"]),
+                                then: [Action::Pipe(pipe)].into(),
+                                otherwise: [Action::Exec(due(&["mkdir", "out"]))].into(),
+                            },
+                        ]
+                        .into(),
+                    },
+                    ..watched(details(idle()))
+                }),
+                attached_answer(json!({
+                    "state": "idle", "left_unread": null,
+                    "path": "/srv/*/logs", "scope": "per-stable-file",
+                    "events": ["structure", "content", "metadata"],
+                    "include": ["*.gz", "*.log"], "exclude": ["cache/**"], "hidden": true,
+                    "max_depth": 4, "settle_ms": 700, "max_settle_ms": 600_000,
+                    "actions": [
+                        {"exec": ["gzip", "${specter.path}"], "timeout_ms": 90_000},
+                        {
+                            "when": {"exec": ["test", "-d", "out"], "timeout_ms": 90_000},
+                            "then": [{"pipe": [
+                                {"exec": ["tar"], "timeout_ms": 90_000},
+                                {"exec": ["ssh", "it's \"x\"\n"], "timeout_ms": 90_000},
+                            ]}],
+                            "else": [{"exec": ["mkdir", "out"], "timeout_ms": 90_000}],
+                        },
+                    ],
+                })),
             ),
             (
                 ResponsePayload::Err {
@@ -1115,8 +1161,7 @@ mod tests {
     /// `status`'s answer of a daemon that never reloaded, keeps no share of kernel watches and
     /// watches its config file, with `keys` set over it.
     fn status_answer(keys: Value) -> Value {
-        let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
-        let mut answer = json!({
+        let answer = json!({
             "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
             "reload_count": 0, "last_reload": null, "attached_count": 12, "watch_disabled_toml": 1,
             "watch_disabled_runtime": 2, "watch_active": 4, "discovery_attached": 5,
@@ -1124,28 +1169,39 @@ mod tests {
             "config_path": "/etc/specter.toml\u{fffd}", "config_watch": {"state": "watched"},
             "config_refused": null, "socket_path": "/run/specter.sock\u{fffd}",
         });
+        set(answer, keys)
+    }
+
+    /// `show`'s answer of the static watch `foo`, whose block is bare, with `keys`, its status among
+    /// them, set over it.
+    fn show_answer(keys: Value) -> Value {
+        let answer = json!({
+            "kind": "show", "name": "foo", "watch_kind": "static",
+            "path": "/srv/app", "scope": "subtree-root", "events": ["structure", "content"],
+            "include": [], "exclude": [], "hidden": false, "max_depth": null, "settle_ms": 500,
+            "max_settle_ms": 3_600_000, "actions": [],
+        });
+        set(answer, keys)
+    }
+
+    /// [`show_answer`]'s, of a watch that is on and never fired, with `keys`, its state's among them,
+    /// set over it.
+    fn attached_answer(keys: Value) -> Value {
+        let answer = show_answer(json!({
+            "status": "attached", "anchor": "/srv/app\u{fffd}",
+            "unwatched": {"unannounced": [], "count": 0, "first": []},
+            "last_fired_at": null, "last_run": null, "fire_count": 0, "suppressed_count": 0,
+            "absorb_count": 0, "absorb": null,
+        }));
+        set(answer, keys)
+    }
+
+    /// `answer` with each of `keys` set over it.
+    fn set(mut answer: Value, keys: Value) -> Value {
+        let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
         for (key, value) in keys {
             answer[key] = value;
         }
         answer
-    }
-
-    /// `show`'s block of the watch `foo`, which runs actions and never fired, with `keys`, its
-    /// state's among them, set over it.
-    fn block(keys: Value) -> Value {
-        let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
-        let mut block = json!({
-            "kind": "show", "status": "active", "name": "foo",
-            "anchor": "/srv/app\u{fffd}",
-            "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 500,
-            "reaction": "spawn", "scope": "subtree-root",
-            "max_settle_ms": 3_600_000, "events": ["structure", "content"], "program": [],
-            "last_fired_at": null, "last_run": null, "fire_count": 0,
-            "dedup_suppressed_count": 0, "absorb": null, "absorb_count": 0,
-        });
-        for (key, value) in keys {
-            block[key] = value;
-        }
-        block
     }
 }

@@ -14,11 +14,11 @@
 //! incoming JSON object against its own re-serialized form so a typoed operator JSON
 //! (`{"op":"subscribe","names":"build"}`) or a daemon-bug response carrying a stale field name
 //! reaches the caller as a parse error rather than silently dropping the value. The discipline lives
-//! here because internally-tagged enums ([`super::protocol::WireRequest`],
-//! [`super::protocol::ResponsePayload`], [`super::protocol::ShowResponse`]) cannot use serde derive's
-//! `deny_unknown_fields` — a long-standing serde-derive gap — so the gate is implemented at the wire
-//! boundary instead. A streamed [`super::wire::WireLine`] is read by its tag, through a parse of
-//! its own, which passes a key it does not know.
+//! here because serde derive's `deny_unknown_fields` serves neither an internally-tagged enum
+//! ([`super::protocol::WireRequest`], [`super::protocol::ResponsePayload`]) nor a struct that
+//! flattens its parts ([`super::protocol::ShowResponse`]) — a long-standing serde-derive gap — so
+//! the gate is implemented at the wire boundary instead. A streamed [`super::wire::WireLine`] is
+//! read by its tag, through a parse of its own, which passes a key it does not know.
 //!
 //! # Infallible serialization discipline
 //!
@@ -119,11 +119,12 @@ pub(crate) fn encode_line<T: InfallibleSerialize>(value: &T) -> Vec<u8> {
 /// Serde derive's `deny_unknown_fields` is incompatible with internally tagged enums (`#[serde(tag =
 /// "...")]`): the attribute either fails to generate the [`Deserialize`](serde::Deserialize) impl
 /// entirely (when placed on the enum) or treats the tag key itself as unknown on the inner variant
-/// payload's struct (when placed on the struct). The wire surface's three request/response carriers
-/// are all internally tagged, and the embedded structs ([`super::protocol::StatusResponse`], etc.)
-/// are reached as newtype variant payloads — so neither the enum nor its inner struct can carry the
-/// attribute. Round-trip validation sidesteps the derive gap by treating the derived `Serialize` as
-/// the schema, with no per-type attrs and no hand-maintained field whitelist.
+/// payload's struct (when placed on the struct). The request and the response are both internally
+/// tagged, and the embedded structs ([`super::protocol::StatusResponse`], etc.) are reached as
+/// newtype variant payloads — so neither the enum nor its inner struct can carry the attribute; nor
+/// can a part that is flattened into one, as `show`'s are, for it is handed every key of the whole.
+/// Round-trip validation sidesteps the derive gap by treating the derived `Serialize` as the schema,
+/// with no per-type attrs and no hand-maintained field whitelist.
 ///
 /// # Cost
 ///

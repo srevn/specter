@@ -310,7 +310,7 @@ struct Daemon {
 struct Shown {
     state: String,
     fire_count: u64,
-    dedup_suppressed_count: u64,
+    suppressed_count: u64,
 }
 
 impl Shown {
@@ -450,9 +450,9 @@ impl Daemon {
         }
         for watch in &self.sandbox.watches {
             let who = if named { format!(" {}", watch.name) } else { String::new() };
-            let Shown { state, fire_count, dedup_suppressed_count } =
+            let Shown { state, fire_count, suppressed_count } =
                 self.until(watch.name, Shown::rests);
-            let suppressed = match dedup_suppressed_count {
+            let suppressed = match suppressed_count {
                 0 => String::new(),
                 n => format!("; suppressed {n}"),
             };
