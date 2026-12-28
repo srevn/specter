@@ -295,7 +295,9 @@ pub(crate) enum ShowResponse {
 }
 
 /// A request cannot fail to serialize: a verb's word, a name and a tag are a `serialize_str`, a
-/// duration a `serialize_u64`, and no field uses a `serialize_with` adapter that could fail.
+/// duration a `serialize_u64`, and no field uses a `serialize_with` adapter that could fail. Every
+/// shape a request takes is a pinned row, which `a_request_crosses_the_wire_and_back_as_its_row`
+/// writes through [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireRequest {}
 
 /// An answer cannot fail to serialize: a string it carries — a time, a word, a name — is a
@@ -458,91 +460,50 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
-    /// `WireRequest` deserializes the unit-shaped verbs, the name-bearing struct variants, and the
-    /// absent-name and absent-tags forms of Subscribe. `#[serde(default)]` on `Subscribe.name` and
-    /// `Subscribe.tags` is the load-bearing detail — a missing field yields `None` or no tag, not
-    /// parse failure. A tag of no line is refused with every tag.
+    /// Each shape a request takes crosses the wire as the JSON its row spells, in the bytes a client
+    /// frames, and what the daemon's strict read takes from those bytes writes them again: no shape
+    /// fails to serialize, and none reads back as another.
     #[test]
-    fn wire_request_parses_unit_and_struct_variants() {
-        let parsed: WireRequest = serde_json::from_str(r#"{"op":"status"}"#).unwrap();
-        assert!(matches!(parsed, WireRequest::Status));
-
-        let parsed: WireRequest = serde_json::from_str(r#"{"op":"show","name":"foo"}"#).unwrap();
-        match parsed {
-            WireRequest::Show { name } => assert_eq!(name.as_str(), "foo"),
-            other => panic!("expected Show, got {other:?}"),
+    fn a_request_crosses_the_wire_and_back_as_its_row() {
+        for (request, json) in requests() {
+            let bytes = encode_line(&request);
+            let written: Value = serde_json::from_slice(&bytes).expect("a request is JSON");
+            assert_eq!(written, json, "{request:?}");
+            let read: WireRequest = parse_strict(&bytes).expect("the daemon reads it");
+            assert_eq!(str::from_utf8(&encode_line(&read)), str::from_utf8(&bytes));
         }
+    }
 
-        let parsed: WireRequest = serde_json::from_str(r#"{"op":"subscribe"}"#).unwrap();
-        match parsed {
-            WireRequest::Subscribe { name, tags } => {
-                assert_eq!(name, None);
-                assert_eq!(tags, [] as [DiagnosticTag; 0], "no tag holds the stream to none");
-            }
-            other => panic!("expected Subscribe(None), got {other:?}"),
+    /// A client of the socket's own may leave out a key that holds none: an `absorb` of no duration
+    /// and a stream of every line read as the binary's client writes them.
+    #[test]
+    fn a_request_may_leave_out_a_key_that_holds_none() {
+        for (short, whole) in [
+            (
+                json!({"op": "absorb", "name": "build"}),
+                json!({"op": "absorb", "name": "build", "duration_ms": null}),
+            ),
+            (json!({"op": "subscribe"}), json!({"op": "subscribe", "name": null, "tags": []})),
+        ] {
+            let read: WireRequest =
+                parse_strict(short.to_string().as_bytes()).expect("the daemon reads it");
+            assert_eq!(serde_json::to_value(&read).expect("a request is JSON"), whole);
         }
+    }
 
-        let parsed: WireRequest = serde_json::from_str(
-            r#"{"op":"subscribe","name":"foo","tags":["watch_fired","watch_detached"]}"#,
-        )
-        .unwrap();
-        match parsed {
-            WireRequest::Subscribe { name, tags } => {
-                assert_eq!(name.as_deref(), Some("foo"));
-                assert_eq!(tags, [DiagnosticTag::WatchFired, DiagnosticTag::WatchDetached]);
-            }
-            other => panic!("expected Subscribe(Some), got {other:?}"),
-        }
+    /// An `op` no verb has, and a tag no line has, fail the parse: the wire surface refuses to
+    /// silently match nothing. The refusal of a tag names every tag there is.
+    #[test]
+    fn wire_request_rejects_an_unknown_op_or_tag() {
+        assert!(serde_json::from_str::<WireRequest>(r#"{"op":"sub_fire"}"#).is_err());
+        assert!(serde_json::from_str::<WireRequest>(r#"{"op":"STATUS"}"#).is_err());
+        assert!(serde_json::from_str::<WireRequest>(r"{}").is_err());
 
         let refusal =
             serde_json::from_str::<WireRequest>(r#"{"op":"subscribe","tags":["_missed"]}"#)
                 .expect_err("the marker's word is no line's tag")
                 .to_string();
         assert!(refusal.contains("`_missed`") && refusal.contains("`watch_fired`"), "{refusal}");
-    }
-
-    /// `WireRequest::Absorb` round-trips through serde with both the absent and present
-    /// `duration_ms`. `#[serde(default)]` on `duration_ms` is the load-bearing detail — a bare
-    /// `{"op":"absorb","name":"foo"}` parses with `duration_ms: None` (the engine's consume-on-first
-    /// default), and an explicit `Some(n)` survives the serialize→deserialize cycle.
-    #[test]
-    fn wire_request_absorb_round_trips_optional_duration() {
-        // Absent duration_ms ⇒ None (serde default).
-        let parsed: WireRequest = serde_json::from_str(r#"{"op":"absorb","name":"foo"}"#).unwrap();
-        match &parsed {
-            WireRequest::Absorb { name, duration_ms } => {
-                assert_eq!(name.as_str(), "foo");
-                assert_eq!(*duration_ms, None, "omitted duration_ms ⇒ None");
-            }
-            other => panic!("expected Absorb, got {other:?}"),
-        }
-        let again = serde_json::to_string(&parsed).unwrap();
-        let reparsed: WireRequest = serde_json::from_str(&again).unwrap();
-        assert!(matches!(reparsed, WireRequest::Absorb { duration_ms: None, .. }));
-
-        // Explicit duration_ms ⇒ Some(n), preserved across the cycle.
-        let some = WireRequest::Absorb {
-            name: CompactString::const_new("bar"),
-            duration_ms: Some(30_000),
-        };
-        let json = serde_json::to_string(&some).unwrap();
-        let back: WireRequest = serde_json::from_str(&json).unwrap();
-        match back {
-            WireRequest::Absorb { name, duration_ms } => {
-                assert_eq!(name.as_str(), "bar");
-                assert_eq!(duration_ms, Some(30_000));
-            }
-            other => panic!("expected Absorb, got {other:?}"),
-        }
-    }
-
-    /// A typoed `op` is a parse failure — the wire surface refuses to silently match nothing. Catches
-    /// operator typos (e.g. `sub_fire` for `status`) at the daemon boundary.
-    #[test]
-    fn wire_request_rejects_unknown_op() {
-        assert!(serde_json::from_str::<WireRequest>(r#"{"op":"sub_fire"}"#).is_err());
-        assert!(serde_json::from_str::<WireRequest>(r#"{"op":"STATUS"}"#).is_err());
-        assert!(serde_json::from_str::<WireRequest>(r"{}").is_err());
     }
 
     /// `parse_strict` rejects a typoed payload field on a struct variant — the bug class the boundary
@@ -658,6 +619,39 @@ mod tests {
             error.to_string().contains("unknown field `minted_live`"),
             "rejection names the stray key; got {error}",
         );
+    }
+
+    /// Each shape a request takes, beside the JSON a client writes for it: a verb a row, in the order
+    /// its type declares them in, and a second where a key may hold none.
+    fn requests() -> Vec<(WireRequest, Value)> {
+        let name = || CompactString::const_new("build");
+        let tags = || vec![DiagnosticTag::WatchFired, DiagnosticTag::WatchDetached];
+        vec![
+            (WireRequest::Status, json!({"op": "status"})),
+            (WireRequest::List, json!({"op": "list"})),
+            (WireRequest::Show { name: name() }, json!({"op": "show", "name": "build"})),
+            (WireRequest::Disable { name: name() }, json!({"op": "disable", "name": "build"})),
+            (WireRequest::Enable { name: name() }, json!({"op": "enable", "name": "build"})),
+            (
+                WireRequest::Absorb { name: name(), duration_ms: Some(30_000) },
+                json!({"op": "absorb", "name": "build", "duration_ms": 30_000}),
+            ),
+            (
+                WireRequest::Absorb { name: name(), duration_ms: None },
+                json!({"op": "absorb", "name": "build", "duration_ms": null}),
+            ),
+            (WireRequest::Reload, json!({"op": "reload"})),
+            (
+                WireRequest::Subscribe { name: Some(name()), tags: tags() },
+                json!({
+                    "op": "subscribe", "name": "build", "tags": ["watch_fired", "watch_detached"],
+                }),
+            ),
+            (
+                WireRequest::Subscribe { name: None, tags: vec![] },
+                json!({"op": "subscribe", "name": null, "tags": []}),
+            ),
+        ]
     }
 
     /// Each shape an answer takes, beside the JSON the daemon writes for it.
