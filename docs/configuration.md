@@ -57,9 +57,9 @@ and a unit up to hours, and may chain: `500ms`, `30s`, `1m30s`,
 
 A symlink on the way is followed as the daemon starts and at each reload,
 whether or not what it names is there. Where the path then leads is the
-watch's anchor, which `list` and `show` name. After changing a symlink,
-reload: the watch stands at the new place, and starts from the tree it
-finds there.
+watch's anchor, which `show` names where the path does not say it. After
+changing a symlink, reload: the watch stands at the new place, and starts
+from the tree it finds there.
 
 A path that cannot be looked up — a directory on the way may not be
 searched, or a file or a looping symlink stands where a directory should —
@@ -116,7 +116,7 @@ to the attributes of a directory, a symlink or a special file.
 **A change of attributes alone runs nothing.** What a read compares is a
 file's size, its modification time and which file it is: a change of
 permissions, owner or extended attributes wakes a `metadata` watch,
-finds the tree as it was, and counts as suppressed (`DEDUP_SUPPRESSED`).
+finds the tree as it was, and counts as suppressed (`SUPPRESSED`).
 
 The platforms differ:
 

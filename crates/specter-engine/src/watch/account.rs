@@ -10,8 +10,8 @@ use crate::watch::state::{
 };
 use specter_core::{
     AbsorbAccount, BurstAccount, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount,
-    SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchName, WatchRequest,
-    WindowAccount, millis,
+    StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchName, WatchRequest, WindowAccount,
+    millis,
 };
 use std::convert::identity;
 use std::path::Path;
@@ -74,13 +74,6 @@ impl<'e> WatchAccount<'e> {
         self.engine.watches.request(self.watch)
     }
 
-    /// What its bursts are timed by: a match's is its dynamic watch's, and a dynamic watch's its
-    /// walk's.
-    #[must_use]
-    pub fn settle_spec(self) -> SettleSpec {
-        self.engine.watches.settle_spec(self.watch)
-    }
-
     /// Its state by its word alone: [`Self::state`] without what it waits for.
     #[must_use]
     pub const fn label(self) -> StateLabel {
@@ -118,7 +111,7 @@ impl<'e> WatchAccount<'e> {
             AnchorState::Held(held) => match held.burst() {
                 None => StateAccount::Idle { left_unread: left_unread(held.debt().owed()) },
                 Some(ActiveBurst::PreFire(burst)) => {
-                    let settle = self.settle_spec().settle;
+                    let settle = self.engine.watches.settle_spec(self.watch).settle;
                     let account = burst_account(burst, held.debt(), settle, now);
                     match burst.phase() {
                         PreFirePhase::Batching { until } => {

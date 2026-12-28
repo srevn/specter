@@ -21,7 +21,9 @@
 //! nothing here is part of a published API surface.
 
 use std::fmt::{self, Display, Write as _};
+use std::time::Duration;
 
+use specter_config::DisplayDuration;
 use specter_core::UnwatchableKind;
 
 use self::style::{PadRight, Styler};
@@ -92,6 +94,11 @@ impl fmt::Write for EscapeWriter<'_, '_> {
             _ => self.0.write_char(character),
         })
     }
+}
+
+/// `millis`, a duration a `[[watch]]` set, in the grammar it is set in, exactly.
+const fn configured(millis: u64) -> DisplayDuration {
+    DisplayDuration(Duration::from_millis(millis))
 }
 
 /// A watch that is off, as a screen says it: by whose word.

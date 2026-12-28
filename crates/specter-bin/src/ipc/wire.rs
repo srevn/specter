@@ -320,7 +320,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 mod tests {
     use super::{MISSED, WireLevel, WireLine, WireTime};
     use crate::ipc::framing::encode_line;
-    use crate::ipc::protocol::{DisabledSource, WireErrorCode, WireReactionKind, WireWatchKind};
+    use crate::ipc::protocol::{DisabledSource, WireErrorCode, WireWatchKind};
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
@@ -560,10 +560,6 @@ mod tests {
                 (WireWatchKind::Match, "match"),
             ],
             WireWatchKind::ALL,
-        );
-        assert_words(
-            [(WireReactionKind::Spawn, "spawn"), (WireReactionKind::Mint, "mint")],
-            WireReactionKind::ALL,
         );
         assert_words(
             [

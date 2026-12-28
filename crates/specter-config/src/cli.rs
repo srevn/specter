@@ -186,7 +186,7 @@ pub struct ListArgs {
     #[arg(long, short = 'o', value_enum, default_value_t = OutputFormat::Human)]
     pub output: OutputFormat,
 
-    /// Include rarely-needed columns (dedup count, settle ms). Only affects `-o human`; `-o json`
+    /// Include rarely-needed columns (`SUPPRESSED`, `SETTLE`). Only affects `-o human`; `-o json`
     /// is always lossless.
     #[arg(long)]
     pub wide: bool,

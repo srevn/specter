@@ -252,46 +252,33 @@ pub(crate) struct ListResponse {
     pub(crate) rows: Vec<ListRow>,
 }
 
-/// One row in [`ListResponse`]. Fields scoped per row type:
+/// One row of [`ListResponse`]: what a watch's block says, on or off, and, of one the engine holds,
+/// how it stands and what its runs came to.
 ///
-/// - Attached `spawn` rows fill every field; `disabled` is `None`.
-/// - Attached `mint` rows (dynamic watches) carry `None` fire stats — a dynamic watch mints matches
-///   and never fires an Effect, so there is no history to report; the `reaction` discriminator
-///   attributes the n/a.
-/// - Runtime-disabled rows fill `name` + `disabled = Some(Runtime)`; engine-derived fields are `None`
-///   (the engine holds no watch by the name, so it has no state, anchor or counters).
-/// - TOML-disabled rows fill `name` + `disabled = Some(Toml)`; same reason.
-///
-/// `Option<u64>` on the counter columns over plain `u64 = 0` for missing rows makes "field doesn't
-/// apply" structural — JSON-schema generators distinguish "never fired" (`Some(0)`) from "cannot
-/// fire" / "not attached" (`None`, split by `reaction` / `disabled`).
+/// Every row has every key. A key with nothing to say of its watch is `null` and never `0`: no run
+/// of a dynamic watch is counted, for it runs nothing, and a watch that is off has no state.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ListRow {
     pub(crate) name: WatchName,
-    /// Eight-phase operator-display state. `None` for non-attached rows.
+    pub(crate) watch_kind: WireWatchKind,
+    /// Its state's word. `None` for a watch that is off.
     pub(crate) state: Option<StateLabel>,
-    /// Anchor path. `None` for non-attached rows (no watch, no resource).
-    pub(crate) anchor: Option<LossyPath>,
-    /// Wall-clock of the watch's last Effect emission. `None` for a never-fired watch, `mint` rows,
-    /// and non-attached rows.
-    pub(crate) last_fired_at: Option<WireTime>,
-    /// How the watch's last run ended, and when. `None` before a first run has ended, for `mint`
-    /// rows, and for non-attached rows.
-    pub(crate) last_run: Option<WireLastRun>,
-    /// Cumulative Effect emissions. `None` for `mint` rows and non-attached rows.
-    pub(crate) fire_count: Option<u64>,
-    /// Cumulative bursts that woke and owed no run, the view equal to the baseline. `None` for `mint`
-    /// rows and non-attached rows.
-    pub(crate) dedup_suppressed_count: Option<u64>,
-    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle_spec`]). `None` for
-    /// non-attached rows.
-    pub(crate) settle_ms: Option<u64>,
-    /// Which reaction kind this row's watch carries — `spawn` (runs its actions) or `mint` (a
-    /// discovery template; its row's fire-stat `None`s are structural, not "never fired"). `None`
-    /// for non-attached rows.
-    pub(crate) reaction: Option<WireReactionKind>,
-    /// Disable-source discriminator. `None` for attached rows.
+    /// By whose word it is off. `None` for one the engine holds.
     pub(crate) disabled: Option<DisabledSource>,
+    /// The path its block writes ([`WireBlock::path`]).
+    pub(crate) path: String,
+    /// The path it watches ([`WatchDetails::anchor`]).
+    pub(crate) anchor: Option<LossyPath>,
+    /// Wall-clock of the last Effect emission. `None` until the first fire.
+    pub(crate) last_fired_at: Option<WireTime>,
+    /// How the last run ended, and when. `None` until a first run has ended.
+    pub(crate) last_run: Option<WireLastRun>,
+    /// Cumulative Effect emissions.
+    pub(crate) fire_count: Option<u64>,
+    /// Cumulative bursts that woke and owed no run, the view equal to the baseline.
+    pub(crate) suppressed_count: Option<u64>,
+    /// The `settle` its block sets ([`WireBlock::settle_ms`]).
+    pub(crate) settle_ms: u64,
 }
 
 /// `specter show <name>` response: what the daemon knows of the watch, then its block, whole. A name
@@ -415,23 +402,12 @@ pub(crate) struct WireBlock {
     pub(crate) actions: Arc<[Action]>,
 }
 
-/// Which kind of watch a row describes, without its payload: `list`'s `reaction`, which says why a
-/// `mint` row's fire columns are empty.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WireReactionKind {
-    Spawn,
-    Mint,
-}
-
-specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
-
 #[cfg(test)]
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
         WatchDetails, WatchStatus, WireBlock, WireConfigWatch, WireErrorCode, WireLastRefusal,
-        WireLastReload, WireLastRun, WireMatchesAbsorb, WireReaction, WireReactionKind,
-        WireRequest, WireWatchKind,
+        WireLastReload, WireLastRun, WireMatchesAbsorb, WireReaction, WireRequest, WireWatchKind,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
@@ -734,17 +710,18 @@ mod tests {
             let refusals = Sample { count: 4, first: vec![ConfigRefusal { line, why }] };
             Some(WireLastRefusal { at: at(180), refusals })
         };
-        let attached = |name: &str, reaction| ListRow {
+        let row = |name: &str| ListRow {
             name: watch_name(name),
+            watch_kind: WireWatchKind::Static,
             state: Some(StateLabel::Batching),
+            disabled: None,
+            path: "/srv/app".to_owned(),
             anchor: Some(path(b"/srv/app\xff")),
             last_fired_at: Some(at(60)),
             last_run: Some(WireLastRun { at: at(65), commands, failures: None }),
             fire_count: Some(7),
-            dedup_suppressed_count: Some(2),
-            settle_ms: Some(500),
-            reaction: Some(reaction),
-            disabled: None,
+            suppressed_count: Some(2),
+            settle_ms: 500,
         };
         let due = |argv: &[&str]| ExecAction { timeout: Duration::from_secs(90), ..exec(argv) };
         let pipe = MultiStage::new(vec![due(&["tar"]), due(&["ssh", "it's \"x\"\n"])]);
@@ -841,47 +818,32 @@ mod tests {
             (
                 ResponsePayload::List(ListResponse {
                     rows: vec![
-                        attached("build", WireReactionKind::Spawn),
+                        row("build"),
                         ListRow {
-                            last_fired_at: None,
-                            last_run: None,
-                            fire_count: None,
-                            dedup_suppressed_count: None,
-                            settle_ms: Some(150),
-                            ..attached("disc", WireReactionKind::Mint)
-                        },
-                        ListRow {
-                            name: watch_name("off"),
                             state: None,
+                            disabled: Some(DisabledSource::Runtime),
                             anchor: None,
                             last_fired_at: None,
                             last_run: None,
                             fire_count: None,
-                            dedup_suppressed_count: None,
-                            settle_ms: None,
-                            reaction: None,
-                            disabled: Some(DisabledSource::Runtime),
+                            suppressed_count: None,
+                            ..row("off")
                         },
                     ],
                 }),
                 json!({"kind": "list", "rows": [
                     {
-                        "name": "build", "state": "batching", "anchor": "/srv/app\u{fffd}",
+                        "name": "build", "watch_kind": "static", "state": "batching",
+                        "disabled": null, "path": "/srv/app", "anchor": "/srv/app\u{fffd}",
                         "last_fired_at": "1970-01-01T00:01:00Z",
                         "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
-                        "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
-                        "reaction": "spawn", "disabled": null,
+                        "fire_count": 7, "suppressed_count": 2, "settle_ms": 500,
                     },
                     {
-                        "name": "disc", "state": "batching", "anchor": "/srv/app\u{fffd}",
+                        "name": "off", "watch_kind": "static", "state": null,
+                        "disabled": "runtime", "path": "/srv/app", "anchor": null,
                         "last_fired_at": null, "last_run": null, "fire_count": null,
-                        "dedup_suppressed_count": null, "settle_ms": 150, "reaction": "mint",
-                        "disabled": null,
-                    },
-                    {
-                        "name": "off", "state": null, "anchor": null, "last_fired_at": null,
-                        "last_run": null, "fire_count": null, "dedup_suppressed_count": null,
-                        "settle_ms": null, "reaction": null, "disabled": "runtime",
+                        "suppressed_count": null, "settle_ms": 500,
                     },
                 ]}),
             ),

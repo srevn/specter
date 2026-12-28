@@ -23,8 +23,7 @@ match, each listed as `<name>@<path>`: what stands before a match's first
 `@` is its dynamic watch's name, on every screen and line. The verbs take
 the dynamic watch's own name and reach every match it holds when they are
 asked. A match's own name is refused by `disable`, `enable` and `absorb`, and
-taken by `show` and `wait`. On the wire a dynamic watch is its matches'
-*template*, and each match is *minted* by it.
+taken by `show` and `wait`.
 
 ## The socket
 
@@ -127,12 +126,30 @@ once, and answers with every mistake.
 
 ### `list`
 
-Every attached watch, each match of a dynamic watch as its own
-`<name>@<path>` row, and every runtime-disabled and TOML-disabled watch —
-one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
-`FIRES`, `LAST_RUN`, `REACTION`, `DISABLED` columns; `--wide` adds
-`DEDUP_SUPPRESSED`, `SETTLE`. [States](#states) says what each `STATE`
-means.
+Every watch the file declares, on or off, and each match of a dynamic one
+as its own `<name>@<path>` row: one row a name, alphabetically.
+
+```text
+$ specter list
+NAME              STATE            PATH         LAST_FIRED            FIRES  LAST_RUN  KIND
+────────────────  ───────────────  ───────────  ────────────────────  ─────  ────────  ───────
+build             batching         /srv/repo    2026-05-26T11:43:00Z  7      failed    static
+held              disabled (toml)  /srv/spool   -                     -      -         static
+logs              idle             /srv/*/logs  -                     -      -         dynamic
+logs@/srv/a/logs  awaiting         /srv/*/logs  2026-05-26T11:58:21Z  2      ok        match
+```
+
+`STATE` is what the watch is doing ([States](#states)), or, where it is off,
+by whose word:
+
+- `disabled (runtime)` — `specter disable`'s, whatever the file says: cleared
+  by `enable`, or by taking the block out of the file.
+- `disabled (toml)` — the file's own `enabled = false`: cleared by editing
+  the file.
+
+`PATH` is the `path` its block writes: for a dynamic watch and for each of
+its matches the pattern, a match's own place being in its name. Where a path
+through a symlink leads, [`show`](#show-name) says.
 
 `FIRES` counts the commands the watch handed out — one a run, or one a
 file for a per-file watch, however many `actions` it holds — and
@@ -141,20 +158,17 @@ they run. `LAST_RUN` is how the watch's last run ended: `ok` where none of
 its commands failed, `failed` where any did (`show` says how), and `-`
 before a run has ended.
 
-`DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
-settled as the watch last left it — its last successful run, an `absorb`,
-or the tree it started from — so nothing ran.
+`KIND` is `static`, `dynamic` or `match`. A dynamic watch runs nothing
+itself, so the columns of its runs stay `-`.
 
-`REACTION` is `spawn` for a watch or a match that runs actions, and `mint`
-for a dynamic watch's own row: it runs nothing itself, so its fire columns
-stay `-`.
+`--wide` adds `SUPPRESSED`, how many times a change woke the watch and its
+tree settled as the watch last left it — its last successful run, an
+`absorb`, or the tree it started from — so nothing ran; and `SETTLE`, the
+`settle` its block sets.
 
-A row's `DISABLED` column distinguishes the two disable sources:
-
-- `runtime` — operator ran `specter disable`; cleared by `enable` or by
-  removing the entry from TOML entirely.
-- `toml` — `[[watch]]` carries `enabled = false`; cleared by editing
-  TOML and reloading.
+Under `-o json` a row holds both, and its `anchor`, the place it watches,
+beside its `path`; `state` and `disabled` are two keys, and a key that has
+nothing to say of a watch is `null`.
 
 ### `show <name>`
 

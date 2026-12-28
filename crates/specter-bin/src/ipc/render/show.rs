@@ -23,7 +23,8 @@ use crate::ipc::protocol::{
 };
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{
-    continued_line, counted, disabled, label_cell, sample_lines, unwatchable_kind, value_line,
+    configured, continued_line, counted, disabled, label_cell, sample_lines, unwatchable_kind,
+    value_line,
 };
 
 /// Render the response as one operator-readable screen into the caller's buffer. `styler` gates ANSI
@@ -244,11 +245,6 @@ fn holders(held_by: &Sample<Holder>) -> impl Display + '_ {
             unnamed => write!(formatter, " and {unnamed} more"),
         }
     })
-}
-
-/// `millis`, a duration a `[[watch]]` set, in the grammar it is set in, exactly.
-const fn configured(millis: u64) -> DisplayDuration {
-    DisplayDuration(Duration::from_millis(millis))
 }
 
 /// `millis`, a time the daemon measured, in the grammar a `[[watch]]` takes: milliseconds under a
