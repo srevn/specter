@@ -279,23 +279,34 @@ fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
 /// `protocol::StatusResponse`; a rename or removal on the daemon side surfaces as a deserialization
 /// failure at the integration boundary.
 ///
-/// The last reload's two keys are read apart, each `None` where the wire omits it: the daemon sends
-/// both after a reload and neither before one. A flattened `Option` of the pair would read a pair
-/// it cannot parse, a trigger word it lacks among them, as no reload at all.
+/// A key read into an `Option` is the exception: one the daemon no longer sends reads as `null`, so
+/// a test asks for its value.
 #[derive(Debug, Deserialize)]
 struct StatusResponseSnapshot {
     uptime_secs: u64,
     start_wall: String,
     reload_count: u64,
-    last_reload_at: Option<String>,
-    last_reload_via: Option<ReloadTriggerSnapshot>,
+    last_reload: Option<LastReloadSnapshot>,
     attached_count: usize,
     watch_disabled_toml: usize,
     watch_disabled_runtime: usize,
     watch_active: usize,
     discovery_attached: usize,
     config_path: PathBuf,
+    config_refused: Option<LastRefusalSnapshot>,
     socket_path: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+struct LastReloadSnapshot {
+    at: String,
+    via: ReloadTriggerSnapshot,
+}
+
+/// How many mistakes the last reload refused the config for.
+#[derive(Debug, Deserialize)]
+struct LastRefusalSnapshot {
+    count: usize,
 }
 
 /// Mirror of the `ReloadTrigger` words: a word no variant here spells fails the parse.

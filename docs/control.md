@@ -110,6 +110,19 @@ file, or a directory on its way, is not there;
 read its way to it; `(not watched: …)` under `--no-config-watch`, or where
 its path cannot be watched. SIGHUP and `specter reload` reload in each.
 
+`refused` stands under `config` while the last reload was refused,
+whatever asked for it: when, and what is wrong with the file, the first
+three mistakes and how many more:
+
+```text
+refused             2026-05-26T12:02:51Z (the running config stays)
+                    line 6: max_settle `1s` must be at least 2s, four times its settle
+                    line 9: name `build` is taken at line 2
+```
+
+It goes once a reload takes the file. `specter reload` reads the file at
+once, and answers with every mistake.
+
 ### `list`
 
 Every attached watch, each match of a dynamic watch as its own

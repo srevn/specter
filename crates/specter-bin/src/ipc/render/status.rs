@@ -13,30 +13,32 @@
 //! discovery           1 template
 //! kernel              205 watches of a share of 16349
 //! config              /etc/specter.toml (watched)
+//! refused             2026-05-23T11:44:35Z (the running config stays)
+//!                     line 3: path `x` must be absolute
 //! socket              /run/user/1000/specter.sock
 //! ```
 //!
 //! The title and labels paint [`style::LABEL`], the rule and the `·` separators [`style::DELIMITER`];
-//! values stay unstyled.
+//! values stay unstyled. `refused` is there where the last reload refused the config file.
 
-use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastReload};
+use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload};
 use crate::ipc::render::style::{self, Rule, Styler};
-use crate::ipc::render::{counted, label_cell, unwatchable_kind};
-use std::fmt::Write as _;
+use crate::ipc::render::{counted, escaped, label_cell, sample_lines, unwatchable_kind};
+use specter_core::ConfigRefusal;
+use std::fmt::{self, Display, Write as _};
 
 /// Render the status response as one operator-readable block.
 pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler) {
     out.reserve(512);
     let _ = writeln!(out, "{}", styler.paint(style::LABEL, "specter status"));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(61)));
-    let _ =
-        writeln!(out, "{}{}", label_cell(styler, "uptime"), format_uptime(response.uptime_secs));
+    let _ = writeln!(out, "{}{}", label_cell(styler, "uptime"), uptime(response.uptime_secs));
     let _ = writeln!(out, "{}{}", label_cell(styler, "started"), response.start_wall);
     let _ = writeln!(
         out,
         "{}{}",
         label_cell(styler, "reloads"),
-        format_reloads(response.reload_count, response.last_reload.as_ref()),
+        reloads(response.reload_count, response.last_reload.as_ref()),
     );
     // The `·` separators paint as siblings — counts and trailing text stay unstyled, so the line
     // reads identically when plain.
@@ -91,40 +93,49 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler
         }
     }
     out.push_str(")\n");
+    if let Some(WireLastRefusal { at, refusals }) = &response.config_refused {
+        let _ = writeln!(out, "{}{at} (the running config stays)", label_cell(styler, "refused"));
+        sample_lines(out, refusals.first.iter().map(refusal), refusals.unnamed());
+    }
     let _ = writeln!(out, "{}{}", label_cell(styler, "socket"), response.socket_path);
 }
 
-/// Format `uptime_secs` as `D:HH:MM:SS` (days drop if 0). At operator latency the resolution of
-/// "seconds since boot" is already enough; sub-second precision would be noise.
-fn format_uptime(uptime_secs: u64) -> String {
-    let secs = uptime_secs % 60;
-    let mins = (uptime_secs / 60) % 60;
-    let hours = (uptime_secs / 3600) % 24;
-    let days = uptime_secs / 86400;
-    if days > 0 {
-        format!("{days}d {hours:02}:{mins:02}:{secs:02}")
-    } else {
-        format!("{hours}:{mins:02}:{secs:02}")
-    }
+/// `secs` as `H:MM:SS`, behind their days where they make one: `1d 02:03:04`.
+fn uptime(secs: u64) -> impl Display {
+    fmt::from_fn(move |f| {
+        let (mins, hours, days) = (secs / 60, secs / 3_600, secs / 86_400);
+        match days {
+            0 => write!(f, "{hours}:{:02}:{:02}", mins % 60, secs % 60),
+            _ => write!(f, "{days}d {:02}:{:02}:{:02}", hours % 24, mins % 60, secs % 60),
+        }
+    })
 }
 
-/// Render the `reloads` line: count + (optionally) the most-recent reload pair. A daemon that has
-/// never reloaded shows just the count. The single [`WireLastReload`] makes the impossible
-/// `(Some(at), None)` product unrepresentable, so the match has two arms.
-fn format_reloads(count: u64, last: Option<&WireLastReload>) -> String {
-    match last {
-        Some(r) => format!("{count} (last {} via {})", r.at, r.via),
-        None => count.to_string(),
-    }
+/// How many reloads took the config file, and the last that did.
+fn reloads(count: u64, last: Option<&WireLastReload>) -> impl Display {
+    fmt::from_fn(move |f| match last {
+        Some(WireLastReload { at, via }) => write!(f, "{count} (last {at} via {via})"),
+        None => write!(f, "{count}"),
+    })
+}
+
+/// A mistake of the config file, behind the line it is written on where the file was read.
+fn refusal(ConfigRefusal { line, why }: &ConfigRefusal) -> impl Display {
+    fmt::from_fn(move |f| {
+        if let Some(line) = line {
+            write!(f, "line {line}: ")?;
+        }
+        escaped(why).fmt(f)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_reloads, format_uptime, render};
-    use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastReload};
+    use super::{reloads, render, uptime};
+    use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
-    use specter_core::{LossyPath, ReloadTrigger, UnwatchableKind};
+    use specter_core::{ConfigRefusal, LossyPath, ReloadTrigger, Sample, UnwatchableKind};
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -143,6 +154,7 @@ mod tests {
             kernel_watch_share: None,
             config_path: LossyPath::from(Path::new("/etc/specter.toml")),
             config_watch: WireConfigWatch::Watched,
+            config_refused: None,
             socket_path: LossyPath::from(Path::new("/tmp/specter-test.sock")),
         }
     }
@@ -235,30 +247,72 @@ mod tests {
         }
     }
 
-    /// Uptime under 24h drops the days segment; ≥1 day shows it. The format is operator-friendly
-    /// H:MM:SS / D HH:MM:SS, not `Duration`'s `Debug`.
+    /// Between `config` and `socket` stands what the last reload refused the file for, and nothing
+    /// where it refused none: its time, then each mistake named, at its line where the file was read,
+    /// its control characters escaped; then how many more there are.
     #[test]
-    fn format_uptime_renders_days_only_when_needed() {
-        assert_eq!(format_uptime(0), "0:00:00");
-        assert_eq!(format_uptime(61), "0:01:01");
-        assert_eq!(format_uptime(3661), "1:01:01");
-        assert_eq!(format_uptime(86_400), "1d 00:00:00");
-        assert_eq!(format_uptime(86_400 + 3661), "1d 01:01:01");
+    fn render_says_what_the_last_reload_refused_the_file_for() {
+        let lines = |config_refused| {
+            let mut out = String::new();
+            render(&mut out, &StatusResponse { config_refused, ..fresh_status() }, Styler::Plain);
+            let block: Vec<&str> = out
+                .lines()
+                .skip_while(|line| !line.starts_with("config"))
+                .skip(1)
+                .take_while(|line| !line.starts_with("socket"))
+                .collect();
+            block.join("\n")
+        };
+        let refused = |count, first: &[(Option<usize>, &str)]| {
+            let refusal = |&(line, why): &(_, &str)| ConfigRefusal { line, why: why.to_owned() };
+            let refusals = Sample { count, first: first.iter().map(refusal).collect() };
+            Some(WireLastRefusal { at: WireTime::from(UNIX_EPOCH), refusals })
+        };
+        assert_eq!(lines(None), "");
+        assert_eq!(
+            lines(refused(
+                5,
+                &[
+                    (Some(3), "path `x` must be absolute"),
+                    (Some(4), "unknown key `a\nb\u{1b}[31mc`: a `[[watch]]` takes `name`"),
+                    (Some(16), "name `a` is taken at line 2"),
+                ],
+            )),
+            "refused             1970-01-01T00:00:00Z (the running config stays)\n\
+             \x20                   line 3: path `x` must be absolute\n\
+             \x20                   line 4: unknown key `a\\x0ab\\x1b[31mc`: a `[[watch]]` takes \
+             `name`\n\
+             \x20                   line 16: name `a` is taken at line 2\n\
+             \x20                   and 2 more",
+        );
+        assert_eq!(
+            lines(refused(1, &[(None, "No such file or directory (os error 2)")])),
+            "refused             1970-01-01T00:00:00Z (the running config stays)\n\
+             \x20                   No such file or directory (os error 2)",
+        );
     }
 
-    /// Zero reloads renders the bare count; non-zero with attribution renders the full `(last ...
-    /// via X)` parenthetical. The impossible-by-construction `(Some(at), None)` arm collapses out
-    /// of the renderer since [`WireLastReload`] holds the pair together.
     #[test]
-    fn format_reloads_minimal_and_full_lines() {
-        assert_eq!(format_reloads(0, None), "0");
+    fn an_uptime_says_its_days_from_the_first_on() {
+        for (secs, said) in [
+            (0, "0:00:00"),
+            (61, "0:01:01"),
+            (3_661, "1:01:01"),
+            (86_400, "1d 00:00:00"),
+            (86_400 + 3_661, "1d 01:01:01"),
+        ] {
+            assert_eq!(uptime(secs).to_string(), said);
+        }
+    }
 
-        let last_reload = WireLastReload {
+    #[test]
+    fn the_reloads_are_counted_and_the_last_of_them_said() {
+        assert_eq!(reloads(0, None).to_string(), "0");
+        let last = WireLastReload {
             at: WireTime::from(UNIX_EPOCH + Duration::from_mins(2)),
             via: ReloadTrigger::Sighup,
         };
-        let line = format_reloads(3, Some(&last_reload));
-        assert!(line.starts_with("3 (last ") && line.ends_with(" via sighup)"), "got: {line}");
+        assert_eq!(reloads(3, Some(&last)).to_string(), "3 (last 1970-01-01T00:02:00Z via sighup)");
     }
 
     /// Color is purely additive: an `Active` render stripped of every SGR escape reproduces the

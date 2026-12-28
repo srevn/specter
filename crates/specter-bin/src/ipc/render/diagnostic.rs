@@ -32,6 +32,7 @@ use specter_core::{
 };
 use std::fmt::{self, Display, Write as _};
 
+use crate::ipc::render::escaped;
 use crate::ipc::render::style::{self, PadRight, Styler};
 use crate::ipc::wire::{LineBody, WireLine};
 
@@ -77,17 +78,17 @@ pub(crate) fn message(diagnostic: &Diagnostic) -> impl Display + '_ {
     })
 }
 
-/// Append one ` key=value` field — `key` painted [`style::LABEL`], the `=` painted
-/// [`style::DELIMITER`], the value unstyled and written through an [`EscapeWriter`]: a name read
-/// off a watched tree acts on no terminal and starts no line. A backslash is written as it is, so
-/// the escape is no encoding a reader inverts: `-o json` is the form read back. The two leading
-/// spaces are the inter-field separator every line uses, so a run of `field` calls reproduces the
-/// pre-color `  k=v  k2=v2` shape byte-for-byte under `Styler::Plain`.
+/// Append one `key=value` field behind the two spaces that part it from what stands before — `key`
+/// painted [`style::LABEL`], the `=` painted [`style::DELIMITER`], the value unstyled and
+/// [`escaped`].
 fn field(out: &mut impl fmt::Write, styler: Styler, key: &str, value: impl Display) -> fmt::Result {
-    // The key and the `=` are written apart from the value: painted, they carry the styler's own
-    // escapes, which the value's writer would spell out.
-    write!(out, "  {}{}", styler.paint(style::LABEL, key), styler.paint(style::DELIMITER, "="))?;
-    write!(EscapeWriter(out), "{value}")
+    write!(
+        out,
+        "  {}{}{}",
+        styler.paint(style::LABEL, key),
+        styler.paint(style::DELIMITER, "="),
+        escaped(value),
+    )
 }
 
 /// [`field`] where `value` is present, nothing where it is not: a line omits a field that does not
@@ -96,21 +97,6 @@ fn optional_field(
     out: &mut impl fmt::Write, styler: Styler, key: &str, value: Option<impl Display>,
 ) -> fmt::Result {
     value.map_or(Ok(()), |value| field(out, styler, key, value))
-}
-
-/// A value's writer into its line, each control character written as its escape: a C0 control and
-/// DEL as `\x1b`, a C1 control as `\u{9b}`, as the log writes the ones it escapes in a message, so
-/// an escaped ESC reads alike in both. Every other character passes.
-struct EscapeWriter<'a, W>(&'a mut W);
-
-impl<W: fmt::Write> fmt::Write for EscapeWriter<'_, W> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.chars().try_for_each(|character| match character {
-            '\0'..='\x1f' | '\x7f' => write!(self.0, "\\x{:02x}", u32::from(character)),
-            '\u{80}'..='\u{9f}' => write!(self.0, "\\u{{{:x}}}", u32::from(character)),
-            _ => self.0.write_char(character),
-        })
-    }
 }
 
 /// Append every field as ` key=value` pairs via [`field`], into a `tail` line or the log's formatter

@@ -6,10 +6,10 @@
 //!   beside it, a link retargeted, a mode changed via `fs::set_permissions`, one that locks the file
 //!   out among them, a FIFO made at its name; a directory on a watch's path closed; SIGHUP via
 //!   `nix::sys::signal::kill`.
-//! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
-//!   took and says what asked for the last, and `attached_count` and `list` what it holds. A reload
-//!   the daemon refuses is read off its log, where a test waits for it or counts it, and so is the
-//!   config the start took, once the daemon has exited.
+//! - **Observation** — what a reload came to, read through IPC: `status` counts the reloads the
+//!   daemon took, says what asked for the last, and says a refusal until a reload takes the file,
+//!   and `attached_count` and `list` what the daemon holds. How many reloads it refused is counted
+//!   in its log, and there the config the start took is read, once the daemon has exited.
 
 use super::{
     PATIENCE, POLL, ReloadTriggerSnapshot, Sandbox, StatusResponseSnapshot, list, one_watch_config,
@@ -86,17 +86,17 @@ fn wait_for_log<F: Fn(&str) -> bool>(
 }
 
 /// What the daemon holds of its config: the reloads it took, what asked for the last and the watches
-/// it holds — `status`'s `reload_count`, `last_reload_via` and `attached_count` — then the reloads
-/// it refused, counted in its log.
+/// it holds — `status`'s `reload_count`, `last_reload` and `attached_count` — then the reloads it
+/// refused, counted in its log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Tally(u64, Option<ReloadTriggerSnapshot>, usize, usize);
 
 /// The daemon's [`Tally`] now.
 fn tally(sb: &Sandbox) -> Tally {
-    let StatusResponseSnapshot { reload_count, last_reload_via, attached_count, .. } =
+    let StatusResponseSnapshot { reload_count, last_reload, attached_count, .. } =
         status(&sb.socket);
     let refusal_count = sb.log_contents().matches(REFUSAL).count();
-    Tally(reload_count, last_reload_via, attached_count, refusal_count)
+    Tally(reload_count, last_reload.map(|last| last.via), attached_count, refusal_count)
 }
 
 /// Wait for the daemon to hold `owed`, then for it to go on holding it past [`NO_RELOAD_WINDOW`]: a
@@ -126,7 +126,7 @@ fn edit_triggers_reload() {
 
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("auto-reload triggered on edit");
-    assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Auto));
+    assert_eq!(taken.last_reload.map(|last| last.via), Some(ReloadTriggerSnapshot::Auto));
     assert_eq!(taken.attached_count, 2, "the reload attached b");
 
     let exit = terminate(daemon);
@@ -190,16 +190,16 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     send_sighup(daemon.child_mut());
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("SIGHUP-driven reload still works");
-    assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Sighup));
+    assert_eq!(taken.last_reload.map(|last| last.via), Some(ReloadTriggerSnapshot::Sighup));
     assert_eq!(taken.attached_count, 2, "the reload attached b");
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// Garbage TOML is refused at the auto-reload, which logs why and keeps the running config; a valid
-/// edit after it still reloads: the refused run keeps the watch's baseline, which the next edit
-/// differs from.
+/// Garbage TOML is refused at the auto-reload, which keeps the running config, and `status` says
+/// so; a valid edit after it still reloads, which ends the refusal: the refused run keeps the watch's
+/// baseline, which the next edit differs from.
 #[test]
 fn parse_failure_keeps_config_after_auto_pulse() {
     let sb = Sandbox::new();
@@ -207,10 +207,11 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
 
-    // Step 1: write garbage; expect the refusal in the log.
+    // Step 1: write garbage; expect the refusal, for the first thing that is no TOML alone.
     fs::write(&sb.config, "this is not valid TOML !@#$%").expect("write garbage");
-    wait_for_log(&sb.log, |s| s.contains(REFUSAL), PATIENCE).expect("parse-fail logged");
-    let refused = status(&sb.socket);
+    let refused = poll_status_until(&sb.socket, |s| s.config_refused.is_some(), PATIENCE)
+        .expect("the refusal is said");
+    assert_eq!(refused.config_refused.map(|refusal| refusal.count), Some(1));
     assert_eq!(refused.reload_count, 0, "the refusal is not counted");
     assert_eq!(refused.attached_count, 1, "the running config stands");
 
@@ -219,6 +220,7 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("subsequent valid edit still reloads");
     assert_eq!(taken.attached_count, 2, "the reload attached b");
+    assert!(taken.config_refused.is_none(), "and the refusal is said no more");
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");

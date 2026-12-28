@@ -13,7 +13,7 @@
 
 use specter_core::{
     AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Holder,
-    LossyPath, Sample, ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
+    Sample, ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::iter;
@@ -25,7 +25,7 @@ use specter_core::{Failures, Termination};
 
 use crate::ipc::protocol::{ShowResponse, WatchDetails, WireLastRun, WireReaction};
 use crate::ipc::render::style::{self, Rule, Styler};
-use crate::ipc::render::{LABEL_WIDTH, counted, label_cell, unwatchable_kind};
+use crate::ipc::render::{continued_line, counted, label_cell, sample_lines, unwatchable_kind};
 
 /// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
 /// styling on the resolved stdout stream.
@@ -248,7 +248,7 @@ fn state_lines(out: &mut String, state: &StateAccount, styler: Styler) {
         StateAccount::Idle { left_unread: Some(ScopeAccount::Paths(paths)) } => {
             let count = counted(paths.count, "path", "paths");
             reason(out, format_args!("{count} left unread: read at the next change"));
-            path_lines(out, &paths.first, paths.unnamed());
+            sample_lines(out, &paths.first, paths.unnamed());
         }
         StateAccount::Parked { resumes_at: Some(parent) } => {
             reason(out, format_args!("resumes at a change in {parent}"));
@@ -307,18 +307,13 @@ fn unwatched_lines(out: &mut String, styler: Styler, unwatched: &UnwatchedAccoun
     if entries.count > 0 {
         let count = counted(entries.count, "entry holds", "entries hold");
         let _ = writeln!(out, "{}{count} no kernel watch", label_cell(styler, "unwatched"));
-        path_lines(out, &entries.first, entries.unnamed());
+        sample_lines(out, &entries.first, entries.unnamed());
     }
 }
 
 /// End the `state` line with what the state waits for.
 fn reason(out: &mut String, text: impl Display) {
     let _ = writeln!(out, "   {text}");
-}
-
-/// A line under the one before it, in the value column.
-fn continued_line(out: &mut String, text: impl Display) {
-    let _ = writeln!(out, "{:LABEL_WIDTH$}{text}", "");
 }
 
 /// What a burst before its run waits on besides the state's own wait: its deadline, what last opened
@@ -342,17 +337,7 @@ fn burst_lines(out: &mut String, styler: Styler, burst: &BurstAccount) {
     }
     if let [first, rest @ ..] = &burst.unread.first[..] {
         let _ = writeln!(out, "{}{first}", label_cell(styler, "cannot read"));
-        path_lines(out, rest, burst.unread.unnamed());
-    }
-}
-
-/// Each of `paths` on a line of its own in the value column, then how many more there are.
-fn path_lines(out: &mut String, paths: &[LossyPath], unnamed: usize) {
-    for path in paths {
-        continued_line(out, path);
-    }
-    if unnamed > 0 {
-        continued_line(out, format_args!("and {unnamed} more"));
+        sample_lines(out, rest, burst.unread.unnamed());
     }
 }
 

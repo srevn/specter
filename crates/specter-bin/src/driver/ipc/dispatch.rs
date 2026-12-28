@@ -30,8 +30,8 @@ impl RequestRefusal {
     }
 }
 
-impl From<ReloadRefusal> for RequestRefusal {
-    fn from(refusal: ReloadRefusal) -> Self {
+impl From<ReloadRefusal<'_>> for RequestRefusal {
+    fn from(refusal: ReloadRefusal<'_>) -> Self {
         match refusal {
             ReloadRefusal::ShuttingDown => Self::shutting_down(),
             ReloadRefusal::Config(file) => {
@@ -88,13 +88,14 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             return Err(RequestRefusal::shutting_down());
         }
         match request {
-            WireRequest::Status => Ok(ResponsePayload::Status(project::status(
+            WireRequest::Status => Ok(ResponsePayload::Status(Box::new(project::status(
                 &self.engine,
-                &self.driver_state,
                 &self.loader,
+                self.start_wall,
+                &self.socket_path,
                 self.reactor.watcher().count(),
                 now,
-            ))),
+            )))),
             WireRequest::List => {
                 Ok(ResponsePayload::List(project::list(&self.engine, &self.loader)))
             }

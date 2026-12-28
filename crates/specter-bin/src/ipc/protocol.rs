@@ -8,8 +8,8 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbAccount, ClassSet, DiagnosticTag, EffectScope, Failures, LossyPath, ReloadTrigger,
-    StateAccount, StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
+    AbsorbAccount, ClassSet, ConfigRefusal, DiagnosticTag, EffectScope, Failures, LossyPath,
+    ReloadTrigger, Sample, StateAccount, StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
 };
 
 use super::framing::InfallibleSerialize;
@@ -92,7 +92,8 @@ pub(crate) enum WireRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponsePayload {
     Ok,
-    Status(StatusResponse),
+    /// Boxed, as [`ShowResponse::Active`] is: it outweighs every other many times over.
+    Status(Box<StatusResponse>),
     List(ListResponse),
     Show(ShowResponse),
     /// Ack for a Subscribe; `id` carries the resolved number when the request named a watch, `None`
@@ -185,11 +186,7 @@ pub(crate) struct StatusResponse {
     pub(crate) start_wall: WireTime,
     /// Cumulative successful reloads (SIGHUP + auto-reload + IPC).
     pub(crate) reload_count: u64,
-    /// Most-recent reload — wall-clock + attribution as one observable. `None` before the first one
-    /// fires. Flattens on the wire so the JSON form carries `last_reload_at` and `last_reload_via`
-    /// directly alongside the other fields on the `Some` side; both keys are omitted entirely when
-    /// `None`. Mirrors the source-side `Option<crate::driver::state::LastReload>`.
-    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    /// The last of them. `None` before the first.
     pub(crate) last_reload: Option<WireLastReload>,
     /// The operator's watches the engine holds, each match of a dynamic watch among them.
     pub(crate) attached_count: usize,
@@ -210,29 +207,27 @@ pub(crate) struct StatusResponse {
     pub(crate) config_path: LossyPath,
     /// Whether a change of that file reloads it.
     pub(crate) config_watch: WireConfigWatch,
+    /// What the last reload refused that file for. `None` where it took the file, and before the
+    /// first.
+    pub(crate) config_refused: Option<WireLastRefusal>,
     /// UNIX-socket path the IPC server is bound to.
     pub(crate) socket_path: LossyPath,
 }
 
-/// Most-recent successful reload as one wire observable — wall-clock of when it was taken plus the
-/// attribution enum that drove it. Mirrors `crate::driver::state::LastReload` on the wire; the JSON
-/// form stays flat (the two inner fields inline directly alongside [`StatusResponse`]'s siblings
-/// via `#[serde(flatten)]`) so operator scripts that parsed `status.last_reload_at` /
-/// `status.last_reload_via` continue to read the same byte shape on the `Some` side. The `None` side
-/// omits both keys entirely — the type-driven encoding of "never reloaded yet."
-///
-/// Field renames keep the Rust ergonomics (`last_reload.at`, `last_reload.via`) without touching
-/// the JSON contract — see [`Self::at`] and [`Self::via`].
+/// When a reload last took the config file, and what asked for it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastReload {
-    /// Wall-clock of the most recent successful reload. Serializes as `last_reload_at` on the wire
-    /// so the JSON form lines up with the flattened [`StatusResponse`] keys on the `Some` side.
-    #[serde(rename = "last_reload_at")]
     pub(crate) at: WireTime,
-    /// What drove the most recent successful reload. Serializes as `last_reload_via` on the wire so
-    /// the JSON form lines up with the flattened [`StatusResponse`] keys on the `Some` side.
-    #[serde(rename = "last_reload_via")]
     pub(crate) via: ReloadTrigger,
+}
+
+/// When a reload last refused the config file, and for what: its mistakes, the first few of them
+/// told.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireLastRefusal {
+    pub(crate) at: WireTime,
+    #[serde(flatten)]
+    pub(crate) refusals: Sample<ConfigRefusal>,
 }
 
 /// How the daemon's own watch on its config file stands, or why it holds none: whether a change of
@@ -479,7 +474,7 @@ pub(crate) struct WireMintedAbsorbing {
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        WatchDetails, WireConfigWatch, WireErrorCode, WireLastReload, WireLastRun,
+        WatchDetails, WireConfigWatch, WireErrorCode, WireLastRefusal, WireLastReload, WireLastRun,
         WireMintedAbsorbing, WireReaction, WireReactionKind, WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
@@ -489,9 +484,10 @@ mod tests {
     use serde_json::{Value, json};
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, DiagnosticTag, EffectScope, Failures,
-        Holder, LossyPath, ReloadTrigger, Sample, ScopeAccount, StateAccount, StateLabel,
-        Termination, UnwatchableKind, UnwatchedAccount, WindowAccount, WindowTrigger,
+        AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, ConfigRefusal, DiagnosticTag,
+        EffectScope, Failures, Holder, LossyPath, ReloadTrigger, Sample, ScopeAccount,
+        StateAccount, StateLabel, Termination, UnwatchableKind, UnwatchedAccount, WindowAccount,
+        WindowTrigger,
     };
     use std::ffi::OsStr;
     use std::num::NonZeroU32;
@@ -667,40 +663,6 @@ mod tests {
         }
     }
 
-    /// A partial wire shape — one of the two `last_reload_*` keys present, the other absent — fails
-    /// the strict boundary parse. The structural witness operates in two layers:
-    ///
-    /// 1. Bare [`serde_json::from_slice`] over the flattened `Option<WireLastReload>` silently
-    ///    collapses partial input to `None`; serde's `flatten + default` machinery does not surface
-    ///    the missing-sibling as a parse error.
-    /// 2. [`parse_strict`] — the boundary every client response read routes through
-    ///    ([`crate::ipc::client::connect::read_response`]) — catches the partial via its round-trip
-    ///    walk: the parsed answer round-trips with the orphan key omitted, so the original's
-    ///    `last_reload_at` (or `last_reload_via`) is reported as `unknown field` at the boundary.
-    #[test]
-    fn status_response_partial_last_reload_shape_caught_at_boundary() {
-        let (_, reloaded) = answers()
-            .into_iter()
-            .find(|(_, json)| json.get("last_reload_at").is_some())
-            .expect("a row says a reload");
-        for (orphan, dropped) in
-            [("last_reload_at", "last_reload_via"), ("last_reload_via", "last_reload_at")]
-        {
-            let mut partial = reloaded.clone();
-            partial.as_object_mut().expect("an answer is an object").remove(dropped);
-            let bytes = serde_json::to_vec(&partial).expect("JSON");
-            let parsed: ResponsePayload =
-                serde_json::from_slice(&bytes).expect("bare serde tolerates partial flatten");
-            assert!(
-                matches!(parsed, ResponsePayload::Status(StatusResponse { last_reload: None, .. })),
-                "bare serde collapses partial flatten to None",
-            );
-            let error = parse_strict::<ResponsePayload>(&bytes)
-                .expect_err("parse_strict catches the partial last_reload");
-            assert!(error.to_string().contains(orphan), "rejection names the orphan; got {error}");
-        }
-    }
-
     /// A cross-variant stray key — a `mint` payload key on a `spawn` row — fails the strict boundary
     /// parse. Serde's flatten machinery silently ignores keys the matched variant doesn't consume
     /// (the deny-unknown-fields gap `parse_strict` exists to close), so the round-trip walk is the
@@ -728,10 +690,10 @@ mod tests {
     /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
     /// the order its type declares its variants in. A `status` row is a daemon's that never reloaded
     /// and watches its config file, but for what the row sets: a reload; each other state of that
-    /// watch. A block's rows are one watch's, which runs actions and never fired, but for what each
-    /// row sets, in the order the block declares its fields: each state; what holds no kernel watch;
-    /// a match; a run; a dynamic watch. Every path ends in a byte that is not UTF-8, which the answer
-    /// says as U+FFFD.
+    /// watch; the file refused, read or not. A block's rows are one watch's, which runs actions and
+    /// never fired, but for what each row sets, in the order the block declares its fields: each
+    /// state; what holds no kernel watch; a match; a run; a dynamic watch. Every path ends in a byte
+    /// that is not UTF-8, which the answer says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -767,23 +729,28 @@ mod tests {
             |opened_by, opened_path| Some(WindowAccount { quiet_ms: 37, opened_by, opened_path });
         let burst =
             |opened, unread| BurstAccount { opened, window_ms: 200, deadline_in_ms: 9_000, unread };
-        let status = |reload_count, last_reload, kernel_watch_share, config_watch| {
-            ResponsePayload::Status(StatusResponse {
-                uptime_secs: 90_061,
-                start_wall: at(0),
-                reload_count,
-                last_reload,
-                attached_count: 12,
-                watch_disabled_toml: 1,
-                watch_disabled_runtime: 2,
-                watch_active: 4,
-                discovery_attached: 5,
-                kernel_watch_held: 1_024,
-                kernel_watch_share,
-                config_path: path(b"/etc/specter.toml\xff"),
-                config_watch,
-                socket_path: path(b"/run/specter.sock\xff"),
-            })
+        let fresh = || StatusResponse {
+            uptime_secs: 90_061,
+            start_wall: at(0),
+            reload_count: 0,
+            last_reload: None,
+            attached_count: 12,
+            watch_disabled_toml: 1,
+            watch_disabled_runtime: 2,
+            watch_active: 4,
+            discovery_attached: 5,
+            kernel_watch_held: 1_024,
+            kernel_watch_share: None,
+            config_path: path(b"/etc/specter.toml\xff"),
+            config_watch: WireConfigWatch::Watched,
+            config_refused: None,
+            socket_path: path(b"/run/specter.sock\xff"),
+        };
+        let status = |status| ResponsePayload::Status(Box::new(status));
+        let refused = |line| {
+            let why = "path `x` must be absolute".to_owned();
+            let refusals = Sample { count: 4, first: vec![ConfigRefusal { line, why }] };
+            Some(WireLastRefusal { at: at(180), refusals })
         };
         let attached = |name: &str, reaction| ListRow {
             name: name.to_string(),
@@ -801,81 +768,91 @@ mod tests {
         };
         vec![
             (ResponsePayload::Ok, json!({"kind": "ok"})),
-            (status(0, None, None, WireConfigWatch::Watched), status_answer(json!({}))),
+            (status(fresh()), status_answer(json!({}))),
             (
-                status(
-                    3,
-                    Some(WireLastReload { at: at(120), via: ReloadTrigger::Sighup }),
-                    Some(8_192),
-                    WireConfigWatch::Watched,
-                ),
+                status(StatusResponse {
+                    reload_count: 3,
+                    last_reload: Some(WireLastReload { at: at(120), via: ReloadTrigger::Sighup }),
+                    kernel_watch_share: Some(8_192),
+                    ..fresh()
+                }),
                 status_answer(json!({
-                    "reload_count": 3, "last_reload_at": "1970-01-01T00:02:00Z",
-                    "last_reload_via": "sighup", "kernel_watch_share": 8_192,
+                    "reload_count": 3,
+                    "last_reload": {"at": "1970-01-01T00:02:00Z", "via": "sighup"},
+                    "kernel_watch_share": 8_192,
                 })),
             ),
             (
-                status(
-                    0,
-                    None,
-                    None,
-                    WireConfigWatch::Pending {
+                status(StatusResponse {
+                    config_watch: WireConfigWatch::Pending {
                         awaits: "specter.toml".into(),
                         under: path(b"/etc\xff"),
                         unwatchable: None,
                     },
-                ),
+                    ..fresh()
+                }),
                 status_answer(json!({"config_watch": {
                     "state": "pending", "awaits": "specter.toml", "under": "/etc\u{fffd}",
                     "unwatchable": null,
                 }})),
             ),
             (
-                status(
-                    0,
-                    None,
-                    None,
-                    WireConfigWatch::Pending {
+                status(StatusResponse {
+                    config_watch: WireConfigWatch::Pending {
                         awaits: "specter.toml".into(),
                         under: path(b"/etc\xff"),
                         unwatchable: Some(UnwatchableKind::Symlink),
                     },
-                ),
+                    ..fresh()
+                }),
                 status_answer(json!({"config_watch": {
                     "state": "pending", "awaits": "specter.toml", "under": "/etc\u{fffd}",
                     "unwatchable": "symlink",
                 }})),
             ),
             (
-                status(0, None, None, WireConfigWatch::Parked { resumes_at: None }),
+                status(StatusResponse {
+                    config_watch: WireConfigWatch::Parked { resumes_at: None },
+                    ..fresh()
+                }),
                 status_answer(json!({"config_watch": {"state": "parked", "resumes_at": null}})),
             ),
             (
-                status(
-                    0,
-                    None,
-                    None,
-                    WireConfigWatch::Parked { resumes_at: Some(path(b"/etc\xff")) },
-                ),
+                status(StatusResponse {
+                    config_watch: WireConfigWatch::Parked { resumes_at: Some(path(b"/etc\xff")) },
+                    ..fresh()
+                }),
                 status_answer(json!({
                     "config_watch": {"state": "parked", "resumes_at": "/etc\u{fffd}"},
                 })),
             ),
             (
-                status(0, None, None, WireConfigWatch::Off),
+                status(StatusResponse { config_watch: WireConfigWatch::Off, ..fresh() }),
                 status_answer(json!({"config_watch": {"state": "off"}})),
             ),
             (
-                status(
-                    0,
-                    None,
-                    None,
-                    WireConfigWatch::Unresolved {
+                status(StatusResponse {
+                    config_watch: WireConfigWatch::Unresolved {
                         why: "resolves to /srv/\u{fffd}, which is not UTF-8".to_string(),
                     },
-                ),
+                    ..fresh()
+                }),
                 status_answer(json!({"config_watch": {
                     "state": "unresolved", "why": "resolves to /srv/\u{fffd}, which is not UTF-8",
+                }})),
+            ),
+            (
+                status(StatusResponse { config_refused: refused(Some(3)), ..fresh() }),
+                status_answer(json!({"config_refused": {
+                    "at": "1970-01-01T00:03:00Z", "count": 4,
+                    "first": [{"line": 3, "why": "path `x` must be absolute"}],
+                }})),
+            ),
+            (
+                status(StatusResponse { config_refused: refused(None), ..fresh() }),
+                status_answer(json!({"config_refused": {
+                    "at": "1970-01-01T00:03:00Z", "count": 4,
+                    "first": [{"line": null, "why": "path `x` must be absolute"}],
                 }})),
             ),
             (
@@ -1209,11 +1186,11 @@ mod tests {
         let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
         let mut answer = json!({
             "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
-            "reload_count": 0, "attached_count": 12, "watch_disabled_toml": 1,
+            "reload_count": 0, "last_reload": null, "attached_count": 12, "watch_disabled_toml": 1,
             "watch_disabled_runtime": 2, "watch_active": 4, "discovery_attached": 5,
             "kernel_watch_held": 1_024, "kernel_watch_share": null,
             "config_path": "/etc/specter.toml\u{fffd}", "config_watch": {"state": "watched"},
-            "socket_path": "/run/specter.sock\u{fffd}",
+            "config_refused": null, "socket_path": "/run/specter.sock\u{fffd}",
         });
         for (key, value) in keys {
             answer[key] = value;

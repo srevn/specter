@@ -1,4 +1,4 @@
-//! Free-function projections of engine + driver state into
+//! Free-function projections of the engine and the loader into
 //! [`ResponsePayload`](crate::ipc::protocol::ResponsePayload)-bound carriers: what an operator's
 //! watch says of itself ([`watch`], [`watches`]), with what the engine cannot say — a time as the
 //! wire writes it, and what it runs in the config's keys.
@@ -7,9 +7,7 @@
 //! I/O, no `Arc<Mutex>`, no engine mutation.
 //!
 //! Lives on the daemon side ([`crate::driver::ipc::project`]) because the source data
-//! ([`specter_engine::Engine`], [`crate::driver::DriverState`] and [`crate::loader::Loader`]) is
-//! driver-owned. The "projection lives at the source" rule the codebase encodes for
-//! [`crate::driver::state`]'s `From<LastReload> for WireLastReload` applies here too — the wire-side
+//! ([`specter_engine::Engine`] and [`crate::loader::Loader`]) is driver-owned: the wire-side
 //! vocabulary at [`crate::ipc`] stays a true leaf with no `crate::driver` import.
 
 mod list;

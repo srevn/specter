@@ -38,11 +38,7 @@ fn status_round_trip() {
     assert_eq!(status.watch_disabled_runtime, 0);
     assert_eq!(status.discovery_attached, 0);
     assert_eq!(status.reload_count, 0, "no reload triggered yet");
-    assert_eq!(
-        (status.last_reload_at, status.last_reload_via),
-        (None, None),
-        "no reload yet ⇒ neither last_reload key on the wire"
-    );
+    assert!(status.last_reload.is_none() && status.config_refused.is_none(), "nor any said");
     assert!(
         !status.start_wall.is_empty(),
         "start_wall projection writes a non-empty RFC 3339 token"
@@ -187,7 +183,7 @@ fn unknown_op_returns_err() {
 // ---------- reload via IPC -------------------------------------------
 
 /// `{"op":"reload"}` reloads the config and bumps `reload_count`. A follow-up `status` call carries
-/// the updated counter and `last_reload_via = "ipc"`.
+/// the updated counter and the reload, `via` `ipc`.
 #[test]
 fn reload_via_ipc_increments_counters() {
     let sb = Sandbox::new();
@@ -202,15 +198,9 @@ fn reload_via_ipc_increments_counters() {
 
     let after = status(&sb.socket);
     assert_eq!(after.reload_count, 1, "the reload is counted");
-    assert_eq!(
-        after.last_reload_via,
-        Some(ReloadTriggerSnapshot::Ipc),
-        "IPC reload attributes the trigger to `ipc`",
-    );
-    assert!(
-        after.last_reload_at.is_some_and(|at| !at.is_empty()),
-        "successful reload stamps a non-empty RFC 3339 wall-clock token",
-    );
+    let last_reload = after.last_reload.expect("the reload is said");
+    assert_eq!(last_reload.via, ReloadTriggerSnapshot::Ipc, "as `specter reload`'s");
+    assert!(!last_reload.at.is_empty(), "stamped with a non-empty RFC 3339 wall-clock token");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");

@@ -18,7 +18,7 @@ use crate::ipc::render::status;
 pub(crate) fn run(args: &StatusArgs) -> ExitCode {
     let verb = Verb::new(&args.client, "status");
     let status = match verb.round_trip(&WireRequest::Status) {
-        Ok(ResponsePayload::Status(status)) => status,
+        Ok(ResponsePayload::Status(status)) => *status,
         Ok(payload) => return verb.fail_response(payload),
         Err(code) => return code,
     };

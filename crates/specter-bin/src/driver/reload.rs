@@ -11,11 +11,11 @@ use specter_sensor::{FsWatcher, Prober};
 
 /// Why a reload took no file.
 #[derive(Debug)]
-pub(super) enum ReloadRefusal {
+pub(super) enum ReloadRefusal<'a> {
     /// A stop has begun: the file is not read.
     ShuttingDown,
-    /// The loader refused the file: unreadable, not TOML, or invalid.
-    Config(RefusedFile),
+    /// The loader refused the file, unreadable, not TOML, or invalid, and keeps it.
+    Config(&'a RefusedFile),
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
@@ -25,7 +25,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// the reload takes nothing, said here, the running config kept.
     pub(super) fn reload(
         &mut self, trigger: ReloadTrigger, now: Moment,
-    ) -> Result<(), ReloadRefusal> {
+    ) -> Result<(), ReloadRefusal<'_>> {
         // First, whatever the file holds and whether or not a stop has begun: a logrotate's reopen
         // waits on neither.
         self.log_handle.reopen_file();
@@ -42,14 +42,13 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 let lines: Vec<_> =
                     file.refusals.iter().cloned().map(Diagnostic::ConfigRefused).collect();
                 self.forward_diagnostics(&lines, now.wall);
-                return Err(ReloadRefusal::Config(file));
+                return Err(ReloadRefusal::Config(self.loader.refuse(file, now.wall)));
             }
         };
 
-        self.driver_state.record_reload(trigger, now.wall);
         // The log first: the level the file asks for governs what the loader says of the rest.
         self.log_handle.take(&new_config.log);
-        self.loader.take(new_config);
+        self.loader.take(new_config, trigger, now.wall);
         // Before the watches are stepped: it stands over the lines of what the file moves.
         self.forward_diagnostics(&[Diagnostic::ConfigTaken { via: trigger }], now.wall);
 

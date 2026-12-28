@@ -202,7 +202,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
             "ipc bind_socket_atomic failed",
         );
     })?;
-    // The committed path threads on to `DriverState` (status, unlink) exactly as bound — the resolved
+    // The committed path threads on to the driver, for `status`, exactly as bound — the resolved
     // `SocketSource` is a startup-log detail, not state the running daemon carries.
     let socket_path = bind.path;
 

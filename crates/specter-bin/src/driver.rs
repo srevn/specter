@@ -1,7 +1,6 @@
 //! Engine driver — the bin's main-thread loop, split across focused submodules with the spine here.
 //!
-//! [`EngineDriver`] owns the [`Engine`], the [`Loader`], a [`state::DriverState`] (process-level
-//! facts: startup time + reload counters + socket path), the actuator-coordination channels, the
+//! [`EngineDriver`] owns the [`Engine`], the [`Loader`], the actuator-coordination channels, the
 //! prober, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC sources) and
 //! [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct and its
 //! lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives next to it:
@@ -12,8 +11,6 @@
 //! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; maps a
 //!   `Diagnostic` to tracing, fans diagnostics out to live IPC subscribers via
 //!   [`ipc::Hub::dispatch_to_subscribers`], and performs the config file's own watch's run.
-//! - [`state`] — driver-owned process facts (startup time, reload counters, socket path) consumed
-//!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
 //!   signal pipe, waker, channel receivers).
 //! - [`ipc`] — the daemon-side IPC concern: kernel-fd owner ([`ipc::Hub`]), each client's connection
@@ -27,7 +24,6 @@ mod forward;
 mod ipc;
 mod reactor;
 mod reload;
-mod state;
 mod tick;
 mod wake;
 
@@ -43,7 +39,6 @@ use std::time::{Instant, SystemTime};
 
 pub(crate) use ipc::Hub;
 pub(crate) use reactor::Reactor;
-pub(crate) use state::DriverState;
 pub(crate) use wake::{WakeHandle, WakingSink};
 
 /// Engine driver — see module rustdoc.
@@ -77,10 +72,10 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     engine: Engine,
     loader: Loader,
     log_handle: LogHandle,
-    /// Process-level facts (startup time + reload counters + socket path). Constructed at boot via
-    /// [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge method
-    /// guarantees the counter fields move together. Consumed by the IPC `status` surface.
-    driver_state: DriverState,
+    /// When the daemon started, by the wall clock: what `status` counts the uptime from.
+    start_wall: SystemTime,
+    /// The path the IPC socket is bound at, as `status` says it.
+    socket_path: PathBuf,
     prober: P,
     actuator_io: ActuatorIO,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
@@ -118,7 +113,8 @@ impl<W: FsWatcher, P: Prober> std::fmt::Debug for EngineDriver<W, P> {
         f.debug_struct("EngineDriver")
             .field("loader", &self.loader)
             .field("log_handle", &self.log_handle)
-            .field("driver_state", &self.driver_state)
+            .field("start_wall", &self.start_wall)
+            .field("socket_path", &self.socket_path)
             .field("ipc", &self.ipc)
             .field("reactor", &self.reactor)
             .finish_non_exhaustive()
@@ -147,7 +143,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             engine,
             loader,
             log_handle,
-            driver_state: DriverState::new(socket_path),
+            start_wall: now().wall,
+            socket_path,
             prober,
             actuator_io,
             first_termination: None,
@@ -288,15 +285,14 @@ mod tests {
 
     use super::WakingSink;
     use super::ipc::hub::MAX_IPC_CONNS;
-    use super::state::LastReload;
     use super::{EngineDriver, Hub, Reactor, Stop, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{ResponsePayload, ShowResponse, WireErrorCode, WireRequest};
-    use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
+    use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
     use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use specter_actuator::RunWiring;
     use specter_config::{Config, LogArgs, LogConfig};
     use specter_core::testkit::key;
@@ -1659,7 +1655,50 @@ actions = [{{ exec = ["{exec}"] }}]
                 [(tracing::Level::INFO, "config reload refused; shutting down".to_owned())],
             );
             assert!(rig.driver.engine.watch("v").is_none(), "no watch is added");
-            assert_eq!(rig.driver.driver_state.reload_count, 0, "and none is counted");
+            assert_eq!(rig.driver.loader.reloads().taken, 0, "and none is counted");
+        }
+
+        /// What `status` says of the reloads: how many took the file, the last that did, and when
+        /// the last was refused, where it was, and for how many mistakes.
+        fn reloads_told(rig: &mut TestRig, client: &mut UnixStream) -> Value {
+            let status = ipc_round_trip(rig, client, &WireRequest::Status);
+            let status = serde_json::to_value(status).expect("an answer is JSON");
+            let refused = &status["config_refused"];
+            json!([status["reload_count"], status["last_reload"], refused["at"], refused["count"]])
+        }
+
+        /// What a reload came to is told by `status` from then on, at the reload's own time, and
+        /// alike whatever asked for it: the last to refuse the file until one takes it, beside the
+        /// last to take it. A reload that a stop refuses reads no file, and moves neither.
+        #[test]
+        fn status_tells_a_refusal_until_a_reload_takes_the_file() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over([], "", config_path.clone());
+            let mut client = ipc_connect(&rig);
+            assert_eq!(reloads_told(&mut rig, &mut client), json!([0, null, null, null]));
+
+            let mistaken = "[log]\nlevel = \"loud\"\nfile = 3\n";
+            let ipc = json!({"at": "1970-01-01T02:00:00Z", "via": "ipc"});
+            let sighup = json!({"at": "1970-01-01T05:00:00Z", "via": "sighup"});
+            for (hours, trigger, text, told) in [
+                (1, ReloadTrigger::Sighup, mistaken, json!([0, null, "1970-01-01T01:00:00Z", 2])),
+                (2, ReloadTrigger::Ipc, "", json!([1, ipc, null, null])),
+                (3, ReloadTrigger::Auto, mistaken, json!([1, ipc, "1970-01-01T03:00:00Z", 2])),
+                (4, ReloadTrigger::Ipc, mistaken, json!([1, ipc, "1970-01-01T04:00:00Z", 2])),
+                (5, ReloadTrigger::Sighup, "", json!([2, sighup, null, null])),
+            ] {
+                std::fs::write(&config_path, text).expect("write the config");
+                let wall = UNIX_EPOCH + Duration::from_hours(hours);
+                let _ = rig.driver.reload(trigger, Moment { wall, ..now() });
+                assert_eq!(reloads_told(&mut rig, &mut client), told, "{trigger:?} at {hours}");
+            }
+
+            std::fs::write(&config_path, mistaken).expect("write the config");
+            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
+            let refused = rig.driver.reload(ReloadTrigger::Ipc, now());
+            assert!(matches!(refused, Err(ReloadRefusal::ShuttingDown)), "got {refused:?}");
+            assert_eq!(reloads_told(&mut rig, &mut client), json!([2, sighup, null, null]));
         }
 
         /// A reload an operator asks for finds another directory at the path of a watch at rest,
@@ -1801,71 +1840,6 @@ actions = [{{ exec = ["{exec}"] }}]
     }
 
     // ============================================================
-    // DriverState reload counters
-    // ============================================================
-
-    /// SIGHUP-driven reload bumps with `trigger = Sighup`.
-    #[test]
-    fn reload_via_sighup_bumps_counters_with_sighup_trigger() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let text_v1 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let text_v2 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "b"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &text_v1).unwrap();
-        let initial = Config::from_str(&text_v1).expect("v1 parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-
-        assert_eq!(rig.driver.driver_state.reload_count, 0);
-        assert!(rig.driver.driver_state.last_reload.is_none());
-
-        std::fs::write(&config_path, &text_v2).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, now());
-
-        assert_eq!(rig.driver.driver_state.reload_count, 1);
-        let last_reload =
-            rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, ReloadTrigger::Sighup);
-    }
-
-    /// Parse-fail reload does NOT bump the counters — the early return short-circuits before
-    /// `record_reload`.
-    #[test]
-    fn reload_does_not_bump_counters_on_parse_fail() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, "not valid toml [[[").unwrap();
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, now());
-
-        assert_eq!(rig.driver.driver_state.reload_count, 0);
-        assert!(rig.driver.driver_state.last_reload.is_none());
-    }
-
-    // ============================================================
     // forward: the effects channel
     // ============================================================
 
@@ -1976,8 +1950,9 @@ actions   = [{{ exec = ["true"] }}]
 
         rig.driver.forward(concluded, now);
 
+        let Reloads { taken, last_taken, .. } = rig.driver.loader.reloads();
         assert_eq!(
-            (rig.driver.driver_state.reload_count, rig.driver.driver_state.last_reload),
+            (*taken, *last_taken),
             (1, Some(LastReload { at: now.wall, via: ReloadTrigger::Auto })),
             "at the step that ran it"
         );
@@ -2027,7 +2002,7 @@ actions   = [{{ exec = ["true"] }}]
 
         rig.driver.forward(concluded, now);
 
-        assert_eq!(rig.driver.driver_state.reload_count, 0, "nothing is taken");
+        assert_eq!(rig.driver.loader.reloads().taken, 0, "nothing is taken");
         assert_eq!(
             rig.driver.engine.watch(CONFIG_WATCH).map(WatchAccount::label),
             Some(StateLabel::Rebasing),
@@ -2281,7 +2256,7 @@ actions   = [{{ exec = ["true"] }}]
                 write_request(&mut client, &WireRequest::Reload);
                 asked_at
             });
-            while rig.driver.driver_state.reload_count == 0 {
+            while rig.driver.loader.reloads().taken == 0 {
                 assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
             }
             asks.join().expect("the client asks")
@@ -2289,9 +2264,9 @@ actions   = [{{ exec = ["true"] }}]
 
         let reply = run_until_response(&mut rig, &mut client);
         assert!(matches!(reply, Some(ResponsePayload::Ok)), "got {reply:?}");
-        let LastReload { at, via } =
-            rig.driver.driver_state.last_reload.expect("IPC reload populated the pair");
-        assert_eq!((rig.driver.driver_state.reload_count, via), (1, ReloadTrigger::Ipc));
+        let Reloads { taken, last_taken, .. } = rig.driver.loader.reloads();
+        let LastReload { at, via } = last_taken.expect("a reload was taken");
+        assert_eq!((*taken, via), (1, ReloadTrigger::Ipc));
         assert!(at >= asked_at, "told {at:?}, asked {asked_at:?}");
     }
 
@@ -2325,7 +2300,7 @@ actions = [{ exec = ["true"] }]
 
         assert_eq!(rig.driver.loader.current_config(), &config);
         assert_eq!(rig.driver.engine.watch("w").map(WatchAccount::id), Some(held));
-        assert_eq!(rig.driver.driver_state.reload_count, 0);
+        assert_eq!(rig.driver.loader.reloads().taken, 0);
     }
 
     /// Disable happy path over IPC: removes the watch from the engine and records the runtime

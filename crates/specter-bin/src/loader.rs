@@ -1,6 +1,6 @@
 //! `Loader` — the config file the operator named, read here, and what the daemon last took of it:
 //! the file's config, where the disk said each of its paths leads, and the file's own watch, with
-//! the names `specter disable` holds off.
+//! the names `specter disable` holds off; and what the reloads of it came to.
 
 mod path;
 
@@ -8,8 +8,8 @@ use compact_str::CompactString;
 use path::PathRefusal;
 use specter_config::Config;
 use specter_core::{
-    AttachPath, ClassSet, ConfigRefusal, EffectScope, SettleSpec, SpawnSpec, SubtreeScan,
-    WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    AttachPath, ClassSet, ConfigRefusal, EffectScope, ReloadTrigger, SettleSpec, SpawnSpec,
+    SubtreeScan, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,7 +18,7 @@ use std::io::{self, Read as _, Seek as _};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The name the config file's own watch answers to. No `[[watch]]` takes it, the config's validator
 /// refusing `@`, and no match does: a match is `<name>@<path>` under a name that is never empty.
@@ -46,6 +46,7 @@ pub(crate) struct Loader {
     /// [`Self::disable`] is handed a watch the engine holds, and [`Self::take`] lets go of each name
     /// the file it takes lacks.
     disabled_runtime: BTreeSet<CompactString>,
+    reloads: Reloads,
 }
 
 /// The config file's own watch, as the start or the last take left it.
@@ -59,6 +60,32 @@ pub(crate) enum ConfigWatch {
     /// `[[watch]]`, the file's own is not left where its path last led: the daemon may read another
     /// file by now, and `status` would call it watched.
     Unresolved(String),
+}
+
+/// What the reloads since the start came to: [`Loader::take`] and [`Loader::refuse`] write it, one
+/// for each end a reload has.
+#[derive(Debug, Default)]
+pub(crate) struct Reloads {
+    /// How many took the file, an unchanged one too.
+    pub(crate) taken: u64,
+    /// The last that took it.
+    pub(crate) last_taken: Option<LastReload>,
+    /// The last of all, where it refused the file: the daemon runs on the config it held.
+    pub(crate) refused: Option<LastRefusal>,
+}
+
+/// When a reload took the file, and what asked for it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct LastReload {
+    pub(crate) at: SystemTime,
+    pub(crate) via: ReloadTrigger,
+}
+
+/// When a reload refused the file, and the file.
+#[derive(Debug)]
+pub(crate) struct LastRefusal {
+    pub(crate) at: SystemTime,
+    pub(crate) file: RefusedFile,
 }
 
 /// The config file at `path`, as a read refused it: for each of `refusals`, one at least, in the
@@ -99,7 +126,14 @@ impl Loader {
     #[must_use]
     pub(crate) fn new(path: PathBuf, current_config: Config, config_watch: ConfigWatch) -> Self {
         let anchors = resolve_paths(current_config.watches(), &BTreeMap::new());
-        Self { path, current_config, anchors, config_watch, disabled_runtime: BTreeSet::new() }
+        Self {
+            path,
+            current_config,
+            anchors,
+            config_watch,
+            disabled_runtime: BTreeSet::new(),
+            reloads: Reloads::default(),
+        }
     }
 
     /// The config file's path, as the operator gave it.
@@ -120,6 +154,11 @@ impl Loader {
     /// The names `specter disable` holds off.
     pub(crate) const fn disabled_runtime(&self) -> &BTreeSet<CompactString> {
         &self.disabled_runtime
+    }
+
+    /// What the reloads since the start came to.
+    pub(crate) const fn reloads(&self) -> &Reloads {
+        &self.reloads
     }
 
     /// The watches the daemon wants: each block the file enables, where its path leads, less those
@@ -144,13 +183,13 @@ impl Loader {
             .collect()
     }
 
-    /// Take the file a reload read. An override whose block the file lacks is let go: a block of
-    /// the name the file declares later is declared anew, not revived. One whose block the file holds
-    /// off (`enabled = false`) stays, held off twice.
+    /// Take the file a reload read at `at`, as `via` asked. An override whose block the file lacks
+    /// is let go: a block of the name the file declares later is declared anew, not revived. One
+    /// whose block the file holds off (`enabled = false`) stays, held off twice.
     ///
     /// Each path is looked up again, the watches' and the file's own: a link retargeted on the way
     /// is followed here, and nowhere else.
-    pub(crate) fn take(&mut self, config: Config) {
+    pub(crate) fn take(&mut self, config: Config, via: ReloadTrigger, at: SystemTime) {
         self.disabled_runtime.retain(|name| config.holds(name));
         self.anchors = resolve_paths(config.watches(), &self.anchors);
         self.current_config = config;
@@ -160,6 +199,16 @@ impl Loader {
                 self.config_watch = ConfigWatch::resolve(&self.path);
             }
         }
+        self.reloads = Reloads {
+            taken: self.reloads.taken + 1,
+            last_taken: Some(LastReload { at, via }),
+            refused: None,
+        };
+    }
+
+    /// Refuse the file a reload read at `at`: kept until one is taken, and lent back.
+    pub(crate) fn refuse(&mut self, file: RefusedFile, at: SystemTime) -> &RefusedFile {
+        &self.reloads.refused.insert(LastRefusal { at, file }).file
     }
 
     /// Hold off `name`, a watch the engine holds and so a `[[watch]]` the config holds enabled.
@@ -273,13 +322,15 @@ fn refuse_irregular(metadata: &Metadata) -> io::Result<()> {
 mod tests {
     use super::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{MockLog, config_from_watches, fresh_loader};
-    use specter_core::{PatternSpec, WatchTarget};
+    use specter_config::Config;
+    use specter_core::{PatternSpec, ReloadTrigger, WatchTarget};
     use specter_sensor::testkit::ModeGuard;
     use std::fs::{self, File};
     use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::symlink;
     use std::path::Path;
+    use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
     use tracing::Level;
 
@@ -307,6 +358,11 @@ mod tests {
             loader.current_config().watches().get("a"),
             "a step hands the request the file makes, its path here leading to itself",
         );
+    }
+
+    /// `loader` takes `config`, whatever asks for it and whenever.
+    fn take(loader: &mut Loader, config: Config) {
+        loader.take(config, ReloadTrigger::Sighup, UNIX_EPOCH);
     }
 
     /// Each watch the loader wants, and where it stands below `root`.
@@ -347,13 +403,13 @@ mod tests {
         assert_eq!(anchors(&loader, &root), ["a at vol/real", "b at vol/real"]);
 
         let closed = ModeGuard::set(&root.join("lib"), 0o000);
-        loader.take(written);
+        take(&mut loader, written);
         assert_eq!(anchors(&loader, &root), ["a at vol/real", "b at vol/real"]);
-        loader.take(edited.clone());
+        take(&mut loader, edited.clone());
         assert_eq!(anchors(&loader, &root), ["a at lib/other", "renamed at vol/real"]);
 
         drop(closed);
-        loader.take(edited);
+        take(&mut loader, edited);
         assert_eq!(anchors(&loader, &root), ["a at vol/next", "renamed at vol/real"]);
     }
 
@@ -375,7 +431,7 @@ mod tests {
         assert_eq!(stood, ["@config at vol/specter.toml", "a at vol/real"]);
 
         fs::remove_dir_all(root.join("vol")).unwrap();
-        loader.take(config);
+        take(&mut loader, config);
 
         assert_eq!(anchors(&loader, &root), stood);
     }
@@ -398,7 +454,7 @@ mod tests {
         let log = MockLog::default();
         let loader = tracing::subscriber::with_default(log.clone(), || {
             let mut loader = fresh_loader(config.clone());
-            loader.take(config);
+            take(&mut loader, config);
             loader
         });
 
@@ -461,7 +517,7 @@ mod tests {
 
         fs::remove_file(&config_path).unwrap();
         symlink(&two, &config_path).unwrap();
-        loader.take(config);
+        take(&mut loader, config);
 
         assert_eq!(watched(&loader), fs::canonicalize(&two).unwrap(), "at the take's");
     }
@@ -486,7 +542,7 @@ mod tests {
         let log = MockLog::default();
         tracing::subscriber::with_default(log.clone(), || {
             for _ in 0..2 {
-                loader.take(config.clone());
+                take(&mut loader, config.clone());
             }
         });
 
@@ -500,7 +556,7 @@ mod tests {
 
         fs::remove_file(&dir).unwrap();
         fs::create_dir(&dir).unwrap();
-        loader.take(config);
+        take(&mut loader, config);
 
         let wanted = loader.wanted();
         let file = wanted.get(CONFIG_WATCH).expect("the take resolves the path");
@@ -518,7 +574,7 @@ mod tests {
             loader.disable(name.into());
         }
 
-        loader.take(config_from_watches(&[("kept", "/w", true), ("held", "/w", false)]));
+        take(&mut loader, config_from_watches(&[("kept", "/w", true), ("held", "/w", false)]));
 
         assert!(
             loader.disabled_runtime().iter().eq(["held", "kept"]),

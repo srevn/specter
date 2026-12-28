@@ -27,15 +27,9 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-/// A fresh daemon's driver state; nothing binds its socket path. Only the crate's own tests build
-/// one: its type is crate-private, so the fixture cannot join the public ones below.
-#[cfg(test)]
-pub(crate) fn fresh_state() -> crate::driver::DriverState {
-    crate::driver::DriverState::new("/tmp/specter-test.sock".into())
-}
-
 /// A fresh daemon's loader of `config`, read from no file: its path `/etc/specter.toml`, and no watch
-/// on the file, as under `--no-config-watch`.
+/// on the file, as under `--no-config-watch`. Only the crate's own tests build one: its type is
+/// crate-private, so the fixture cannot join the public ones below.
 #[cfg(test)]
 pub(crate) fn fresh_loader(config: Config) -> crate::loader::Loader {
     crate::loader::Loader::new("/etc/specter.toml".into(), config, crate::loader::ConfigWatch::Off)
