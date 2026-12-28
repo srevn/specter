@@ -1,12 +1,11 @@
 //! `specter disable <name>` client handler — a runtime override that holds a watch off by name, a
-//! dynamic one with its matches. The override stands until `enable` clears it, or until a reload
-//! takes a file without the watch's `[[watch]]` block.
+//! dynamic one with its matches, and one that is off already as any other. The override stands until
+//! `enable` clears it, or until a reload takes a file without the watch's `[[watch]]` block.
 //!
 //! Exit-code discipline matches the other unit-ack verbs (`enable` / `reload`): `0` on `Ok`, `1` on
 //! any structured failure (connect / send / receive / daemon-side `Err`). The structured `code:`
-//! prefix on stderr (e.g. `unknown_watch`, `minted_watch_no_op`, `not_disabled`) lets operator
-//! scripts distinguish failure modes without a per-mode exit code — the wire-stable codes carry the
-//! categorisation.
+//! prefix on stderr (e.g. `unknown_watch`, `is_a_match`) lets operator scripts distinguish failure
+//! modes without a per-mode exit code — the wire-stable codes carry the categorisation.
 
 use compact_str::CompactString;
 use specter_config::NameTargetArgs;

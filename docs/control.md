@@ -22,9 +22,9 @@ A dynamic watch — a `path` holding a glob, see
 match, each listed as `<name>@<path>`: what stands before a match's first
 `@` is its dynamic watch's name, on every screen and line. The verbs take
 the dynamic watch's own name and reach every match it holds when they are
-asked. A match's own name is refused by `disable` and `absorb`, and taken by
-`show` and `wait`. On the wire a dynamic watch is its matches' *template*,
-and each match is *minted* by it.
+asked. A match's own name is refused by `disable`, `enable` and `absorb`, and
+taken by `show` and `wait`. On the wire a dynamic watch is its matches'
+*template*, and each match is *minted* by it.
 
 ## The socket
 
@@ -158,7 +158,7 @@ A row's `DISABLED` column distinguishes the two disable sources:
 
 ### `show <name>`
 
-One watch in detail. Three outcomes:
+One watch in detail. Two outcomes:
 
 - `active` — the watch's block: its state and what it waits for
   ([States](#states)), anchor, scope, `settle`, `max_settle`, what the
@@ -175,11 +175,11 @@ One watch in detail. Three outcomes:
   matches it holds (`minted live`), and while any of them is absorbing, how
   many and for how long (`absorbing 2 of 3 matches, for 28s more
   (persist)`). A match's own name shows the match, as any watch.
-- `disabled` — the watch is operator-declared but not attached; the
-  response carries the `source` (`runtime` / `toml`) so the operator
-  knows what to do next.
-- `unknown` — no `[[watch]]` block, no runtime disable record, and no match
-  of that name; the client exits `1`.
+- `disabled` — the watch is off, and by whose word: `runtime` or `toml`, as
+  `list` says it.
+
+A name nothing has is refused, as by every verb
+([`unknown_watch`](#error-codes)).
 
 Before its run — `batching`, `verifying`, `draining` — the block also says
 when `max_settle` falls (`deadline in 41m 12s`, or `deadline reached`),
@@ -207,20 +207,20 @@ stopped at its own timeout, as after a removal or an edit
 
 On a dynamic watch it detaches the watch and every match with it, each
 saying `removed` on its `watch_detached`. A match's own name is refused
-with `minted_watch_no_op`: the dynamic watch would find the match again at
-its next walk, so address the watch by its own name. A watch already
-disabled at runtime answers `not_disabled`; a name no attached watch holds,
-`unknown_watch`.
+with `is_a_match`: the dynamic watch would find the match again at its next
+walk, so address the watch by its own name.
+
+A watch that is off already answers ok, and is held off by this too: a
+block that says `enabled = false` then stays off when the file turns it on,
+until `enable`.
 
 ### `enable <name>`
 
 Clear the runtime override and watch `<name>` again, from the tree it
-finds: what changed while it was disabled does not run. Two failure modes:
-
-- `not_disabled` — `<name>` is not in the runtime-disable set (a match's
-  name never is).
-- `toml_disabled` — the override clears, but the watch is also
-  TOML-disabled. Edit the config and reload to attach.
+finds: what changed while it was disabled does not run. A watch that is on
+answers ok, and is left as it is. Where the file holds the block off, the
+override goes all the same, and `disabled` says that the file's word
+stands: edit it and reload.
 
 A dynamic watch enabled again finds its matches afresh; being present when
 it attaches, they do not run its actions.
@@ -272,9 +272,9 @@ On a dynamic watch, `absorb` arms a window on each match it holds when it
 is asked — one `absorb_armed` each — and `show` reports how many are
 absorbing and for how long. A match that appears afterwards is not covered,
 and a dynamic watch that holds no match arms nothing and still answers ok.
+So does a watch that is off: nothing there would run on the change.
 
-A match's own name is refused with `minted_watch_no_op`, as by `disable`; a
-name no attached watch holds returns `unknown_watch`.
+A match's own name is refused with `is_a_match`, as by `disable`.
 
 ### `reload`
 
@@ -372,8 +372,9 @@ with `--timeout`.
 
 Exit codes:
 - `0` — matched the requested kind
-- `1` — connect / subscribe failure (including `unknown_watch`), or the
-  daemon closed the stream before a match
+- `1` — connect / subscribe failure (including `unknown_watch`, and
+  `disabled`: a watch that is off has nothing to wait for), or the daemon
+  closed the stream before a match
 - `2` — `--kind fire` but the watch left before it fired: disabled, its
   block taken out of the file, or, a match, gone
 - `124` — timeout elapsed (POSIX `timeout(1)` convention)
@@ -504,15 +505,14 @@ A verb the daemon refuses prints its code and why, and exits `1`. On the
 wire it is answered:
 
 ```json
-{"kind":"err","code":"toml_disabled","error":"runtime override cleared, but the watch is not active in the current TOML (enabled = false); edit config and reload to re-attach"}
+{"kind":"err","code":"disabled","error":"later is off, by specter disable"}
 ```
 
 | Code                 | Meaning                                                          |
 |----------------------|------------------------------------------------------------------|
-| `unknown_watch`      | The verb named no attached watch: a typo, a TOML-disabled watch, or — for `absorb` and `wait` — one disabled at runtime. |
-| `minted_watch_no_op` | `disable` or `absorb` named a match of a dynamic watch; address the watch by its own name. |
-| `not_disabled`       | `enable` against a watch not in the runtime-disable set, or `disable` against one already in it. |
-| `toml_disabled`      | `enable` cleared the override but the watch is TOML-disabled.    |
+| `unknown_watch`      | No `[[watch]]` and no match has the name.                        |
+| `disabled`           | The watch is off, and `error` says by whose word: `wait` or a subscribe named it, or `enable` cleared the override and the file holds the block off. |
+| `is_a_match`         | `disable`, `enable` or `absorb` named a match of a dynamic watch; address the watch by its own name. |
 | `reload_refused`     | `reload` found a config the daemon refuses; `error` says why, and the running config stays. |
 | `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |

@@ -109,22 +109,14 @@ pub(crate) enum ResponsePayload {
 /// diagnostic fan-out favors forgiveness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireErrorCode {
-    /// The verb named no watch the engine holds: `absorb`, `disable` and a named subscribe resolve
-    /// through the engine alone, so a disabled watch answers it too — save to `disable`, which
-    /// answers [`Self::NotDisabled`] for a watch disabled at runtime.
+    /// Nothing has the name the verb was asked of: no `[[watch]]`, and no match of a dynamic watch.
     UnknownWatch,
-    /// `disable` or `absorb` named a match a dynamic watch minted, which neither verb addresses:
-    /// its template's next pass would mint it again. The verbs take the dynamic watch's own name.
-    /// `enable` never returns it — a minted name is never disabled.
-    MintedWatchNoOp,
-    /// `enable` / `disable` precondition: the targeted watch is not in the state the verb expects
-    /// (`enable` against a watch that is not runtime-disabled, or `disable` against one already
-    /// disabled).
-    NotDisabled,
-    /// `enable` cleared the runtime override but the watch is also TOML-disabled (or absent from
-    /// the file entirely) — the daemon cannot re-attach until the operator edits the config and
-    /// reloads.
-    TomlDisabled,
+    /// The block of the name is off, and `error` says by whose word: there is no watch for a
+    /// subscribe to follow, or `enable` took `disable`'s word back and the file's stands.
+    Disabled,
+    /// `disable`, `enable` or `absorb` named a match, which no block declares: its dynamic watch's
+    /// next walk would find it again. The verbs take that one's name, which `error` says.
+    IsAMatch,
     /// `reload` found a config the daemon refuses — unreadable, not TOML, or invalid — and runs on
     /// the one it holds. `error` says each mistake by the file and its line there.
     ReloadRefused,
@@ -143,9 +135,8 @@ pub(crate) enum WireErrorCode {
 
 specter_core::words!(WireErrorCode {
     UnknownWatch: "unknown_watch",
-    MintedWatchNoOp: "minted_watch_no_op",
-    NotDisabled: "not_disabled",
-    TomlDisabled: "toml_disabled",
+    Disabled: "disabled",
+    IsAMatch: "is_a_match",
     ReloadRefused: "reload_refused",
     Busy: "busy",
     Malformed: "malformed",
@@ -286,8 +277,9 @@ pub(crate) struct ListRow {
     pub(crate) disabled: Option<DisabledSource>,
 }
 
-/// `specter show <name>` response — internally tagged on `status` so the three operator outcomes
-/// (Active / Disabled / Unknown) carry their own field set without an outer envelope.
+/// `specter show <name>` response — internally tagged on `status` so the two outcomes (Active /
+/// Disabled) carry their own field set without an outer envelope. A name nothing has is refused, as
+/// by every verb ([`WireErrorCode::UnknownWatch`]).
 ///
 /// The outer envelope is [`ResponsePayload::Show`], which tags on `kind`; the inner `status` tag
 /// flattens alongside. Both tags appear in the same JSON object (`{"kind":"show","status":"active",
@@ -296,13 +288,10 @@ pub(crate) struct ListRow {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum ShowResponse {
     /// The engine holds a watch by the name — the full [`WatchDetails`] block, boxed: it outweighs
-    /// the other two arms many times over.
+    /// the other arm many times over.
     Active(Box<WatchDetails>),
-    /// The watch is operator-declared but not attached. `source` says why.
+    /// The block of the name is off, by `source`'s word.
     Disabled { name: WatchName, source: DisabledSource },
-    /// The watch is not operator-declared at all (no `[[watch]]`, no runtime disable record): `name`
-    /// is the text the request sent, and no watch's.
-    Unknown { name: String },
 }
 
 /// A request cannot fail to serialize: a verb's word, a name and a tag are a `serialize_str`, a
@@ -611,6 +600,20 @@ mod tests {
             let read: ResponsePayload = parse_strict(&bytes).expect("a client reads it");
             assert_eq!(str::from_utf8(&encode_line(&read)), str::from_utf8(&bytes));
         }
+    }
+
+    /// `docs/control.md`'s *Error codes* holds one row for each code, in the order the enum declares
+    /// them, so a code added, renamed or removed moves the reference with it.
+    #[test]
+    fn the_reference_says_what_each_code_means() {
+        let reference = include_str!("../../../../docs/control.md");
+        let codes = reference.split("\n## Error codes\n").nth(1).expect("control.md has its codes");
+        let table = codes.split("\n## ").next().expect("they end at the next section");
+        let rows: Vec<&str> = table
+            .lines()
+            .filter_map(|row| Some(row.strip_prefix("| `")?.split_once('`')?.0))
+            .collect();
+        assert_eq!(rows, WireErrorCode::ALL.map(WireErrorCode::as_str));
     }
 
     /// A watch's block says its state in its label's word and its reaction in its kind's word, the
@@ -1104,10 +1107,6 @@ mod tests {
                     source: DisabledSource::Runtime,
                 }),
                 json!({"kind": "show", "status": "disabled", "name": "foo", "source": "runtime"}),
-            ),
-            (
-                ResponsePayload::Show(ShowResponse::Unknown { name: "foo".to_string() }),
-                json!({"kind": "show", "status": "unknown", "name": "foo"}),
             ),
             (
                 ResponsePayload::Err {

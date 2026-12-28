@@ -44,8 +44,8 @@ pub(crate) struct Loader {
     /// The file's own watch, as the start or the last take resolved its path.
     config_watch: ConfigWatch,
     /// The names `specter disable` holds off, each a `[[watch]]` of `current_config`:
-    /// [`Self::disable`] is handed a watch the engine holds, and [`Self::take`] lets go of each name
-    /// the file it takes lacks.
+    /// [`Self::disable`] is handed one of its blocks', and [`Self::take`] lets go of each name the
+    /// file it takes lacks.
     disabled_runtime: BTreeSet<WatchName>,
     reloads: Reloads,
 }
@@ -152,11 +152,6 @@ impl Loader {
         &self.config_watch
     }
 
-    /// The names `specter disable` holds off.
-    pub(crate) const fn disabled_runtime(&self) -> &BTreeSet<WatchName> {
-        &self.disabled_runtime
-    }
-
     /// What the reloads since the start came to.
     pub(crate) const fn reloads(&self) -> &Reloads {
         &self.reloads
@@ -222,15 +217,14 @@ impl Loader {
         &self.reloads.refused.insert(LastRefusal { at, file }).file
     }
 
-    /// Hold off `name`, a watch the engine holds and so a `[[watch]]` the config holds enabled.
+    /// Hold off the block `name`, one of the config's, whatever the file says of it.
     pub(crate) fn disable(&mut self, name: WatchName) {
         self.disabled_runtime.insert(name);
     }
 
-    /// Let go of the override on `name`: whether one held it off.
-    #[must_use]
-    pub(crate) fn enable(&mut self, name: &str) -> bool {
-        self.disabled_runtime.remove(name)
+    /// Take [`Self::disable`]'s word on `name` back: the file's stands alone.
+    pub(crate) fn enable(&mut self, name: &str) {
+        self.disabled_runtime.remove(name);
     }
 }
 

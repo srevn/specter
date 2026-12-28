@@ -281,40 +281,52 @@ actions   = [{{ exec = ["true"] }}]
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- show client exits 1 on Unknown ---------------------------
+// ---------- show client exits 1 on an unknown name -------------------
 
-/// `specter show <unknown_name>` exits `1` so operator shell scripts can chain `specter show foo &&
-/// do-thing`. The daemon's answer is read first, since an `Err` exits `1` too: the exit code alone
-/// would not show the `Unknown` arm reached the client.
+/// `specter show <unknown_name>` is refused as by every verb, on stderr with the code first, and
+/// exits `1`, so operator shell scripts can chain `specter show foo && do-thing`; stdout stays empty,
+/// so a script that reads the JSON reads none.
 #[test]
-fn show_round_trip_unknown_exit_code() {
+fn show_client_unknown_name_exits_one() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let line = one_shot(&sb.socket, r#"{"op":"show","name":"ghost"}"#).expect("show request");
-    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
-    match response {
-        ResponseSnapshot::Show(ShowResponseSnapshot::Unknown { name }) => assert_eq!(name, "ghost"),
-        other => panic!("expected Show::Unknown, got {other:?}"),
-    }
-
-    let bin = env!("CARGO_BIN_EXE_specter");
-    let client = Command::new(bin)
-        .args(["show", "ghost", "--socket"])
+    let client = Command::new(env!("CARGO_BIN_EXE_specter"))
+        .args(["show", "ghost", "-o", "json", "--socket"])
         .arg(&sb.socket)
-        .args(["-o", "human"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .expect("spawn show client");
 
-    assert_eq!(
-        client.status.code(),
-        Some(1),
-        "Unknown must exit 1; got status {:?}",
-        client.status,
-    );
+    assert_eq!(client.status.code(), Some(1), "got {:?}", client.status);
+    let said = (String::from_utf8_lossy(&client.stdout), String::from_utf8_lossy(&client.stderr));
+    assert_eq!(said, ("".into(), "specter show: unknown_watch: no watch named ghost\n".into()));
+
+    let exit = terminate(child);
+    assert!(exit.success(), "clean exit; got {exit:?}");
+}
+
+// ---------- a data verb whose reader has gone -------------------------
+
+/// A data verb whose reader closes the pipe before it writes, as `head` does once it has enough,
+/// exits `0` and says nothing: its reader stopped, and nothing failed.
+#[test]
+fn a_data_verb_whose_reader_has_gone_exits_zero() {
+    let sb = Sandbox::new();
+    let child = spawn_specter(&sb, std::iter::empty::<&str>());
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
+
+    let (reader, writer) = io::pipe().expect("a pipe");
+    drop(reader);
+    let client = Command::new(env!("CARGO_BIN_EXE_specter"))
+        .args(["status", "--socket"])
+        .arg(&sb.socket)
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn status client");
+    let said = String::from_utf8_lossy(&client.stderr);
+    assert_eq!((client.status.code(), &*said), (Some(0), ""));
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -1017,47 +1029,16 @@ fn disable_client_unknown_name_exits_one() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- disable typo with @-bearing name returns unknown_watch ----
-
-/// `disable foo@/some/path` against a daemon with no such watch returns `Err { code: "unknown_watch"
-/// }` — a typo (an `@`-bearing name the registry doesn't index) reports the structural truth (the
-/// name does not resolve), not a misleading match's classification. Whether a watch is a match is a
-/// property of the resolved watch; this case never reaches that gate because the lookup is empty.
-/// The genuine match's gate is exercised at the driver-handler layer.
-#[test]
-fn disable_unknown_minted_shape_name_returns_unknown_watch() {
-    let sb = Sandbox::new();
-    let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-
-    let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"template@/tmp/x"}"#)
-        .expect("disable request");
-    let response: ResponseSnapshot =
-        serde_json::from_str(reply.trim_end()).expect("parse response");
-    match response {
-        ResponseSnapshot::Err { code, error } => {
-            assert_eq!(code, "unknown_watch", "typo reports structural truth");
-            assert!(!error.is_empty(), "Err carries a non-empty error message");
-        }
-        other => panic!("expected Err, got {other:?}"),
-    }
-
-    let exit = terminate(child);
-    assert!(exit.success(), "clean exit; got {exit:?}");
-}
-
-// ---------- enable TOML-disabled clears override + errs --------------
+// ---------- enable of a block the file holds off ---------------------
 
 /// Sequence:
 /// 1. `disable foo` records a runtime override + detaches.
 /// 2. Edit TOML to set `enabled = false` for foo, then reload. The reload keeps the override, for
 ///    the TOML still carries foo; held off by both, foo is counted once, as `disable`'s.
-/// 3. `enable foo` clears the override but returns `Err { code: "toml_disabled" }` — the runtime
-///    override is gone, but the TOML keeps foo inactive, and foo is counted as the TOML's.
-/// 4. A second `enable foo` returns `Err { code: "not_disabled" }` — proves step 3 cleared the
-///    override.
+/// 3. `enable foo` clears the override but returns `Err { code: "disabled" }` — the runtime override
+///    is gone, but the TOML keeps foo inactive, and foo is counted as the TOML's.
 #[test]
-fn enable_toml_disabled_clears_override_then_errs() {
+fn enable_of_a_block_the_file_holds_off_clears_the_override_and_errs() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
     fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
@@ -1094,30 +1075,17 @@ enabled   = false
     };
     assert_eq!(off("both"), (0, 1), "the override stands over the file's word");
 
-    // Step 3: enable returns toml_disabled.
-    let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 1");
-    let response: ResponseSnapshot =
-        serde_json::from_str(reply.trim_end()).expect("parse enable 1");
+    // Step 3: enable returns disabled.
+    let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse enable");
     match response {
         ResponseSnapshot::Err { code, error } => {
-            assert_eq!(code, "toml_disabled");
+            assert_eq!(code, "disabled");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
-        other => panic!("expected Err(toml_disabled), got {other:?}"),
+        other => panic!("expected Err(disabled), got {other:?}"),
     }
     assert_eq!(off("the file"), (1, 0), "the override is let go");
-
-    // Step 4: second enable returns not_disabled — override was cleared on step 3's failure path.
-    let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 2");
-    let response: ResponseSnapshot =
-        serde_json::from_str(reply.trim_end()).expect("parse enable 2");
-    match response {
-        ResponseSnapshot::Err { code, error } => {
-            assert_eq!(code, "not_disabled");
-            assert!(!error.is_empty(), "Err carries a non-empty error message");
-        }
-        other => panic!("expected Err(not_disabled), got {other:?}"),
-    }
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -1125,48 +1093,31 @@ enabled   = false
 
 // ---------- reload prune drops names absent from TOML ----------------
 
-/// Operator runs `disable foo`, then edits the TOML to remove foo entirely. After the next reload,
-/// the prune drops the override (no TOML row to anchor it against). A subsequent `enable foo` returns
-/// `not_disabled`.
+/// Operator runs `disable foo`, then edits the TOML to remove foo entirely. The next reload drops
+/// the override with the row it stood on: a foo declared again is declared anew, and on.
 #[test]
-fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
+fn reload_prune_drops_the_override_when_its_name_leaves_toml() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
+    let declared = one_watch_config("foo", &anchor, 50);
+    fs::write(&sb.config, &declared).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
-    let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
-
-    // Reload against a TOML that doesn't carry foo at all.
-    fs::write(&sb.config, "").expect("write empty config");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
+    let ask = |request: &str| {
+        let reply = one_shot(&sb.socket, request).expect("the daemon answers");
+        let response = serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse");
+        assert!(matches!(response, ResponseSnapshot::Ok), "{request}: got {response:?}");
+    };
+    ask(r#"{"op":"disable","name":"foo"}"#);
+    for config in ["", &declared] {
+        fs::write(&sb.config, config).expect("rewrite the config");
+        ask(r#"{"op":"reload"}"#);
+    }
 
     let after = status(&sb.socket);
-    assert_eq!(
-        after.watch_disabled_runtime, 0,
-        "prune dropped the override whose TOML row vanished"
-    );
-
-    // Sanity: subsequent enable returns not_disabled (proves the override is gone, not merely hidden
-    // from the projection).
-    let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable");
-    match serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse") {
-        ResponseSnapshot::Err { code, error } => {
-            assert_eq!(code, "not_disabled");
-            assert!(!error.is_empty(), "Err carries a non-empty error message");
-        }
-        other => panic!("expected Err(not_disabled), got {other:?}"),
-    }
+    assert_eq!((after.attached_count, after.watch_disabled_runtime), (1, 0), "foo is on");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");

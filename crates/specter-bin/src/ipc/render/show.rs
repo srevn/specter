@@ -1,15 +1,13 @@
 //! `specter show -o human` renderer — key/value block layout with an indented `program` sub-block.
 //!
-//! Three response arms map to three layouts:
+//! Two response arms map to two layouts:
 //!
 //! - [`ShowResponse::Active`] — full key/value table plus program list.
 //! - [`ShowResponse::Disabled`] — one line, `<name>: disabled (source)`.
-//! - [`ShowResponse::Unknown`] — one line; operator hint.
 //!
 //! Labels align through the shared [`super::label_cell`] primitive, so operators reading `status`
 //! and `show` see the same vertical anchor for the value column. Labels paint [`style::LABEL`]; the
-//! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`] and the `Unknown`
-//! arm is [`style::ERROR`].
+//! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`].
 
 use specter_core::{
     AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Holder,
@@ -34,15 +32,6 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
         ShowResponse::Active(d) => render_active(out, d, styler),
         ShowResponse::Disabled { name, source } => {
             let _ = writeln!(out, "{name}: {} ({source})", styler.paint(style::OFF, "disabled"));
-        }
-        ShowResponse::Unknown { name } => {
-            let _ = writeln!(
-                out,
-                "{}: {} {}",
-                styler.paint(style::ERROR, name),
-                styler.paint(style::ERROR, "unknown"),
-                styler.paint(style::SECONDARY, "— not in config, not runtime-disabled"),
-            );
         }
     }
 }
@@ -1007,24 +996,9 @@ mod tests {
         assert_eq!(buf, "off: disabled (toml)\n");
     }
 
-    /// `Unknown` arm renders a helpful hint that locates the resolution failure (typo vs runtime vs
-    /// TOML) for the operator.
-    #[test]
-    fn show_human_unknown_renders_helpful_message() {
-        let response = ShowResponse::Unknown { name: "ghost".into() };
-        let mut out = String::new();
-        render(&mut out, &response, Styler::Plain);
-        assert!(out.contains("ghost"));
-        assert!(out.contains("unknown"), "Unknown arm carries the 'unknown' keyword: {out}");
-        assert!(
-            out.contains("not in config"),
-            "Unknown arm tells the operator where to look: {out}",
-        );
-    }
-
-    /// Color is purely additive across all three `show` arms: an `Active` render stripped of every
-    /// SGR escape equals the `Plain` render byte-for-byte, and each arm does carry escapes (the
-    /// Active table, the `disabled` keyword, the `unknown` report).
+    /// Color is purely additive across both `show` arms: an `Active` render stripped of every SGR
+    /// escape equals the `Plain` render byte-for-byte, and each arm does carry escapes (the Active
+    /// table, the `disabled` keyword).
     #[test]
     fn show_active_strips_to_plain_across_arms() {
         use crate::testkit::strip_ansi;
@@ -1039,8 +1013,7 @@ mod tests {
         )));
         let (name, source) = (watch_name("paused"), DisabledSource::Runtime);
         let disabled_arm = ShowResponse::Disabled { name, source };
-        let unknown_arm = ShowResponse::Unknown { name: "ghost".into() };
-        for response in [&active_arm, &mint_arm, &disabled_arm, &unknown_arm] {
+        for response in [&active_arm, &mint_arm, &disabled_arm] {
             let mut active = String::new();
             render(&mut active, response, Styler::Active);
             let mut plain = String::new();

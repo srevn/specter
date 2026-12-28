@@ -568,9 +568,8 @@ mod tests {
         assert_words(
             [
                 (WireErrorCode::UnknownWatch, "unknown_watch"),
-                (WireErrorCode::MintedWatchNoOp, "minted_watch_no_op"),
-                (WireErrorCode::NotDisabled, "not_disabled"),
-                (WireErrorCode::TomlDisabled, "toml_disabled"),
+                (WireErrorCode::Disabled, "disabled"),
+                (WireErrorCode::IsAMatch, "is_a_match"),
                 (WireErrorCode::ReloadRefused, "reload_refused"),
                 (WireErrorCode::Busy, "busy"),
                 (WireErrorCode::Malformed, "malformed"),

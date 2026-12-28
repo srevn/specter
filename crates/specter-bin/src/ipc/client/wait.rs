@@ -1,18 +1,19 @@
 //! `specter wait <name>` client handler.
 //!
 //! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
-//! daemon looks the name up as the connection subscribes, and an unknown name fails the Subscribe
-//! at once with `WireErrorCode::UnknownWatch`. It then reads streamed lines until one matches the
-//! requested `--kind` (or the deadline fires, or the stream ends without a match). The stream goes
-//! by the name, so a wait goes on across an edit that replaces the watch.
+//! daemon looks the name up as the connection subscribes, and a name nothing has, or whose block is
+//! off, fails the Subscribe at once (`WireErrorCode::{UnknownWatch, Disabled}`), for it would stand
+//! in silence. It then reads streamed lines until one matches the requested `--kind` (or the deadline
+//! fires, or the stream ends without a match). The stream goes by the name, so a wait goes on across
+//! an edit that replaces the watch.
 //!
 //! # Exit codes
 //!
 //! - `0` — matched the requested kind. The matching event renders to stdout for the operator's
 //!   confirmation (one human line).
-//! - `1` — connect / subscribe failure (including the daemon's structured
-//!   `WireErrorCode::UnknownWatch` error response), or the stream ended without a match (daemon
-//!   shutdown closed the conn, peer terminated mid-stream, etc.).
+//! - `1` — connect / subscribe failure (the daemon's structured refusal of the name among them), or
+//!   the stream ended without a match (daemon shutdown closed the conn, peer terminated mid-stream,
+//!   etc.).
 //! - `2` — precondition violated mid-wait: `--kind fire` observed the watch's own
 //!   [`Diagnostic::WatchDetached`] before the requested fire, and not as replaced. The watch is gone;
 //!   no fire is coming, an indefinite wait would hang for an event that will never arrive.

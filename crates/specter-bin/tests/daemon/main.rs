@@ -359,5 +359,4 @@ enum DisabledSourceSnapshot {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum ShowResponseSnapshot {
     Active { name: String },
-    Unknown { name: String },
 }

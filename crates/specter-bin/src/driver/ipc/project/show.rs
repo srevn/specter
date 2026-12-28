@@ -1,45 +1,19 @@
-//! `specter show <name>` projection — the block of an operator's watch the engine holds, with what
-//! its state waits for, or why the name holds none: its block is off, and by whose word, or Unknown.
-//!
-//! An `Active` answer names any of the operator's watches by the name `list` gives it, a match of a
-//! dynamic watch among them; `disable` and `absorb` take a watch's own name alone
-//! ([`crate::driver::ipc`]).
+//! `specter show <name>` projection — an operator's watch the engine holds, with what its state waits
+//! for. Of a block that is off there is nothing to project: the verb says by whose word.
 
 use std::cmp::max_by_key;
 use std::time::Instant;
 
 use specter_core::{SettleSpec, millis};
-use specter_engine::{Engine, ReactionAccount, WatchAccount};
+use specter_engine::{ReactionAccount, WatchAccount};
 
-use crate::ipc::protocol::{
-    ShowResponse, WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction,
-};
+use crate::ipc::protocol::{WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction};
 use crate::ipc::render::show::action_lines;
 use crate::ipc::wire::WireTime;
-use crate::loader::Loader;
-
-use super::watch;
-
-/// Resolve `name` into the matching [`ShowResponse`] arm: the operator's watch by it ([`watch`]: a
-/// declared watch, a dynamic one, or a match one minted), or by whose word its block is off
-/// ([`Loader::disabled_source`]), or `Unknown`.
-pub(crate) fn show(engine: &Engine, loader: &Loader, name: &str, now: Instant) -> ShowResponse {
-    if let Some(watch) = watch(engine, name) {
-        return ShowResponse::Active(Box::new(details(watch, now)));
-    }
-
-    if let Some(block) = loader.current_config().blocks().get(name)
-        && let Some(source) = loader.disabled_source(block)
-    {
-        return ShowResponse::Disabled { name: block.request.name.clone(), source };
-    }
-
-    ShowResponse::Unknown { name: name.to_string() }
-}
 
 /// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — a time
 /// as the wire writes it, and what it runs in the config's keys.
-fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
+pub(crate) fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
     let reaction = match watch.reaction() {
         ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
             WireReaction::Spawn {
@@ -89,61 +63,47 @@ fn minted_absorbing(watch: WatchAccount<'_>, now: Instant) -> Option<WireMintedA
 
 #[cfg(test)]
 mod tests {
-    use super::show;
-    use crate::ipc::protocol::{
-        DisabledSource, ShowResponse, WireLastRun, WireMintedAbsorbing, WireReaction,
-    };
+    use super::details;
+    use crate::ipc::protocol::{WireLastRun, WireMintedAbsorbing, WireReaction};
     use crate::ipc::wire::WireTime;
-    use crate::testkit::{attached, config_from_watches, fresh_loader, minted, ran};
-    use specter_config::Config;
+    use crate::testkit::{attached, config_from_watches, minted, ran};
     use specter_core::testkit::watch_name;
     use specter_core::{
         AbsorbAccount, AbsorbMode, ClassSet, EffectOutcome, Failures, StateAccount, Termination,
     };
-    use specter_engine::{Engine, Input, ReactionAccount};
+    use specter_engine::Input;
     use std::num::NonZeroU32;
-    use std::str::FromStr;
     use std::time::{Duration, Instant};
 
-    /// An engine-attached name returns `Active` with a populated `WatchDetails`; `last_fired_at` is
-    /// `None` until first fire.
+    /// A watch that never fired says what it runs, how it is timed, and no hour.
     #[test]
-    fn show_active_returns_full_details() {
-        let config = config_from_watches(&[("watched", "/w", true)]);
-        let harness = attached(&config);
+    fn show_says_what_a_watch_that_never_fired_runs() {
+        let harness = attached(&config_from_watches(&[("watched", "/w", true)]));
 
-        let response = show(harness.engine(), &fresh_loader(config), "watched", Instant::now());
-        match response {
-            ShowResponse::Active(details) => {
-                assert_eq!(details.name, *"watched");
-                assert_eq!(details.max_settle_ms, 3_600_000, "the ceiling a config leaves unsaid");
-                match details.reaction {
-                    WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
-                        assert_eq!(fire_count, 0, "never fired");
-                        assert!(last_fired_at.is_none(), "never fired ⇒ None");
-                        assert_eq!(program, ["exec [\"true\"] (timeout 4h)"], "what it runs");
-                    }
-                    other @ WireReaction::Mint { .. } => {
-                        panic!("static watch projects Spawn, got {other:?}")
-                    }
-                }
-            }
-            other => panic!("expected Active, got {other:?}"),
-        }
+        let details = details(harness.watch("watched"), Instant::now());
+
+        assert_eq!(details.name, *"watched");
+        assert_eq!(details.max_settle_ms, 3_600_000, "the ceiling a config leaves unsaid");
+        let WireReaction::Spawn { program, last_fired_at, fire_count, .. } = details.reaction
+        else {
+            panic!("a static watch projects Spawn: {:?}", details.reaction)
+        };
+        assert_eq!((fire_count, last_fired_at), (0, None), "never fired");
+        assert_eq!(program, ["exec [\"true\"] (timeout 4h)"], "what it runs");
     }
 
     /// A watch whose run ended shows when, and how: its commands, how many failed, and how the last
     /// of those ended.
     #[test]
     fn show_says_how_the_last_run_ended() {
-        let (harness, config, _) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
-        let response = show(harness.engine(), &fresh_loader(config), "w", Instant::now());
-        let ShowResponse::Active(details) = response else {
-            panic!("expected Active, got {response:?}")
-        };
-        let WireReaction::Spawn { last_run, .. } = details.reaction else {
+        let (harness, _, _) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
+
+        let WireReaction::Spawn { last_run, .. } =
+            details(harness.watch("w"), Instant::now()).reaction
+        else {
             panic!("a static watch projects Spawn")
         };
+
         let last = Termination::Exit { code: 3 };
         let failures = Some(Failures { count: NonZeroU32::MIN, last });
         let at = WireTime::from(harness.moment().wall);
@@ -154,86 +114,20 @@ mod tests {
     /// how long the window goes on.
     #[test]
     fn show_says_when_a_watch_fired_and_how_long_its_window_goes_on() {
-        let (mut harness, config, fired) = ran(EffectOutcome::Ok);
+        let (mut harness, _, fired) = ran(EffectOutcome::Ok);
         let duration = Some(Duration::from_mins(1));
         harness.step(Input::ArmAbsorb { watch: watch_name("w"), duration });
+
         let asked = harness.now() + Duration::from_secs(2);
-        let response = show(harness.engine(), &fresh_loader(config), "w", asked);
-        let ShowResponse::Active(details) = response else {
-            panic!("expected Active, got {response:?}")
-        };
-        let WireReaction::Spawn { last_fired_at, absorb, .. } = details.reaction else {
+        let WireReaction::Spawn { last_fired_at, absorb, .. } =
+            details(harness.watch("w"), asked).reaction
+        else {
             panic!("a static watch projects Spawn")
         };
+
         assert_eq!(last_fired_at, Some(WireTime::from(fired)));
         let mode = AbsorbMode::PersistUntil;
         assert_eq!(absorb, Some(AbsorbAccount { left_ms: 58_000, mode }));
-    }
-
-    /// A name `disable` holds off returns `Disabled { Runtime }`: the engine holds no watch of it,
-    /// and the file holds its block enabled, so the runtime branch is reached in isolation.
-    #[test]
-    fn show_runtime_disabled() {
-        let engine = Engine::new();
-        let mut loader = fresh_loader(config_from_watches(&[("paused", "/tmp", true)]));
-        loader.disable(watch_name("paused"));
-        let response = show(&engine, &loader, "paused", Instant::now());
-        match response {
-            ShowResponse::Disabled { name, source } => {
-                assert_eq!(name, *"paused");
-                assert_eq!(source, DisabledSource::Runtime);
-            }
-            other => panic!("expected Disabled(Runtime), got {other:?}"),
-        }
-    }
-
-    /// A name with `enabled = false` in the TOML returns `Disabled { Toml }`. The runtime set is
-    /// empty here so the TOML branch is reached in isolation.
-    #[test]
-    fn show_toml_disabled() {
-        let config = config_from_watches(&[("off_by_toml", "/tmp/foo", false)]);
-        let harness = attached(&config); // disabled ⇒ not attached
-        let response = show(harness.engine(), &fresh_loader(config), "off_by_toml", Instant::now());
-        match response {
-            ShowResponse::Disabled { name, source } => {
-                assert_eq!(name, *"off_by_toml");
-                assert_eq!(source, DisabledSource::Toml);
-            }
-            other => panic!("expected Disabled(Toml), got {other:?}"),
-        }
-    }
-
-    /// A name that appears nowhere returns `Unknown`. Operators chain `specter show foo && do-thing`
-    /// to gate on this.
-    #[test]
-    fn show_unknown_for_typo() {
-        let engine = Engine::new();
-        let response = show(
-            &engine,
-            &fresh_loader(Config::from_str("").expect("empty")),
-            "ghost",
-            Instant::now(),
-        );
-        match response {
-            ShowResponse::Unknown { name } => assert_eq!(name, "ghost"),
-            other => panic!("expected Unknown, got {other:?}"),
-        }
-    }
-
-    /// A watch disabled at runtime whose block a reload then holds off is held off twice, and is
-    /// shown as the override's.
-    #[test]
-    fn show_says_a_name_held_off_twice_is_the_overrides() {
-        let config = config_from_watches(&[("twice", "/w", false)]);
-        let harness = attached(&config);
-        let mut loader = fresh_loader(config);
-        loader.disable(watch_name("twice"));
-
-        let response = show(harness.engine(), &loader, "twice", Instant::now());
-        assert!(
-            matches!(response, ShowResponse::Disabled { source: DisabledSource::Runtime, .. }),
-            "{response:?}",
-        );
     }
 
     /// A template's row sums up the windows across its matches, each at rest: of three, one past
@@ -251,15 +145,9 @@ mod tests {
             harness.read(name);
             harness.step(Input::ArmAbsorb { watch: watch_name(name), duration: Some(window) });
         }
-        let loader = fresh_loader(Config::from_str("").expect("empty"));
-        let minted_absorbing = |now| match show(harness.engine(), &loader, "disc", now) {
-            ShowResponse::Active(d) => match d.reaction {
-                WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
-                other @ WireReaction::Spawn { .. } => {
-                    panic!("expected a mint row, got {other:?}")
-                }
-            },
-            other => panic!("expected Active, got {other:?}"),
+        let minted_absorbing = |now| match details(harness.watch("disc"), now).reaction {
+            WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
+            other @ WireReaction::Spawn { .. } => panic!("a template projects Mint: {other:?}"),
         };
 
         let last = AbsorbAccount { left_ms: 118_000, mode: AbsorbMode::PersistUntil };
@@ -280,15 +168,9 @@ mod tests {
     #[test]
     fn show_answers_a_match_as_any_watch() {
         let harness = minted(["a"]);
-        let response = show(
-            harness.engine(),
-            &fresh_loader(Config::from_str("").expect("empty")),
-            "disc@/srv/a",
-            Instant::now(),
-        );
-        let ShowResponse::Active(details) = response else {
-            panic!("expected Active, got {response:?}")
-        };
+
+        let details = details(harness.watch("disc@/srv/a"), Instant::now());
+
         assert_eq!(details.name, *"disc@/srv/a");
         assert!(
             matches!(details.state, StateAccount::Verifying { .. }),
@@ -301,53 +183,37 @@ mod tests {
         );
     }
 
-    /// A discovery **template** is operator-declared, so `show` resolves it `Active` like any static
-    /// watch, with what its own walk is timed by and what its matches take. The fixture goes through
-    /// the real config lowering: a glob-bearing path lowers to a template.
+    /// A discovery **template** is operator-declared, and is shown like any static watch, with what
+    /// its own walk is timed by and what its matches take. The fixture goes through the real config
+    /// lowering: a glob-bearing path lowers to a template.
     #[test]
-    fn show_discovery_template_returns_active() {
-        let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
-        let harness = attached(&config);
-        assert!(
-            matches!(harness.watch("disc").reaction(), ReactionAccount::Mint { .. }),
-            "fixture lowered to a template (load-bearing precondition)",
-        );
+    fn show_says_what_a_templates_own_walk_and_its_matches_take() {
+        let harness = attached(&config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]));
 
-        let response = show(harness.engine(), &fresh_loader(config), "disc", Instant::now());
-        match response {
-            ShowResponse::Active(details) => {
-                assert_eq!(details.name, *"disc");
-                assert_eq!(
-                    (details.settle_ms, details.max_settle_ms),
-                    (150, 2_000),
-                    "what its own walk is timed by",
-                );
-                match details.reaction {
-                    WireReaction::Mint {
-                        minted_live,
-                        minted_program,
-                        minted_max_settle_ms,
-                        minted_events,
-                        ..
-                    } => {
-                        assert_eq!(minted_live, 0, "nothing minted yet");
-                        assert_eq!(
-                            (minted_max_settle_ms, minted_events),
-                            (3_600_000, ClassSet::DEFAULT_SUBTREE_ROOT),
-                            "what each match takes, not the template's own walk's",
-                        );
-                        assert_eq!(
-                            minted_program,
-                            ["exec [\"true\"] (timeout 4h)"],
-                            "what each match runs"
-                        );
-                    }
-                    other @ WireReaction::Spawn { .. } => {
-                        panic!("template projects Mint, got {other:?}")
-                    }
-                }
-            }
-            other => panic!("expected Active for a discovery template, got {other:?}"),
-        }
+        let details = details(harness.watch("disc"), Instant::now());
+
+        assert_eq!(details.name, *"disc");
+        assert_eq!(
+            (details.settle_ms, details.max_settle_ms),
+            (150, 2_000),
+            "what its own walk is timed by",
+        );
+        let WireReaction::Mint {
+            minted_live,
+            minted_program,
+            minted_max_settle_ms,
+            minted_events,
+            ..
+        } = details.reaction
+        else {
+            panic!("a template projects Mint: {:?}", details.reaction)
+        };
+        assert_eq!(minted_live, 0, "nothing minted yet");
+        assert_eq!(
+            (minted_max_settle_ms, minted_events),
+            (3_600_000, ClassSet::DEFAULT_SUBTREE_ROOT),
+            "what each match takes, not the template's own walk's",
+        );
+        assert_eq!(minted_program, ["exec [\"true\"] (timeout 4h)"], "what each match runs");
     }
 }

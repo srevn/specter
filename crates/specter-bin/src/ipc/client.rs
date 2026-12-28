@@ -5,11 +5,10 @@
 //!
 //! Every one-shot handler follows the same shape: `verb.round_trip(request)` → match the response →
 //! emit. The data verbs (`status`, `list`, `show`) collapse the human/JSON emission into
-//! [`connect::Verb::try_render_response`] (`status` / `list` via the exit-0
-//! [`connect::Verb::render_response`] wrapper); the unit-ack verbs (`disable`, `enable`, `reload`,
-//! `absorb`) collapse the Ok/non-Ok arm into [`connect::Verb::one_shot_unit`]. The two streaming
-//! handlers reach [`subscribe::Subscription`] instead of `round_trip` because the post-ack horizon
-//! is per-event, not per-call.
+//! [`connect::Verb::render_response`]; the unit-ack verbs (`disable`, `enable`, `reload`, `absorb`)
+//! collapse the Ok/non-Ok arm into [`connect::Verb::one_shot_unit`]. The two streaming handlers reach
+//! [`subscribe::Subscription`] instead of `round_trip` because the post-ack horizon is per-event,
+//! not per-call.
 //!
 //! # Visibility
 //!

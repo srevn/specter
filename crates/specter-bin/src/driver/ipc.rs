@@ -10,7 +10,7 @@
 //! - [`dispatch`] — serves the clients for a tick: the next request of each parsed and answered.
 //! - [`project`] — pure free-function projections of [`specter_engine::Engine`] and
 //!   [`crate::loader::Loader`] into the wire response carriers (`StatusResponse`, `ListResponse`,
-//!   `ShowResponse`). No I/O, no engine mutation; called from [`dispatch`].
+//!   `WatchDetails`). No I/O, no engine mutation; called from [`dispatch`].
 //!
 //! Lives at `crate::driver::ipc` (next to `reactor`, `tick`, `forward`) because every concern here
 //! holds or reaches what the driver owns. The wire vocabulary itself (`framing`, `protocol`, `wire`,

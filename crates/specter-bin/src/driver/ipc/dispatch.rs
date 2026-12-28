@@ -1,13 +1,21 @@
 //! Operator-IPC verb dispatch: each request parsed, and answered by its verb, which hands its
 //! response back to the one loop that queues it.
+//!
+//! A verb that takes a name begins by finding what has it: `disable`, `enable` and `absorb` a block
+//! of the config file, on or off ([`EngineDriver::find_block`]); `show` and a subscribe a watch the
+//! engine holds ([`EngineDriver::find_watch`]). A name that finds none is refused there, in the same
+//! words whichever verb asked.
 
 use super::conns::StreamFilter;
 use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
 use crate::ipc::framing::parse_strict;
-use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireRequest};
+use crate::ipc::protocol::{
+    DisabledSource, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
+};
 use mio::Token;
+use specter_config::WatchBlock;
 use specter_core::{DiagnosticTag, ReloadTrigger};
 use specter_engine::{Input, Moment, WatchAccount};
 use specter_sensor::{FsWatcher, Prober};
@@ -98,12 +106,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             WireRequest::List => {
                 Ok(ResponsePayload::List(project::list(&self.engine, &self.loader)))
             }
-            WireRequest::Show { name } => Ok(ResponsePayload::Show(project::show(
-                &self.engine,
-                &self.loader,
-                &name,
-                now.instant,
-            ))),
+            WireRequest::Show { name } => self.on_show(&name, now),
             WireRequest::Subscribe { name, tags } => {
                 self.on_subscribe(token, name.as_deref(), tags)
             }
@@ -114,30 +117,51 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
     }
 
-    /// The watch `name` names, or that no watch of the operator's holds it ([`project::watch`]).
+    /// The operator's watch `name` names, a match among them ([`project::watch`]); or why there is
+    /// none: its block is off, and by whose word, or nothing has the name.
     fn find_watch(&self, name: &str) -> Result<WatchAccount<'_>, RequestRefusal> {
-        project::watch(&self.engine, name).ok_or_else(|| RequestRefusal {
-            code: WireErrorCode::UnknownWatch,
-            error: format!("no watch named {name}"),
+        project::watch(&self.engine, name).ok_or_else(|| {
+            let block = self.loader.current_config().blocks().get(name);
+            let (code, error) = match block.and_then(|block| self.loader.disabled_source(block)) {
+                Some(DisabledSource::Runtime) => {
+                    (WireErrorCode::Disabled, format!("{name} is off, by specter disable"))
+                }
+                Some(DisabledSource::Toml) => (
+                    WireErrorCode::Disabled,
+                    format!("{name} is off in the file (enabled = false)"),
+                ),
+                None => (WireErrorCode::UnknownWatch, format!("no watch named {name}")),
+            };
+            RequestRefusal { code, error }
         })
     }
 
-    /// The declared watch `name` names, a dynamic one among them, for a verb that moves it. A match
-    /// is not declared: its name is not its block's, and its refusal names the dynamic watch it is
-    /// of.
-    fn admit_watch(&self, name: &str) -> Result<WatchAccount<'_>, RequestRefusal> {
-        let watch = self.find_watch(name)?;
-        let block = watch.name().block();
-        if *watch.name() != *block {
-            return Err(RequestRefusal {
-                code: WireErrorCode::MintedWatchNoOp,
+    /// The block `name` names, on or off, for a verb that moves what it declares; or why there is
+    /// none: a match has the name, which its dynamic watch's block declares, or nothing does.
+    fn find_block(&self, name: &str) -> Result<&WatchBlock, RequestRefusal> {
+        self.loader.current_config().blocks().get(name).ok_or_else(|| match self.find_watch(name) {
+            Ok(watch) => RequestRefusal {
+                code: WireErrorCode::IsAMatch,
                 error: format!(
-                    "{name} is a match of the dynamic watch {block}; address the watch by its own \
-                     name",
+                    "{name} is a match of the dynamic watch {}; address the watch by its own name",
+                    watch.name().block(),
                 ),
-            });
-        }
-        Ok(watch)
+            },
+            Err(refusal) => refusal,
+        })
+    }
+
+    /// Tell of the watch `name` names, or, where its block is off, by whose word: an operator asks
+    /// by it whether the config has a name, so a block that is off is an answer here and no refusal.
+    fn on_show(&self, name: &str, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
+        let show = if let Some(block) = self.loader.current_config().blocks().get(name)
+            && let Some(source) = self.loader.disabled_source(block)
+        {
+            ShowResponse::Disabled { name: block.request.name.clone(), source }
+        } else {
+            ShowResponse::Active(Box::new(project::details(self.find_watch(name)?, now.instant)))
+        };
+        Ok(ResponsePayload::Show(show))
     }
 
     /// Subscribe the client of `token` to the lines about the watch `name`, one the engine holds
@@ -160,47 +184,27 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         Ok(ResponsePayload::Ok)
     }
 
-    /// Have the loader hold the watch `name` off, and step the engine to the watches it wants, which
-    /// lack it.
-    ///
-    /// Whether the loader holds the name off already is asked before [`Self::admit_watch`]: the
-    /// engine holds no watch by such a name, so the admission would answer that none has it.
+    /// Hold the block `name` off until `enable`, and step the engine to the watches then wanted.
+    /// One that is off already is held off by this word too: one the file holds off then stays off
+    /// once the file enables it.
     fn on_disable(&mut self, name: &str, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
-        if self.loader.disabled_runtime().contains(name) {
-            return Err(RequestRefusal {
-                code: WireErrorCode::NotDisabled,
-                error: "already disabled at runtime".into(),
-            });
-        }
-        let watch = self.admit_watch(name)?.name().clone();
-        self.loader.disable(watch);
+        let name = self.find_block(name)?.request.name.clone();
+        self.loader.disable(name);
         self.step_watches(now);
         Ok(ResponsePayload::Ok)
     }
 
-    /// Have the loader hold the watch `name` off no longer, and step the engine to the watches it
-    /// wants, which hold it again. What comes of that (a watch waiting for its path) is the stream's
-    /// to say, and not the response's.
+    /// Take back `disable`'s word on the block `name`, and step the engine to the watches then
+    /// wanted. What comes of that (a watch waiting for its path) is the stream's to say, and not
+    /// the response's.
     ///
-    /// The override goes though the file holds the block off as well (`enabled = false`): the watches
-    /// wanted are then as they were, and nothing is stepped.
+    /// The answer is what the name then is: where the file holds the block off, the word is taken
+    /// back all the same, and the refusal says that the file's stands.
     fn on_enable(&mut self, name: &str, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
-        if !self.loader.enable(name) {
-            return Err(RequestRefusal {
-                code: WireErrorCode::NotDisabled,
-                error: "not disabled at runtime".into(),
-            });
-        }
-        let block = self.loader.current_config().blocks().get(name);
-        if block.is_some_and(|block| !block.enabled) {
-            return Err(RequestRefusal {
-                code: WireErrorCode::TomlDisabled,
-                error: "runtime override cleared, but the watch is not active in the current TOML \
-                        (enabled = false); edit config and reload to re-attach"
-                    .into(),
-            });
-        }
+        self.find_block(name)?;
+        self.loader.enable(name);
         self.step_watches(now);
+        self.find_watch(name)?;
         Ok(ResponsePayload::Ok)
     }
 
@@ -209,12 +213,13 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// taken in and does not run it. The window stands for `duration_millis`, however long, or for
     /// one `settle` and one change where that is none.
     ///
-    /// A dynamic watch that holds no match arms nothing and is answered as one that does: refused,
-    /// it would stop an `absorb && rsync` where the rsync is what makes the matches.
+    /// A watch that is off, or a dynamic one that holds no match, arms nothing and is answered as
+    /// one that does: refused, it would stop an `absorb && rsync` where nothing is there to run on
+    /// the copy, or where the rsync is what makes the matches.
     fn on_absorb(
         &mut self, name: &str, duration_millis: Option<u64>, now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
-        let watch = self.admit_watch(name)?.name().clone();
+        let watch = self.find_block(name)?.request.name.clone();
         let duration = duration_millis.map(Duration::from_millis);
         self.step(Input::ArmAbsorb { watch, duration }, now);
         Ok(ResponsePayload::Ok)

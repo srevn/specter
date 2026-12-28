@@ -179,8 +179,8 @@ impl<'a> Verb<'a> {
         Self { client, name }
     }
 
-    /// Operator-error text on stderr, `specter <verb>: <message>` — a transport-stage failure, an
-    /// unknown-name report. Painted [`style::ERROR`] (red). The caller owns the exit code.
+    /// Operator-error text on stderr, `specter <verb>: <message>` — a transport-stage failure, a
+    /// `wait` whose watch left. Painted [`style::ERROR`] (red). The caller owns the exit code.
     pub(crate) fn emit_error(self, message: fmt::Arguments<'_>) {
         emit_stderr(self.client, style::ERROR, format_args!("specter {}: {message}", self.name));
     }
@@ -273,19 +273,17 @@ impl<'a> Verb<'a> {
     /// stdout in one pass. `Json` writes `value` as the daemon wrote it, less the `kind` that tags
     /// a response, and never consults the Styler.
     ///
-    /// Returns `Ok(())` once the response is delivered — *or* once a downstream consumer closes the
-    /// pipe (`head -1`, `grep -q`, …): a broken pipe is the operator's reader stopping, not a daemon
+    /// Exits `0` once the response is delivered — *or* once a downstream consumer closes the pipe
+    /// (`head -1`, `grep -q`, …): a broken pipe is the operator's reader stopping, not a daemon
     /// fault, so it is the same graceful success the streaming verbs (`tail` / `wait`) already grant.
-    /// Any other write failure fails the verb (`specter <verb>: write failed: …`). The caller owns
-    /// the *success* exit code (`show` derives `Unknown → 1` from the response arm), so this never
-    /// fabricates one.
+    /// Any other write failure fails the verb (`specter <verb>: write failed: …`).
     ///
     /// Locking stdout once and writing through [`Write::write_all`] + [`Write::flush`] is deliberate:
     /// `print!` / `println!` panic on a broken pipe (Rust ignores `SIGPIPE`), whereas the explicit
     /// write/flush surfaces it as an `io::Error` this maps to a clean exit.
-    pub(crate) fn try_render_response<T: Serialize>(
+    pub(crate) fn render_response<T: Serialize>(
         self, output: OutputFormat, value: &T, render: impl FnOnce(&mut String, &T, Styler),
-    ) -> Result<(), ExitCode> {
+    ) -> ExitCode {
         let mut stdout = io::stdout().lock();
         let written = match output {
             OutputFormat::Human => {
@@ -300,21 +298,9 @@ impl<'a> Verb<'a> {
             }
         };
         match written.and_then(|()| stdout.flush()) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            Err(error) => Err(self.fail(format_args!("write failed: {error}"))),
-        }
-    }
-
-    /// [`Self::try_render_response`] for a verb whose successful render is always exit `0` — `status`
-    /// and `list`. `show` does not use it: its exit code derives from the response arm (`Unknown →
-    /// 1`).
-    pub(crate) fn render_response<T: Serialize>(
-        self, output: OutputFormat, value: &T, render: impl FnOnce(&mut String, &T, Styler),
-    ) -> ExitCode {
-        match self.try_render_response(output, value, render) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(code) => code,
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(error) => self.fail(format_args!("write failed: {error}")),
         }
     }
 }

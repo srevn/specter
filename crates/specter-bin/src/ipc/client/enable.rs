@@ -1,9 +1,8 @@
 //! `specter enable <name>` client handler — clears a runtime disable override, and the watch attaches
-//! anew where the file holds its block enabled.
+//! anew where the file holds its block enabled. One that is on already answers `Ok`.
 //!
-//! The override is cleared even on the [`crate::ipc::protocol::WireErrorCode::TomlDisabled`] path:
-//! the operator's "no longer want this disabled" intent is honoured regardless of whether the daemon
-//! can immediately re-attach. See `EngineDriver::on_enable` for the server-side ordering.
+//! Where the file holds the block off, the override is cleared all the same, and the answer is
+//! [`crate::ipc::protocol::WireErrorCode::Disabled`].
 //!
 //! Exit-code discipline matches the other unit-ack verbs.
 

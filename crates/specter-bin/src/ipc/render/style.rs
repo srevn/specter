@@ -43,14 +43,15 @@ pub(crate) const DELIMITER: Style = Style::new().dimmed();
 /// cells read first.
 pub(crate) const MISSING: Style = Style::new().dimmed();
 
-/// Secondary detail the operator rarely needs front-and-centre — the `tail` line's leading timestamp,
-/// the wide-only id columns, the `show` unknown-name hint.
+/// Secondary detail the operator rarely needs front-and-centre — the leading timestamp of a `tail`
+/// line and of a log line, and the log line's target.
 pub(crate) const SECONDARY: Style = Style::new().dimmed();
 
 /// The `disabled` keyword and a disabled watch's source — a watch that is deliberately off.
 pub(crate) const OFF: Style = AnsiColor::Red.on_default();
 
-/// Operator-error text on stderr (the `specter <verb>: …` line, an unknown-name report).
+/// What went wrong: operator-error text on stderr (the `specter <verb>: …` line), and a failed last
+/// run on `list` and `show`.
 pub(crate) const ERROR: Style = AnsiColor::Red.on_default();
 
 /// The closed-set error *code* inside a structured failure line — bold so it stands out from the
@@ -149,8 +150,8 @@ mod sealed {
 /// [`Painted`], which is what blocks `paint(_, paint(_, x))` at compile time.
 pub(crate) trait PaintLeaf: sealed::Sealed {}
 
-// A shared reference is a leaf iff its referent is — covers `&str`, `&String`, a line's borrowed
-// `&WireTime`, etc. without a per-reference entry. `&Painted<_>` is excluded because `Painted` is.
+// A shared reference is a leaf iff its referent is — covers `&str`, a line's borrowed `&WireTime`,
+// etc. without a per-reference entry. `&Painted<_>` is excluded because `Painted` is.
 impl<T: PaintLeaf + ?Sized> sealed::Sealed for &T {}
 impl<T: PaintLeaf + ?Sized> PaintLeaf for &T {}
 
@@ -162,12 +163,11 @@ macro_rules! leaf {
 }
 
 // The exact set of types passed as `body` to `paint` across the renderers, the stderr helpers and
-// the log's line. Three are reached only as shared borrows via the reference blanket above — never
-// by value: `str` (`&str` literals + keys), `String` (`show`'s unknown-name `&String`), and
-// `WireTime` (a line's time). The rest are painted by value (`fmt::Arguments` from the stderr helpers
-// and the log line's time and level, `PadRight` / `Rule` from the layout primitives, the two enums
-// painted directly).
-leaf!(str, String, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, WireErrorCode);
+// the log's line. Two are reached only as shared borrows via the reference blanket above — never by
+// value: `str` (`&str` literals + keys), and `WireTime` (a line's time). The rest are painted by
+// value (`fmt::Arguments` from the stderr helpers and the log line's time and level, `PadRight` /
+// `Rule` from the layout primitives, the two enums painted directly).
+leaf!(str, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, WireErrorCode);
 
 // --- Paintable layout primitives. ------------------------------------
 

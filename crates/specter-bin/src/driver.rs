@@ -287,9 +287,11 @@ mod tests {
     use super::ipc::hub::MAX_IPC_CONNS;
     use super::{EngineDriver, Hub, Reactor, Stop, now};
     use crate::actuator::ActuatorIO;
-    use crate::ipc::protocol::{ResponsePayload, ShowResponse, WireErrorCode, WireRequest};
+    use crate::ipc::protocol::{
+        DisabledSource, ListRow, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
+    };
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
-    use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
+    use crate::testkit::{MockLog, attached, config_from_watches, idle};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use serde_json::{Value, json};
@@ -461,22 +463,18 @@ settle    = "50ms"
         Config::from_str(&toml).expect("test config parses")
     }
 
-    /// Dynamic single-watch config, its literal prefix `path`: the brace expansion makes it one.
-    fn config_with_one_discovery(path: &std::path::Path) -> Config {
-        let toml = format!(
+    /// A `[[watch]]` named `name` on `path` running `true`, and `knobs`, a line each.
+    fn block(name: &str, path: &str, knobs: &[&str]) -> String {
+        let knobs = knobs.join("\n");
+        format!(
             r#"
-[log]
-level = "warn"
-
 [[watch]]
-name      = "logs"
-path      = "{}/{{a,b}}/access.log"
-actions   = [{{ exec = ["true"] }}]
-settle    = "50ms"
-"#,
-            path.display(),
-        );
-        Config::from_str(&toml).expect("test config parses")
+name    = "{name}"
+path    = "{path}"
+actions = [{{ exec = ["true"] }}]
+{knobs}
+"#
+        )
     }
 
     /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
@@ -696,63 +694,6 @@ settle    = "50ms"
                 );
             }
             other => panic!("expected Err(WireErrorCode::ShuttingDown), got {other:?}"),
-        }
-    }
-
-    /// `Disable` and `Enable` mid-shutdown both refuse with [`WireErrorCode::ShuttingDown`], at the
-    /// gate ahead of the dispatch: a real `build` watch is attached, and a `Disable` let through
-    /// would detach it.
-    #[test]
-    fn ipc_disable_and_enable_refused_mid_shutdown_with_shutting_down_code() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        assert!(rig.driver.engine.watch("build").is_some());
-
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
-        assert!(rig.driver.first_termination.is_some());
-
-        let mut client = ipc_connect(&rig);
-        let disable_reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Disable { name: CompactString::const_new("build") },
-        );
-        match disable_reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::ShuttingDown);
-                assert!(
-                    error.contains("shutting down"),
-                    "Disable refusal carries the shutdown detail; got {error:?}",
-                );
-            }
-            other => panic!("expected Err(WireErrorCode::ShuttingDown) for Disable, got {other:?}"),
-        }
-        // The watch stayed attached — the gate refused the verb before the engine surface mutated.
-        assert!(
-            rig.driver.engine.watch("build").is_some(),
-            "Disable refused without touching engine state",
-        );
-        assert!(
-            rig.driver.loader.disabled_runtime().is_empty(),
-            "Disable refused without recording an override",
-        );
-
-        let enable_reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Enable { name: CompactString::const_new("build") },
-        );
-        match enable_reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::ShuttingDown);
-                assert!(
-                    error.contains("shutting down"),
-                    "Enable refusal carries the shutdown detail; got {error:?}",
-                );
-            }
-            other => panic!("expected Err(WireErrorCode::ShuttingDown) for Enable, got {other:?}"),
         }
     }
 
@@ -1252,20 +1193,6 @@ settle    = "50ms"
         use crate::driver::reload::ReloadRefusal;
         use tracing::level_filters::LevelFilter;
 
-        /// A `[[watch]]` named `name` on `path` running `true`, and `knobs`, a line each.
-        fn block(name: &str, path: &str, knobs: &[&str]) -> String {
-            let knobs = knobs.join("\n");
-            format!(
-                r#"
-[[watch]]
-name    = "{name}"
-path    = "{path}"
-actions = [{{ exec = ["true"] }}]
-{knobs}
-"#
-            )
-        }
-
         /// `text` written over the rig's config file and reloaded, as a SIGHUP reloads it.
         fn reload_to(rig: &mut TestRig, text: &str) {
             std::fs::write(rig.driver.loader.path(), text).expect("write the config");
@@ -1470,30 +1397,6 @@ actions = [{{ exec = ["true"] }}]
                 (false, Duration::from_secs(2)),
                 "enable attaches it anew, as edited"
             );
-        }
-
-        /// A watch `disable` holds off whose block a reload then holds off in the file is attached
-        /// by no `enable`: the override is let go, and the answer says the file holds it off.
-        #[test]
-        fn a_watch_enabled_after_the_file_held_its_block_off_answers_toml_disabled() {
-            let temp_dir = tempfile::TempDir::new().unwrap();
-            let config_path = temp_dir.path().join("specter.toml");
-            let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
-            let mut client = ipc_connect(&rig);
-            let disable = WireRequest::Disable { name: CompactString::const_new("w") };
-            let reply = ipc_round_trip(&mut rig, &mut client, &disable);
-            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-
-            reload_to(&mut rig, &block("w", "/w", &["enabled = false"]));
-
-            let mut client = ipc_connect(&rig);
-            let enable = WireRequest::Enable { name: CompactString::const_new("w") };
-            match ipc_round_trip(&mut rig, &mut client, &enable) {
-                ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::TomlDisabled),
-                other => panic!("expected Err(TomlDisabled), got {other:?}"),
-            }
-            assert!(rig.driver.loader.disabled_runtime().is_empty(), "the override is let go");
-            assert!(rig.driver.engine.watch("w").is_none(), "and nothing attaches");
         }
 
         /// An edit of what a dynamic watch runs applies in place: the watch and each match it minted
@@ -2119,542 +2022,398 @@ actions = [{{ exec = ["{exec}"] }}]
         assert_eq!(rig.driver.engine.watch("a").map(WatchAccount::label), Some(StateLabel::Parked));
     }
 
-    // ============================================================
-    // IPC verb dispatch — over real UnixStream clients
-    // ============================================================
+    mod verbs {
+        //! What a client is answered, and what its request leaves of the daemon.
 
-    /// `Status` round-trips: write a Status request, drive ticks until the response surfaces, parse
-    /// it back into `ResponsePayload::Status`, and assert the projection observed the driver's actual
-    /// socket path.
-    #[test]
-    fn ipc_status_replies_with_projection() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let expected_socket = rig.socket_path.clone();
-        let watched: Arc<Path> = Arc::from(temp_dir.path());
-        let resource = key(1);
-        let placed =
-            rig.driver.reactor.watcher_mut().watch(resource, &watched, ClassSet::STRUCTURE);
-        assert!(matches!(placed, WatchOutcome::Placed(_)), "fixture: the watcher holds one watch");
-        let mut client = ipc_connect(&rig);
+        use super::*;
 
-        let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Status);
-        match reply {
-            ResponsePayload::Status(status) => {
-                assert_eq!(status.socket_path, LossyPath::from(expected_socket));
-                assert_eq!(status.attached_count, 0);
-                assert_eq!(
-                    (status.kernel_watch_held, status.kernel_watch_share),
-                    (1, None),
-                    "what the reactor's watcher holds",
-                );
+        /// What [`listed`] says of the names of [`rig_of_each_name`].
+        const LISTED: [(&str, &str); 7] = [
+            ("apps", "runtime"),
+            ("build", "on"),
+            ("held", "toml"),
+            ("later", "runtime"),
+            ("logs", "on"),
+            ("logs@/srv/a", "on"),
+            ("twice", "runtime"),
+        ];
+
+        /// A rig that holds a name of each kind, its config at `config_path`, and a client of it.
+        /// On are `build` and the dynamic `logs`, which holds a match. Off are `later` and the
+        /// dynamic `apps`, whose match left with it, by `disable`; `held`, by the file; and `twice`,
+        /// by both.
+        fn rig_of_each_name(config_path: PathBuf) -> (TestRig, UnixStream) {
+            let blocks = [
+                block("apps", "/opt/*", &[]),
+                block("build", "/w", &[]),
+                block("held", "/w", &["enabled = false"]),
+                block("later", "/w", &[]),
+                block("logs", "/srv/*", &[]),
+                block("twice", "/w", &["enabled = false"]),
+            ];
+            let mut rig = rig_over(["/opt/x/", "/srv/a/", "/w/"], &blocks.concat(), config_path);
+            let mut client = ipc_connect(&rig);
+            for name in ["apps", "later", "twice"] {
+                let disable = WireRequest::Disable { name: name.into() };
+                let reply = ipc_round_trip(&mut rig, &mut client, &disable);
+                assert!(matches!(reply, ResponsePayload::Ok), "{name}: got {reply:?}");
             }
-            other => panic!("expected Status, got {other:?}"),
-        }
-    }
-
-    /// A subscribe to a name no watch holds is refused, and subscribes its connection to nothing:
-    /// the client subscribes again on it, and is acked.
-    #[test]
-    fn a_refused_subscribe_leaves_its_connection_to_subscribe_again() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let named = WireRequest::Subscribe {
-            name: Some(CompactString::const_new("nope")),
-            tags: Vec::new(),
-        };
-        match ipc_round_trip(&mut rig, &mut client, &named) {
-            ResponsePayload::Err { code, error } => assert_eq!(
-                (code, error.as_str()),
-                (WireErrorCode::UnknownWatch, "no watch named nope")
-            ),
-            other => panic!("expected Err(UnknownWatch), got {other:?}"),
+            assert_eq!(listed(&mut rig, &mut client), listed_after("", None), "fixture");
+            (rig, client)
         }
 
-        let unnamed = WireRequest::Subscribe { name: None, tags: Vec::new() };
-        let reply = ipc_round_trip(&mut rig, &mut client, &unnamed);
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-    }
-
-    /// A subscription that names a watch is sent every line about it: the arm of an `absorb`, which
-    /// runs nothing, among them.
-    #[test]
-    fn a_subscription_that_names_a_watch_is_sent_every_line_about_it() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
-        let mut stream = subscribe(&mut rig, Some("build"), Vec::new());
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Absorb { name: CompactString::const_new("build"), duration_ms: None },
-        );
-
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["absorb_armed"], 1),
-            [("absorb_armed".to_owned(), "build".to_owned())],
-        );
-    }
-
-    /// A connection subscribes once: a second subscribe on it is refused, and the first stands. Its
-    /// client is still sent a line about a watch the second does not name.
-    #[test]
-    fn a_second_subscribe_is_refused_and_leaves_the_first_as_it_stands() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
-        let mut client = subscribe(&mut rig, None, Vec::new());
-
-        let second = WireRequest::Subscribe {
-            name: Some(CompactString::const_new("build")),
-            tags: Vec::new(),
-        };
-        match ipc_round_trip(&mut rig, &mut client, &second) {
-            ResponsePayload::Err { code, error } => assert_eq!(
-                (code, error.as_str()),
-                (WireErrorCode::AlreadySubscribed, "conn already in subscribe mode")
-            ),
-            other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
+        /// Each name `list` has a row of: `on`, or by whose word it is off.
+        fn listed(rig: &mut TestRig, client: &mut UnixStream) -> Vec<(String, String)> {
+            let ResponsePayload::List(list) = ipc_round_trip(rig, client, &WireRequest::List)
+            else {
+                panic!("a `list` is answered by its rows")
+            };
+            let word = |row: &ListRow| row.disabled.map_or("on", DisabledSource::as_str).to_owned();
+            list.rows.iter().map(|row| (row.name.to_string(), word(row))).collect()
         }
 
-        let mut out = StepOutput::default();
-        out.lines.push(line("other", Diagnostic::WatchRebound));
-        rig.driver.forward(out, now());
-        assert_eq!(
-            watch_lines(&mut rig, &mut client, &["watch_rebound"], 1),
-            [("watch_rebound".to_owned(), "other".to_owned())],
-        );
-    }
+        /// [`LISTED`], once a verb left `name` as the word `left` says, or, none, as it was: a
+        /// dynamic watch turned off or on holds no match, or none yet.
+        fn listed_after(name: &str, left: Option<&str>) -> Vec<(String, String)> {
+            let matches = format!("{name}@");
+            LISTED
+                .into_iter()
+                .filter(|(listed, _)| left.is_none() || !listed.starts_with(&matches))
+                .map(|(listed, word)| (listed, left.filter(|_| listed == name).unwrap_or(word)))
+                .map(|(listed, word)| (listed.to_owned(), word.to_owned()))
+                .collect()
+        }
 
-    /// IPC `Reload` routes through the driver-side reload pipeline, and is recorded `via` `Ipc` at
-    /// the time it came: asked of a driver that waits, no earlier than it was asked, however long
-    /// the tick that takes it had been waiting.
-    #[test]
-    fn ipc_reload_is_recorded_by_its_trigger_and_when_it_came() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, "").expect("write empty config");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let asked_at = std::thread::scope(|scope| {
-            let asks = scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(20));
-                let asked_at = SystemTime::now();
-                write_request(&mut client, &WireRequest::Reload);
-                asked_at
-            });
-            while rig.driver.loader.reloads().taken == 0 {
-                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        /// `answer` as its client prints it, a watch's block by the name it opens with alone.
+        fn told(answer: ResponsePayload) -> String {
+            match answer {
+                ResponsePayload::Ok => "ok".to_owned(),
+                ResponsePayload::Show(ShowResponse::Active(details)) => details.name.to_string(),
+                ResponsePayload::Show(ShowResponse::Disabled { name, source }) => {
+                    format!("{name}: disabled ({source})")
+                }
+                ResponsePayload::Err { code, error } => format!("{code}: {error}"),
+                other => panic!("no answer of a verb that takes a name: {other:?}"),
             }
-            asks.join().expect("the client asks")
-        });
+        }
 
-        let reply = run_until_response(&mut rig, &mut client);
-        assert!(matches!(reply, Some(ResponsePayload::Ok)), "got {reply:?}");
-        let Reloads { taken, last_taken, .. } = rig.driver.loader.reloads();
-        let LastReload { at, via } = last_taken.expect("a reload was taken");
-        assert_eq!((*taken, via), (1, ReloadTrigger::Ipc));
-        assert!(at >= asked_at, "told {at:?}, asked {asked_at:?}");
-    }
+        /// Each verb that takes a name, asked of each kind of name, answers by what has it, and ok
+        /// where that stands as asked already; and leaves every other name as it was.
+        #[test]
+        fn a_verb_answers_a_name_by_what_has_it() {
+            const ON: Option<&str> = Some("on");
+            const RUNTIME: Option<&str> = Some("runtime");
+            const TOML: Option<&str> = Some("toml");
+            const MATCH: &str = "is_a_match: logs@/srv/a is a match of the dynamic watch logs; \
+                                 address the watch by its own name";
+            const LATER: &str = "disabled: later is off, by specter disable";
+            const APPS: &str = "disabled: apps is off, by specter disable";
+            const HELD: &str = "disabled: held is off in the file (enabled = false)";
+            const TWICE: &str = "disabled: twice is off, by specter disable";
+            const STILL: &str = "disabled: twice is off in the file (enabled = false)";
+            const NOPE: &str = "unknown_watch: no watch named nope";
+            const GONE: &str = "unknown_watch: no watch named logs@/srv/none";
 
-    /// IPC `Reload` of a config the loader refuses answers why, as the loader says it, and leaves
-    /// the running config and its watch in place, the reload uncounted.
-    #[test]
-    fn ipc_reload_of_a_refused_config_answers_why_and_keeps_the_running_one() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let w = r#"
-[[watch]]
-name    = "w"
-path    = "/w"
-actions = [{ exec = ["true"] }]
-"#;
-        let mut rig = rig_over(["/w/"], w, config_path.clone());
-        let config = rig.driver.loader.current_config().clone();
-        let held = rig.driver.engine.watch("w").expect("the start holds the watch").id();
-        std::fs::write(&config_path, format!("{w}settle = \"500ms\"\nmax_settle = \"1s\"\n"))
-            .expect("write a config under the max_settle floor");
-        let refusal = Loader::read(&config_path).expect_err("the floor refuses it");
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
-        match reply {
-            ResponsePayload::Err { code: WireErrorCode::ReloadRefused, error } => {
-                assert_eq!(error, refusal.to_string());
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            // Beside what `disable` and `enable` answer stands what they leave of the name.
+            for (name, show, disable, enable, absorb, subscribe) in [
+                ("build", "build", ("ok", RUNTIME), ("ok", None), "ok", "ok"),
+                ("logs", "logs", ("ok", RUNTIME), ("ok", None), "ok", "ok"),
+                ("logs@/srv/a", "logs@/srv/a", (MATCH, None), (MATCH, None), MATCH, "ok"),
+                ("later", "later: disabled (runtime)", ("ok", None), ("ok", ON), "ok", LATER),
+                ("apps", "apps: disabled (runtime)", ("ok", None), ("ok", ON), "ok", APPS),
+                ("held", "held: disabled (toml)", ("ok", RUNTIME), (HELD, None), "ok", HELD),
+                ("twice", "twice: disabled (runtime)", ("ok", None), (STILL, TOML), "ok", TWICE),
+                ("nope", NOPE, (NOPE, None), (NOPE, None), NOPE, NOPE),
+                ("logs@/srv/none", GONE, (GONE, None), (GONE, None), GONE, GONE),
+            ] {
+                let asked = || CompactString::from(name);
+                for (request, (answer, left)) in [
+                    (WireRequest::Show { name: asked() }, (show, None)),
+                    (WireRequest::Disable { name: asked() }, disable),
+                    (WireRequest::Enable { name: asked() }, enable),
+                    (WireRequest::Absorb { name: asked(), duration_ms: None }, (absorb, None)),
+                    (
+                        WireRequest::Subscribe { name: Some(asked()), tags: Vec::new() },
+                        (subscribe, None),
+                    ),
+                ] {
+                    let config_path = temp_dir.path().join("specter.toml");
+                    let (mut rig, mut client) = rig_of_each_name(config_path);
+                    let reply = ipc_round_trip(&mut rig, &mut client, &request);
+                    assert_eq!(told(reply), answer, "{request:?}");
+                    let listed = listed(&mut rig, &mut client);
+                    assert_eq!(listed, listed_after(name, left), "after {request:?}");
+                }
             }
-            other => panic!("expected Err(ReloadRefused), got {other:?}"),
         }
 
-        assert_eq!(rig.driver.loader.current_config(), &config);
-        assert_eq!(rig.driver.engine.watch("w").map(WatchAccount::id), Some(held));
-        assert_eq!(rig.driver.loader.reloads().taken, 0);
-    }
+        /// Once a stop has begun each verb that moves a block is refused before it is asked of its
+        /// name: the watch stands, held off by nobody and with no window armed.
+        #[test]
+        fn no_verb_moves_a_block_once_a_stop_has_begun() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
+            rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
+            assert!(rig.driver.first_termination.is_some());
 
-    /// Disable happy path over IPC: removes the watch from the engine and records the runtime
-    /// override.
-    #[test]
-    fn ipc_disable_static_watch_detaches_and_records_override() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        assert!(rig.driver.engine.watch("build").is_some());
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Disable { name: CompactString::const_new("build") },
-        );
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-
-        assert!(rig.driver.engine.watch("build").is_none());
-        assert!(rig.driver.loader.disabled_runtime().contains("build"));
-    }
-
-    #[test]
-    fn ipc_disable_unknown_name_returns_err() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Disable { name: CompactString::const_new("ghost") },
-        );
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownWatch);
-                assert!(error.contains("no watch named ghost"));
-            }
-            other => panic!("expected Err, got {other:?}"),
-        }
-        assert!(rig.driver.loader.disabled_runtime().is_empty());
-    }
-
-    #[test]
-    fn ipc_disable_unknown_dynamic_shape_name_returns_unknown_watch() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Disable { name: CompactString::const_new("template@/tmp/x") },
-        );
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownWatch);
-                assert!(error.contains("no watch named template@/tmp/x"));
-            }
-            other => panic!("expected Err, got {other:?}"),
-        }
-        assert!(rig.driver.loader.disabled_runtime().is_empty());
-    }
-
-    /// Disable against a match refuses with [`WireErrorCode::MintedWatchNoOp`], naming the dynamic
-    /// watch it is a match of.
-    #[test]
-    fn ipc_disable_minted_watch_returns_minted_watch_no_op() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        rig.driver.engine = minted(["a"]).into_engine();
-        let name = CompactString::const_new("disc@/srv/a");
-        let a = rig.driver.engine.watch(&name).expect("the dynamic watch minted it").id();
-
-        let mut client = ipc_connect(&rig);
-        let reply =
-            ipc_round_trip(&mut rig, &mut client, &WireRequest::Disable { name: name.clone() });
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::MintedWatchNoOp);
-                assert!(
-                    error.contains("a match of the dynamic watch disc;"),
-                    "the refusal names the watch: {error:?}",
-                );
-            }
-            other => panic!("expected Err, got {other:?}"),
-        }
-        assert!(rig.driver.loader.disabled_runtime().is_empty());
-        assert_eq!(rig.driver.engine.watch(&name).map(WatchAccount::id), Some(a));
-    }
-
-    /// A **dynamic watch** is an operator-declared watch and carries the full disable/enable surface
-    /// — only its matches are the refusal class. Disable detaches it (cascading its matches
-    /// engine-side) and records the override; enable clears the override and attaches it again as a
-    /// template, as the start's step did.
-    #[test]
-    fn ipc_disable_and_enable_discovery_template_round_trip() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_discovery(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        let logs = rig.driver.engine.watch("logs").expect("template attached");
-        assert!(
-            matches!(logs.reaction(), ReactionAccount::Mint { .. }),
-            "fixture lowered to a template",
-        );
-
-        let mut client_a = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client_a,
-            &WireRequest::Disable { name: CompactString::const_new("logs") },
-        );
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(rig.driver.engine.watch("logs").is_none());
-        assert!(rig.driver.loader.disabled_runtime().contains("logs"));
-
-        let mut client_b = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client_b,
-            &WireRequest::Enable { name: CompactString::const_new("logs") },
-        );
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(rig.driver.loader.disabled_runtime().is_empty());
-        let logs = rig.driver.engine.watch("logs").expect("template re-attached");
-        assert!(
-            matches!(logs.reaction(), ReactionAccount::Mint { .. }),
-            "re-attach went through the discovery lowering",
-        );
-    }
-
-    /// A second `disable` of a watch is refused as already disabled, though the first detached it
-    /// and the engine no longer holds its name.
-    #[test]
-    fn ipc_disable_already_disabled_returns_err() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        let disable = WireRequest::Disable { name: CompactString::const_new("build") };
-
-        let mut first = ipc_connect(&rig);
-        let reply = ipc_round_trip(&mut rig, &mut first, &disable);
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-
-        let mut second = ipc_connect(&rig);
-        match ipc_round_trip(&mut rig, &mut second, &disable) {
-            ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::NotDisabled),
-            other => panic!("expected Err(NotDisabled), got {other:?}"),
-        }
-    }
-
-    /// Enable happy path: clears the override AND re-attaches.
-    #[test]
-    fn ipc_enable_clears_override_and_reattaches() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-
-        // Drive a real disable round-trip first so the override is recorded by the production path,
-        // mirroring the lifecycle a disable→enable client sees.
-        let mut client_a = ipc_connect(&rig);
-        let _ = ipc_round_trip(
-            &mut rig,
-            &mut client_a,
-            &WireRequest::Disable { name: CompactString::const_new("build") },
-        );
-        assert!(rig.driver.engine.watch("build").is_none());
-        assert_eq!(rig.driver.loader.disabled_runtime().len(), 1);
-
-        let mut client_b = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client_b,
-            &WireRequest::Enable { name: CompactString::const_new("build") },
-        );
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(rig.driver.engine.watch("build").is_some());
-        assert!(rig.driver.loader.disabled_runtime().is_empty());
-    }
-
-    #[test]
-    fn ipc_enable_not_disabled_returns_err() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Enable { name: CompactString::const_new("nothing") },
-        );
-        match reply {
-            ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::NotDisabled),
-            other => panic!("expected Err, got {other:?}"),
-        }
-    }
-
-    /// `absorb` against a name absent from the engine registry refuses with
-    /// [`WireErrorCode::UnknownWatch`] — the same name-resolution gate `disable` carries, minus the
-    /// `disabled_runtime` interaction.
-    #[test]
-    fn ipc_absorb_unknown_name_returns_unknown_watch() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        let mut client = ipc_connect(&rig);
-
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Absorb { name: CompactString::const_new("ghost"), duration_ms: None },
-        );
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownWatch);
-                assert!(error.contains("no watch named ghost"), "got {error:?}");
-            }
-            other => panic!("expected Err(UnknownWatch), got {other:?}"),
-        }
-    }
-
-    /// `absorb` against a match refuses with [`WireErrorCode::MintedWatchNoOp`] — matches vanish
-    /// and re-mint with the match set, the same reason `disable` refuses them.
-    #[test]
-    fn ipc_absorb_minted_watch_returns_minted_watch_no_op() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        rig.driver.engine = minted(["a"]).into_engine();
-        let name = CompactString::const_new("disc@/srv/a");
-
-        let mut client = ipc_connect(&rig);
-        let reply =
-            ipc_round_trip(&mut rig, &mut client, &WireRequest::Absorb { name, duration_ms: None });
-        match reply {
-            ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::MintedWatchNoOp),
-            other => panic!("expected Err(MintedWatchNoOp), got {other:?}"),
-        }
-    }
-
-    /// `absorb` against a live static watch acks `Ok` and arms a window on it of the length asked
-    /// for, the longest the wire says uncut — the engine step lands a window the `show` projection
-    /// can later surface.
-    #[test]
-    fn ipc_absorb_static_watch_acks_ok_and_arms_window() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        let left = |rig: &TestRig, asked| {
-            let build = rig.driver.engine.watch("build").expect("build attached");
-            build.absorb_windows(asked).next().map(|window| window.left_ms)
-        };
-        assert_eq!(left(&rig, Instant::now()), None, "no window armed before the absorb verb");
-
-        let mut client = ipc_connect(&rig);
-        for millis in [30_000, u64::MAX] {
-            let asked = Instant::now();
+            let mut client = ipc_connect(&rig);
             let name = CompactString::const_new("build");
-            let request = WireRequest::Absorb { name, duration_ms: Some(millis) };
-            let reply = ipc_round_trip(&mut rig, &mut client, &request);
-            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-            let left = left(&rig, asked).expect("absorb verb armed a window on the watch");
-            assert!(left >= millis, "{millis} ms, cut to {left}");
-        }
-    }
-
-    /// `absorb` is shutdown-gated: after a SIGINT arms `first_termination`, the verb refuses with
-    /// [`WireErrorCode::ShuttingDown`] and leaves engine state untouched — the gate `Disable` and
-    /// `Enable` sit behind.
-    #[test]
-    fn ipc_absorb_refused_mid_shutdown_with_shutting_down_code() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
-        assert!(rig.driver.first_termination.is_some());
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Absorb { name: CompactString::const_new("build"), duration_ms: None },
-        );
-        match reply {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::ShuttingDown);
-                assert!(error.contains("shutting down"), "got {error:?}");
+            for request in [
+                WireRequest::Disable { name: name.clone() },
+                WireRequest::Enable { name: name.clone() },
+                WireRequest::Absorb { name, duration_ms: None },
+            ] {
+                let reply = ipc_round_trip(&mut rig, &mut client, &request);
+                assert_eq!(
+                    told(reply),
+                    "shutting_down: daemon shutting down; mutating verbs refused",
+                    "{request:?}",
+                );
             }
-            other => panic!("expected Err(ShuttingDown), got {other:?}"),
+
+            let on = [("build".to_owned(), "on".to_owned())];
+            assert_eq!(listed(&mut rig, &mut client), on);
+            let build = rig.driver.engine.watch("build").expect("build attached");
+            assert!(build.absorb_windows(Instant::now()).next().is_none(), "no window is armed");
         }
-        let build = rig.driver.engine.watch("build").expect("build attached");
-        assert!(
-            build.absorb_windows(Instant::now()).next().is_none(),
-            "absorb refused without arming a window",
-        );
-    }
 
-    /// The verbs read the operator's watches, and the daemon's own is none of them: `list` holds no
-    /// row of it and `status` counts it in no `watches`, and `show`, `disable`, `absorb` and `wait`
-    /// answer its name as one no `[[watch]]` declares, though the engine holds it.
-    #[test]
-    fn ipc_verbs_answer_the_daemons_own_watch_as_unknown() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config = config_from_watches(&[("w", "/w", true)]);
-        let mut harness = attached(&config);
-        harness.attach(anchor_request(CONFIG_WATCH, "/etc/specter.toml"));
-        let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-        rig.driver.engine = harness.into_engine();
-        assert!(rig.driver.engine.watch(CONFIG_WATCH).is_some(), "the engine holds it");
-        let mut client = ipc_connect(&rig);
+        /// `status` says the socket the driver answers at, and the kernel watches the reactor's
+        /// watcher holds.
+        #[test]
+        fn status_says_where_it_answers_and_what_the_watcher_holds() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, config_path);
+            let expected_socket = rig.socket_path.clone();
+            let watched: Arc<Path> = Arc::from(temp_dir.path());
+            let resource = key(1);
+            let placed =
+                rig.driver.reactor.watcher_mut().watch(resource, &watched, ClassSet::STRUCTURE);
+            assert!(
+                matches!(placed, WatchOutcome::Placed(_)),
+                "fixture: the watcher holds one watch"
+            );
+            let mut client = ipc_connect(&rig);
 
-        match ipc_round_trip(&mut rig, &mut client, &WireRequest::List) {
-            ResponsePayload::List(list) => {
-                let names: Vec<&str> = list.rows.iter().map(|row| &*row.name).collect();
-                assert_eq!(names, ["w"]);
+            let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Status);
+            match reply {
+                ResponsePayload::Status(status) => {
+                    assert_eq!(status.socket_path, LossyPath::from(expected_socket));
+                    assert_eq!(status.attached_count, 0);
+                    assert_eq!(
+                        (status.kernel_watch_held, status.kernel_watch_share),
+                        (1, None),
+                        "what the reactor's watcher holds",
+                    );
+                }
+                other => panic!("expected Status, got {other:?}"),
             }
-            other => panic!("expected List, got {other:?}"),
         }
-        match ipc_round_trip(&mut rig, &mut client, &WireRequest::Status) {
-            ResponsePayload::Status(status) => assert_eq!(status.attached_count, 1),
-            other => panic!("expected Status, got {other:?}"),
-        }
-        let name = CompactString::const_new(CONFIG_WATCH);
-        match ipc_round_trip(&mut rig, &mut client, &WireRequest::Show { name: name.clone() }) {
-            ResponsePayload::Show(ShowResponse::Unknown { name }) => assert_eq!(name, CONFIG_WATCH),
-            other => panic!("expected Show(Unknown), got {other:?}"),
-        }
-        // A subscribe acked would turn the connection to a stream: it is asked last.
-        for request in [
-            WireRequest::Disable { name: name.clone() },
-            WireRequest::Absorb { name: name.clone(), duration_ms: None },
-            WireRequest::Subscribe { name: Some(name), tags: Vec::new() },
-        ] {
-            match ipc_round_trip(&mut rig, &mut client, &request) {
+
+        /// A subscribe to a name no watch holds is refused, and subscribes its connection to nothing:
+        /// the client subscribes again on it, and is acked.
+        #[test]
+        fn a_refused_subscribe_leaves_its_connection_to_subscribe_again() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, config_path);
+            let mut client = ipc_connect(&rig);
+
+            let named = WireRequest::Subscribe {
+                name: Some(CompactString::const_new("nope")),
+                tags: Vec::new(),
+            };
+            match ipc_round_trip(&mut rig, &mut client, &named) {
                 ResponsePayload::Err { code, error } => assert_eq!(
                     (code, error.as_str()),
-                    (WireErrorCode::UnknownWatch, "no watch named @config")
+                    (WireErrorCode::UnknownWatch, "no watch named nope")
                 ),
-                other => panic!("expected Err(UnknownWatch) for {request:?}, got {other:?}"),
+                other => panic!("expected Err(UnknownWatch), got {other:?}"),
+            }
+
+            let unnamed = WireRequest::Subscribe { name: None, tags: Vec::new() };
+            let reply = ipc_round_trip(&mut rig, &mut client, &unnamed);
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+        }
+
+        /// A subscription that names a watch is sent every line about it: the arm of an `absorb`,
+        /// which runs nothing, among them.
+        #[test]
+        fn a_subscription_that_names_a_watch_is_sent_every_line_about_it() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
+            let mut stream = subscribe(&mut rig, Some("build"), Vec::new());
+
+            let mut client = ipc_connect(&rig);
+            let reply = ipc_round_trip(
+                &mut rig,
+                &mut client,
+                &WireRequest::Absorb { name: CompactString::const_new("build"), duration_ms: None },
+            );
+
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+            assert_eq!(
+                watch_lines(&mut rig, &mut stream, &["absorb_armed"], 1),
+                [("absorb_armed".to_owned(), "build".to_owned())],
+            );
+        }
+
+        /// A connection subscribes once: a second subscribe on it is refused, and the first stands.
+        /// Its client is still sent a line about a watch the second does not name.
+        #[test]
+        fn a_second_subscribe_is_refused_and_leaves_the_first_as_it_stands() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
+            let mut client = subscribe(&mut rig, None, Vec::new());
+
+            let second = WireRequest::Subscribe {
+                name: Some(CompactString::const_new("build")),
+                tags: Vec::new(),
+            };
+            match ipc_round_trip(&mut rig, &mut client, &second) {
+                ResponsePayload::Err { code, error } => assert_eq!(
+                    (code, error.as_str()),
+                    (WireErrorCode::AlreadySubscribed, "conn already in subscribe mode")
+                ),
+                other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
+            }
+
+            let mut out = StepOutput::default();
+            out.lines.push(line("other", Diagnostic::WatchRebound));
+            rig.driver.forward(out, now());
+            assert_eq!(
+                watch_lines(&mut rig, &mut client, &["watch_rebound"], 1),
+                [("watch_rebound".to_owned(), "other".to_owned())],
+            );
+        }
+
+        /// A `reload` routes through the driver-side reload pipeline, and is recorded `via` `Ipc`
+        /// at the time it came: asked of a driver that waits, no earlier than it was asked, however
+        /// long the tick that takes it had been waiting.
+        #[test]
+        fn a_reload_is_recorded_by_its_trigger_and_when_it_came() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            std::fs::write(&config_path, "").expect("write empty config");
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, config_path);
+            let mut client = ipc_connect(&rig);
+
+            let asked_at = std::thread::scope(|scope| {
+                let asks = scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let asked_at = SystemTime::now();
+                    write_request(&mut client, &WireRequest::Reload);
+                    asked_at
+                });
+                while rig.driver.loader.reloads().taken == 0 {
+                    assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                }
+                asks.join().expect("the client asks")
+            });
+
+            let reply = run_until_response(&mut rig, &mut client);
+            assert!(matches!(reply, Some(ResponsePayload::Ok)), "got {reply:?}");
+            let Reloads { taken, last_taken, .. } = rig.driver.loader.reloads();
+            let LastReload { at, via } = last_taken.expect("a reload was taken");
+            assert_eq!((*taken, via), (1, ReloadTrigger::Ipc));
+            assert!(at >= asked_at, "told {at:?}, asked {asked_at:?}");
+        }
+
+        /// A `reload` of a config the loader refuses answers why, as the loader says it, and leaves
+        /// the running config and its watch in place, the reload uncounted.
+        #[test]
+        fn a_reload_of_a_refused_config_answers_why_and_keeps_the_running_one() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let w = r#"
+    [[watch]]
+    name    = "w"
+    path    = "/w"
+    actions = [{ exec = ["true"] }]
+    "#;
+            let mut rig = rig_over(["/w/"], w, config_path.clone());
+            let config = rig.driver.loader.current_config().clone();
+            let held = rig.driver.engine.watch("w").expect("the start holds the watch").id();
+            std::fs::write(&config_path, format!("{w}settle = \"500ms\"\nmax_settle = \"1s\"\n"))
+                .expect("write a config under the max_settle floor");
+            let refusal = Loader::read(&config_path).expect_err("the floor refuses it");
+            let mut client = ipc_connect(&rig);
+
+            let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
+            match reply {
+                ResponsePayload::Err { code: WireErrorCode::ReloadRefused, error } => {
+                    assert_eq!(error, refusal.to_string());
+                }
+                other => panic!("expected Err(ReloadRefused), got {other:?}"),
+            }
+
+            assert_eq!(rig.driver.loader.current_config(), &config);
+            assert_eq!(rig.driver.engine.watch("w").map(WatchAccount::id), Some(held));
+            assert_eq!(rig.driver.loader.reloads().taken, 0);
+        }
+
+        /// `absorb` arms a window on its watch of the length asked for, the longest the wire says
+        /// uncut.
+        #[test]
+        fn an_absorb_arms_a_window_as_long_as_it_asks() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = config_with_one_watch(temp_dir.path());
+            let mut rig = rig_started(config, config_path);
+            let left = |rig: &TestRig, asked| {
+                let build = rig.driver.engine.watch("build").expect("build attached");
+                build.absorb_windows(asked).next().map(|window| window.left_ms)
+            };
+            assert_eq!(left(&rig, Instant::now()), None, "no window armed before the absorb verb");
+
+            let mut client = ipc_connect(&rig);
+            for millis in [30_000, u64::MAX] {
+                let asked = Instant::now();
+                let name = CompactString::const_new("build");
+                let request = WireRequest::Absorb { name, duration_ms: Some(millis) };
+                let reply = ipc_round_trip(&mut rig, &mut client, &request);
+                assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+                let left = left(&rig, asked).expect("absorb verb armed a window on the watch");
+                assert!(left >= millis, "{millis} ms, cut to {left}");
+            }
+        }
+
+        /// The verbs read the operator's watches, and the daemon's own is none of them: `list` holds
+        /// no row of it and `status` counts it in no `watches`, and every verb that takes a name
+        /// answers its as one nothing has, though the engine holds it.
+        #[test]
+        fn the_daemons_own_watch_is_known_to_no_verb() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = config_from_watches(&[("w", "/w", true)]);
+            let mut harness = attached(&config);
+            harness.attach(anchor_request(CONFIG_WATCH, "/etc/specter.toml"));
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            rig.driver.engine = harness.into_engine();
+            assert!(rig.driver.engine.watch(CONFIG_WATCH).is_some(), "the engine holds it");
+            let mut client = ipc_connect(&rig);
+
+            assert_eq!(listed(&mut rig, &mut client), [("w".to_owned(), "on".to_owned())]);
+            match ipc_round_trip(&mut rig, &mut client, &WireRequest::Status) {
+                ResponsePayload::Status(status) => assert_eq!(status.attached_count, 1),
+                other => panic!("expected Status, got {other:?}"),
+            }
+            let name = CompactString::const_new(CONFIG_WATCH);
+            for request in [
+                WireRequest::Show { name: name.clone() },
+                WireRequest::Disable { name: name.clone() },
+                WireRequest::Enable { name: name.clone() },
+                WireRequest::Absorb { name: name.clone(), duration_ms: None },
+                WireRequest::Subscribe { name: Some(name), tags: Vec::new() },
+            ] {
+                let reply = ipc_round_trip(&mut rig, &mut client, &request);
+                assert_eq!(told(reply), "unknown_watch: no watch named @config", "{request:?}");
             }
         }
     }
