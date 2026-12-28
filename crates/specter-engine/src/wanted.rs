@@ -30,19 +30,18 @@ impl Engine {
             self.detach(id, reason, step);
         }
         for wanted in set.iter() {
-            let name = &wanted.request.name;
-            match self.watches.find_requested(name) {
-                // The first pass took every watch that sat otherwise, and a detach's cascade takes
-                // only a dynamic watch's matches: what still holds the name sits as asked, and runs
-                // what the request says.
-                Some(id) => {
-                    if self.watches.rebind(id, &wanted.request) {
-                        step.say(Line {
-                            watch: Some(name.clone()),
-                            diagnostic: Diagnostic::WatchRebound,
-                        });
-                    }
-                }
+            let request = &wanted.request;
+            // The first pass took every watch that sat otherwise, and a detach's cascade takes only
+            // a dynamic watch's matches: what still holds the name sits as asked, and runs what the
+            // request says.
+            match self.watches.rebind(request) {
+                // By value: actions read again are equal by what they hold, and shared ones by their
+                // pointer.
+                Some(prior) if prior.parameters != request.parameters => step.say(Line {
+                    watch: Some(request.name.clone()),
+                    diagnostic: Diagnostic::WatchRebound,
+                }),
+                Some(_) => {}
                 None => self.attach(wanted, step),
             }
         }

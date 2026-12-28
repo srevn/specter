@@ -30,7 +30,7 @@
 use super::conns::Conn;
 use crate::driver::reactor::TOKEN_LISTENER;
 use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
-use crate::ipc::protocol::{ErrorCode, ResponsePayload};
+use crate::ipc::protocol::{ErrorCode, RequestRefusal, ResponsePayload};
 use crate::ipc::wire::WireLine;
 use mio::net::UnixStream;
 use mio::{Interest, Registry, Token};
@@ -306,7 +306,7 @@ fn spare() -> Option<File> {
 /// the reactor never blocks — then the connection closes.
 fn refuse(mut stream: UnixStream, why: &str) {
     use std::io::Write;
-    let refusal = ResponsePayload::Err { code: ErrorCode::Busy, error: why.into() };
+    let refusal = ResponsePayload::Err(RequestRefusal { code: ErrorCode::Busy, error: why.into() });
     let _ = stream.write(&encode_line(&refusal));
 }
 

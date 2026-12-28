@@ -4,7 +4,7 @@
 //! where it stands runs on unsaid. A removal lets its tree go at once, and keeps nothing of it but
 //! a run it started.
 
-use super::detached;
+use super::{detached, reads_in_ms};
 use proptest::prelude::*;
 use proptest::sample::select;
 use specter_core::testkit::{exec_actions, line};
@@ -94,10 +94,7 @@ fn a_settle_edit_moves_the_next_window() {
     harness.advance(Duration::ZERO);
     harness.read("A");
 
-    let StateAccount::Batching { reads_in_ms, .. } = harness.watch("A").state(harness.now()) else {
-        panic!("its look rests the burst: {:?}", harness.watch("A").state(harness.now()))
-    };
-    assert_eq!(reads_in_ms, 200, "the window closes the new settle after its look");
+    assert_eq!(reads_in_ms(&harness, "A"), 200, "the new settle after its look");
 }
 
 /// An edit of a watch's `max_settle` bounds the burst a change opens after it, and one under that
@@ -318,12 +315,7 @@ fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
     harness.advance(Duration::ZERO);
     harness.read("disc@/srv/x");
 
-    let StateAccount::Batching { reads_in_ms, .. } =
-        harness.watch("disc@/srv/x").state(harness.now())
-    else {
-        panic!("its look rests the burst: {:?}", harness.watch("disc@/srv/x").state(harness.now()))
-    };
-    assert_eq!(reads_in_ms, 500, "the window closes the new settle after its look");
+    assert_eq!(reads_in_ms(&harness, "disc@/srv/x"), 500, "the new settle after its look");
 }
 
 /// A watch wanted at the seat another leaves in the same step starts from the tree it finds, and so
@@ -490,8 +482,8 @@ fn read_all(harness: &mut Harness) {
 proptest! {
     /// A set stepped over an engine another set brought, at rest or with its reads in flight, leaves
     /// the watches requests made the set's, name for name, each standing where it is wanted and
-    /// running its request, read through the door; and the set stepped again says nothing, sends no
-    /// read, and asks no watch and lets none go.
+    /// running its request, read through the door; and the set made again, its actions another
+    /// allocation of the same ones, says nothing, sends no read, and asks no watch and lets none go.
     #[test]
     fn a_set_holds_each_watch_as_asked_and_a_second_step_of_it_is_silent(
         before in any_set(),
@@ -503,7 +495,7 @@ proptest! {
         if at_rest {
             read_all(&mut harness);
         }
-        let wanted = requests(after);
+        let wanted = requests(after.clone());
 
         harness.step(watches(wanted.clone()));
 
@@ -526,7 +518,7 @@ proptest! {
         let asked = harness.watcher().asks().len();
         let held: Vec<PathBuf> =
             harness.watcher().held().into_iter().map(Path::to_path_buf).collect();
-        let again = harness.step(watches(wanted));
+        let again = harness.step(watches(requests(after)));
         prop_assert!(again.lines.is_empty(), "{:?}", again.lines);
         prop_assert!(again.probe_ops.is_empty(), "{:?}", again.probe_ops);
         prop_assert_eq!(harness.watcher().asks().len(), asked, "no watch asked");

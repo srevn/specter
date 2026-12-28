@@ -11,19 +11,15 @@ use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
 use crate::ipc::framing::parse_strict;
-use crate::ipc::protocol::{DisabledSource, ErrorCode, ResponsePayload, WireRequest};
+use crate::ipc::protocol::{
+    DisabledSource, ErrorCode, RequestRefusal, ResponsePayload, WireRequest,
+};
 use mio::Token;
 use specter_config::WatchBlock;
 use specter_core::{DiagnosticTag, ReloadTrigger};
 use specter_engine::{Input, Moment, WatchAccount};
 use specter_sensor::{FsWatcher, Prober};
 use std::time::Duration;
-
-/// Why a request was refused, as its client is told.
-struct RequestRefusal {
-    code: ErrorCode,
-    error: String,
-}
 
 impl RequestRefusal {
     /// What each verb that moves the engine is refused with once a stop has begun.
@@ -46,19 +42,13 @@ impl From<ReloadRefusal<'_>> for RequestRefusal {
     }
 }
 
-impl From<RequestRefusal> for ResponsePayload {
-    fn from(RequestRefusal { code, error }: RequestRefusal) -> Self {
-        Self::Err { code, error }
-    }
-}
-
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Serve the clients for this tick: answer the next request of each, where one is due, then write
     /// what the tick queued for each, its steps' lines and the responses ([`super::Hub::flush`]).
     pub(in crate::driver) fn serve_clients(&mut self, now: Moment) {
         for (token, request) in self.ipc.take_requests() {
             let response =
-                self.on_request(token, &request, now).unwrap_or_else(ResponsePayload::from);
+                self.on_request(token, &request, now).unwrap_or_else(ResponsePayload::Err);
             // Queued before anything more is said: a client this request subscribed is sent its ack
             // first.
             self.ipc.conn_mut(token).respond(&response);

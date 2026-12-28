@@ -135,8 +135,8 @@ fn a_clean_exit_unlinks_its_socket_and_leaves_its_last_line_in_the_log() {
 
 // ---------- malformed / unknown request ------------------------------
 
-/// A non-JSON line returns `ResponsePayload::Err { code: "malformed", .. }` without dropping the
-/// connection — the loop is ready for another request line.
+/// A line that is no JSON is refused as `malformed` without dropping the connection — the loop is
+/// ready for another request line.
 #[test]
 fn malformed_request_returns_err() {
     let sb = Sandbox::new();

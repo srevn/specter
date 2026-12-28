@@ -32,12 +32,9 @@ use std::sync::Arc;
 /// Tagged internally on `op`; both the tag value and the field names use `snake_case` so the wire
 /// form matches the operator vocabulary (`{"op":"status"}`, `{"op":"show","name":"foo"}`).
 ///
-/// Unknown-field strictness lives at the wire boundary, not on the type:
-/// [`crate::ipc::framing::parse_strict`] round-trip-validates every incoming request line so a typoed
-/// JSON (`{"op":"subscribe","names":"build"}`) reaches the handler as [`ErrorCode::Malformed`] rather
-/// than silently dropping the typo'd field. The boundary discipline applies uniformly to
-/// `WireRequest` (daemon read) and [`ResponsePayload`] (client read).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// One that holds a key it does not know is refused as [`ErrorCode::Malformed`]
+/// ([`crate::ipc::framing::parse_strict`]).
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(crate) enum WireRequest {
     Status,
@@ -83,21 +80,11 @@ pub(crate) enum WireRequest {
 /// writes through [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireRequest {}
 
-/// Operator-facing response.
+/// What the daemon answers a request, as it writes it and a client reads it back
+/// ([`crate::ipc::framing::parse_strict`]).
 ///
-/// Internally tagged on `kind`, `snake_case`. Every variant serializes as a flat JSON object —
-/// newtype-around-struct variants (`Status`, `List`, `Show`) inline their carrier's fields next to
-/// `"kind"`; the struct variant (`Err`) carries its own fields; the unit variant (`Ok`) only the tag.
-///
-/// `Deserialize` is symmetric with `Serialize` so client code can parse responses back from the wire
-/// — every variant payload carries `Deserialize`. The wire schema is one canonical shape; the same
-/// JSON object the daemon writes is what the client reads.
-///
-/// Unknown-field strictness on the client side lives at the wire boundary via
-/// [`crate::ipc::framing::parse_strict`] — a future daemon field this client doesn't know about
-/// reaches the verb handler as a parse error rather than silently dropping the value. Symmetric with
-/// the daemon-side request gate (see [`WireRequest`]'s rustdoc).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Tagged by `kind`: each variant is one flat JSON object, its answer's keys beside the tag.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponsePayload {
     /// What was asked is done: a verb that moves something, or a subscribe, whose lines follow.
@@ -106,12 +93,8 @@ pub(crate) enum ResponsePayload {
     Status(Box<StatusResponse>),
     List(ListResponse),
     Show(ShowResponse),
-    /// Structured error: `code` is a closed-set [`ErrorCode`] vocabulary the daemon emits — clients
-    /// branch on it. `error` is the human-readable amplification.
-    Err {
-        code: ErrorCode,
-        error: String,
-    },
+    /// Refused, and why.
+    Err(RequestRefusal),
 }
 
 /// An answer cannot fail to serialize: a string it carries — a time, a word, a name, a glob, an
@@ -123,8 +106,15 @@ pub(crate) enum ResponsePayload {
 /// [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for ResponsePayload {}
 
-/// Closed-set error vocabulary for [`ResponsePayload::Err::code`]: a client prints a code as the
-/// word the daemon sent (`specter <verb>: <code>: <error>`), and scripts branch on it.
+/// Why a client is refused: a word it may branch on, and the same in a sentence.
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct RequestRefusal {
+    pub(crate) code: ErrorCode,
+    pub(crate) error: String,
+}
+
+/// The words of a refusal ([`RequestRefusal::code`]): a client prints a code as the word the daemon
+/// sent (`specter <verb>: <code>: <error>`), and scripts branch on it.
 ///
 /// A code of no row fails the client's read of the whole answer, which the verb says, so a client
 /// never takes a code it does not know for one it does. Request/response carriers favor strictness;
@@ -181,7 +171,7 @@ specter_core::words!(DisabledSource { Runtime: "runtime", Toml: "toml" });
 
 /// `specter status` response — the daemon's uptime and reloads, what it holds, and the config file
 /// and socket it runs on.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct StatusResponse {
     /// Seconds from `start_wall` to the answer, by the same clock, so that the two add up.
     pub(crate) uptime_secs: u64,
@@ -218,7 +208,7 @@ pub(crate) struct StatusResponse {
 }
 
 /// When a reload last took the config file, and what asked for it ([`crate::loader::LastReload`]).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastReload {
     pub(crate) at: WireTime,
     pub(crate) via: ReloadTrigger,
@@ -226,7 +216,7 @@ pub(crate) struct WireLastReload {
 
 /// When a reload last refused the config file, and for what ([`crate::loader::LastRefusal`]): its
 /// mistakes, the first few of them told.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastRefusal {
     pub(crate) at: WireTime,
     #[serde(flatten)]
@@ -235,7 +225,7 @@ pub(crate) struct WireLastRefusal {
 
 /// How the daemon's own watch on its config file ([`crate::loader::ConfigWatch`]) stands, or why it
 /// holds none: whether a change of the file reloads it, as `status`'s `config` line says it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum WireConfigWatch {
     /// It stands, at rest or in a burst, its first read among them.
@@ -252,7 +242,7 @@ pub(crate) enum WireConfigWatch {
 
 /// `specter list` response — every attached watch, each match of a dynamic watch among them, and
 /// every runtime- and TOML-disabled watch: one row per name, alphabetically.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct ListResponse {
     pub(crate) rows: Vec<ListRow>,
 }
@@ -262,7 +252,7 @@ pub(crate) struct ListResponse {
 ///
 /// Every row has every key. A key with nothing to say of its watch is `null` and never `0`: no run
 /// of a dynamic watch is counted, for it runs nothing, and a watch that is off has no state.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct ListRow {
     pub(crate) name: WatchName,
     pub(crate) watch_kind: WatchKind,
@@ -291,7 +281,7 @@ pub(crate) struct ListRow {
 ///
 /// One flat object: `kind` is the answer's tag, `status` the watch's, and no key stands for two of
 /// its parts.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct ShowResponse {
     pub(crate) name: WatchName,
     pub(crate) watch_kind: WatchKind,
@@ -312,7 +302,7 @@ pub(crate) enum WatchKind {
 specter_core::words!(WatchKind { Static: "static", Dynamic: "dynamic", Match: "match" });
 
 /// Whether a watch is on.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum WatchStatus {
     /// The engine holds it. Boxed: it outweighs the other many times over.
@@ -322,7 +312,7 @@ pub(crate) enum WatchStatus {
 }
 
 /// What the engine says of a watch it holds.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct WatchDetails {
     /// Its state and what it waits for. A dynamic watch's is of its walk for matches, whose pace is
     /// the daemon's own and not its block's.
@@ -341,7 +331,7 @@ pub(crate) struct WatchDetails {
 /// What a watch's reaction has left ([`specter_engine::ReactionAccount`]): its runs, or, of a dynamic
 /// watch, which runs nothing itself, the matches it holds. No tag parts the two: each has a key the
 /// other lacks.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum WireReaction {
     Spawn {
@@ -368,7 +358,7 @@ pub(crate) enum WireReaction {
 }
 
 /// The `absorb` windows across a dynamic watch's matches: how many, and the one that ends last.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct MatchesAbsorb {
     /// Matches whose watch tells of a window.
     pub(crate) armed: usize,
@@ -381,7 +371,7 @@ pub(crate) struct MatchesAbsorb {
 /// how many commands it handed out, and beside them the failures among them, where any failed. The
 /// `last_run` of a watch that runs actions, on `show` and `list` ([`WireReaction::Spawn`],
 /// [`ListRow`]).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastRun {
     pub(crate) at: WireTime,
     pub(crate) commands: NonZeroU32,
@@ -395,7 +385,7 @@ pub(crate) struct WireLastRun {
 ///
 /// Each conditional its `actions` nest is two levels of JSON, and a client's reader takes 128: past
 /// some sixty deep, the answer cannot be read.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct WireBlock {
     /// Its path, or its pattern whole.
     pub(crate) path: String,
@@ -411,9 +401,10 @@ pub(crate) struct WireBlock {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisabledSource, ErrorCode, ListResponse, ListRow, MatchesAbsorb, ResponsePayload,
-        ShowResponse, StatusResponse, WatchDetails, WatchKind, WatchStatus, WireBlock,
-        WireConfigWatch, WireLastRefusal, WireLastReload, WireLastRun, WireReaction, WireRequest,
+        DisabledSource, ErrorCode, ListResponse, ListRow, MatchesAbsorb, RequestRefusal,
+        ResponsePayload, ShowResponse, StatusResponse, WatchDetails, WatchKind, WatchStatus,
+        WireBlock, WireConfigWatch, WireLastRefusal, WireLastReload, WireLastRun, WireReaction,
+        WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
@@ -1116,10 +1107,10 @@ mod tests {
                 })),
             ),
             (
-                ResponsePayload::Err {
+                ResponsePayload::Err(RequestRefusal {
                     code: ErrorCode::UnknownWatch,
                     error: "no watch named foo".to_string(),
-                },
+                }),
                 json!({"kind": "err", "code": "unknown_watch", "error": "no watch named foo"}),
             ),
         ]

@@ -1,40 +1,7 @@
-//! Wire-line framing — envelope constants, serialization, and strict-parse helpers for the operator
-//! IPC protocol's LF-delimited JSON object lines.
-//!
-//! # Framing contract
-//!
-//! One JSON object per line, terminated by `\n`, which a client's last request alone may lack. A
-//! request is at most [`MAX_REQUEST_BYTES`] long; a response is as long as what it answers. This
-//! module owns the envelope contract: the cap, the step that builds a line's bytes, and the strict
-//! parse of one that comes in.
-//!
-//! # Boundary strictness
-//!
-//! The request/response surface admits no unknown fields: [`parse_strict`] round-trip-validates every
-//! incoming JSON object against its own re-serialized form so a typoed operator JSON
-//! (`{"op":"subscribe","names":"build"}`) or a daemon-bug response carrying a stale field name
-//! reaches the caller as a parse error rather than silently dropping the value. The discipline lives
-//! here because serde derive's `deny_unknown_fields` serves neither an internally-tagged enum
-//! ([`super::protocol::WireRequest`], [`super::protocol::ResponsePayload`]) nor a struct that
-//! flattens its parts ([`super::protocol::ShowResponse`]) — a long-standing serde-derive gap — so
-//! the gate is implemented at the wire boundary instead. A streamed [`super::wire::WireLine`] is
-//! read by its tag, through a parse of its own, which passes a key it does not know.
-//!
-//! # Infallible serialization discipline
-//!
-//! Every production send path threads a wire type whose `Serialize` impl cannot fail in practice.
-//! [`InfallibleSerialize`] is the marker trait that captures the property at the type level, and
-//! says what it rests on; [`encode_line`] is the `Vec<u8>`-returning wrapper every production caller
-//! routes through. The fallible primitive [`serialize_line`] is module-private, so a line is framed
-//! for the wire through the marker alone: a type marked `InfallibleSerialize`, or the primitive's
-//! visibility lifted — both explicit, reviewed moves rather than a silent `.expect`-at-a-distance
-//! scattered across the binary.
-//!
-//! # Visibility
-//!
-//! `pub(crate)` on the wrappers and constants; the fallible primitive stays private.
-
-use std::io;
+//! A request, an answer and a line of the stream, as the socket carries each: one JSON object, ended
+//! by the `\n` that a client's last request alone may lack. [`encode_line`] writes each, and
+//! [`parse_strict`] reads a request or an answer. A line of the stream is read by its tag
+//! ([`super::wire::WireLine`]), and passes a key it does not know.
 
 /// The longest a request may be, its newline counted. An operator's verb is a name and a few words,
 /// so a line past this is no request, and ends its connection.
@@ -43,101 +10,29 @@ use std::io;
 /// and a bound on what the daemon holds for one that never reads.
 pub(crate) const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
-/// Serialize `value` as JSON and append a trailing `\n` so the bytes are wire-ready for the operator
-/// IPC protocol's LF-delimited framing.
-///
-/// Module-private — production callers route through [`encode_line`], which carries the
-/// [`InfallibleSerialize`] bound that structurally rules out the error path for every wire type.
-/// Keeping this primitive private closes the surface so a future caller cannot reach the fallible
-/// `Vec<u8>` path without an explicit `pub(crate)` lift; the tests in this module reach it directly
-/// to exercise both the happy and error arms in one place.
-///
-/// # Errors
-///
-/// Returns [`io::ErrorKind::InvalidData`] wrapping the underlying [`serde_json::Error`] when
-/// serialization fails. Every production caller marks the value type [`InfallibleSerialize`], so
-/// the error arm is unreachable on the production wire path; the kind is pinned for the in-module
-/// tests and any future caller that opts back into the fallible primitive.
-fn serialize_line<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
-    let mut bytes =
-        serde_json::to_vec(value).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-/// Marker trait declaring that `T`'s [`serde::Serialize`] impl cannot fail in practice — every field
-/// is plain data, every hand-written `Serialize` writes what cannot fail to be written (each impl's
-/// sentence names them), and no nested type carries an adapter that can return `Err` from inside
-/// `serialize`.
-///
-/// Implementing this trait is a *promise* the implementer makes after auditing the type's full
-/// serialize tree. The promise is structurally checked at the call site (the bound on
-/// [`encode_line`]) but the body of the promise is a human judgement, not a compiler verification.
-/// The cost of a wrong impl is a panic at runtime, not memory unsafety, so the trait is safe rather
-/// than `unsafe`.
-///
-/// Implemented for the three wire surfaces that production code sends through the boundary:
-/// [`super::wire::WireLine`] (diagnostic fan-out + client `tail -o json` re-emit),
-/// [`super::protocol::ResponsePayload`] (each response, and a refused client's busy line), and
-/// [`super::protocol::WireRequest`] (client request shipping). Each impl is co-located with its type
-/// so the audit lives next to the structural floor it certifies; adding a new wire type that needs
-/// to reach [`encode_line`] is a paired edit (declare it, impl the marker) so a forgotten impl
-/// becomes a compile error at the call site, not a silent fallthrough to the fallible primitive.
+/// A type whose `Serialize` cannot fail: each field under it is plain data, or writes what cannot
+/// fail to be written, as its impl says. The promise is its implementer's, made over the type's whole
+/// tree, and no compiler checks it: one that is wrong panics in [`encode_line`].
 pub(crate) trait InfallibleSerialize: serde::Serialize {}
 
-/// Serialize `value` as a wire-ready LF-terminated JSON line.
-///
-/// The [`InfallibleSerialize`] bound asserts the type's [`serde::Serialize`] cannot fail; the body
-/// invokes [`serialize_line`] and unwraps with [`Result::expect`]. The `.expect` message names the
-/// contract the impl carries so a future regression — a wire field gaining a custom `Serialize`
-/// adapter that *can* fail — surfaces as a load-bearing panic pointing at the broken promise rather
-/// than a silent miss.
+/// `value` as a line of the socket, its newline with it.
 pub(crate) fn encode_line<T: InfallibleSerialize>(value: &T) -> Vec<u8> {
-    serialize_line(value).expect(
-        "InfallibleSerialize contract: wire-type serialization cannot fail; \
-         a fallible `serialize_with` adapter would violate the marker impl",
-    )
+    let mut line = serde_json::to_vec(value).expect("an `InfallibleSerialize` serializes");
+    line.push(b'\n');
+    line
 }
 
-/// Parse `bytes` as JSON into `T`, rejecting object keys that `T`'s derived [`serde::Deserialize`]
-/// would silently ignore.
+/// `bytes` read as a `T`, and refused for a key that `T` does not know: a request that misspells
+/// one (`{"op":"subscribe","names":"build"}`) would else do another thing than it asks, and an answer
+/// of another build's daemon lose a value unsaid.
 ///
-/// # Mechanism
+/// serde's `deny_unknown_fields` cannot say it, of an enum tagged by a key of its own or of a struct
+/// flattened into another, and these types are both. So what is read is written again, and each key
+/// of the text looked for in that ([`reject_unknown_keys`]). A key the text leaves out, for a field
+/// that may hold none, is no fault.
 ///
-/// 1. Parse `bytes` to a [`serde_json::Value`] (admits any well-formed JSON).
-/// 2. Parse the same value to `T` via [`serde_json::from_value`] — surfaces missing required fields,
-///    type mismatches, and unknown variant tags through `T`'s normal deserialize gate.
-/// 3. Re-serialize the parsed `T` back to a `serde_json::Value`. The derived [`serde::Serialize`]
-///    emits exactly the keys `T` recognises.
-/// 4. Recursively walk the original value against the round-trip: every key in the original must
-///    also exist in the round-trip. A key in the round-trip but missing from the original is benign
-///    (an `Option<_>::None` field that serialized to `null` versus an omitted field both deserialize
-///    identically), so the asymmetric walk admits the abbreviated form without false-flagging it.
-///
-/// # Why a round-trip helper rather than `#[serde(deny_unknown_fields)]`
-///
-/// Serde derive's `deny_unknown_fields` is incompatible with internally tagged enums (`#[serde(tag =
-/// "...")]`): the attribute either fails to generate the [`Deserialize`](serde::Deserialize) impl
-/// entirely (when placed on the enum) or treats the tag key itself as unknown on the inner variant
-/// payload's struct (when placed on the struct). The request and the response are both internally
-/// tagged, and the embedded structs ([`super::protocol::StatusResponse`], etc.) are reached as
-/// newtype variant payloads — so neither the enum nor its inner struct can carry the attribute; nor
-/// can a part that is flattened into one, as `show`'s are, for it is handed every key of the whole.
-/// Round-trip validation sidesteps the derive gap by treating the derived `Serialize` as the schema,
-/// with no per-type attrs and no hand-maintained field whitelist.
-///
-/// # Cost
-///
-/// Three serde passes per line (Value, T, Value-again). Operator IPC verbs are sub-KB and not
-/// throughput-sensitive; the extra cost is invisible to operators.
-///
-/// # Errors
-///
-/// - First `from_slice` failure: malformed JSON.
-/// - `from_value` failure: missing fields, type mismatch, unknown variant tag.
-/// - Round-trip walk failure: unknown key in the original object not produced by `T`'s `Serialize`
-///   — surfaced as a [`serde::de::Error::custom`] message naming the unknown field and its path
-///   within the value (e.g. `` unknown field `extra` at `.rows[0]` ``).
+/// Fails where the text is no JSON, where it is no `T`, and at the first unknown key, which it names
+/// with where it stands (`` unknown field `extra` at `.rows[0]` ``).
 pub(crate) fn parse_strict<T>(bytes: &[u8]) -> Result<T, serde_json::Error>
 where
     T: serde::de::DeserializeOwned + serde::Serialize,
@@ -153,14 +48,10 @@ where
     Ok(parsed)
 }
 
-/// Recursive walk for [`parse_strict`]: every object key in `original` must exist in `round_trip`.
-/// Returns the first violation; the error message includes the path within the value (`""` at the
-/// root, `.rows[0].name` at a nested array element).
-///
-/// The walk descends into matched object keys and matched array element pairs. Mismatched shapes
-/// (`Object` vs `Array`, or scalar vs collection) are not reachable in production — `parsed`'s
-/// re-serialized form mirrors the original's shape modulo `Option::None` differences — but the no-op
-/// fallback arm keeps the helper total.
+/// [`parse_strict`]'s walk: refuses the first key of an object in `original`, at any depth, that
+/// `round_trip` lacks, told with its object's `path` within the value, empty at the root. The two
+/// are one value, read and written again, so they differ by keys alone, and any other pair is passed
+/// by.
 fn reject_unknown_keys(
     original: &serde_json::Value, round_trip: &serde_json::Value, path: &mut String,
 ) -> Result<(), String> {
@@ -196,44 +87,22 @@ fn reject_unknown_keys(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_strict, serialize_line};
-    use serde::{Deserialize, Serialize, Serializer, ser::Error};
-    use std::io::ErrorKind;
+    use super::{InfallibleSerialize, encode_line, parse_strict};
+    use serde::{Deserialize, Serialize};
 
-    /// Happy path: a `T: Serialize` carrier renders as `<json>\n` — the trailing LF is the
-    /// load-bearing framing delimiter, not part of the JSON object itself: without it every reader
-    /// of lines on the wire waits for more.
+    /// A line ends in its newline, which is no part of its JSON: without it a reader waits for more.
     #[test]
-    fn appends_trailing_newline_to_serialized_bytes() {
+    fn a_line_ends_in_its_newline() {
         #[derive(Serialize)]
         struct Carrier {
             x: u32,
             name: &'static str,
         }
-        let line = serialize_line(&Carrier { x: 7, name: "go" }).unwrap();
-        assert_eq!(&line[..], b"{\"x\":7,\"name\":\"go\"}\n");
+        impl InfallibleSerialize for Carrier {}
+        assert_eq!(encode_line(&Carrier { x: 7, name: "go" }), b"{\"x\":7,\"name\":\"go\"}\n");
     }
 
-    /// A `Serialize` impl that errors maps to [`ErrorKind::InvalidData`]. The kind is the
-    /// wire-uniform signal call sites branch on; mapping every serialize failure to the same kind
-    /// keeps the operator-visible error surface consistent across send paths. Pinning the kind here
-    /// defends against a future refactor that propagated the raw [`serde_json::Error`] (its
-    /// `io::Error::other`-style fallback would surface as `ErrorKind::Other`, breaking the contract
-    /// the callers depend on).
-    #[test]
-    fn maps_serde_error_to_invalid_data_kind() {
-        struct AlwaysFails;
-        impl Serialize for AlwaysFails {
-            fn serialize<S: Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-                Err(S::Error::custom("intentional test-driven failure"))
-            }
-        }
-        let error = serialize_line(&AlwaysFails).expect_err("Serialize impl errors");
-        assert_eq!(error.kind(), ErrorKind::InvalidData);
-    }
-
-    /// `parse_strict` accepts a well-formed object whose every key is recognised by the target's
-    /// derive — the happy path, identical in outcome to a bare `serde_json::from_slice`.
+    /// An object whose every key the type knows is read as it.
     #[test]
     fn parse_strict_accepts_well_formed_object() {
         #[derive(Deserialize, Serialize)]
@@ -246,9 +115,7 @@ mod tests {
         assert_eq!(parsed.name, "go");
     }
 
-    /// `parse_strict` rejects an extra top-level key — the structural claim the helper enforces
-    /// against typoed operator JSON and daemon-bug responses. The error message names the unknown
-    /// key so the rejection is operator-actionable.
+    /// A key the type does not know is refused, and named.
     #[test]
     fn parse_strict_rejects_extra_top_level_key() {
         #[derive(Debug, Deserialize, Serialize)]
@@ -262,9 +129,7 @@ mod tests {
         );
     }
 
-    /// `parse_strict` rejects an extra key nested inside an array element — the recursive walk
-    /// catches drift at any depth, so the [`super::super::protocol::ListResponse::rows`] / per-row
-    /// nesting is covered without per-type attrs on each [`super::super::protocol::ListRow`].
+    /// So is one of an item of a list, told with where that stands.
     #[test]
     fn parse_strict_rejects_extra_key_inside_array_element() {
         #[derive(Debug, Deserialize, Serialize)]
@@ -287,10 +152,7 @@ mod tests {
         );
     }
 
-    /// An `Option<T>::None` field that the wire omits (rather than emitting as `null`) deserializes
-    /// cleanly through `parse_strict` — the round-trip walk only flags keys IN the original NOT in
-    /// the re-serialized form. A round-trip key absent from the original is benign, so the
-    /// abbreviated form is admitted.
+    /// A field that may hold none may be left out.
     #[test]
     fn parse_strict_admits_omitted_option_field() {
         #[derive(Deserialize, Serialize)]

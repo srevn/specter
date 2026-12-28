@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Panics, naming the breach, as a step left `engine` with:
 /// - a claim on a slot's kernel watch that is not where its watch says:
@@ -38,7 +39,9 @@ use std::sync::Arc;
 /// - a slot below `/` that nothing holds (`Resource::is_held`): no claim, no watch anchored there
 ///   or run kept past one, and no slot below it that one of them holds; a refusal that stands on it
 ///   holds nothing. No reader lists such a slot, so the slots held are counted against the Tree's,
-///   and the breach names none.
+///   and the breach names none;
+/// - a watch whose word alone (`WatchAccount::label`) is not its state's (`WatchAccount::state`):
+///   `list` and `show` would part.
 ///
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
@@ -171,6 +174,15 @@ pub fn assert_invariants(engine: &Engine) {
         held.len(),
         tree.len(),
     );
+    // Asked at any instant: a word counts nothing from it.
+    let now = Instant::now();
+    for watch in engine.watches() {
+        assert_eq!(
+            watch.label(),
+            watch.state(now).label(),
+            "a watch's word alone is not its state's: {watch:?}",
+        );
+    }
 }
 
 /// The entries a watch whose mask is `events` claims of `listing`, read at `dir`, and of each below
@@ -212,7 +224,8 @@ fn entry_claims(
 #[cfg(test)]
 mod tests {
     //! Each rule trips on a breach forged on an engine as a step leaves it, for no step leaves one;
-    //! but for the two over the sets the registry files a watch in, which it alone writes.
+    //! but for the two over the sets the registry files a watch in, which it alone writes, and the
+    //! last, over two readings of one state.
 
     use super::assert_invariants;
     use crate::step::Step;
@@ -356,9 +369,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "a watch reads its tree under another scan than its request's: ")]
     fn a_scan_other_than_its_requests() {
-        let (mut engine, watch, ..) = engine_of(resting());
+        let (mut engine, ..) = engine_of(resting());
         let scan = SubtreeScan { hidden: true, ..SubtreeScan::default() };
-        let _ = engine.watches.rebind(watch, &Arc::new(WatchRequest { scan, ..request() }));
+        let _ = engine.watches.rebind(&Arc::new(WatchRequest { scan, ..request() }));
         assert_invariants(&engine);
     }
 
@@ -366,9 +379,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "a watch hears its anchor by other classes than its request's: ")]
     fn a_mask_other_than_its_requests() {
-        let (mut engine, watch, ..) = engine_of(resting());
+        let (mut engine, ..) = engine_of(resting());
         let events = ClassSet::CONTENT;
-        let _ = engine.watches.rebind(watch, &Arc::new(WatchRequest { events, ..request() }));
+        let _ = engine.watches.rebind(&Arc::new(WatchRequest { events, ..request() }));
         assert_invariants(&engine);
     }
 

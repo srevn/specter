@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::ipc::framing::{encode_line, parse_strict};
-use crate::ipc::protocol::{ResponsePayload, WireRequest};
+use crate::ipc::protocol::{RequestRefusal, ResponsePayload, WireRequest};
 use crate::ipc::render::style::{self, Stream, Styler};
 use crate::ipc::resolve::{self, Resolution, SocketCandidate};
 
@@ -193,7 +193,7 @@ impl<'a> Verb<'a> {
     /// siblings, never nested. Under a plain Styler the line is byte-identical to the unpainted one.
     pub(crate) fn fail_response(self, payload: ResponsePayload) -> ExitCode {
         match payload {
-            ResponsePayload::Err { code, error } => {
+            ResponsePayload::Err(RequestRefusal { code, error }) => {
                 let styler = style::resolve(self.client.color, Stream::Stderr);
                 eprintln!(
                     "{}{}{}",

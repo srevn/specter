@@ -16,10 +16,8 @@
 //! - [`wire`] — `WireLine` (a line of the diagnostic stream: its time, its level, and the
 //!   `specter_core::Diagnostic` it says or the stream's own marker) and `WireTime`, which a line
 //!   and an answer both carry.
-//! - [`framing`] — `encode_line<T: InfallibleSerialize>` (the marker-bounded "build the wire-ready
-//!   bytes" wrapper every production send path converges through) and `parse_strict<T>` (the
-//!   round-trip unknown-field gate every incoming request / response is admitted through). Owns the
-//!   LF-delimited framing contract single-source.
+//! - [`framing`] — `encode_line`, which writes a line of the socket, and `parse_strict`, which reads
+//!   a request or an answer and refuses a key it does not know.
 //! - [`resolve`] — socket-path resolution policy: one `resolve` → `Resolution` consumed two ways
 //!   (daemon commits a path, client probes a cascade), the per-platform convention, explicit-override
 //!   validation, and the `SocketSource` diagnostic vocabulary. Pure, env-injected.

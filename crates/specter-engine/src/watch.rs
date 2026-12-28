@@ -33,7 +33,6 @@ use specter_core::{
     WatchId, WatchName, WatchRequest, WatchTarget,
 };
 use state::{ActiveBurst, AnchorState, DiscoveryState, PendingPath, Reaction, SpawnState};
-use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -188,19 +187,6 @@ impl WatchOrigin {
             Self::Requested(_) => None,
             Self::Matched { dynamic } => Some(*dynamic),
         }
-    }
-
-    /// [`Watches::rebind`]'s write: the watch's own request is `request` from now on; returns whether
-    /// its parameters moved. A match has none of its own: one asked here is a breach, loud in a debug
-    /// build, and moves nothing.
-    #[must_use]
-    fn rebind(&mut self, request: &Arc<WatchRequest>) -> bool {
-        let Self::Requested(own) = self else {
-            debug_assert!(false, "a rebind is handed a match, which runs its dynamic watch's");
-            return false;
-        };
-        // By value: actions read again are equal by what they hold, and shared ones by their pointer.
-        mem::replace(own, Arc::clone(request)).parameters != request.parameters
     }
 }
 
