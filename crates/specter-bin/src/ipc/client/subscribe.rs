@@ -1,20 +1,8 @@
-//! Subscribe-arm scaffold shared by `specter tail` and `specter wait`.
-//!
-//! Both verbs open a connection, write a [`WireRequest::Subscribe`], read + validate its answer,
-//! and then loop reading line-delimited [`WireLine`]s. The pre-loop work is identical; this module
-//! owns it ([`open`]): `tail` opens the stream under the tags its filters name, `wait` one watch's
-//! under the tags it returns at.
-//!
-//! The post-ack stream loop diverges between the two verbs:
-//!
-//! - `tail` reads indefinitely until EOF or I/O error; the deadline is cleared once after open via
-//!   [`Subscription::set_read_timeout`].
-//! - `wait` re-applies the deadline before every read so the `--timeout` budget is honoured; EOF
-//!   without a match is a distinct outcome from a deadline-fired timeout (the consumer sees
-//!   `Ok(None)` versus a `WouldBlock`/`TimedOut` error).
-//!
-//! Both behaviours land on the [`Subscription::read_next`] + [`Subscription::set_read_timeout`]
-//! surface here.
+//! The stream of lines a verb reads: `specter tail`'s, under the tags its `--filter`s name, and
+//! `specter wait`'s, one watch's, under the tags of the lines that may end it. A verb opens it
+//! ([`open`]), says how long a read of it may wait ([`Subscription::set_read_timeout`]: `tail` for
+//! good, `wait` for what is left of its `--timeout`), and reads it a line at a time
+//! ([`Subscription::read_next`]).
 
 use compact_str::CompactString;
 use specter_core::DiagnosticTag;
@@ -23,88 +11,51 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::ipc::client::connect::{self, Verb};
-use crate::ipc::framing::parse_strict;
+use crate::ipc::client::connect::Verb;
 use crate::ipc::protocol::{ResponsePayload, WireRequest};
 use crate::ipc::wire::WireLine;
 
-/// Live subscription over a daemon connection: post-ack, ready for streamed [`WireLine`] reads.
-///
-/// Its drop closes the connection, which ends the subscription: no verb does.
-///
-/// `line_buf` is the reused inbound line buffer — [`Self::read_next`] clears it before each
-/// [`BufRead::read_line`] so the per-event allocation collapses to zero after the first read sizes
-/// the heap. Symmetric with [`crate::ipc::client::tail`]'s reused render buffer on the outbound side.
+/// A subscription the daemon has answered. Its drop closes the connection, which ends it: no verb
+/// does.
 pub(crate) struct Subscription {
+    /// The answer came through it, and lines of the stream may stand read in it.
     reader: BufReader<UnixStream>,
+    /// The line being read, its allocation kept from one to the next.
     line_buf: String,
 }
 
-/// Open the stream of the lines about the watch `name`, of every line where it names none, under
-/// `tags`, under every tag where they are none: a daemon connection, its Subscribe acked, ready for
-/// the stream loop.
+/// Open the stream of the lines about the watch `name`, or of every line where it names none, under
+/// `tags`, or under every tag where there are none. A subscribe that fails, or that the daemon
+/// refuses, fails `verb`.
 ///
 /// The daemon looks the name up as it subscribes the connection, so a `disable` either lands before
 /// that, answered `ErrorCode::Disabled`, or after, said as `WatchDetached` on the stream.
-///
-/// Every failure path fails `verb` (`tail` / `wait`) under its prefix: the connect stage through
-/// [`Verb::dial`] (the seam shared with the one-shot verbs), the remaining transport stages through
-/// [`Verb::fail`], the ack tail through [`Verb::fail_response`]. Call sites `return code` directly.
 pub(crate) fn open(
     verb: Verb<'_>, name: Option<CompactString>, tags: Vec<DiagnosticTag>,
 ) -> Result<Subscription, ExitCode> {
-    let mut stream = verb.dial()?;
-
-    // Ship the Subscribe through the same write helper status/list/show use — JSON line + LF in one
-    // `write_all`. Symmetric with the one-shot verbs so a daemon-side parse-error path is identical.
-    connect::write_request(&mut stream, &WireRequest::Subscribe { name, tags })
-        .map_err(|error| verb.fail(format_args!("send failed: {error}")))?;
-
-    // BufReader wraps the stream by ownership. The ack uses the connect-time 5s read deadline
-    // (mirrors `Verb::round_trip`); the caller overrides it once the stream is open — `tail` clears
-    // to indefinite, `wait` re-applies the remaining `--timeout` budget before each read.
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    let read = reader
-        .read_line(&mut line)
-        .map_err(|error| verb.fail(format_args!("receive failed: {error}")))?;
-    if read == 0 {
-        return Err(verb.fail(format_args!("daemon closed connection before ack")));
-    }
-    let payload: ResponsePayload = parse_strict(line.trim_end_matches('\n').as_bytes())
-        .map_err(|error| verb.fail(format_args!("parse ack failed: {error}")))?;
-    match payload {
+    let (response, reader) = verb.ask(&WireRequest::Subscribe { name, tags })?;
+    match response {
         ResponsePayload::Ok => Ok(Subscription { reader, line_buf: String::new() }),
         other => Err(verb.fail_response(other)),
     }
 }
 
 impl Subscription {
-    /// Set the read deadline on the underlying socket. `None` clears any prior deadline (used by
-    /// `tail` once after open). `wait` calls this before every iteration with the remaining
-    /// `--timeout` budget.
+    /// How long a read of the stream waits; for good, under `None`. What has come of a line as the
+    /// time runs out is lost ([`Self::read_next`]), so a verb that meets its deadline reads no
+    /// further.
     ///
-    /// Goes through [`BufReader::get_mut`] because [`UnixStream::set_read_timeout`] is a syscall on
-    /// the underlying fd; the buffered-reader layer has no timeout knob of its own. The reader's
-    /// internal buffer is preserved across this call — a partial line in the buffer (the daemon's
-    /// last dispatch landed before a deadline fired) is still readable on the next successful
-    /// `read_next`.
+    /// Fails on macOS once the daemon has closed the connection, though lines may stand to be read:
+    /// xnu takes no option on such a socket (`bsd/kern/uipc_socket.c` `sosetoptlock`).
     pub(crate) fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         self.reader.get_mut().set_read_timeout(timeout)
     }
 
-    /// Read the next streamed line, parse to [`WireLine`].
+    /// The next line; `None` once the daemon has closed the connection, as its stop does.
     ///
-    /// - `Ok(Some(wire))` — a complete line parsed cleanly.
-    /// - `Ok(None)` — EOF; the daemon closed the connection (per-conn teardown on driver shutdown,
-    ///   or peer-initiated close).
-    /// - `Err(io::Error)` — any other failure. A JSON parse failure maps to `ErrorKind::InvalidData`,
-    ///   mirroring [`connect::read_response`]'s discipline so callers can distinguish "transport
-    ///   broken" from "daemon sent malformed JSON" with one error type.
-    ///
-    /// The inbound line buffer is reused across calls — `clear` preserves the previously-grown heap
-    /// so subsequent lines pay no allocation. A partial read on `Err` discards the bytes (the next
-    /// call clears before reading), so each call observes a clean buffer as if freshly allocated.
+    /// Fails with `InvalidData` on a line that is none, past which the next can be read, and as the
+    /// read does on anything else, a deadline's `WouldBlock` or `TimedOut` among them: what had come
+    /// of the line then is dropped as the next call begins.
     pub(crate) fn read_next(&mut self) -> io::Result<Option<WireLine<'static>>> {
         self.line_buf.clear();
         let read = self.reader.read_line(&mut self.line_buf)?;
@@ -122,18 +73,30 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use crate::ipc::client::{tail, wait};
+    use crate::ipc::framing::encode_line;
+    use crate::ipc::protocol::ResponsePayload;
+    use crate::ipc::wire::{WireLine, WireTime};
     use serde_json::{Value, json};
     use specter_config::{ClientArgs, ColorWhen, OutputFormat, TailArgs, WaitArgs, WaitKind};
-    use specter_core::DiagnosticTag;
-    use std::io::{BufRead, BufReader, Write};
+    use specter_core::testkit::line;
+    use specter_core::{Diagnostic, DiagnosticTag};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::Shutdown;
+    use std::num::NonZeroU32;
     use std::os::unix::net::UnixListener;
     use std::path::Path;
+    use std::process::ExitCode;
     use std::thread::JoinHandle;
+    use std::time::{Duration, UNIX_EPOCH};
 
-    /// A daemon standing in at `socket` for `clients` connections in turn, each closed once its
-    /// request is read and acked. Hands back the requests.
+    /// A daemon standing in at `socket` for `clients` connections in turn, each sent in one write
+    /// the answer to its subscribe and a fire of `logs`, all there is of its stream. Hands back the
+    /// requests.
     fn stand_in(socket: &Path, clients: usize) -> JoinHandle<Vec<Value>> {
         let listener = UnixListener::bind(socket).expect("bind the stand-in daemon");
+        let fired = line("logs", Diagnostic::WatchFired { count: NonZeroU32::MIN, forced: None });
+        let mut sent = encode_line(&ResponsePayload::Ok);
+        sent.extend(encode_line(&WireLine::new(WireTime::from(UNIX_EPOCH), &fired)));
         std::thread::spawn(move || {
             (0..clients)
                 .map(|_| {
@@ -141,7 +104,12 @@ mod tests {
                     let mut reader = BufReader::new(stream);
                     let mut request = String::new();
                     reader.read_line(&mut request).expect("read the subscribe");
-                    reader.get_mut().write_all(b"{\"kind\":\"ok\"}\n").expect("write the ack");
+                    reader.get_mut().write_all(&sent).expect("write the answer and the fire");
+                    // The stream ends here, and the connection once its client has closed it, as a
+                    // `wait` may have by now: on macOS a client sets no read timeout on one its
+                    // daemon has closed.
+                    let _ = reader.get_mut().shutdown(Shutdown::Write);
+                    let _ = reader.read_to_end(&mut Vec::new());
                     serde_json::from_str(&request).expect("a request is JSON")
                 })
                 .collect()
@@ -149,21 +117,42 @@ mod tests {
     }
 
     /// Each streaming verb subscribes under the tags it takes, which the daemon selects its stream
-    /// by: `tail` those its `--filter`s name, `wait` those its `--kind` returns at.
+    /// by: `tail` those its `--filter`s name, `wait` those of the lines that may end it. And each
+    /// reads the line that came with its answer, for a `wait` returns at it.
     #[test]
-    fn each_verb_subscribes_under_the_tags_it_takes() {
+    fn each_verb_subscribes_under_the_tags_it_takes_and_reads_what_came_with_the_answer() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let socket = dir.path().join("specter.sock");
         let daemon = stand_in(&socket, 2);
         let client = || ClientArgs { socket: Some(socket.clone()), color: ColorWhen::Never };
         let filter = vec![DiagnosticTag::WatchFired, DiagnosticTag::RunFailed];
-        let _ = tail::run(&TailArgs { client: client(), filter, output: OutputFormat::Json });
-        let kind = WaitKind::Fire;
-        let _ = wait::run(&WaitArgs { name: "logs".into(), client: client(), kind, timeout: None });
+        let tailed = tail::run(&TailArgs { client: client(), filter, output: OutputFormat::Json });
+        let (name, kind) = ("logs".into(), WaitKind::Fire);
+        let waited = wait::run(&WaitArgs { name, client: client(), kind, timeout: None });
         let requests = daemon.join().expect("the stand-in daemon answered");
         assert_eq!(
             requests.iter().map(|request| &request["tags"]).collect::<Vec<_>>(),
             [&json!(["watch_fired", "run_failed"]), &json!(["watch_fired", "watch_detached"])],
         );
+        assert_eq!(
+            [tailed, waited],
+            [ExitCode::SUCCESS; 2],
+            "at the stream's end, and at the fire"
+        );
+    }
+
+    /// A wait that no line ends exits by what does: `1` as its stream ends, and `124` at a deadline
+    /// that has passed, whatever is still to be read.
+    #[test]
+    fn a_wait_no_line_ends_exits_by_what_does() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let socket = dir.path().join("specter.sock");
+        let daemon = stand_in(&socket, 2);
+        let waited = [None, Some(Duration::ZERO)].map(|timeout| {
+            let client = ClientArgs { socket: Some(socket.clone()), color: ColorWhen::Never };
+            wait::run(&WaitArgs { name: "logs".into(), client, kind: WaitKind::Detach, timeout })
+        });
+        daemon.join().expect("the stand-in daemon answered");
+        assert_eq!(waited, [1, 124].map(ExitCode::from));
     }
 }

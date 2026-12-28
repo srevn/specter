@@ -507,10 +507,9 @@ mod tests {
         );
     }
 
-    /// `parse_strict` rejects an unknown top-level field on a [`ResponsePayload`] — the daemon-bug
-    /// class the client-side boundary gate ([`crate::ipc::client::connect::read_response`]) surfaces
-    /// as [`std::io::ErrorKind::InvalidData`] rather than silently dropping the value. Symmetric
-    /// protection with the daemon-side request gate.
+    /// `parse_strict` refuses an answer with a key its type does not hold, as a client reads each
+    /// ([`crate::ipc::client::connect::Verb::ask`]): what another build's daemon says by it is not
+    /// lost unsaid.
     #[test]
     fn parse_strict_rejects_unknown_field_on_response_payload() {
         let bytes = br#"{"kind":"ok","stray":1}"#;

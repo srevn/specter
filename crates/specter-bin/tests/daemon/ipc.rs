@@ -464,65 +464,27 @@ fn tail_unknown_filter_exits_two() {
     assert!(stderr.contains("watch_fired"), "stderr must list the tags: {stderr}");
 }
 
-// ---------- subscribe arm shares the dial connect seam --------------
+// ---------- a socket no daemon answers at ----------------------------
 
-/// The streaming verbs (`tail` / `wait` → `subscribe::open`) reach the daemon through the same
-/// `connect::dial` seam as the one-shot verbs (`status` → `round_trip`), so `subscribe::open` cannot
-/// grow a private connect path. Against an absent socket every verb family emits the single
-/// `dial`-owned `specter <verb>: cannot connect to <path>` diagnostic and exits `1`.
-///
-/// Regression anchor: the `cannot connect to` string lives only in `dial`, so a streaming verb
-/// emitting it proves it routed through `dial` rather than re-inlining its own resolve+open. The
-/// assertions pin only the stable `cannot connect to <path>` substring (not the trailing errno), so
-/// the test survives a later enrichment of the diagnostic.
+/// A verb whose socket is not there exits `1` and says which it tried, a streaming verb (`tail`) as
+/// a one-shot one (`status`).
 #[test]
-fn subscribe_arm_shares_dial_connect_seam() {
-    // No daemon spawned — sb.socket is never bound, so every connect attempt fails at the dial seam
-    // with the same shape.
+fn a_verb_with_no_daemon_at_its_socket_exits_one_and_names_it() {
     let sb = Sandbox::new();
-    let bin = env!("CARGO_BIN_EXE_specter");
-    let socket = sb.socket.display().to_string();
-
-    let run = |verb: &str| {
-        Command::new(bin)
+    for verb in ["tail", "status"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_specter"))
             .arg(verb)
-            .args(["--socket"])
+            .arg("--socket")
             .arg(&sb.socket)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
-            .unwrap_or_else(|e| panic!("spawn specter {verb}: {e}"))
-    };
-
-    // Streaming family: `tail` flows through `subscribe::open` → `dial`.
-    let tail = run("tail");
-    assert_eq!(
-        tail.status.code(),
-        Some(1),
-        "tail connect failure must exit 1; got {:?}",
-        tail.status,
-    );
-    let tail_stderr = String::from_utf8_lossy(&tail.stderr);
-    assert!(
-        tail_stderr.contains("specter tail: cannot connect to") && tail_stderr.contains(&socket),
-        "tail must emit the dial connect-failure diagnostic naming the socket: {tail_stderr}",
-    );
-
-    // One-shot family: `status` flows through `round_trip` → `dial`. The byte-identical shape (modulo
-    // verb token) witnesses the shared seam.
-    let status = run("status");
-    assert_eq!(
-        status.status.code(),
-        Some(1),
-        "status connect failure must exit 1; got {:?}",
-        status.status,
-    );
-    let status_stderr = String::from_utf8_lossy(&status.stderr);
-    assert!(
-        status_stderr.contains("specter status: cannot connect to")
-            && status_stderr.contains(&socket),
-        "status must emit the dial connect-failure diagnostic naming the socket: {status_stderr}",
-    );
+            .unwrap_or_else(|e| panic!("spawn specter {verb}: {e}"));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{verb}: {said}");
+        let refused = format!("specter {verb}: cannot connect to {}", sb.socket.display());
+        assert!(said.starts_with(&refused), "{said}");
+    }
 }
 
 // ---------- tail sees a WatchFired arrive end-to-end ------------------

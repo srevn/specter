@@ -1,18 +1,11 @@
-//! Client-side connect + framing helpers.
+//! How a client verb reaches the daemon, asks it ([`Verb::ask`]), and tells the operator what came
+//! of it.
 //!
-//! Single source of socket-timeout policy: every verb handler reaches the daemon through
-//! [`Verb::dial`], which resolves the socket-path policy ([`crate::ipc::resolve`]) and connects —
-//! pinning the one explicit override, or probing the per-platform convention cascade and taking the
-//! first path that answers. The chosen connection is armed with a 5s read deadline and a 2s write
-//! deadline. A daemon that takes longer than either to respond is operator-visibly hung; surfacing
-//! the deadline is better than a silent indefinite park.
-//!
-//! # Framing
-//!
-//! Requests and responses are line-delimited JSON, one object per line — the shared framing contract
-//! owned by [`crate::ipc::framing::encode_line`]. [`write_request`] serialises + appends LF + writes
-//! in one `write_all`. [`read_response`] reads through a [`BufReader`] until a newline, then
-//! strict-parses via [`crate::ipc::framing::parse_strict`].
+//! The daemon is found by the socket-path policy it was bound by ([`crate::ipc::resolve`]): the one
+//! path an operator pinned, or the first of the platform's convention that answers. A request is
+//! one line and its answer another ([`crate::ipc::framing`]), the one written under a deadline of
+//! 2s and the other read under one of 5s: a daemon that takes longer is hung, and is said to be,
+//! where a wait without end would say nothing.
 
 use anstyle::Style;
 use serde::Serialize;
@@ -52,23 +45,12 @@ fn open(socket: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-/// Write `request` whole, as one line ([`encode_line`]).
-pub(crate) fn write_request(stream: &mut UnixStream, request: &WireRequest) -> io::Result<()> {
-    stream.write_all(&encode_line(request))
-}
-
-/// Read the daemon's next JSON line and parse it as a [`ResponsePayload`]. Trailing newlines are
-/// tolerated (the daemon always emits one; future framing tweaks shouldn't break clients).
-///
-/// Strict parse via [`parse_strict`]: a daemon-bug response carrying a stale field name surfaces as
-/// [`io::ErrorKind::InvalidData`] (the boundary's uniform parse-failure shape) rather than silently
-/// dropping the unknown key. Symmetric with the daemon-side request gate so an unknown field is a
-/// deterministic, debuggable failure in either direction.
-pub(crate) fn read_response(stream: &mut UnixStream) -> io::Result<ResponsePayload> {
-    let mut reader = BufReader::new(stream);
+/// The daemon's next line off `reader`, read as its response ([`parse_strict`]): `InvalidData` where
+/// it is none, or holds a key this build does not know, and `UnexpectedEof` where the daemon closed
+/// the connection first.
+fn read_response(reader: &mut impl BufRead) -> io::Result<ResponsePayload> {
     let mut line = String::new();
-    let read = reader.read_line(&mut line)?;
-    if read == 0 {
+    if reader.read_line(&mut line)? == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "daemon closed connection before responding",
@@ -225,31 +207,37 @@ impl<'a> Verb<'a> {
         }
     }
 
-    /// The single resolve-and-connect seam both client verb families route through — the one-shot
-    /// family ([`Self::round_trip`]) and the streaming family
-    /// ([`crate::ipc::client::subscribe::open`]).
-    ///
-    /// Resolve the socket-path policy ([`resolve::resolve`], reading `--socket` then `$SPECTER_SOCK`
-    /// then the per-platform convention through the one [`resolve::env_os`] touchpoint the daemon
-    /// shares), then [`connect_daemon`] it (pinning the override or probing the cascade, applying
-    /// the read/write deadlines). Either stage's failure — a [`resolve::ResolveError`] (a relative
-    /// or over-long override) or a [`ConnectFailure`] (the override / every cascade candidate
-    /// refusing) — fails the verb with the error's own message.
-    pub(crate) fn dial(self) -> Result<UnixStream, ExitCode> {
+    /// Connect to the daemon: its socket found ([`resolve::resolve`]: `--socket`, then
+    /// `$SPECTER_SOCK`, then the platform's convention) and opened ([`connect_daemon`]). A path that
+    /// can be no socket's, or one no daemon answers at, fails the verb in the error's own words.
+    fn dial(self) -> Result<UnixStream, ExitCode> {
         let resolution = resolve::resolve(self.client.socket.as_deref(), resolve::env_os)
             .map_err(|error| self.fail(format_args!("{error}")))?;
         connect_daemon(resolution).map_err(|failure| self.fail(format_args!("{failure}")))
     }
 
-    /// Stereotyped one-shot round trip — [`Self::dial`] the daemon, write the request, read the
-    /// response. A send or receive failure fails the verb under its stage's prefix (`specter <verb>:
-    /// <stage>: <io::Error>`).
-    pub(crate) fn round_trip(self, request: &WireRequest) -> Result<ResponsePayload, ExitCode> {
+    /// Ask the daemon `request`, on a connection of its own: its response, and the reader that came
+    /// through, which is the connection from here on, for the lines of a stream may stand read behind
+    /// the response.
+    ///
+    /// A send or a receive that fails fails the verb by its name (`specter <verb>: receive failed:
+    /// …`).
+    pub(crate) fn ask(
+        self, request: &WireRequest,
+    ) -> Result<(ResponsePayload, BufReader<UnixStream>), ExitCode> {
         let mut stream = self.dial()?;
-        write_request(&mut stream, request)
+        stream
+            .write_all(&encode_line(request))
             .map_err(|error| self.fail(format_args!("send failed: {error}")))?;
-        read_response(&mut stream)
-            .map_err(|error| self.fail(format_args!("receive failed: {error}")))
+        let mut reader = BufReader::new(stream);
+        let response = read_response(&mut reader)
+            .map_err(|error| self.fail(format_args!("receive failed: {error}")))?;
+        Ok((response, reader))
+    }
+
+    /// [`Self::ask`], for a verb that asks once.
+    pub(crate) fn round_trip(self, request: &WireRequest) -> Result<ResponsePayload, ExitCode> {
+        self.ask(request).map(|(response, _)| response)
     }
 
     /// One-shot round-trip for a verb whose successful response is the unit-shaped
