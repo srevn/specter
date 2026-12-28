@@ -288,11 +288,11 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   them once it settles. A prefix the daemon saw absent delivers what it
   holds, when it appears, as matches that appeared: they run.
 - **What is skipped.** A match that is a symlink or a special file anchors
-  nothing; the first one is named (`discovery_unsupported_anchor_kind`).
+  nothing; the first one is named (`match_unwatchable`).
 - **A directory the daemon may not read** on the way to the matches — as
   root's `cp -a` makes one on Linux, closed until it is full — holds up no
   match beside it. The watch asks for it for two seconds, then names it
-  (`discovery_denied`) and goes on without: the matches it holds beneath it
+  (`matches_unknown`) and goes on without: the matches it holds beneath it
   stay, and any other there is unknown. Once the directory is open,
   `specter reload` finds what is there; the next change there may find it
   sooner. A match found late runs, as any that appears, but for those of a
@@ -303,7 +303,7 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   its watch, as a static watch keeps its own across a replace. Commands a
   vanished match was running run to their end, and a match made again at
   its path meanwhile waits for them before its first run. Past 1000
-  matches the watch warns, once (`discovery_fanout_threshold`).
+  matches the watch warns, once (`many_matches`).
 - **The control surface** lists each match as `<name>@<path>`, and takes the
   watch's own name for all of them: [control.md](control.md) says which
   verbs take a match's.

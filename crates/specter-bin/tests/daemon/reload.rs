@@ -311,7 +311,7 @@ fn the_start_counts_the_config_it_takes() {
     assert!(terminate(daemon).success(), "clean exit");
     let log = sb.log_contents();
     let start = log.lines().find(|line| line.contains("specter starting")).unwrap_or_default();
-    let counted = r#" watches=4 discovery=1 disabled_watches={"apps", "build"} config="#;
+    let counted = r#" watches=4 dynamic=1 disabled_watches={"apps", "build"} config="#;
     assert!(start.contains(counted), "{log}");
 }
 

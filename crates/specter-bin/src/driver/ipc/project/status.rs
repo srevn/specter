@@ -35,12 +35,12 @@ pub(crate) fn status(
         last_reload: last_taken
             .map(|LastReload { at, via }| WireLastReload { at: WireTime::from(at), via }),
         attached_count: watches(engine).count(),
+        dynamic_attached: watches(engine)
+            .filter(|watch| matches!(watch.reaction(), ReactionAccount::Mint { .. }))
+            .count(),
         watch_disabled_toml: disabled_count(DisabledSource::Toml),
         watch_disabled_runtime: disabled_count(DisabledSource::Runtime),
         watch_active: engine.active_count(),
-        discovery_attached: watches(engine)
-            .filter(|watch| matches!(watch.reaction(), ReactionAccount::Mint { .. }))
-            .count(),
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
         config_path: LossyPath::from(loader.path()),
@@ -124,10 +124,10 @@ mod tests {
         assert!(response.last_reload.is_none(), "never reloaded");
         assert!(response.config_refused.is_none(), "nor refused a file");
         assert_eq!(response.attached_count, 0);
+        assert_eq!(response.dynamic_attached, 0);
         assert_eq!(response.watch_disabled_toml, 0);
         assert_eq!(response.watch_disabled_runtime, 0);
         assert_eq!(response.watch_active, 0);
-        assert_eq!(response.discovery_attached, 0);
         assert_eq!(response.config_path, LossyPath::from(Path::new("/etc/specter.toml")));
         assert_eq!(response.socket_path, LossyPath::from(Path::new("/tmp/specter-test.sock")));
     }
@@ -180,11 +180,9 @@ mod tests {
         assert_eq!((response.watch_disabled_toml, response.watch_disabled_runtime), (1, 2));
     }
 
-    /// `discovery_attached` counts templates — the operator's "how many patterns" view. Two dynamic
-    /// blocks and one static watch attach; the count is exactly the template count while
-    /// `attached_count` carries all three.
+    /// `dynamic_attached` counts the dynamic watches alone, of those `attached_count` counts.
     #[test]
-    fn status_discovery_attached_counts_templates() {
+    fn status_counts_the_dynamic_watches_among_the_attached() {
         let config = config_from_watches(&[
             ("logs_a", "/srv/a/*/log", true),
             ("logs_b", "/srv/b/*/log", true),
@@ -193,8 +191,7 @@ mod tests {
         let harness = attached(&config);
 
         let response = answer(harness.engine(), &fresh_loader(config));
-        assert_eq!(response.discovery_attached, 2, "one per template");
-        assert_eq!(response.attached_count, 3, "templates count among the attached too");
+        assert_eq!((response.attached_count, response.dynamic_attached), (3, 2));
     }
 
     /// The `config` line says why the daemon holds no watch on its config file, or how the one it

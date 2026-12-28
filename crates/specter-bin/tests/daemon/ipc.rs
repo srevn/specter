@@ -34,9 +34,9 @@ fn status_round_trip() {
     let status = poll_status_until(&sb.socket, |answer| answer.watch_active == 0, PATIENCE)
         .expect("the config file's own watch reads the file");
     assert_eq!(status.attached_count, 0, "empty config ⇒ zero attached");
+    assert_eq!(status.dynamic_attached, 0);
     assert_eq!(status.watch_disabled_toml, 0);
     assert_eq!(status.watch_disabled_runtime, 0);
-    assert_eq!(status.discovery_attached, 0);
     assert_eq!(status.reload_count, 0, "no reload triggered yet");
     assert!(status.last_reload.is_none() && status.config_refused.is_none(), "nor any said");
     assert!(

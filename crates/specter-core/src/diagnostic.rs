@@ -251,7 +251,7 @@ pub enum Diagnostic {
     ProbeVanished,
     /// A read failed at the watch's anchor, or for want of a resource; `failure` says which. A walk
     /// denied its root below the anchor is an unread directory instead
-    /// ([`Self::QuiescenceUnreadable`], [`Self::DiscoveryDenied`]).
+    /// ([`Self::QuiescenceUnreadable`], [`Self::MatchesUnknown`]).
     ProbeFailed { failure: ProbeFailure },
     /// An event at a slot no claim leans on, which the engine cannot route anywhere: a breach, for
     /// a watch let go tells nothing after ([`crate::Watcher::unwatch`]).
@@ -317,7 +317,7 @@ pub enum Diagnostic {
     /// held.
     QuiescenceCeilingUnreadable { first_unread: LossyPath },
     /// A walk of a watch that runs could not read `unread`, a directory it had cause to read, named
-    /// once a burst: a dynamic watch goes on without one ([`Self::DiscoveryDenied`]). Before a fire
+    /// once a burst: a dynamic watch goes on without one ([`Self::MatchesUnknown`]). Before a fire
     /// it is named at the first answer that meets it, and again where it joins anew after a read
     /// that read all it was sent for; the burst reads again a `settle` later, to its deadline, where
     /// [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is not
@@ -381,20 +381,19 @@ pub enum Diagnostic {
     /// dynamic watch: a count of the matches it reached would repeat its set's size at that instant,
     /// and a line a match would be noise at fan-out.
     WatchRebound,
-    /// A pass of the dynamic watch matched a terminus no watch is put on, which `kind` names, and
-    /// minted nothing there. Once a dynamic watch's lifetime: later unsupported matches under it
-    /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
-    /// or a directory that takes the name mints.
-    DiscoveryUnsupportedAnchorKind { path: LossyPath, kind: UnwatchableKind },
-    /// The dynamic watch's matches grew past the warning threshold to `count`: the pattern is
-    /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
-    /// Once a dynamic watch's lifetime.
-    DiscoveryFanoutThreshold { count: usize },
+    /// A match of the dynamic watch, at `path`, is what no watch is put on, which `kind` names, and
+    /// has none. Once in the dynamic watch's lifetime, of the first that a pass meets: any other
+    /// goes unsaid. Only the line is once — each pass reads the name afresh, and attaches a watch
+    /// to a regular file or a directory that takes it.
+    MatchUnwatchable { path: LossyPath, kind: UnwatchableKind },
+    /// The dynamic watch holds `count` matches, more than a pattern is likely meant to: it may be
+    /// too broad, as `/*` is. Once in the dynamic watch's lifetime.
+    ManyMatches { count: usize },
     /// A burst of the dynamic watch ended without the directory at `path`, which its walks had cause
     /// to read and could not, though it asked until its ceiling: its matches there are unknown until
-    /// the directory can be read, and those it minted beneath it stand as they are. One a burst and
+    /// the directory can be read, and those it holds beneath it stand as they are. One a burst and
     /// directory.
-    DiscoveryDenied { path: LossyPath },
+    MatchesUnknown { path: LossyPath },
     /// A reload refused the config file, and this is one of its mistakes: each is a line, in the
     /// file's order. The daemon runs on the config it holds.
     ConfigRefused(ConfigRefusal),
@@ -409,7 +408,7 @@ pub enum Diagnostic {
 macro_rules! tags {
     ($(#[$meta:meta])* $name:ident => $tag:ident { $($variant:ident: $word:literal),+ $(,)? }) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum $tag {
             $($variant),+
         }
@@ -459,9 +458,9 @@ tags!(
         AbsorbArmed: "absorb_armed",
         WatchDetached: "watch_detached",
         WatchRebound: "watch_rebound",
-        DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
-        DiscoveryFanoutThreshold: "discovery_fanout_threshold",
-        DiscoveryDenied: "discovery_denied",
+        MatchUnwatchable: "match_unwatchable",
+        ManyMatches: "many_matches",
+        MatchesUnknown: "matches_unknown",
         ConfigRefused: "config_refused",
         ConfigTaken: "config_taken"
     }

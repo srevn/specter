@@ -79,8 +79,8 @@ uptime              4:17:02
 started             2026-05-26T08:12:33Z
 reloads             3 (last 2026-05-26T11:42:08Z via ipc)
 watches             12 attached · 2 disabled (toml) · 1 disabled (runtime)
+dynamic             1 watch
 active              3
-discovery           1 template
 kernel              205 watches of a share of 16349
 config              /usr/local/etc/specter.toml (watched)
 socket              /var/run/specter/specter.sock
@@ -89,17 +89,17 @@ socket              /var/run/specter/specter.sock
 `uptime` is counted from `started`, what the machine slept included.
 
 `watches … attached` counts every watch the config declares that the daemon
-holds: each static watch, each dynamic watch, and each of its matches. A
-watch that is off is counted once: one that both `specter disable` and the
-file hold off counts as `runtime`.
+holds: each static watch, each dynamic watch, and each of its matches;
+`dynamic` counts the dynamic ones among them. A watch that is off is
+counted once: one that both `specter disable` and the file hold off counts
+as `runtime`.
 `active` counts the watches at work — settling, reading or running, or
 waiting for a path not there yet — the daemon's own on its config file
 among them; one removed, disabled or replaced while its commands ran is
 counted until they end.
-`discovery` counts the dynamic watches attached. `kernel` counts the
-kernel watches the daemon holds, the two on its config file among them.
-On macOS and FreeBSD each holds a file descriptor, and the share is what
-the open-file limit leaves them: past it the next is refused
+`kernel` counts the kernel watches the daemon holds, the two on its config
+file among them. On macOS and FreeBSD each holds a file descriptor, and the
+share is what the open-file limit leaves them: past it the next is refused
 ([what then goes unheard](configuration.md#events)), and `show`'s
 `unwatched` counts a watch's entries that went without. On Linux the line
 says the count alone: the kernel's `max_user_watches` is the limit there.
@@ -523,13 +523,13 @@ its `run_failed` says the daemon refused the file, for what the
 | `bound_not_as_read` | debug | A kernel watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
 | `config_refused` | warn | A reload refused the config file, and the running config stays: a line a mistake, `line` where it is written and `why`. A file that could not be read has no `line`. |
 | `config_taken` | info | A reload took the config file, changed or not. `via` says what asked for it: `sighup`, `auto` (an edit) or `ipc` (`specter reload`). What the file changed is said by the lines after it. |
-| `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
-| `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
-| `discovery_unsupported_anchor_kind` | warn | A dynamic watch's match at `path` is what no watch is put on (`kind`), and holds none. Said once a dynamic watch. |
 | `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. There is no `watch` where that one has left. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `event_absorbed_by_run` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. A run `max_settle` forced takes nothing in, and says none. |
 | `event_on_unwatched_resource` | warn | A change at an entry the daemon had let go of: a daemon fault, ignored. Report it. `resource` is a number no screen shows. |
 | `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the log warns once), on what no watch is put on or the daemon cannot read (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |
+| `many_matches` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
+| `match_unwatchable` | warn | A dynamic watch's match at `path` is what no watch is put on (`kind`), and holds none. Said once a dynamic watch. |
+| `matches_unknown` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
 | `pending_path_awaiting_segment` | debug | A watch whose path is not there waits in `prefix` for `segment`. Said once as it comes to wait there; a change in `prefix` has it look again. |
 | `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |
 | `pending_path_materialized` | info | A watch that waited for its path found it. `prior` is what it read until then, `pending` or `parked`; `witness` says whether the path was seen missing since the watch attached (`appeared`) or never (`unobserved`). What it then runs on is in [configuration.md](configuration.md#when-a-watch-runs). |

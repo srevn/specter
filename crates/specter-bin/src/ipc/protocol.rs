@@ -188,6 +188,8 @@ pub(crate) struct StatusResponse {
     pub(crate) last_reload: Option<WireLastReload>,
     /// The operator's watches the engine holds, each match of a dynamic watch among them.
     pub(crate) attached_count: usize,
+    /// The dynamic watches among them.
+    pub(crate) dynamic_attached: usize,
     /// The blocks the file alone holds off ([`DisabledSource::Toml`]).
     pub(crate) watch_disabled_toml: usize,
     /// The blocks `specter disable` holds off, the file as well or not ([`DisabledSource::Runtime`]).
@@ -195,8 +197,6 @@ pub(crate) struct StatusResponse {
     /// Watches at work — a burst in flight, or a watch waiting for a name of its path — and the runs
     /// kept past their watches, whose commands are still out.
     pub(crate) watch_active: usize,
-    /// The dynamic watches the engine holds.
-    pub(crate) discovery_attached: usize,
     /// The kernel watches the watcher holds ([`specter_sensor::FsWatcher::count`]).
     pub(crate) kernel_watch_held: usize,
     /// The most kernel watches the watcher keeps to; `None` where it keeps no share.
@@ -693,10 +693,10 @@ mod tests {
             reload_count: 0,
             last_reload: None,
             attached_count: 12,
+            dynamic_attached: 5,
             watch_disabled_toml: 1,
             watch_disabled_runtime: 2,
             watch_active: 4,
-            discovery_attached: 5,
             kernel_watch_held: 1_024,
             kernel_watch_share: None,
             config_path: path(b"/etc/specter.toml\xff"),
@@ -1125,8 +1125,8 @@ mod tests {
     fn status_answer(keys: Value) -> Value {
         let answer = json!({
             "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
-            "reload_count": 0, "last_reload": null, "attached_count": 12, "watch_disabled_toml": 1,
-            "watch_disabled_runtime": 2, "watch_active": 4, "discovery_attached": 5,
+            "reload_count": 0, "last_reload": null, "attached_count": 12, "dynamic_attached": 5,
+            "watch_disabled_toml": 1, "watch_disabled_runtime": 2, "watch_active": 4,
             "kernel_watch_held": 1_024, "kernel_watch_share": null,
             "config_path": "/etc/specter.toml\u{fffd}", "config_watch": {"state": "watched"},
             "config_refused": null, "socket_path": "/run/specter.sock\u{fffd}",

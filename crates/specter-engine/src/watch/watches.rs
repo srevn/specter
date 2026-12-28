@@ -409,14 +409,15 @@ mod tests {
     use crate::tree::Tree;
     use crate::watch::state::{
         AnchorState, AwaitVerdict, DISCOVERY_SETTLE, EntryNote, FireHistory, HeldAnchor,
-        MintNarration, NoteOrigin, PathFinding, PendingPath, Reach, Reaction, Run, RunEnd,
+        NoteOrigin, PathFinding, PendingPath, Reach, Reaction, Run, RunEnd,
     };
     use crate::watch::tests::{reason, requested, run, walk};
     use crate::watch::{Watch, WatchState};
     use specter_core::testkit::{exec_actions, watch_name};
     use specter_core::{
-        CorrelationId, EffectOutcome, EffectScope, Failures, MintEntry, PathWitness, ResourceId,
-        ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters, WatchRequest,
+        CorrelationId, DiagnosticTag, EffectOutcome, EffectScope, Failures, MintEntry, PathWitness,
+        ResourceId, ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
+        WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -860,7 +861,7 @@ mod tests {
 
     /// A dynamic watch's rebind writes the request each of its matches runs, through it, and moves
     /// no other watch — an operator's, or another dynamic watch's match at one of its paths; what
-    /// its own walk is timed by and the lines it has made stand, as does each match's history.
+    /// its own walk is timed by and the lines it has said stand, as does each match's history.
     #[test]
     fn a_dynamic_watchs_rebind_reaches_its_matches_and_nothing_beside() {
         let (mut tree, resource) = tree_with("srv");
@@ -874,14 +875,14 @@ mod tests {
         let op = watches.insert(&mut tree, declared("op", resource));
         let beside = [other_a, op];
         record_fired(&mut watches, a, NonZeroU32::MIN, SystemTime::UNIX_EPOCH);
-        // Whether `disc` makes a line it makes once: now, where it has not.
-        let makes_its_line = |watches: &mut Watches| {
+        // Whether `disc` says a line it says once: now, where it has not.
+        let says_its_line = |watches: &mut Watches| {
             watches.lend(disc, |watch, _| match &mut watch.state.reaction {
-                Reaction::Mint(state) => state.narrate_once(MintNarration::FanoutThreshold),
+                Reaction::Mint(state) => state.said.insert(DiagnosticTag::ManyMatches),
                 Reaction::Spawn(_) => panic!("a dynamic watch mints"),
             })
         };
-        assert_eq!(makes_its_line(&mut watches), Some(true));
+        assert_eq!(says_its_line(&mut watches), Some(true));
 
         let request = edited(discovery_request("disc", "/srv/*"));
         assert!(watches.rebind(disc, &request), "the dynamic watch is rebound");
@@ -903,6 +904,6 @@ mod tests {
         let filed = watches.get(a).expect("filed");
         assert_eq!(filed.origin.minted_by(), Some(disc), "a match runs through it still");
         assert_eq!(history(filed).fire_count, 1, "a match's history stands");
-        assert_eq!(makes_its_line(&mut watches), Some(false), "a line it has made is made");
+        assert_eq!(says_its_line(&mut watches), Some(false), "a line it has said is said");
     }
 }

@@ -3,15 +3,13 @@
 //! over its matches closes.
 
 use crate::discovery::{MatchSet, UnsupportedMatch};
-use crate::watch::state::{Baseline, HeldAnchor, MintNarration, PathSet, Reaction};
+use crate::watch::state::{Baseline, HeldAnchor, MintState, PathSet, Reaction};
 use crate::watch::turn::Turn;
 use crate::watch::{AnswerVerdict, WatchState};
 use specter_core::{Diagnostic, LossyPath, MintEntry, PriorDir, WindowOrigin};
 use std::sync::Arc;
 
-/// A dynamic watch that holds more matches than this makes [`Diagnostic::DiscoveryFanoutThreshold`],
-/// once in its lifetime: the pattern is matching more targets than typical — likely a too-broad
-/// pattern.
+/// A dynamic watch that holds more matches than this says so ([`Diagnostic::ManyMatches`]).
 const FANOUT_WARNING_THRESHOLD: usize = 1000;
 
 impl HeldAnchor {
@@ -24,7 +22,7 @@ impl HeldAnchor {
     /// A directory it may not read is no motion, and holds up neither: it is taken into the view
     /// denied, or stands there as it was last read, and is asked for again, a `settle` on where the
     /// burst concluded. The burst is over once it concludes with none unread, or at its bound, where
-    /// it names each and goes on without it ([`Diagnostic::DiscoveryDenied`]).
+    /// it names each and goes on without it ([`Diagnostic::MatchesUnknown`]).
     pub(super) fn match_view(
         &mut self, origin: Option<WindowOrigin>, unread: &PathSet, baseline: &mut Baseline,
         turn: &mut Turn<'_>,
@@ -42,7 +40,7 @@ impl HeldAnchor {
         };
         if self.debt().unread().is_empty() || self.reads_last() {
             for dir in self.debt().unread().iter() {
-                turn.say(Diagnostic::DiscoveryDenied { path: Arc::clone(dir).into() });
+                turn.say(Diagnostic::MatchesUnknown { path: Arc::clone(dir).into() });
             }
             self.discharge_burst(&reason, turn.now(), turn.spec());
         } else {
@@ -78,8 +76,8 @@ impl HeldAnchor {
 impl WatchState {
     /// A dynamic watch's pass is over, and leaves it `minted_count` matches, one kept beneath a
     /// denied directory among them. It says, each once in its lifetime, that the pass went on without
-    /// a match no watch can anchor, `unsupported` ([`Diagnostic::DiscoveryUnsupportedAnchorKind`]),
-    /// and that its matches grew past [`FANOUT_WARNING_THRESHOLD`].
+    /// a match no watch can anchor, `unsupported` ([`Diagnostic::MatchUnwatchable`]), and that it
+    /// holds more than [`FANOUT_WARNING_THRESHOLD`].
     pub(crate) fn close_pass(
         &mut self, minted_count: usize, unsupported: Option<UnsupportedMatch>, turn: &mut Turn<'_>,
     ) {
@@ -87,19 +85,22 @@ impl WatchState {
             debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
             return;
         };
-        if let Some(UnsupportedMatch { relative, kind }) = unsupported
-            && state.narrate_once(MintNarration::UnsupportedAnchorKind)
-        {
-            turn.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
-                path: LossyPath::from(&*relative.under(&turn.seat().path)),
-                kind,
-            });
+        if let Some(UnsupportedMatch { relative, kind }) = unsupported {
+            let path = LossyPath::from(&*relative.under(&turn.seat().path));
+            state.say_once(Diagnostic::MatchUnwatchable { path, kind }, turn);
         }
-        // The count first: a pass below the threshold leaves its line unmade.
-        if minted_count > FANOUT_WARNING_THRESHOLD
-            && state.narrate_once(MintNarration::FanoutThreshold)
-        {
-            turn.say(Diagnostic::DiscoveryFanoutThreshold { count: minted_count });
+        if minted_count > FANOUT_WARNING_THRESHOLD {
+            state.say_once(Diagnostic::ManyMatches { count: minted_count }, turn);
+        }
+    }
+}
+
+impl MintState {
+    /// The dynamic watch says `diagnostic`, unless it has said one under the same tag: such a line
+    /// is said once in its lifetime.
+    fn say_once(&mut self, diagnostic: Diagnostic, turn: &mut Turn<'_>) {
+        if self.said.insert(diagnostic.tag()) {
+            turn.say(diagnostic);
         }
     }
 }

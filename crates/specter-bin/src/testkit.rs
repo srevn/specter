@@ -691,29 +691,26 @@ pub fn diagnostic_lines() -> Vec<(Line, Value, &'static str)> {
         (
             line(
                 "watch",
-                Diagnostic::DiscoveryUnsupportedAnchorKind {
+                Diagnostic::MatchUnwatchable {
                     path: path(b"/srv/app1/current\xe9"),
                     kind: UnwatchableKind::Special,
                 },
             ),
             json!({
-                "diag": "discovery_unsupported_anchor_kind", "level": "warn", "watch": "watch",
+                "diag": "match_unwatchable", "level": "warn", "watch": "watch",
                 "path": "/srv/app1/current\u{fffd}", "kind": "special",
             }),
             "watch=watch  path=/srv/app1/current\u{fffd}  kind=special",
         ),
         (
-            line("watch", Diagnostic::DiscoveryFanoutThreshold { count: 1024 }),
-            json!({
-                "diag": "discovery_fanout_threshold", "level": "warn", "watch": "watch",
-                "count": 1024,
-            }),
+            line("watch", Diagnostic::ManyMatches { count: 1024 }),
+            json!({"diag": "many_matches", "level": "warn", "watch": "watch", "count": 1024}),
             "watch=watch  count=1024",
         ),
         (
-            line("watch", Diagnostic::DiscoveryDenied { path: path(b"/srv/lost+found\xe9") }),
+            line("watch", Diagnostic::MatchesUnknown { path: path(b"/srv/lost+found\xe9") }),
             json!({
-                "diag": "discovery_denied", "level": "warn", "watch": "watch",
+                "diag": "matches_unknown", "level": "warn", "watch": "watch",
                 "path": "/srv/lost+found\u{fffd}",
             }),
             "watch=watch  path=/srv/lost+found\u{fffd}",

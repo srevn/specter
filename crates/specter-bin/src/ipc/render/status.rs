@@ -36,11 +36,10 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler
         response.watch_disabled_toml,
         response.watch_disabled_runtime,
     );
+    let dynamic = counted(response.dynamic_attached, "watch", "watches");
+    value_line(out, styler, "dynamic", dynamic);
     value_line(out, styler, "active", response.watch_active);
-    let discovery = counted(response.discovery_attached, "template", "templates");
-    value_line(out, styler, "discovery", discovery);
-    // The kernel's watches go under `kernel`, as templates under `discovery`: `watches` counts the
-    // operator's.
+    // The kernel's watches go under `kernel`: `watches` counts the operator's.
     let kernel = kernel_watches(response.kernel_watch_held, response.kernel_watch_share);
     value_line(out, styler, "kernel", kernel);
     let watch = config_watch(&response.config_watch);
@@ -129,10 +128,10 @@ mod tests {
             reload_count: 0,
             last_reload: None,
             attached_count: 0,
+            dynamic_attached: 0,
             watch_disabled_toml: 0,
             watch_disabled_runtime: 0,
             watch_active: 0,
-            discovery_attached: 0,
             kernel_watch_held: 0,
             kernel_watch_share: None,
             config_path: LossyPath::from(Path::new("/etc/specter.toml")),
@@ -153,10 +152,10 @@ mod tests {
             reload_count: 3,
             last_reload: Some(WireLastReload { at: at(2), via: ReloadTrigger::Sighup }),
             attached_count: 12,
+            dynamic_attached: 1,
             watch_disabled_toml: 1,
             watch_disabled_runtime: 2,
             watch_active: 4,
-            discovery_attached: 1,
             kernel_watch_held: 205,
             ..fresh_status()
         };
@@ -167,8 +166,8 @@ uptime              0:02:13
 started             1970-01-01T00:01:00Z
 reloads             3 (last 1970-01-01T00:02:00Z via sighup)
 watches             12 attached · 1 disabled (toml) · 2 disabled (runtime)
+dynamic             1 watch
 active              4
-discovery           1 template
 kernel              205 watches
 config              /etc/specter.toml (watched)
 socket              /tmp/specter-test.sock

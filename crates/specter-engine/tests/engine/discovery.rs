@@ -42,13 +42,13 @@ fn mints(out: &StepOutput) -> Vec<(&str, MintEntry)> {
         .collect()
 }
 
-/// What each `DiscoveryUnsupportedAnchorKind` line `out` says: the dynamic watch, the match's path,
-/// and what holds its name.
+/// What each `MatchUnwatchable` line `out` says: the dynamic watch, the match's path, and what holds
+/// its name.
 fn unsupported(out: &StepOutput) -> Vec<(&str, LossyPath, UnwatchableKind)> {
     out.lines
         .iter()
         .filter_map(|line| match &line.diagnostic {
-            Diagnostic::DiscoveryUnsupportedAnchorKind { path, kind } => {
+            Diagnostic::MatchUnwatchable { path, kind } => {
                 Some((line.watch.as_deref()?, path.clone(), *kind))
             }
             _ => None,
@@ -85,7 +85,7 @@ fn said_of_reads(steps: &[StepOutput]) -> Vec<&'static str> {
         .filter(|line| {
             matches!(
                 line.diagnostic,
-                Diagnostic::DiscoveryDenied { .. }
+                Diagnostic::MatchesUnknown { .. }
                     | Diagnostic::QuiescenceUnreadable { .. }
                     | Diagnostic::QuiescenceCeilingUnreadable { .. }
             )
@@ -403,7 +403,7 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
     let named = |out: &StepOutput| {
         out.lines
             .iter()
-            .filter(|line| matches!(line.diagnostic, Diagnostic::DiscoveryDenied { .. }))
+            .filter(|line| matches!(line.diagnostic, Diagnostic::MatchesUnknown { .. }))
             .count()
     };
 
@@ -495,21 +495,22 @@ fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     assert_eq!(minted(&harness, "disc"), ["disc@/srv/a"], "the match beside it keeps its watch");
 }
 
-/// The fan-out counts the watches a pass leaves its dynamic watch, so one that mints a match where
-/// another vanished takes it no further. A pass that takes it past a thousand says so once in the
-/// dynamic watch's life, and a later pass past it says nothing.
+/// The matches a pass leaves its dynamic watch are counted, so one that mints a match where another
+/// vanished takes it no further. A pass that takes it past a thousand says so once in the dynamic
+/// watch's life, whatever else it has said once, and a later pass past it says nothing.
 #[test]
-fn fanout_threshold_warns_exactly_once() {
+fn a_dynamic_watch_past_a_thousand_matches_says_so_once() {
     let mut harness = Harness::new(["/big/"]);
     for i in 0..1000 {
         harness.disk_mut().create(&format!("/big/d{i:04}/"));
     }
+    harness.disk_mut().symlink("/big/link");
     harness.attach(discovery_request("disc", "/big/*"));
     let warned = |out: &StepOutput| -> Vec<usize> {
         out.lines
             .iter()
             .filter_map(|line| match &line.diagnostic {
-                Diagnostic::DiscoveryFanoutThreshold { count } => Some(*count),
+                Diagnostic::ManyMatches { count } => Some(*count),
                 _ => None,
             })
             .collect()
@@ -518,6 +519,7 @@ fn fanout_threshold_warns_exactly_once() {
     let out = harness.read("disc");
     assert_eq!(mints(&out).len(), 1000);
     assert!(warned(&out).is_empty(), "a thousand is the threshold, not past it");
+    assert_eq!(unsupported(&out).len(), 1, "fixture: the other line it says once is said");
 
     harness.edit(|disk| disk.rename("/big/d0000", "/big/e"));
     let swapped = harness.conclude("disc");
@@ -534,19 +536,19 @@ fn fanout_threshold_warns_exactly_once() {
     assert_eq!(make("/big/g/"), [], "and never again");
 }
 
-/// A watch minted beneath a directory its walk cannot read stands, and counts toward the fan-out: a
+/// A watch minted beneath a directory its walk cannot read stands, and is counted with the rest: a
 /// pass that mints one match beside a thousand such watches takes the dynamic watch past a thousand.
 #[test]
-fn watches_kept_beneath_a_denied_directory_count_toward_fanout() {
+fn watches_kept_beneath_a_denied_directory_are_counted_with_the_rest() {
     let mut harness = Harness::new(["/big/held/", "/attic/"]);
     for i in 0..1000 {
         harness.disk_mut().create(&format!("/big/held/m{i:04}/"));
     }
     harness.attach(discovery_request("disc", "/big/*/*"));
     let warned = |out: &StepOutput| {
-        out.lines.iter().any(|line| {
-            matches!(line.diagnostic, Diagnostic::DiscoveryFanoutThreshold { count: 1001, .. })
-        })
+        out.lines
+            .iter()
+            .any(|line| matches!(line.diagnostic, Diagnostic::ManyMatches { count: 1001 }))
     };
     let out = harness.read("disc");
     assert_eq!(mints(&out).len(), 1000);
@@ -632,13 +634,13 @@ fn a_pattern_names_what_it_was_denied_at_its_ceiling_and_goes_on() {
         .lines
         .iter()
         .filter_map(|line| match &line.diagnostic {
-            Diagnostic::DiscoveryDenied { path } => Some((line.watch.as_deref()?, path.clone())),
+            Diagnostic::MatchesUnknown { path } => Some((line.watch.as_deref()?, path.clone())),
             _ => None,
         })
         .collect();
     assert_eq!(named, closed.map(|dir| ("disc", path(dir))), "in path order");
     assert_eq!(said_of_reads(&[first]), [""; 0], "nothing is said of them before");
-    assert_eq!(said_of_reads(&steps), ["discovery_denied"; 2], "and nothing else is");
+    assert_eq!(said_of_reads(&steps), ["matches_unknown"; 2], "and nothing else is");
     let Some(TreeSnapshot::Dir(view)) = harness.watch("disc").view() else {
         panic!("a walk's view: {:?}", harness.watch("disc").view())
     };
@@ -999,13 +1001,13 @@ fn a_walk_whose_root_may_not_be_read_goes_on_without_it() {
 
         assert_eq!(said_of_reads(&[look]), [""; 0], "opens: {opens}");
         let minted: Vec<_> = steps.iter().flat_map(mints).collect();
-        let named = line("disc", Diagnostic::DiscoveryDenied { path: path("/srv/x/y") });
+        let named = line("disc", Diagnostic::MatchesUnknown { path: path("/srv/x/y") });
         if opens {
             assert_eq!(minted, [("disc@/srv/x/y/log", MintEntry::Appeared)]);
             assert_eq!(said_of_reads(&steps), [""; 0]);
         } else {
             assert!(minted.is_empty(), "{minted:?}");
-            assert_eq!(said_of_reads(&steps), ["discovery_denied"]);
+            assert_eq!(said_of_reads(&steps), ["matches_unknown"]);
             assert!(steps.iter().any(|out| out.lines.contains(&named)));
         }
     }
@@ -1657,7 +1659,7 @@ fn a_directory_opened_since_a_patterns_ceiling_is_read_at_a_look() {
         let mut harness = Harness::new(["/srv/"]);
         close(&mut harness);
         let named = conclude_by_the_deadline(&mut harness, "disc");
-        assert_eq!(said_of_reads(&named), ["discovery_denied"], "fixture: gone on without");
+        assert_eq!(said_of_reads(&named), ["matches_unknown"], "fixture: gone on without");
         harness.disk_mut().open("/srv/o");
 
         harness.step(Input::LookAgain);
@@ -1689,7 +1691,7 @@ fn a_match_below_a_directory_closed_since_runs_on_through_a_look() {
         assert_eq!(harness.watcher().asks()[asked..], ["/", "/srv"]);
         let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-        assert_eq!(said_of_reads(&steps), ["discovery_denied"]);
+        assert_eq!(said_of_reads(&steps), ["matches_unknown"]);
         assert_eq!(harness.watch("disc@/srv/o/log").label(), StateLabel::Idle);
     }
 }

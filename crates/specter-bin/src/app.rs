@@ -132,7 +132,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         level = %log_handle.level(),
         path = log_handle.path().map(|path| tracing::field::display(path.display())),
         watches = initial_config.blocks().len(),
-        discovery = initial_config.dynamic_count(),
+        dynamic = initial_config.dynamic_count(),
         disabled_watches = ?disabled,
         config = %config.display(),
         "specter starting"

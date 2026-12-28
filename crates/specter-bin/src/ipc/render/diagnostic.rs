@@ -135,7 +135,7 @@ fn write_fields(
         Diagnostic::EventOnUnwatchedResource { resource } => {
             field(out, styler, "resource", resource)
         }
-        Diagnostic::BoundNotAsRead { path } | Diagnostic::DiscoveryDenied { path } => {
+        Diagnostic::BoundNotAsRead { path } | Diagnostic::MatchesUnknown { path } => {
             field(out, styler, "path", path)
         }
         Diagnostic::KernelWatchRefused { path, failure } => {
@@ -195,11 +195,11 @@ fn write_fields(
             field(out, styler, "reason", reason)?;
             optional_field(out, styler, "running", *running)
         }
-        Diagnostic::DiscoveryUnsupportedAnchorKind { path, kind } => {
+        Diagnostic::MatchUnwatchable { path, kind } => {
             field(out, styler, "path", path)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::DiscoveryFanoutThreshold { count } => field(out, styler, "count", count),
+        Diagnostic::ManyMatches { count } => field(out, styler, "count", count),
         Diagnostic::ConfigRefused(ConfigRefusal { line, why }) => {
             optional_field(out, styler, "line", *line)?;
             field(out, styler, "why", why)

@@ -41,8 +41,8 @@ struct Match {
     entry: MintEntry,
 }
 
-/// A match no watch can anchor ([`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]), by
-/// its path under the dynamic watch's anchor.
+/// A match no watch can anchor ([`specter_core::Diagnostic::MatchUnwatchable`]), by its path under
+/// the dynamic watch's anchor.
 #[derive(Debug)]
 pub(crate) struct UnsupportedMatch {
     pub(crate) relative: EntryPath,
@@ -199,7 +199,7 @@ impl Engine {
         for watch in vanished {
             self.detach(watch, DetachReason::MatchVanished, step);
         }
-        // Counted once the pass has reaped, or what vanished would count toward the fan-out.
+        // Counted once the pass has reaped, or what vanished would count too.
         let minted_count = self.watches.minted(template).len();
         self.lend(template, step, |state, turn| {
             state.close_pass(minted_count, matches.unsupported, turn);

@@ -285,9 +285,9 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::QuiescenceUnreadable { .. }
         | Diagnostic::SensorOverflow
         | Diagnostic::RunFailed { .. }
-        | Diagnostic::DiscoveryUnsupportedAnchorKind { .. }
-        | Diagnostic::DiscoveryFanoutThreshold { .. }
-        | Diagnostic::DiscoveryDenied { .. }
+        | Diagnostic::MatchUnwatchable { .. }
+        | Diagnostic::ManyMatches { .. }
+        | Diagnostic::MatchesUnknown { .. }
         | Diagnostic::ConfigRefused(_) => WireLevel::Warn,
 
         // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted;

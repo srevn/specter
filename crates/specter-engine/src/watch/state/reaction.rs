@@ -1,9 +1,10 @@
 //! What a watch does when its tree settles, and what that keeps: a watch that runs a command keeps
 //! what its runs left and its `absorb` window, and a dynamic watch, which holds a watch a match of
-//! its chain, keeps which lines it has made.
+//! its chain, keeps which lines it has said.
 
 use crate::watch::state::burst::RunEnd;
-use specter_core::{AbsorbMode, SettleSpec};
+use specter_core::{AbsorbMode, DiagnosticTag, SettleSpec};
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -129,45 +130,16 @@ pub(in crate::watch) struct AbsorbWindow {
     pub(in crate::watch) mode: AbsorbMode,
 }
 
-/// A line a dynamic watch makes once in its lifetime ([`MintState::narrate_once`]).
-#[derive(Clone, Copy, Debug)]
-pub(in crate::watch) enum MintNarration {
-    /// [`specter_core::Diagnostic::DiscoveryFanoutThreshold`]: its matches grew past the warning
-    /// threshold.
-    FanoutThreshold,
-    /// [`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]: a match whose kind can anchor
-    /// no watch.
-    UnsupportedAnchorKind,
-}
-
-impl MintNarration {
-    /// This narration's bit in [`MintState`]'s record.
-    const fn bit(self) -> u8 {
-        1 << self as u8
-    }
-}
-
-/// What a dynamic watch keeps: which lines it has made, none at its founding. It lives as long as
-/// the watch, and changes through its own edge alone.
+/// What a dynamic watch keeps: of the lines it says once in its lifetime, the tags of those it has
+/// said.
 #[derive(Debug, Default)]
 pub(in crate::watch) struct MintState {
-    /// The [`MintNarration`]s made, one bit each.
-    narrated: u8,
-}
-
-impl MintState {
-    /// Whether the dynamic watch makes `what` now: `true` the first time, `false` ever after — the
-    /// check and the record are one edge, so a line is made once in its lifetime by construction.
-    pub(in crate::watch) const fn narrate_once(&mut self, what: MintNarration) -> bool {
-        let first = self.narrated & what.bit() == 0;
-        self.narrated |= what.bit();
-        first
-    }
+    pub(in crate::watch) said: BTreeSet<DiagnosticTag>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AbsorbMode, MintNarration, MintState, SpawnState};
+    use super::{AbsorbMode, SpawnState};
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant, SystemTime};
 
@@ -209,15 +181,5 @@ mod tests {
             assert_eq!(state.absorb_count(), 1, "{mode:?}");
             assert_eq!(state.absorb_window_if_live(now).is_some(), stands, "{mode:?}");
         }
-    }
-
-    /// Each line is made once in a dynamic watch's lifetime, and making one leaves the other unmade.
-    #[test]
-    fn narrate_once_makes_each_line_once() {
-        let mut state = MintState::default();
-        assert!(state.narrate_once(MintNarration::FanoutThreshold));
-        assert!(!state.narrate_once(MintNarration::FanoutThreshold));
-        assert!(state.narrate_once(MintNarration::UnsupportedAnchorKind));
-        assert!(!state.narrate_once(MintNarration::UnsupportedAnchorKind));
     }
 }
