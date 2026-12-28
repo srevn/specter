@@ -125,6 +125,7 @@ fn a_blocks_other_keys_are_refused_each_for_its_value() {
     const ONE_LEVEL: &str =
         "must be 1 beside `recursive = false`, which lists one level: drop one of the two";
     const EVENTS: &str = "must be a list of one class at least: leave it out for the scope's own";
+    const UNREACHABLE: &str = "matches no entry: `dir` names one, `dir/**` all it holds";
     for (key, why) in [
         (r#"settle = "0ms""#, "settle `0ms` must be longer than 0"),
         ("settle = 5", &*format!("settle {DURATION}")),
@@ -150,6 +151,7 @@ fn a_blocks_other_keys_are_refused_each_for_its_value() {
             r#"include = ["[bad"]"#,
             "an include `[bad` is no glob: unclosed character class; missing ']'",
         ),
+        (r#"include = ["src/"]"#, &*format!("an include `src/` {UNREACHABLE}")),
         ("include = []", "include must hold one glob at least: leave it out for every file"),
         (r#"include = "*.c""#, "include `*.c` must be a list of globs"),
         (r#"exclude = "target""#, "exclude `target` must be a list of globs"),
@@ -199,22 +201,24 @@ fn a_blocks_other_keys_are_refused_each_for_its_value() {
                 "an event class `content` is named twice",
             ],
         ),
+        // A glob is judged by each segment, and not by its two ends alone.
         (
             r#"exclude = [
                  "ok/**",
                  "target/", #<
                  "/target", #<
-                 ".", #<
+                 "./target", #<
+                 "a//b", #<
+                 "src/../old", #<
                  "", #<
                  3, #<
                ]"#,
             &[
-                "an exclude `target/` matches no entry: a path below the watched one ends in no \
-                 `/`, so drop it",
-                "an exclude `/target` matches no entry: a path below the watched one begins with \
-                 no `/`, so drop it",
-                "an exclude `.` matches no entry: a path below the watched one is never `.` or \
-                 `..`",
+                &*format!("an exclude `target/` {UNREACHABLE}"),
+                &*format!("an exclude `/target` {UNREACHABLE}"),
+                &*format!("an exclude `./target` {UNREACHABLE}"),
+                &*format!("an exclude `a//b` {UNREACHABLE}"),
+                &*format!("an exclude `src/../old` {UNREACHABLE}"),
                 "an exclude must be a string, and not empty",
                 "an exclude must be a string, and not empty",
             ],

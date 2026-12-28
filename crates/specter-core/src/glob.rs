@@ -21,14 +21,18 @@ pub struct Glob {
 }
 
 impl Glob {
-    /// `source` compiled, or why no walk can use it: `globset` refuses it ([`GlobError::Invalid`]),
-    /// or takes it and it matches no path below an anchor ([`GlobError::Unreachable`]).
+    /// `source` compiled, or why no walk can use it: a segment of it is one no entry's path holds
+    /// ([`GlobError::Unreachable`]), or `globset` refuses it ([`GlobError::Invalid`]).
     ///
-    /// The second is refused here, so whoever holds a `Glob` holds one that may match: the `target/`
-    /// a `.gitignore` takes is told, where a walk would pass it over in silence.
+    /// The first is read off the text, a brace's branches with the rest: `{./a,b}` is taken, whose
+    /// first branch matches nothing, and `{a,//}` refused, whose first would match.
     pub fn compile(source: impl Into<CompactString>) -> Result<Self, GlobError> {
         let source: CompactString = source.into();
-        validate_source_reachability(source.as_str())?;
+        // Told here, for a walk would pass it over in silence: a `.gitignore`'s `target/`, a shell's
+        // `./target`.
+        if source.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
+            return Err(GlobError::Unreachable);
+        }
         // The kind alone: the error's own words say the glob again.
         let glob = globset::Glob::new(&source)
             .map_err(|error| GlobError::Invalid { message: error.kind().to_string() })?;
@@ -92,36 +96,22 @@ impl fmt::Debug for Glob {
 pub enum GlobError {
     /// `globset` refuses it, as `message` says: a bracket left open, a malformed alternation.
     Invalid { message: String },
-    /// `globset` takes it, and it matches no path below an anchor, for `reason`.
-    Unreachable { reason: &'static str },
+    /// A segment of it is empty, `.` or `..`, which no entry's path holds.
+    Unreachable,
 }
 
 impl fmt::Display for GlobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid { message } => write!(f, "is no glob: {message}"),
-            Self::Unreachable { reason } => write!(f, "matches no entry: {reason}"),
+            Self::Unreachable => {
+                f.write_str("matches no entry: `dir` names one, `dir/**` all it holds")
+            }
         }
     }
 }
 
 impl std::error::Error for GlobError {}
-
-/// Refuse a glob that `globset` compiles and that matches no path below an anchor. The four shapes
-/// were found by trying each on `globset` 0.4. One that matches every path, as `**`, is taken: as
-/// an `include` it says what none at all says.
-fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
-    let reason = match source {
-        "" => "it is empty",
-        "." | ".." => "a path below the watched one is never `.` or `..`",
-        _ if source.starts_with('/') => {
-            "a path below the watched one begins with no `/`, so drop it"
-        }
-        _ if source.ends_with('/') => "a path below the watched one ends in no `/`, so drop it",
-        _ => return Ok(()),
-    };
-    Err(GlobError::Unreachable { reason })
-}
 
 #[cfg(test)]
 mod tests {

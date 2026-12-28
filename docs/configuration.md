@@ -44,7 +44,7 @@ everything else has a default.
 | `max_settle` | `1h`, or 4 × `settle` if longer | Runs even if changes keep arriving ([When a watch runs](#when-a-watch-runs)). A command's default `timeout` is four of it ([Actions](#actions)). |
 | `scope`      | `subtree-root`       | `subtree-root` \| `per-stable-file`.               |
 | `events`     | (depends on scope)   | What wakes the watch — see below.                  |
-| `include`    | unset (every file)   | The files to take: globs on a file's path below `path`, where `*.c` matches at any depth. A file is taken where any of them matches, and a directory always. |
+| `include`    | unset (every file)   | The files to take: globs on a file's path below `path`, where `*.c` matches at any depth and `src/**` is all that `src` holds. A file is taken where any of them matches, and a directory always. |
 | `exclude`    | `[]`                 | Globs to leave out, read the same way: `target` is the one directly in `path`, `**/target` any. A directory goes with all it holds. |
 | `hidden`     | `false`              | Scan dotfiles.                                     |
 | `recursive`  | `true`               | `false` lists one level, as `max_depth = 1`.       |
