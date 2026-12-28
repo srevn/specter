@@ -8,9 +8,8 @@ use super::{chains, detached, path, reads_whole, request, said};
 use specter_core::testkit::{Disk, root_path};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
-    EffectScope, GlobPattern, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind, Sample,
-    ScanConfig, StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchRef,
-    WatchRequest,
+    EffectScope, GlobPattern, Holder, LossyPath, MintEntry, ProbeRead, Sample, ScanConfig,
+    StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchRef, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -31,15 +30,13 @@ fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
     names
 }
 
-/// What each `DiscoveryMinted` line `out` says: the dynamic watch, the match's path, and how the
-/// match entered.
-fn mints(out: &StepOutput) -> Vec<(WatchId, LossyPath, MintEntry)> {
+/// Each match `out` says arrived, by its name, and how it entered its dynamic watch's set, in the
+/// order it says them.
+fn mints(out: &StepOutput) -> Vec<(&str, MintEntry)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::DiscoveryMinted { watch, path, entry, .. } => {
-                Some((watch.id, path.clone(), *entry))
-            }
+            Diagnostic::WatchAttached { watch, entry } => Some((&*watch.name, (*entry)?)),
             _ => None,
         })
         .collect()
@@ -130,8 +127,8 @@ fn run_to_rest(harness: &mut Harness, name: &str) {
 
 /// A dynamic watch's first walk reads its pattern's chain under the chain's scan, and its pass mints
 /// a watch for each match, a directory or a file, named for the dynamic watch and the match's path:
-/// each said by a line naming its dynamic watch, cold, its Seed's read leaving in the pass's step.
-/// A pass over a tree whose matches stand mints nothing, each match keeping its watch.
+/// each said by one line, its own, cold, its Seed's read leaving in the pass's step. A pass over a
+/// tree whose matches stand mints nothing, each match keeping its watch.
 #[test]
 fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     // Beside the matches, what the chain's scan leaves out: a name off the chain, a file where the
@@ -141,37 +138,19 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 
     let out = harness.read("disc");
 
-    let template = harness.watch("disc").id();
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the pass ends the burst");
     assert!(out.effects.is_empty(), "a dynamic watch runs nothing");
-    assert_eq!(
-        mints(&out),
-        [
-            (template, path("/srv/a/log"), MintEntry::Enumerated),
-            (template, path("/srv/b/log"), MintEntry::Enumerated),
-        ],
-        "a match a line, in path order",
-    );
-    let kinds: Vec<ResourceKind> = out
-        .diagnostics
-        .iter()
-        .filter_map(|line| match line {
-            Diagnostic::DiscoveryMinted { kind, .. } => Some(*kind),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(kinds, [ResourceKind::Dir, ResourceKind::File], "each as the walk lists it");
     let matches = ["disc@/srv/a/log", "disc@/srv/b/log"];
+    let cold = matches.map(|name| (name, MintEntry::Enumerated));
+    assert_eq!(mints(&out), cold, "a match a line, in path order");
     assert_eq!(minted(&harness, "disc"), matches);
-    let attached = out.diagnostics.iter().filter(|line| {
-        matches!(line, Diagnostic::WatchAttached { watch } if watch.minted_by == Some(template))
-    });
-    assert_eq!(attached.count(), 2, "each match's attach line names its dynamic watch");
     for name in matches {
         let watch = harness.watch(name);
         assert!(matches!(watch.reaction(), ReactionAccount::Spawn { .. }), "{name} runs actions");
         assert!(watch.is_probing(), "{name}'s Seed reads in the pass's step");
     }
+    let walked = matches.map(|name| matches!(harness.request(name).read, ProbeRead::Subtree(_)));
+    assert_eq!(walked, [true, false], "a directory walked, and a file read as one");
     for name in matches {
         harness.read(name);
     }
@@ -208,8 +187,7 @@ fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
     harness.edit(|disk| disk.create("/data/z/"));
     let again = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&again), [(template, path("/data/z"), MintEntry::Appeared)]);
+    assert_eq!(mints(&again), [("disc@/data/z", MintEntry::Appeared)]);
     assert_eq!(harness.watch("disc@/data/y").state(harness.now()), parked);
 }
 
@@ -222,11 +200,11 @@ fn identically_driven_engines_mint_identically() {
         for name in ["alpha", "beta"] {
             harness.attach(discovery_request(name, "/data/*"));
         }
-        let minted: Vec<_> =
-            ["alpha", "beta"].iter().flat_map(|name| mints(&harness.read(name))).collect();
+        let said: Vec<Diagnostic> =
+            ["alpha", "beta"].iter().flat_map(|name| harness.read(name).diagnostics).collect();
         let watches: Vec<(String, WatchId)> =
             harness.engine().watches().map(|watch| (watch.name().to_owned(), watch.id())).collect();
-        (minted, watches)
+        (said, watches)
     };
     assert_eq!(drive(), drive());
 }
@@ -243,8 +221,7 @@ fn a_pattern_under_the_root_watches_no_parent() {
 
     let out = harness.read("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/x"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&out), [("disc@/x", MintEntry::Enumerated)]);
     assert_eq!(minted(&harness, "disc"), ["disc@/x"]);
 }
 
@@ -258,8 +235,7 @@ fn a_prefix_found_at_once_enumerates_cold() {
     let out = harness.conclude("disc");
 
     assert!(out.effects.is_empty(), "a dynamic watch runs nothing");
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/data/x"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&out), [("disc@/data/x", MintEntry::Enumerated)]);
     let pinned = harness.read("disc@/data/x");
     assert!(pinned.effects.is_empty(), "a first enumeration's Seed pins");
     assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Idle);
@@ -323,8 +299,7 @@ fn witnessed_appearance_mints_a_watch_that_fires() {
     harness.edit(|disk| disk.rename("/staging/app", "/srv/app"));
     let out = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/srv/app"), MintEntry::Appeared)]);
+    assert_eq!(mints(&out), [("disc@/srv/app", MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/srv/app");
     assert_eq!(fired.effects.len(), 1, "the appearance runs its watch, nothing heard after it");
 }
@@ -341,8 +316,7 @@ fn a_prefix_seen_absent_delivers_what_it_holds_as_appearances() {
     harness.edit(|disk| disk.rename("/staging/in", "/data/in"));
     let out = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/data/in/a"), MintEntry::Appeared)]);
+    assert_eq!(mints(&out), [("disc@/data/in/a", MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/data/in/a");
     let ran: Vec<&str> = fired.effects.iter().map(|effect| &*effect.watch_name).collect();
     assert_eq!(ran, ["disc@/data/in/a"], "the delivered match runs");
@@ -366,13 +340,12 @@ fn storm_coalesces_into_one_window_and_one_reconcile() {
     }
     let out = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
     assert_eq!(
         mints(&out),
         [
-            (template, path("/data/x"), MintEntry::Appeared),
-            (template, path("/data/y"), MintEntry::Appeared),
-            (template, path("/data/z.log"), MintEntry::Appeared),
+            ("disc@/data/x", MintEntry::Appeared),
+            ("disc@/data/y", MintEntry::Appeared),
+            ("disc@/data/z.log", MintEntry::Appeared),
         ],
         "one pass mints the storm whole",
     );
@@ -389,8 +362,7 @@ fn forced_ceiling_reconciles_and_seals() {
     assert!(harness.watch("disc").is_probing(), "the closing read follows the look at once");
     let out = harness.read("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/srv/x/log"), MintEntry::Appeared)]);
+    assert_eq!(mints(&out), [("disc@/srv/x/log", MintEntry::Appeared)]);
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "the pass ends the burst");
 }
 
@@ -473,7 +445,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     let out = harness.read("disc");
 
     let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/srv/c/current"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&out), [("disc@/srv/c/current", MintEntry::Enumerated)]);
     assert_eq!(
         unsupported(&out),
         [(template, path("/srv/a/current"), UnwatchableKind::Symlink)],
@@ -492,7 +464,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
         disk.create("/srv/a/current");
     });
     let replaced = harness.conclude("disc");
-    assert_eq!(mints(&replaced), [(template, path("/srv/a/current"), MintEntry::Appeared)]);
+    assert_eq!(mints(&replaced), [("disc@/srv/a/current", MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/srv/a/current");
     assert_eq!(fired.effects.len(), 1, "a file in a link's place runs, a change witnessed");
 }
@@ -656,7 +628,7 @@ fn a_pattern_names_what_it_was_denied_at_its_ceiling_and_goes_on() {
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
     let template = harness.watch("disc").id();
-    assert_eq!(mints(&first), [(template, path("/srv/a/log"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&first), [("disc@/srv/a/log", MintEntry::Enumerated)]);
     assert!(steps.iter().all(|out| mints(out).is_empty()), "minted once");
     assert_eq!(harness.now() - attached, Duration::from_secs(2), "the walk's ceiling");
     let ceiling = steps.last().expect("a burst reads");
@@ -703,9 +675,8 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
     let [reseed, close] = &steps[..] else { panic!("two reads: {}", steps.len()) };
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(reseed), [(template, path("/srv/x/log"), MintEntry::Enumerated)]);
-    assert_eq!(mints(close), [(template, path("/srv/b/log"), MintEntry::Appeared)]);
+    assert_eq!(mints(reseed), [("disc@/srv/x/log", MintEntry::Enumerated)]);
+    assert_eq!(mints(close), [("disc@/srv/b/log", MintEntry::Appeared)]);
     assert_eq!(said_of_reads(&steps), [""; 0]);
 }
 
@@ -735,14 +706,10 @@ fn opened_branch_mints_cold_beside_appearances() {
     let look = harness.read("disc");
     let pass = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&look), [(template, path("/srv/b/log"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&look), [("disc@/srv/b/log", MintEntry::Enumerated)]);
     assert_eq!(
         mints(&pass),
-        [
-            (template, path("/srv/c/log"), MintEntry::Appeared),
-            (template, path("/srv/d/log"), MintEntry::Appeared),
-        ],
+        [("disc@/srv/c/log", MintEntry::Appeared), ("disc@/srv/d/log", MintEntry::Appeared)],
         "a new and a replaced branch",
     );
     let opened = |name| match harness.watch(name).state(harness.now()) {
@@ -771,9 +738,8 @@ fn a_match_made_while_the_first_walk_is_out_appeared() {
     let first = harness.answer("disc", listed);
     let pass = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&first), [(template, path("/srv/a"), MintEntry::Enumerated)]);
-    assert_eq!(mints(&pass), [(template, path("/srv/b"), MintEntry::Appeared)]);
+    assert_eq!(mints(&first), [("disc@/srv/a", MintEntry::Enumerated)]);
+    assert_eq!(mints(&pass), [("disc@/srv/b", MintEntry::Appeared)]);
     assert_eq!(harness.conclude("disc@/srv/b").effects.len(), 1, "the appearance runs its watch");
 }
 
@@ -796,9 +762,8 @@ fn a_match_made_in_a_branch_read_since_it_opened_appeared() {
     harness.edit(|disk| disk.create("/srv/b/new"));
     let pass = harness.conclude("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&look), [(template, path("/srv/b/old"), MintEntry::Enumerated)]);
-    assert_eq!(mints(&pass), [(template, path("/srv/b/new"), MintEntry::Appeared)]);
+    assert_eq!(mints(&look), [("disc@/srv/b/old", MintEntry::Enumerated)]);
+    assert_eq!(mints(&pass), [("disc@/srv/b/new", MintEntry::Appeared)]);
 }
 
 /// A closed directory enters as a match does, whenever it opens: past the ceiling, and past a burst
@@ -840,9 +805,8 @@ fn a_directory_that_opens_enters_by_whether_it_stood_or_came() {
         harness.disk_mut().open("/srv/o/i");
         let opened = wake(&mut harness, "/srv/o/z/");
 
-        let template = harness.watch("disc").id();
         let minted: Vec<_> = opened.iter().flat_map(mints).collect();
-        assert_eq!(minted, [(template, path("/srv/o/i/log"), entry)], "stood: {stood}");
+        assert_eq!(minted, [("disc@/srv/o/i/log", entry)], "stood: {stood}");
         let ran = harness.conclude("disc@/srv/o/i/log").effects.len();
         assert_eq!(ran, usize::from(!stood), "stood: {stood}");
     }
@@ -879,8 +843,7 @@ fn a_closed_directory_holds_up_neither_what_came_nor_what_went() {
     let close = harness.read("disc");
 
     assert!(looks.iter().all(|out| mints(out).is_empty() && detached(out).is_empty()), "{looks:?}");
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&close), [(template, path("/srv/c/log"), MintEntry::Appeared)]);
+    assert_eq!(mints(&close), [("disc@/srv/c/log", MintEntry::Appeared)]);
     assert_eq!(detached(&close), [(gone, DetachReason::MatchVanished, None)]);
     assert_eq!(harness.now() - changed, Duration::from_millis(150));
     assert_eq!(harness.watch("disc").label(), StateLabel::Batching, "`b` is asked for still");
@@ -905,8 +868,7 @@ fn an_unannounced_match_beside_a_closed_directory_waits_for_quiet() {
     let close = harness.read("disc");
 
     assert!(mints(&reseed).is_empty(), "{:?}", mints(&reseed));
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&close), [(template, path("/srv/c/log"), MintEntry::Appeared)]);
+    assert_eq!(mints(&close), [("disc@/srv/c/log", MintEntry::Appeared)]);
 }
 
 /// A directory closed to the walk is asked for again, a settle on, with nothing heard. One that opens
@@ -929,9 +891,8 @@ fn a_branch_that_stood_closed_and_opens_before_the_ceiling_enters_cold() {
     harness.disk_mut().open("/srv/b");
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-    let template = harness.watch("disc").id();
     let minted: Vec<_> = steps.iter().flat_map(mints).collect();
-    assert_eq!(minted, [(template, path("/srv/b/log"), MintEntry::Enumerated)]);
+    assert_eq!(minted, [("disc@/srv/b/log", MintEntry::Enumerated)]);
     assert!(harness.now() - attached < Duration::from_secs(2), "{:?}", harness.now() - attached);
     assert_eq!(said_of_reads(&steps), [""; 0]);
     assert!(harness.read("disc@/srv/b/log").effects.is_empty(), "what stood runs nothing");
@@ -958,9 +919,8 @@ fn a_closed_directory_as_new_as_its_parent_is_asked_for_again() {
     harness.disk_mut().open("/srv/p/b");
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-    let template = harness.watch("disc").id();
     let minted: Vec<_> = steps.iter().flat_map(mints).collect();
-    assert_eq!(minted, [(template, path("/srv/p/b/log"), MintEntry::Appeared)]);
+    assert_eq!(minted, [("disc@/srv/p/b/log", MintEntry::Appeared)]);
     assert_eq!(harness.conclude("disc@/srv/p/b/log").effects.len(), 1, "what it delivers runs");
 }
 
@@ -987,9 +947,8 @@ fn a_match_heard_below_a_directory_that_closed_is_found_once_it_opens() {
     harness.disk_mut().open("/srv/x");
     let steps = conclude_by_the_deadline(&mut harness, "disc");
 
-    let template = harness.watch("disc").id();
     let minted: Vec<_> = steps.iter().flat_map(mints).collect();
-    assert_eq!(minted, [(template, path("/srv/x/y/z/log"), MintEntry::Appeared)]);
+    assert_eq!(minted, [("disc@/srv/x/y/z/log", MintEntry::Appeared)]);
 }
 
 /// What an overflow puts in doubt at or below a directory that closed is asked for by the answer
@@ -1044,14 +1003,13 @@ fn a_walk_whose_root_may_not_be_read_goes_on_without_it() {
         let steps = conclude_by_the_deadline(&mut harness, "disc");
 
         assert_eq!(said_of_reads(&[look]), [""; 0], "opens: {opens}");
-        let template = harness.watch("disc").id();
         let minted: Vec<_> = steps.iter().flat_map(mints).collect();
         let named = Diagnostic::DiscoveryDenied {
             watch: harness.watch("disc").reference(),
             path: path("/srv/x/y"),
         };
         if opens {
-            assert_eq!(minted, [(template, path("/srv/x/y/log"), MintEntry::Appeared)]);
+            assert_eq!(minted, [("disc@/srv/x/y/log", MintEntry::Appeared)]);
             assert_eq!(said_of_reads(&steps), [""; 0]);
         } else {
             assert!(minted.is_empty(), "{minted:?}");
@@ -1071,15 +1029,14 @@ fn two_dynamic_watches_on_one_pattern_each_walk_it_and_mint_their_own() {
     }
     assert_ne!(harness.watch("disc2").id(), harness.watch("disc1").id(), "two walks");
 
-    let (disc1, disc2) = (harness.watch("disc1").id(), harness.watch("disc2").id());
-    assert_eq!(mints(&harness.read("disc1")), [(disc1, path("/data/x"), MintEntry::Enumerated)]);
-    assert_eq!(mints(&harness.read("disc2")), [(disc2, path("/data/x"), MintEntry::Enumerated)]);
+    assert_eq!(mints(&harness.read("disc1")), [("disc1@/data/x", MintEntry::Enumerated)]);
+    assert_eq!(mints(&harness.read("disc2")), [("disc2@/data/x", MintEntry::Enumerated)]);
     let tree = |name| harness.watch(name).id();
     assert_ne!(tree("disc1@/data/x"), tree("disc2@/data/x"), "a tree for each match's watch");
 
     harness.edit(|disk| disk.create("/data/y/"));
-    assert_eq!(mints(&harness.conclude("disc1")), [(disc1, path("/data/y"), MintEntry::Appeared)]);
-    assert_eq!(mints(&harness.conclude("disc2")), [(disc2, path("/data/y"), MintEntry::Appeared)]);
+    assert_eq!(mints(&harness.conclude("disc1")), [("disc1@/data/y", MintEntry::Appeared)]);
+    assert_eq!(mints(&harness.conclude("disc2")), [("disc2@/data/y", MintEntry::Appeared)]);
 }
 
 /// A mint founds its tree on what the walk lists, wherever the match's slot came from: here one a
@@ -1101,16 +1058,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
 
     let out = harness.read("beta");
 
-    let beta = harness.watch("beta").id();
-    let kinds: Vec<ResourceKind> = out
-        .diagnostics
-        .iter()
-        .filter_map(|line| match line {
-            Diagnostic::DiscoveryMinted { watch, kind, .. } if watch.id == beta => Some(*kind),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(kinds, [ResourceKind::File], "the line says the kind the walk listed");
+    assert_eq!(mints(&out), [("beta@/data/a", MintEntry::Enumerated)]);
     let request = harness.request("beta@/data/a");
     assert!(matches!(request.read, ProbeRead::AnchorFile), "its Seed stats a file: {request:?}");
 }
@@ -1153,8 +1101,7 @@ fn a_matched_file_written_as_its_pattern_settles_holds_no_mint_back() {
     harness.advance_to_read("disc");
     let out = harness.read("disc");
 
-    let template = harness.watch("disc").id();
-    assert_eq!(mints(&out), [(template, path("/srv/b.log"), MintEntry::Appeared)]);
+    assert_eq!(mints(&out), [("disc@/srv/b.log", MintEntry::Appeared)]);
 }
 
 /// A match reads its tree under its block's scan, each knob of it, and its run is told what that
@@ -1368,7 +1315,6 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     let mut harness = Harness::new(files);
     harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
-    let template = harness.watch("disc").id();
     let matches = files.map(|file| {
         let name = format!("disc@{file}");
         harness.read(&name);
@@ -1394,7 +1340,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     harness.edit(|disk| disk.create("/data/x.log"));
     let back = harness.conclude("disc");
 
-    assert_eq!(mints(&back), [(template, path("/data/x.log"), MintEntry::Appeared)]);
+    assert_eq!(mints(&back), [("disc@/data/x.log", MintEntry::Appeared)]);
     assert_ne!(harness.watch("disc@/data/x.log").id(), old.id, "another watch, under the name");
     let fired = harness.conclude("disc@/data/x.log");
     assert_eq!(fired.effects.len(), 1, "a new drop owes a run");
@@ -1446,7 +1392,6 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/a/log");
-    let template = harness.watch("disc").id();
     let old = harness.watch("disc@/srv/a/log").reference();
 
     harness.edit(|disk| disk.rename("/srv/a", "/srv/b"));
@@ -1457,7 +1402,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
         [(old.clone(), DetachReason::MatchVanished, None)],
         "named by the old path"
     );
-    assert_eq!(mints(&moved), [(template, path("/srv/b/log"), MintEntry::Appeared)]);
+    assert_eq!(mints(&moved), [("disc@/srv/b/log", MintEntry::Appeared)]);
     assert!(
         harness.engine().watch("disc@/srv/a/log").is_none(),
         "no watch is left on the old path"
@@ -1648,21 +1593,20 @@ fn overflow_reseed_recovers_missed_mints() {
     harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     harness.read("disc@/data/x");
-    let template = harness.watch("disc").id();
 
     // At rest: `y` made in the overflow's window, its note lost.
     harness.disk_mut().create("/data/y/");
     harness.overflow();
     assert!(harness.watch("disc").is_probing(), "the overflow reseeds the walk at rest at once");
     let out = harness.conclude("disc");
-    assert_eq!(mints(&out), [(template, path("/data/y"), MintEntry::Appeared)]);
+    assert_eq!(mints(&out), [("disc@/data/y", MintEntry::Appeared)]);
 
     // Resting: `z` made and heard, and an overflow before the burst reads.
     harness.edit(|disk| disk.create("/data/z/"));
     harness.overflow();
     assert!(harness.watch("disc").is_probing(), "the overflow reseeds the resting burst at once");
     let out = harness.conclude("disc");
-    assert_eq!(mints(&out), [(template, path("/data/z"), MintEntry::Appeared)]);
+    assert_eq!(mints(&out), [("disc@/data/z", MintEntry::Appeared)]);
     assert_eq!(minted(&harness, "disc"), ["disc@/data/x", "disc@/data/y", "disc@/data/z"]);
 
     let fired = harness.conclude("disc@/data/z");
@@ -1744,9 +1688,8 @@ fn a_directory_opened_since_a_patterns_ceiling_is_read_at_a_look() {
         harness.step(Input::LookAgain);
 
         let opened = conclude_by_the_deadline(&mut harness, "disc");
-        let template = harness.watch("disc").id();
         let minted: Vec<_> = opened.iter().flat_map(mints).collect();
-        assert_eq!(minted, [(template, path("/srv/o/log"), entry)]);
+        assert_eq!(minted, [("disc@/srv/o/log", entry)]);
         assert!(harness.watcher().watched("/srv/o").is_some(), "{entry:?}: heard from now on");
         let ran = harness.conclude("disc@/srv/o/log").effects.len();
         assert_eq!(ran, usize::from(entry == MintEntry::Appeared), "{entry:?}");

@@ -1,7 +1,7 @@
-//! A watch's way to its anchor: the directory of its path it stands on, what it does with a look
-//! down that path, with a departure on it, with a change of that directory and with news of the
-//! kernel watches it claims there, its anchor held and lost by one act each, what it rests on where
-//! its path stops, and all it lets go of as it leaves.
+//! A watch's way to its anchor, from its arrival to its leaving: the directory of its path it stands
+//! on, what it does with a look down that path, with a departure on it, with a change of that
+//! directory and with news of the kernel watches it claims there, its anchor held and lost by one
+//! act each, what it rests on where its path stops, and all it lets go of as it leaves.
 //!
 //! Without its anchor a watch stands by answers: on the directory it waits in by whichever claim's
 //! answer bound that ([`Prefix::stand`]), and at its anchor by its own, asked for even where another
@@ -30,7 +30,7 @@ use crate::watch::state::{
 };
 use crate::watch::turn::Turn;
 use specter_core::{
-    ClaimKind, ClassSet, Diagnostic, LossyPath, PathWitness, ProbeFailure, ResourceId,
+    ClaimKind, ClassSet, Diagnostic, LossyPath, MintEntry, PathWitness, ProbeFailure, ResourceId,
     ResourceKind, WatchRefusal,
 };
 use std::sync::Arc;
@@ -121,8 +121,20 @@ impl Prefix {
 }
 
 impl WatchState {
+    /// The watch arrives, its first act: it says so ([`Diagnostic::WatchAttached`]), and goes for
+    /// its anchor. A match, which entered its dynamic watch's set as `entry`, takes its listing's
+    /// word for it and no look ([`Self::on_look`]): it claims its anchor, and holds it at the claim's
+    /// answer. Any other looks down its path in the step's round ([`crate::Engine::descend`]).
+    pub(crate) fn arrive(&mut self, entry: Option<MintEntry>, turn: &mut Turn<'_>) {
+        turn.say(Diagnostic::WatchAttached { watch: turn.reference(), entry });
+        match entry {
+            Some(_) => self.on_look(None, turn),
+            None => turn.look_for_anchor(),
+        }
+    }
+
     /// A look down its path is over: `stopped` is what stopped it, nothing where its anchor is there,
-    /// as a match's listing says with no look ([`crate::Engine::mint`]).
+    /// as a match's listing says with no look ([`Self::arrive`]).
     ///
     /// - A watch without its anchor claims the one that is there, which asks even where another
     ///   claim's kernel watch stands there ([`crate::tree::Tree::claim`]): at the answer it holds

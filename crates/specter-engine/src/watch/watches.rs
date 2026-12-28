@@ -93,28 +93,26 @@ pub(crate) struct Watches {
 impl Watches {
     /// The watch `request` asks for ([`Watch::requested`]) is founded and filed ([`Self::insert`]):
     /// at the slot of its target's path, a pattern's prefix, each slot on the way made where the
-    /// Tree holds none. Hands back the watch, for its line, beside its number.
+    /// Tree holds none. Hands back its number.
     ///
     /// No path is refused: the target's is one the Tree holds, by its type
     /// ([`specter_core::AttachPath`]).
-    pub(crate) fn attach(&mut self, tree: &mut Tree, request: &WatchRequest) -> (WatchId, &Watch) {
+    pub(crate) fn attach(&mut self, tree: &mut Tree, request: &WatchRequest) -> WatchId {
         let anchor = tree.ensure_path(request.target.path());
         let path = tree.path_of(anchor).expect("the slot was just made");
-        let id = self.insert(tree, Watch::requested(anchor, path, request));
-        (id, &self.by_number[id])
+        self.insert(tree, Watch::requested(anchor, path, request))
     }
 
     /// The match the dynamic watch `template` mints at `terminus`, entering its set as `entry`
     /// ([`Watch::minted`]), is founded on that slot's path and filed ([`Self::insert`]). Hands back
-    /// the match, for its line, beside its number; `None`, and nothing founded, where the registry
-    /// holds no dynamic watch under the number, or the Tree no such slot.
+    /// its number; `None`, and nothing founded, where the registry holds no dynamic watch under the
+    /// number, or the Tree no such slot.
     pub(crate) fn mint(
         &mut self, tree: &mut Tree, template: WatchId, terminus: ResourceId, entry: MintEntry,
-    ) -> Option<(WatchId, &Watch)> {
+    ) -> Option<WatchId> {
         let path = tree.path_of(terminus)?;
         let minted = Watch::minted(template, self.get(template)?, terminus, path, entry)?;
-        let id = self.insert(tree, minted);
-        Some((id, &self.by_number[id]))
+        Some(self.insert(tree, minted))
     }
 
     /// File `watch` under the number it mints, by its name and, a match, under its dynamic watch,

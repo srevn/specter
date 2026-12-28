@@ -675,7 +675,7 @@ impl World {
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
         match diagnostic {
-            Diagnostic::WatchAttached { watch } => {
+            Diagnostic::WatchAttached { watch, .. } => {
                 let place = |name: &str| {
                     self.names.iter().position(|named| named == name).unwrap_or(self.names.len())
                 };

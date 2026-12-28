@@ -252,7 +252,6 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     for name in matches {
         harness.read(name);
     }
-    let template = harness.watch("disc").id();
     let disc = harness.watch("disc").reference();
     let minted = matches.map(|name| harness.watch(name).id());
     let asked = harness.watcher().asks().len();
@@ -279,8 +278,8 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     assert!(
         out.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::DiscoveryMinted { watch: reference, entry: MintEntry::Appeared, .. }
-                if reference.id == template
+            Diagnostic::WatchAttached { watch, entry: Some(MintEntry::Appeared) }
+                if *watch.name == *"disc@/data/c"
         )),
         "a match after the edit is an appearance: {:?}",
         out.diagnostics,
@@ -374,7 +373,7 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
         .iter()
         .filter_map(|line| match line {
             Diagnostic::WatchDetached { watch, .. } => Some(("detached", &*watch.name)),
-            Diagnostic::WatchAttached { watch } => Some(("attached", &*watch.name)),
+            Diagnostic::WatchAttached { watch, entry: None } => Some(("attached", &*watch.name)),
             _ => None,
         })
         .collect();

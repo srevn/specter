@@ -83,7 +83,7 @@ pub enum AbsorbMode {
 crate::words!(AbsorbMode { ConsumeOnFirst: "consume_on_first", PersistUntil: "persist_until" });
 
 /// How a match entered its dynamic watch's set — what its own watch's first read owes, and what
-/// [`Diagnostic::DiscoveryMinted`] says of it.
+/// [`Diagnostic::WatchAttached`] says of it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MintEntry {
     /// It stood there as the dynamic watch attached: that one's first read listed it, or it lies in
@@ -401,11 +401,14 @@ pub enum Diagnostic {
     /// on. Said once an overflow, it is the engine's only "we missed events" signal: more came
     /// between two drains than the queue holds, which the kernel's `max_queued_events` says.
     SensorOverflow,
-    /// A watch entered the registry, a declared watch or a match: the first line about it. Narration
-    /// alone: hot reload resolves a name through the registry's `by_name` index.
+    /// A watch entered the registry, a declared watch or a match: the first line about it. `entry`
+    /// is how a match entered its dynamic watch's set, `None` for a declared watch: an enumeration
+    /// pins cold and an appearance owes its first fire, so the line answers why a match did or did
+    /// not run as it came.
     WatchAttached {
         #[serde(flatten)]
         watch: WatchRef,
+        entry: Option<MintEntry>,
     },
     /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` one — the diagnostic
@@ -474,17 +477,6 @@ pub enum Diagnostic {
         #[serde(flatten)]
         watch: WatchRef,
     },
-    /// The dynamic watch matched `path` and minted a watch for it. `kind` is the kind its walk listed
-    /// the match as; `entry` is how the match entered the dynamic watch's set — an enumeration pins
-    /// cold, an appearance owes its first fire — so the line answers "why did / didn't this mint
-    /// react".
-    DiscoveryMinted {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-        kind: ResourceKind,
-        entry: MintEntry,
-    },
     /// A pass of the dynamic watch matched a terminus no watch is put on, which `kind` names, and
     /// minted nothing there. Once a dynamic watch's lifetime: later unsupported matches under it
     /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
@@ -540,14 +532,13 @@ impl Diagnostic {
             | Self::EventAbsorbedByRun { watch, .. }
             | Self::QuiescenceCeilingUnreadable { watch, .. }
             | Self::QuiescenceUnreadable { watch, .. }
-            | Self::WatchAttached { watch }
+            | Self::WatchAttached { watch, .. }
             | Self::WatchFired { watch, .. }
             | Self::RunFailed { watch, .. }
             | Self::QuiescenceAbsorbed { watch }
             | Self::AbsorbArmed { watch, .. }
             | Self::WatchDetached { watch, .. }
             | Self::WatchRebound { watch }
-            | Self::DiscoveryMinted { watch, .. }
             | Self::DiscoveryUnsupportedAnchorKind { watch, .. }
             | Self::DiscoveryFanoutThreshold { watch, .. }
             | Self::DiscoveryDenied { watch, .. } => Some(watch),
@@ -620,7 +611,6 @@ tags!(
         AbsorbArmed: "absorb_armed",
         WatchDetached: "watch_detached",
         WatchRebound: "watch_rebound",
-        DiscoveryMinted: "discovery_minted",
         DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
         DiscoveryFanoutThreshold: "discovery_fanout_threshold",
         DiscoveryDenied: "discovery_denied",

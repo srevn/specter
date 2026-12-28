@@ -8,10 +8,9 @@ use crate::tree::Tree;
 use crate::watch::{HeldAnchor, Watches};
 use smallvec::SmallVec;
 use specter_core::{
-    CorrelationId, DetachReason, Diagnostic, MintEntry, ProbeCorrelation, ResourceId, ResourceKind,
-    WatchId, WatchRequest, Watcher,
+    CorrelationId, DetachReason, Diagnostic, MintEntry, ProbeCorrelation, ResourceId, WatchId,
+    WatchRequest, Watcher,
 };
-use std::sync::Arc;
 use std::time::Instant;
 
 /// The slots of the watched paths, the watches, and the counters that number their reads and Effects.
@@ -54,34 +53,23 @@ impl Engine {
         step.into_output()
     }
 
-    /// The watch `request` asks for attaches ([`Watches::attach`]), and is said
-    /// ([`Diagnostic::WatchAttached`]). It holds no anchor, and looks down its path for it in the
-    /// step's round ([`Self::descend`]). Nothing but intent stands behind a request, so an anchor
-    /// its first look finds may have been there all along, and its Seed pins cold.
+    /// The watch `request` asks for is filed ([`Watches::attach`]), and arrives
+    /// ([`crate::watch::WatchState::arrive`]). Nothing but intent stands behind a request, so an
+    /// anchor its first look finds may have been there all along, and its Seed pins cold.
     pub(crate) fn attach(&mut self, request: &WatchRequest, step: &mut Step) {
-        let (id, watch) = self.watches.attach(&mut self.tree, request);
-        step.say(Diagnostic::WatchAttached { watch: watch.reference(id) });
-        step.descents.insert(id);
+        let id = self.watches.attach(&mut self.tree, request);
+        self.lend(id, step, |state, turn| state.arrive(None, turn));
     }
 
     /// `template` mints a match at `terminus`, entering its set as `entry`: the one way a match comes
-    /// to be ([`Watches::mint`]). `terminus` is the slot of a match the view of `template` lists as
-    /// `kind` ([`crate::discovery::MatchSet`]), and `template` holds none there
-    /// ([`Self::mint_matches`]); nothing is resolved or parsed here.
-    ///
-    /// The match takes its listing's word for its anchor and no look: it claims the terminus
-    /// ([`crate::watch::WatchState::on_look`]) and is held at that claim's answer.
-    ///
-    /// It is said as any watch that attaches is, and its dynamic watch's line of it last
-    /// ([`Diagnostic::DiscoveryMinted`]).
+    /// to be. It is filed ([`Watches::mint`]), and arrives ([`crate::watch::WatchState::arrive`]).
+    /// `terminus` is the slot of a match the view of `template` lists
+    /// ([`crate::discovery::MatchSet`]), and `template` holds none there ([`Self::mint_matches`]);
+    /// nothing is resolved or parsed here.
     pub(crate) fn mint(
-        &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
-        step: &mut Step,
+        &mut self, template: WatchId, terminus: ResourceId, entry: MintEntry, step: &mut Step,
     ) {
-        let (Some(dynamic), Some((id, minted))) = (
-            self.watches.get(template).map(|dynamic| dynamic.reference(template)),
-            self.watches.mint(&mut self.tree, template, terminus, entry),
-        ) else {
+        let Some(id) = self.watches.mint(&mut self.tree, template, terminus, entry) else {
             // The next pass lists it still and mints it, though as one that appeared.
             debug_assert!(
                 false,
@@ -90,10 +78,7 @@ impl Engine {
             );
             return;
         };
-        let path = Arc::clone(&minted.seat.path);
-        step.say(Diagnostic::WatchAttached { watch: minted.reference(id) });
-        self.lend(id, step, |state, turn| state.on_look(None, turn));
-        step.say(Diagnostic::DiscoveryMinted { watch: dynamic, path: path.into(), kind, entry });
+        self.lend(id, step, |state, turn| state.arrive(Some(entry), turn));
     }
 
     /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. It lets go of

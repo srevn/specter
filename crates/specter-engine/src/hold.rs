@@ -211,7 +211,7 @@ mod tests {
         /// climb reads a watch's place and its scan, and nothing it holds.
         fn attach(engine: &mut Engine, name: &str, path: &str, scan: SubtreeScan) -> WatchId {
             let Engine { tree, watches, .. } = engine;
-            watches.attach(tree, &WatchRequest { scan, ..anchor_request(name, path) }).0
+            watches.attach(tree, &WatchRequest { scan, ..anchor_request(name, path) })
         }
 
         /// Whether the watch `ancestor` is on the chain of a holder of the directory `path`.

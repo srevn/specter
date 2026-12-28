@@ -32,12 +32,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-/// A match a watch can anchor: its path under the dynamic watch's anchor, and the kind it is listed
-/// as. Its slot is made as it is minted, for its watch to hold: until then nothing would hold it.
+/// A match a watch can anchor, by its path under the dynamic watch's anchor. Its slot is made as it
+/// is minted, for its watch to hold: until then nothing would hold it.
 #[derive(Debug, Eq, PartialEq)]
 struct Match {
     relative: EntryPath,
-    kind: ResourceKind,
     /// How it enters where its dynamic watch holds none there: as its directory does
     /// ([`MatchSet::resolve_level`]).
     entry: MintEntry,
@@ -97,7 +96,7 @@ impl MatchSet {
         if depth == 1 {
             for (name, child) in listing.entries() {
                 match ResourceKind::try_from(child.kind()) {
-                    Ok(kind) => self.matched.push(Match { relative: dir.child(name), kind, entry }),
+                    Ok(_) => self.matched.push(Match { relative: dir.child(name), entry }),
                     Err(kind) => {
                         self.unsupported.get_or_insert_with(|| UnsupportedMatch {
                             relative: dir.child(name),
@@ -157,12 +156,12 @@ impl Engine {
         &mut self, template: WatchId, matches: &MatchSet, step: &mut Step,
     ) -> BTreeSet<ResourceId> {
         let mut listed = BTreeSet::new();
-        for &Match { ref relative, kind, entry } in &matches.matched {
+        for &Match { ref relative, entry } in &matches.matched {
             let terminus = self.tree.ensure_descendant(matches.anchor, relative.segments());
             // What it minted here is held at this slot, whatever its watch holds of it: a match that
             // waits for its anchor, or rests on a refusal, is held there still.
             if self.watches.minted_at(template, terminus).is_none() {
-                self.mint(template, terminus, kind, entry, step);
+                self.mint(template, terminus, entry, step);
             }
             listed.insert(terminus);
         }
@@ -218,9 +217,7 @@ mod tests {
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, entry_path, leaf, uncovered,
     };
-    use specter_core::{
-        DirSnapshot, EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, UnwatchableKind,
-    };
+    use specter_core::{DirSnapshot, EntryKind, MintEntry, PriorDir, ResourceId, UnwatchableKind};
     use std::path::Path;
 
     /// What `listing`, the anchor's at `/srv`, says beside `prior` of a pattern whose terminus lies
@@ -231,14 +228,14 @@ mod tests {
         MatchSet::resolve(anchor, base, listing, prior, MintEntry::Appeared, depth)
     }
 
-    /// The match at `relative`, listed as `kind`, which enters as `entry`.
-    fn matched(relative: &str, kind: ResourceKind, entry: MintEntry) -> Match {
-        Match { relative: entry_path(relative), kind, entry }
+    /// The match at `relative`, which enters as `entry`.
+    fn matched(relative: &str, entry: MintEntry) -> Match {
+        Match { relative: entry_path(relative), entry }
     }
 
-    /// At depth one every entry of the anchor is a match. Those a watch can anchor come in path
-    /// order, kinded as listed; of the others the walk keeps the first by path, and goes on past
-    /// each.
+    /// At depth one every entry of the anchor is a match. Those a watch can anchor, a directory and
+    /// a file alike, come in path order; of the others the walk keeps the first by path, and goes
+    /// on past each.
     #[test]
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
         let listing = dir_snapshot(&[
@@ -254,9 +251,9 @@ mod tests {
         assert_eq!(
             set.matched,
             [
-                matched("a", ResourceKind::Dir, MintEntry::Appeared),
-                matched("b.log", ResourceKind::File, MintEntry::Appeared),
-                matched("e", ResourceKind::Dir, MintEntry::Appeared),
+                matched("a", MintEntry::Appeared),
+                matched("b.log", MintEntry::Appeared),
+                matched("e", MintEntry::Appeared),
             ],
         );
         let skipped = set.unsupported.expect("a fifo and a symlink match");
@@ -298,17 +295,17 @@ mod tests {
         let set = resolve(&view, prior, 3);
 
         let stood = [
-            matched("outer/d/m", ResourceKind::Dir, MintEntry::Enumerated),
-            matched("read/inner/m", ResourceKind::Dir, MintEntry::Enumerated),
+            matched("outer/d/m", MintEntry::Enumerated),
+            matched("read/inner/m", MintEntry::Enumerated),
         ];
         assert_eq!(
             set.matched,
             [
-                matched("outer/d/m", ResourceKind::Dir, MintEntry::Enumerated),
-                matched("read/d/l.txt", ResourceKind::File, MintEntry::Appeared),
-                matched("read/d/w", ResourceKind::Dir, MintEntry::Appeared),
-                matched("read/inner/m", ResourceKind::Dir, MintEntry::Enumerated),
-                matched("swapped/d/m", ResourceKind::Dir, MintEntry::Appeared),
+                matched("outer/d/m", MintEntry::Enumerated),
+                matched("read/d/l.txt", MintEntry::Appeared),
+                matched("read/d/w", MintEntry::Appeared),
+                matched("read/inner/m", MintEntry::Enumerated),
+                matched("swapped/d/m", MintEntry::Appeared),
             ],
         );
         let unlisted = |entry| set.unlisted(entry).map(AsRef::as_ref).collect::<Vec<_>>();

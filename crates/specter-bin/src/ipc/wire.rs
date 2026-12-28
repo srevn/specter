@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use specter_core::{Diagnostic, WatchFailure, WatchRef};
+use specter_core::{Diagnostic, WatchFailure};
 use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -258,8 +258,8 @@ specter_core::words!(WireLevel {
 
 /// How loud a diagnostic is: the one judgement the daemon's log takes it at, and `tail` prints and
 /// paints. A refused watch is as loud as its failure's class: want of a resource is its watcher's
-/// to warn of, once, so each refusal for it is a debug line. An attach a template minted is one a
-/// match, many a pass, where a declared watch's is one a `[[watch]]` block.
+/// to warn of, once, so each refusal for it is a debug line. A match's attach is one of many a pass,
+/// where a declared watch's is one a `[[watch]]` block.
 pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
     match diagnostic {
         // A violated invariant of the daemon's own.
@@ -294,7 +294,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         // and a config file taken.
         Diagnostic::PendingPathMaterialized { .. }
         | Diagnostic::WatchReaped { .. }
-        | Diagnostic::WatchAttached { watch: WatchRef { minted_by: None, .. } }
+        | Diagnostic::WatchAttached { entry: None, .. }
         | Diagnostic::WatchFired { .. }
         | Diagnostic::QuiescenceAbsorbed { .. }
         | Diagnostic::AbsorbArmed { .. }
@@ -309,8 +309,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::KernelWatchRefused { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
-        | Diagnostic::WatchAttached { watch: WatchRef { minted_by: Some(_), .. } }
-        | Diagnostic::DiscoveryMinted { .. } => WireLevel::Debug,
+        | Diagnostic::WatchAttached { entry: Some(_), .. } => WireLevel::Debug,
 
         // One an event that a running command's run absorbs.
         Diagnostic::EventAbsorbedByRun { .. } => WireLevel::Trace,

@@ -468,19 +468,27 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "",
         ),
         (
-            Diagnostic::WatchAttached { watch: reference("watch@/srv/a", 150, Some(161)) },
+            Diagnostic::WatchAttached {
+                watch: reference("watch@/srv/a", 150, Some(161)),
+                entry: Some(MintEntry::Appeared),
+            },
             json!({
                 "diag": "watch_attached", "level": "debug",
                 "watch": "watch@/srv/a", "id": id(150), "minted_by": id(161),
+                "entry": "appeared",
             }),
-            "watch=watch@/srv/a  id=4294967446  minted_by=4294967457",
+            "watch=watch@/srv/a  id=4294967446  minted_by=4294967457  entry=appeared",
         ),
         (
             // A declared watch, by a name past what a `CompactString` holds inline.
-            Diagnostic::WatchAttached { watch: reference("release-artifacts-rebuild", 150, None) },
+            Diagnostic::WatchAttached {
+                watch: reference("release-artifacts-rebuild", 150, None),
+                entry: None,
+            },
             json!({
                 "diag": "watch_attached", "level": "info",
                 "watch": "release-artifacts-rebuild", "id": id(150), "minted_by": null,
+                "entry": null,
             }),
             "watch=release-artifacts-rebuild  id=4294967446",
         ),
@@ -661,20 +669,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 "watch": "watch", "id": id(155), "minted_by": null,
             }),
             "watch=watch",
-        ),
-        (
-            Diagnostic::DiscoveryMinted {
-                watch: reference("watch", 190, Some(290)),
-                path: path(b"/srv/app1/log\xe9"),
-                kind: ResourceKind::Dir,
-                entry: MintEntry::Appeared,
-            },
-            json!({
-                "diag": "discovery_minted", "level": "debug",
-                "watch": "watch", "id": id(190), "minted_by": id(290),
-                "path": "/srv/app1/log\u{fffd}", "kind": "dir", "entry": "appeared",
-            }),
-            "watch=watch  path=/srv/app1/log\u{fffd}  kind=dir  entry=appeared",
         ),
         (
             Diagnostic::DiscoveryUnsupportedAnchorKind {

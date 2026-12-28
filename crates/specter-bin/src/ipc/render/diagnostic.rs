@@ -188,9 +188,10 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "first_unread", first_unread)
         }
         Diagnostic::QuiescenceUnreadable { unread, .. } => field(out, styler, "unread", unread),
-        Diagnostic::WatchAttached { watch: WatchRef { id, minted_by, .. } } => {
+        Diagnostic::WatchAttached { watch: WatchRef { id, minted_by, .. }, entry } => {
             field(out, styler, "id", id)?;
-            optional_field(out, styler, "minted_by", *minted_by)
+            optional_field(out, styler, "minted_by", *minted_by)?;
+            optional_field(out, styler, "entry", *entry)
         }
         Diagnostic::WatchFired { count, forced, .. } => {
             field(out, styler, "count", count)?;
@@ -204,11 +205,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         Diagnostic::WatchDetached { reason, running, .. } => {
             field(out, styler, "reason", reason)?;
             optional_field(out, styler, "running", *running)
-        }
-        Diagnostic::DiscoveryMinted { path, kind, entry, .. } => {
-            field(out, styler, "path", path)?;
-            field(out, styler, "kind", kind)?;
-            field(out, styler, "entry", entry)
         }
         Diagnostic::DiscoveryUnsupportedAnchorKind { path, kind, .. } => {
             field(out, styler, "path", path)?;
