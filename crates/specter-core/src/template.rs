@@ -218,7 +218,7 @@ impl std::error::Error for TemplateError {}
 impl ArgTemplate {
     /// `source` read as an argument of an `exec`, or why it is none.
     ///
-    /// Recognises three `$`-prefix patterns; everything else passes through as a literal:
+    /// Recognises three forms that a `$` opens; everything else passes through as a literal:
     ///
     /// - `${specter.<name>}` — the Specter placeholder namespace. `<name>` must be a non-empty
     ///   `[a-z0-9_]` sequence and must match a catalog entry (`path`, `relative`, `anchor`, `watch`,

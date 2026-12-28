@@ -313,7 +313,7 @@ fn an_absorb_window_is_told_by_what_is_left_of_it() {
     assert_eq!(absorb_count, 0, "arming folds nothing");
 }
 
-/// A dynamic watch counts the matches it holds, each that its walk found.
+/// A dynamic watch counts the matches it holds, each one its walk found.
 #[test]
 fn a_dynamic_watch_counts_its_matches() {
     let mut harness = Harness::new(["/srv/a/"]);

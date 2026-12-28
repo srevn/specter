@@ -1,7 +1,5 @@
-//! Scan configuration.
-//!
-//! A [`SubtreeScan`] is a `[[watch]]`'s scan knobs; a [`ScanConfig`] is what a walk reads — a subtree
-//! scan, or a pattern's chain.
+//! What a walk reads, and which entries are in scope there: a subtree under a `[[watch]]`'s scan
+//! knobs ([`SubtreeScan`]), or a pattern's chain, either as one shape ([`ScanConfig`]).
 
 use crate::glob::Glob;
 use crate::pattern::MatchChain;
