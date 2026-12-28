@@ -11,23 +11,21 @@ use std::time::Instant;
 use specter_core::{SettleSpec, millis};
 use specter_engine::{Engine, ReactionAccount, WatchAccount};
 
-use crate::driver::DriverState;
 use crate::ipc::protocol::{
-    DisabledSource, ShowResponse, WatchDetails, WireMintedAbsorbing, WireReaction,
+    DisabledSource, ShowResponse, WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction,
 };
 use crate::ipc::render::show::action_lines;
+use crate::ipc::wire::WireTime;
 use crate::loader::Loader;
 
-use super::{project_last_run, project_wall, watch};
+use super::watch;
 
 /// Resolve `name` into the matching [`ShowResponse`] arm: the operator's watch by it ([`watch`]: a
 /// declared watch, a dynamic one, or a match one minted), or why it holds none — held off by
 /// `disable`, then by the file, so a name both hold off answers the override's — or `Unknown`.
-pub(crate) fn show(
-    engine: &Engine, driver_state: &DriverState, loader: &Loader, name: &str, now: Instant,
-) -> ShowResponse {
+pub(crate) fn show(engine: &Engine, loader: &Loader, name: &str, now: Instant) -> ShowResponse {
     if let Some(watch) = watch(engine, name) {
-        return ShowResponse::Active(Box::new(details(watch, driver_state, now)));
+        return ShowResponse::Active(Box::new(details(watch, now)));
     }
 
     if loader.disabled_runtime().contains(name) {
@@ -41,17 +39,17 @@ pub(crate) fn show(
     ShowResponse::Unknown { name: name.to_string() }
 }
 
-/// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — an
-/// instant on the wall clock, and what it runs in the config's keys.
-fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) -> WatchDetails {
+/// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — a time
+/// as the wire writes it, and what it runs in the config's keys.
+fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
     let reaction = match watch.reaction() {
         ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
             WireReaction::Spawn {
                 scope: parameters.spawn.scope,
                 events,
                 program: action_lines(&parameters.spawn.actions),
-                last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
-                last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
+                last_fired_at: history.last_fired_at.map(WireTime::from),
+                last_run: history.last_run.map(WireLastRun::from),
                 fire_count: history.fire_count,
                 dedup_suppressed_count: suppressed_count,
                 absorb: watch.absorb_windows(now).next(),
@@ -95,11 +93,12 @@ fn minted_absorbing(watch: WatchAccount<'_>, now: Instant) -> Option<WireMintedA
 
 #[cfg(test)]
 mod tests {
-    use super::{project_wall, show};
+    use super::show;
     use crate::ipc::protocol::{
         DisabledSource, ShowResponse, WireLastRun, WireMintedAbsorbing, WireReaction,
     };
-    use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state, minted, ran};
+    use crate::ipc::wire::WireTime;
+    use crate::testkit::{attached, config_from_watches, fresh_loader, minted, ran};
     use specter_config::Config;
     use specter_core::{
         AbsorbAccount, AbsorbMode, ClassSet, EffectOutcome, Failures, StateAccount, Termination,
@@ -116,13 +115,7 @@ mod tests {
         let config = config_from_watches(&[("watched", "/w", true)]);
         let harness = attached(&config);
 
-        let response = show(
-            harness.engine(),
-            &fresh_state(),
-            &fresh_loader(config),
-            "watched",
-            Instant::now(),
-        );
+        let response = show(harness.engine(), &fresh_loader(config), "watched", Instant::now());
         match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "watched");
@@ -148,9 +141,7 @@ mod tests {
     #[test]
     fn show_says_how_the_last_run_ended() {
         let (harness, config, _) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
-        let driver_state = fresh_state();
-        let response =
-            show(harness.engine(), &driver_state, &fresh_loader(config), "w", Instant::now());
+        let response = show(harness.engine(), &fresh_loader(config), "w", Instant::now());
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
@@ -159,7 +150,7 @@ mod tests {
         };
         let last = Termination::Exit { code: 3 };
         let failures = Some(Failures { count: NonZeroU32::MIN, last });
-        let at = project_wall(&driver_state, harness.now());
+        let at = WireTime::from(harness.moment().wall);
         assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
     }
 
@@ -170,16 +161,15 @@ mod tests {
         let (mut harness, config, fired) = ran(EffectOutcome::Ok);
         let watch = harness.watch("w").id();
         harness.step(Input::ArmAbsorb { watch, duration: Some(Duration::from_mins(1)) });
-        let driver_state = fresh_state();
         let asked = harness.now() + Duration::from_secs(2);
-        let response = show(harness.engine(), &driver_state, &fresh_loader(config), "w", asked);
+        let response = show(harness.engine(), &fresh_loader(config), "w", asked);
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
         let WireReaction::Spawn { last_fired_at, absorb, .. } = details.reaction else {
             panic!("a static watch projects Spawn")
         };
-        assert_eq!(last_fired_at, Some(project_wall(&driver_state, fired)));
+        assert_eq!(last_fired_at, Some(WireTime::from(fired)));
         let mode = AbsorbMode::PersistUntil;
         assert_eq!(absorb, Some(AbsorbAccount { left_ms: 58_000, mode }));
     }
@@ -191,7 +181,7 @@ mod tests {
         let engine = Engine::new();
         let mut loader = fresh_loader(config_from_watches(&[("paused", "/tmp", true)]));
         loader.disable("paused".into());
-        let response = show(&engine, &fresh_state(), &loader, "paused", Instant::now());
+        let response = show(&engine, &loader, "paused", Instant::now());
         match response {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "paused");
@@ -207,13 +197,7 @@ mod tests {
     fn show_toml_disabled() {
         let config = config_from_watches(&[("off_by_toml", "/tmp/foo", false)]);
         let harness = attached(&config); // disabled ⇒ not attached
-        let response = show(
-            harness.engine(),
-            &fresh_state(),
-            &fresh_loader(config),
-            "off_by_toml",
-            Instant::now(),
-        );
+        let response = show(harness.engine(), &fresh_loader(config), "off_by_toml", Instant::now());
         match response {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "off_by_toml");
@@ -230,7 +214,6 @@ mod tests {
         let engine = Engine::new();
         let response = show(
             &engine,
-            &fresh_state(),
             &fresh_loader(Config::from_str("").expect("empty")),
             "ghost",
             Instant::now(),
@@ -250,7 +233,7 @@ mod tests {
         let mut loader = fresh_loader(config);
         loader.disable("twice".into());
 
-        let response = show(harness.engine(), &fresh_state(), &loader, "twice", Instant::now());
+        let response = show(harness.engine(), &loader, "twice", Instant::now());
         assert!(
             matches!(response, ShowResponse::Disabled { source: DisabledSource::Runtime, .. }),
             "{response:?}",
@@ -273,18 +256,16 @@ mod tests {
             let watch = harness.watch(name).id();
             harness.step(Input::ArmAbsorb { watch, duration: Some(window) });
         }
-        let driver_state = fresh_state();
         let loader = fresh_loader(Config::from_str("").expect("empty"));
-        let minted_absorbing =
-            |now| match show(harness.engine(), &driver_state, &loader, "disc", now) {
-                ShowResponse::Active(d) => match d.reaction {
-                    WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
-                    other @ WireReaction::Spawn { .. } => {
-                        panic!("expected a mint row, got {other:?}")
-                    }
-                },
-                other => panic!("expected Active, got {other:?}"),
-            };
+        let minted_absorbing = |now| match show(harness.engine(), &loader, "disc", now) {
+            ShowResponse::Active(d) => match d.reaction {
+                WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
+                other @ WireReaction::Spawn { .. } => {
+                    panic!("expected a mint row, got {other:?}")
+                }
+            },
+            other => panic!("expected Active, got {other:?}"),
+        };
 
         let last = AbsorbAccount { left_ms: 118_000, mode: AbsorbMode::PersistUntil };
         assert_eq!(
@@ -308,7 +289,6 @@ mod tests {
 
         let response = show(
             harness.engine(),
-            &fresh_state(),
             &fresh_loader(Config::from_str("").expect("empty")),
             "disc@/srv/a",
             Instant::now(),
@@ -340,8 +320,7 @@ mod tests {
             "fixture lowered to a template (load-bearing precondition)",
         );
 
-        let response =
-            show(harness.engine(), &fresh_state(), &fresh_loader(config), "disc", Instant::now());
+        let response = show(harness.engine(), &fresh_loader(config), "disc", Instant::now());
         match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "disc");

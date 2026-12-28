@@ -188,7 +188,7 @@ mod tests {
 
     use super::assert_invariants;
     use crate::step::Step;
-    use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request};
+    use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request, moment};
     use crate::tree::ClaimKey;
     use crate::{Engine, Input};
     use specter_core::{ClassSet, ResourceId, WatchId, WatchRequest};
@@ -225,7 +225,7 @@ mod tests {
     /// concluded.
     fn drained(harness: Harness) -> Engine {
         let (mut engine, watch, ..) = engine_of(harness);
-        let mut step = Step::new(Instant::now());
+        let mut step = Step::new(moment(Instant::now()));
         engine.lend(watch, &mut step, |state, turn| state.drain_burst(turn));
         engine
     }

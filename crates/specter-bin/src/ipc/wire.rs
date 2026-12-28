@@ -20,8 +20,7 @@ use super::framing::InfallibleSerialize;
 ///
 /// Second precision matches the `SPECTER_TIME` subprocess env ([`specter_actuator`]'s `format_now`)
 /// so operators see one timestamp shape across both surfaces. Sub-second digits would be unread by
-/// every current consumer and precise-but-NTP-inaccurate on the synthesized `last_fired_at`
-/// projection (`project::project_wall`), so the wire disclaims them.
+/// every current consumer, so the wire disclaims them.
 ///
 /// The projection clamps into the renderable range. A pre-epoch `SystemTime` clamps to
 /// [`UNIX_EPOCH`]: a Unix wall clock before 1970 is a wedged clock, and years below 0000 have no
@@ -125,7 +124,7 @@ const MISSED: &str = "_missed";
 /// `level`, then its body flat beside them: the human line's columns, time, level, tag and fields.
 #[derive(Debug, Serialize)]
 pub(crate) struct WireLine<'a> {
-    /// The fan-out's wall clock, which every line of one step's output shares.
+    /// When its step was taken, by the wall clock: every line of one step's output shares it.
     at: WireTime,
     level: WireLevel,
     #[serde(flatten)]

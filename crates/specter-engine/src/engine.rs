@@ -3,7 +3,7 @@
 
 use crate::counter::MonotonicCounter;
 use crate::input::Input;
-use crate::step::{Step, StepOutput};
+use crate::step::{Moment, Step, StepOutput};
 use crate::tree::Tree;
 use crate::watch::{HeldAnchor, Watches};
 use smallvec::SmallVec;
@@ -43,7 +43,7 @@ impl Engine {
     /// refusal's cancel leaves in its place. Last, where a hold may have dropped in it, each draining
     /// watch that nothing holds any more is rested for its reconfirm read.
     #[must_use]
-    pub fn step(&mut self, input: Input, now: Instant, watcher: &mut impl Watcher) -> StepOutput {
+    pub fn step(&mut self, input: Input, now: Moment, watcher: &mut impl Watcher) -> StepOutput {
         let mut step = self.dispatch(input, now);
         self.answer_watches(watcher, &mut step);
         // By the holds the step leaves: one let go and taken up again inside it, or cut and made
@@ -142,7 +142,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::input::Input;
-    use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request};
+    use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, moment};
     use specter_core::WatchRequest;
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;
@@ -173,10 +173,10 @@ mod tests {
             watch.state.held().is_some_and(HeldAnchor::is_deadline_reached)
         };
 
-        let _ = engine.dispatch(Input::Due, ended);
+        let _ = engine.dispatch(Input::Due, moment(ended));
         assert!(!is_reached(&engine), "the Seed's deadline takes nothing");
         assert_eq!(engine.next_due(), Some(held));
-        let _ = engine.dispatch(Input::Due, held);
+        let _ = engine.dispatch(Input::Due, moment(held));
         assert!(is_reached(&engine), "the write's, a step there");
     }
 }

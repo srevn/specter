@@ -17,7 +17,7 @@ use specter_engine::{Baseline, Input, ProbeOp, ReactionAccount, RunEnd, StepOutp
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
 fn request(name: &str, anchor: &str) -> WatchRequest {
@@ -51,7 +51,7 @@ fn rebasing() -> Harness {
 }
 
 /// How `name`'s own last run ended, and when.
-fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
+fn last_run(harness: &Harness, name: &str) -> Option<(SystemTime, RunEnd)> {
     match harness.watch(name).reaction() {
         ReactionAccount::Spawn { history, .. } => history.last_run,
         other @ ReactionAccount::Mint { .. } => panic!("{name} runs its actions: {other:?}"),
@@ -808,7 +808,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         harness.step(Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)));
     let failures = Failures { count: NonZeroU32::MIN, last: exited };
     let end = RunEnd { commands, failures: Some(failures) };
-    assert_eq!(last_run(&harness, "fmt"), Some((harness.now(), end)));
+    assert_eq!(last_run(&harness, "fmt"), Some((harness.moment().wall, end)));
     let lines: Vec<&Diagnostic> = last
         .diagnostics
         .iter()

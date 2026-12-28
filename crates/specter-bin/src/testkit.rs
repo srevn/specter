@@ -25,7 +25,7 @@ use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 /// A fresh daemon's driver state; nothing binds its socket path. Only the crate's own tests build
 /// one: its type is crate-private, so the fixture cannot join the public ones below.
@@ -102,15 +102,15 @@ pub fn woken_over_its_baseline() -> (Harness, Config) {
     (harness, config)
 }
 
-/// The watch `w` on `/w`, which a file made under it woke and ran: it fired at the instant returned,
-/// and its one command ended as `outcome` a second later, at the harness's clock.
+/// The watch `w` on `/w`, which a file made under it woke and ran: it fired at the time returned,
+/// the wall clock's, and its one command ended as `outcome` a second later, at the harness's clock.
 #[must_use]
-pub fn ran(outcome: EffectOutcome) -> (Harness, Config, Instant) {
+pub fn ran(outcome: EffectOutcome) -> (Harness, Config, SystemTime) {
     let config = config_from_watches(&[("w", "/w", true)]);
     let mut harness = idle(&config, ["/w/"]);
     harness.edit(|disk| disk.create("/w/a"));
     harness.conclude("w");
-    let fired_at = harness.now();
+    let fired_at = harness.moment().wall;
     harness.advance(Duration::from_secs(1));
     harness.end_run("w", outcome);
     (harness, config, fired_at)
@@ -744,7 +744,7 @@ pub fn stream_lines() -> Vec<(Value, &'static str)> {
         .collect()
 }
 
-/// `line`, said at the epoch: a line's time is its fan-out's, not its diagnostic's, so no row of
+/// `line`, said at the epoch: a line's time is its step's, not its diagnostic's, so no row of
 /// [`diagnostic_lines`] spells one.
 fn at_the_epoch(mut line: Value) -> Value {
     line["at"] = json!("1970-01-01T00:00:00Z");

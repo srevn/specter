@@ -56,7 +56,7 @@
 //!   send, once the actuator's run is over and before its sink drops: the step's later Effects go
 //!   unsent, its lines are said, and the tick goes on to the gate above, this one or the next.
 
-use super::{EngineDriver, Stop};
+use super::{EngineDriver, Stop, now};
 use specter_engine::Input;
 use specter_sensor::{FsWatcher, Prober};
 use std::ops::ControlFlow;
@@ -66,12 +66,10 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// One pass through the drain order. `Break` where the reactor fails, or where step 6 reads the
     /// actuator's end, with whether the stop was asked: the daemon ends.
     pub(super) fn tick(&mut self) -> ControlFlow<Stop> {
-        let now = Instant::now();
-
         // Compute the block-until timeout. `None` blocks forever (mio honors `None` directly);
         // `Some(ZERO)` polls once non-blockingly so the next iteration's drains run without a
         // spurious wait.
-        let timeout = self.block_timeout(now);
+        let timeout = self.block_timeout(Instant::now());
 
         // Block on mio + drain every ready static Source non-blockingly. `poll_and_drain` partitions
         // the ready set into per-source buckets on [`super::reactor::DrainedTick`]; the listener's
@@ -84,14 +82,16 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 return ControlFlow::Break(Stop::Unasked);
             }
         };
-        // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and every
-        // step downstream is taken at this value.
-        let now = Instant::now();
+        // Read after the block, which may have lasted hours, and once: every step downstream is taken
+        // at this moment, so one time tells a run, its line and a reload.
+        let now = now();
 
         // 0. The listener — first, so that a client whose request came with it is answered in this
         //    very tick (5). Read again once a pause it took has passed.
-        if drained.listener_ready || self.ipc.paused_until().is_some_and(|until| until <= now) {
-            self.ipc.drain_accept(now);
+        if drained.listener_ready
+            || self.ipc.paused_until().is_some_and(|until| until <= now.instant)
+        {
+            self.ipc.drain_accept(now.instant);
         }
 
         // 1. Sensor inputs — the watcher's drain whole, one step, then each walk's answer. Once a
@@ -106,7 +106,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
 
         // 2. What is due — one step takes every burst due at `now`, in the order it fell.
-        if self.engine.next_due().is_some_and(|at| at <= now) {
+        if self.engine.next_due().is_some_and(|at| at <= now.instant) {
             self.step(Input::Due, now);
         }
 

@@ -1,7 +1,7 @@
 //! Engine driver — the bin's main-thread loop, split across focused submodules with the spine here.
 //!
 //! [`EngineDriver`] owns the [`Engine`], the [`Loader`], a [`state::DriverState`] (process-level
-//! facts: start instants + reload counters + socket path), the actuator-coordination channels, the
+//! facts: startup time + reload counters + socket path), the actuator-coordination channels, the
 //! prober, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC sources) and
 //! [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct and its
 //! lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives next to it:
@@ -12,7 +12,7 @@
 //! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; maps a
 //!   `Diagnostic` to tracing, fans diagnostics out to live IPC subscribers via
 //!   [`ipc::Hub::dispatch_to_subscribers`], and performs the config file's own watch's run.
-//! - [`state`] — driver-owned process facts (startup instants, reload counters, socket path) consumed
+//! - [`state`] — driver-owned process facts (startup time, reload counters, socket path) consumed
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
 //!   signal pipe, waker, channel receivers).
@@ -35,11 +35,11 @@ use crate::actuator::ActuatorIO;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
-use specter_engine::{Engine, Input};
+use specter_engine::{Engine, Input, Moment};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WorkerProber};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub(crate) use ipc::Hub;
 pub(crate) use reactor::Reactor;
@@ -77,9 +77,9 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     engine: Engine,
     loader: Loader,
     log_handle: LogHandle,
-    /// Process-level facts (startup instants + reload counters + socket path). Constructed at boot
-    /// via [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge
-    /// method guarantees the counter fields move together. Consumed by the IPC `status` surface.
+    /// Process-level facts (startup time + reload counters + socket path). Constructed at boot via
+    /// [`DriverState::new`] and mutated only through [`DriverState::record_reload`] — the edge method
+    /// guarantees the counter fields move together. Consumed by the IPC `status` surface.
     driver_state: DriverState,
     prober: P,
     actuator_io: ActuatorIO,
@@ -162,14 +162,14 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     }
 
     /// Step the engine to the watches the loader wants.
-    fn step_watches(&mut self, now: Instant) {
+    fn step_watches(&mut self, now: Moment) {
         self.step(Input::Watches(self.loader.wanted()), now);
     }
 
     /// The driver's life: the engine stepped to the watches the loader wants, then a tick at a time
     /// until one stops, and how.
     pub(crate) fn run(&mut self) -> Stop {
-        self.step_watches(Instant::now());
+        self.step_watches(now());
         loop {
             if let ControlFlow::Break(stop) = self.tick() {
                 break stop;
@@ -180,8 +180,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// One signal the reactor read off its pipe: a SIGHUP reloads the config, a first SIGINT or
     /// SIGTERM starts the actuator's stop, and a second within [`crate::signals::HARD_EXIT_WINDOW`]
     /// exits the process ([`resolve_signal`]).
-    fn dispatch_signal(&mut self, signal: i32, now: Instant) {
-        match resolve_signal(signal, now, &mut self.first_termination, &self.actuator_io) {
+    fn dispatch_signal(&mut self, signal: i32, now: Moment) {
+        match resolve_signal(signal, now.instant, &mut self.first_termination, &self.actuator_io) {
             SignalAction::None | SignalAction::Shutdown => {}
             // A refusal is said by the log alone: a signal has no one to answer.
             SignalAction::Reload => {
@@ -190,6 +190,11 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             SignalAction::HardExit => std::process::exit(crate::signals::HARD_EXIT_CODE),
         }
     }
+}
+
+/// Both clocks, read together.
+fn now() -> Moment {
+    Moment { instant: Instant::now(), wall: SystemTime::now() }
 }
 
 /// How the driver's loop ended ([`EngineDriver::run`]).
@@ -283,7 +288,8 @@ mod tests {
 
     use super::WakingSink;
     use super::ipc::hub::MAX_IPC_CONNS;
-    use super::{EngineDriver, Hub, Reactor, Stop};
+    use super::state::LastReload;
+    use super::{EngineDriver, Hub, Reactor, Stop, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
         ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
@@ -292,6 +298,7 @@ mod tests {
     use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
+    use serde_json::Value;
     use specter_actuator::RunWiring;
     use specter_config::{Config, LogArgs, LogConfig};
     use specter_core::testkit::key;
@@ -301,8 +308,12 @@ mod tests {
         ResourceId, SettleSpec, StateLabel, Termination, WatchFailure, WatchId, WatchOutcome,
         WatchParameters, WatchRef, WatchRequest, WatcherEvent,
     };
-    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
-    use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
+    use specter_engine::testkit::{
+        DEFAULT_EVENTS, Harness, SETTLE_SPEC, anchor_request, probe_response,
+    };
+    use specter_engine::{
+        Engine, Input, Moment, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount,
+    };
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher, UNSERVED_STAT};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
@@ -311,7 +322,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     // ============================================================
     // Fixtures + rig
@@ -350,7 +361,7 @@ mod tests {
     /// [`rig_for`] `config`, its watches stepped as [`EngineDriver::run`] steps them first.
     fn rig_started(config: Config, config_path: PathBuf) -> TestRig {
         let mut rig = rig_for(config, config_path);
-        rig.driver.step_watches(Instant::now());
+        rig.driver.step_watches(now());
         rig
     }
 
@@ -553,11 +564,10 @@ settle    = "50ms"
         client
     }
 
-    /// The first `count` lines `stream` carries of the kinds `kinds`, each as its kind and the name
-    /// of the watch it is about, in the order said.
-    fn watch_lines(
+    /// The first `count` lines `stream` carries of the kinds `kinds`, in the order said.
+    fn lines(
         rig: &mut TestRig, stream: &mut UnixStream, kinds: &[&str], count: usize,
-    ) -> Vec<(String, String)> {
+    ) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut bytes = Vec::new();
         let mut said = Vec::new();
@@ -574,16 +584,24 @@ settle    = "50ms"
             }
             while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = bytes.drain(..=end).collect();
-                let value: serde_json::Value =
-                    serde_json::from_slice(&line).expect("a line is JSON");
-                let kind = value["diag"].as_str().expect("a line says its kind");
-                if kinds.contains(&kind) {
-                    let name = value["watch"].as_str().expect("a watch's line names it");
-                    said.push((kind.to_owned(), name.to_owned()));
+                let line: Value = serde_json::from_slice(&line).expect("a line is JSON");
+                if kinds.contains(&line["diag"].as_str().expect("a line says its kind")) {
+                    said.push(line);
                 }
             }
         }
         said
+    }
+
+    /// [`lines`], each as its kind and the name of the watch it is about.
+    fn watch_lines(
+        rig: &mut TestRig, stream: &mut UnixStream, kinds: &[&str], count: usize,
+    ) -> Vec<(String, String)> {
+        let word = |value: &Value| value.as_str().expect("a watch's line names it").to_owned();
+        lines(rig, stream, kinds, count)
+            .iter()
+            .map(|line| (word(&line["diag"]), word(&line["watch"])))
+            .collect()
     }
 
     // ============================================================
@@ -602,7 +620,7 @@ settle    = "50ms"
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
         assert!(rig.driver.first_termination.is_some(), "first SIGINT arms first_termination");
 
         wake_reactor(&rig);
@@ -639,7 +657,7 @@ settle    = "50ms"
             let outcome = harness.disk().probe(read);
             rig.driver.engine = harness.into_engine();
             if stopping {
-                rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+                rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
             }
             rig.prober_sink
                 .send(ProbeResponse { owner, correlation, outcome })
@@ -670,7 +688,7 @@ settle    = "50ms"
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -698,7 +716,7 @@ settle    = "50ms"
         let mut rig = rig_started(config, config_path);
         assert!(rig.driver.engine.watch("build").is_some());
 
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -753,7 +771,7 @@ settle    = "50ms"
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
 
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -776,7 +794,7 @@ settle    = "50ms"
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
-        rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
 
         rig.drop_effect_sink();
 
@@ -1194,7 +1212,7 @@ settle    = "50ms"
             let mut stream = subscribe(&mut rig, None, Vec::new());
             let mut client = ask(&rig, &[WireRequest::Status]);
 
-            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
             let stopped = EffectOutcome::Failed(Termination::Stopped);
             rig.effect_sink()
                 .send(EffectCompletion::new(effect, stopped))
@@ -1260,7 +1278,7 @@ actions = [{{ exec = ["true"] }}]
         /// `text` written over the rig's config file and reloaded, as a SIGHUP reloads it.
         fn reload_to(rig: &mut TestRig, text: &str) {
             std::fs::write(rig.driver.loader.path(), text).expect("write the config");
-            rig.driver.reload(ReloadTrigger::Sighup, Instant::now()).expect("the reload is taken");
+            rig.driver.reload(ReloadTrigger::Sighup, now()).expect("the reload is taken");
         }
 
         /// The watch `name` the rig's engine holds. Panics where it holds none.
@@ -1580,7 +1598,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let held = watch(&rig, "w").id();
 
             std::fs::remove_file(rig.driver.loader.path()).expect("remove the config");
-            let refused = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
+            let refused = rig.driver.reload(ReloadTrigger::Sighup, now());
 
             assert!(refused.is_err(), "the reload is refused: {refused:?}");
             assert_eq!(rig.driver.loader.current_config(), &config, "the config stands");
@@ -1630,11 +1648,11 @@ actions = [{{ exec = ["{exec}"] }}]
             let mut rig = rig_over(["/w/"], &taken, config_path);
             let added = taken + &block("v", "/w", &[]);
             std::fs::write(rig.driver.loader.path(), added).expect("write the config");
-            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
 
             let log = MockLog::default();
             let refused = tracing::subscriber::with_default(log.clone(), || {
-                rig.driver.reload(ReloadTrigger::Sighup, Instant::now())
+                rig.driver.reload(ReloadTrigger::Sighup, now())
             });
 
             assert!(matches!(refused, Err(ReloadRefusal::ShuttingDown)), "got {refused:?}");
@@ -1661,7 +1679,7 @@ actions = [{{ exec = ["{exec}"] }}]
                 let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
                 rig.driver.reactor.watcher_mut().serve("/w", UNSERVED_STAT);
 
-                rig.driver.reload(trigger, Instant::now()).expect("the reload is taken");
+                rig.driver.reload(trigger, now()).expect("the reload is taken");
 
                 assert_eq!(watch(&rig, "w").label(), label, "{trigger:?}");
             }
@@ -1825,7 +1843,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.driver_state.last_reload.is_none());
 
         std::fs::write(&config_path, &text_v2).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, now());
 
         assert_eq!(rig.driver.driver_state.reload_count, 1);
         let last_reload =
@@ -1843,7 +1861,7 @@ actions   = [{{ exec = ["true"] }}]
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
+        let _ = rig.driver.reload(ReloadTrigger::Sighup, now());
 
         assert_eq!(rig.driver.driver_state.reload_count, 0);
         assert!(rig.driver.driver_state.last_reload.is_none());
@@ -1884,7 +1902,7 @@ actions   = [{{ exec = ["true"] }}]
             out.effects.iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
 
-        rig.driver.forward(out, Instant::now());
+        rig.driver.forward(out, now());
 
         let sent: Vec<u64> =
             take_effects(&rig).iter().map(|effect| effect.correlation.as_u64()).collect();
@@ -1908,7 +1926,7 @@ actions   = [{{ exec = ["true"] }}]
         // The actuator's run is over: its side of each channel goes, its sink not yet dropped.
         rig.actuator_side = ActuatorIO::pair().1;
 
-        rig.driver.forward(fired, Instant::now());
+        rig.driver.forward(fired, now());
 
         assert_eq!(
             watch_lines(&mut rig, &mut stream, &["watch_fired"], 1),
@@ -1923,8 +1941,8 @@ actions   = [{{ exec = ["true"] }}]
     /// A rig whose loader took the config file at `config_path`, written `text`, and wants the file's
     /// own watch; its engine a harness's over a disk holding the file, where that watch, on the
     /// loader's own request, read the file, heard an edit and concluded over it. Hands back the rig,
-    /// the step that concluded, whose Effect is the watch's run, and the instant it was taken at.
-    fn rig_at_the_configs_run(config_path: PathBuf, text: &str) -> (TestRig, StepOutput, Instant) {
+    /// the step that concluded, whose Effect is the watch's run, and when it was taken.
+    fn rig_at_the_configs_run(config_path: PathBuf, text: &str) -> (TestRig, StepOutput, Moment) {
         std::fs::write(&config_path, text).expect("write the config");
         let config = Loader::read(&config_path).expect("the config is taken");
         let config_watch = ConfigWatch::resolve(&config_path);
@@ -1939,7 +1957,7 @@ actions   = [{{ exec = ["true"] }}]
         harness.edit(|disk| disk.write(&file, 1));
         let concluded = harness.conclude(CONFIG_WATCH);
         assert_eq!(concluded.effects.len(), 1, "the watch runs");
-        let now = harness.now();
+        let now = harness.moment();
         rig.driver.engine = harness.into_engine();
         (rig, concluded, now)
     }
@@ -1959,10 +1977,10 @@ actions   = [{{ exec = ["true"] }}]
 
         rig.driver.forward(concluded, now);
 
-        let last_reload = rig.driver.driver_state.last_reload.expect("the run reloads");
         assert_eq!(
-            (rig.driver.driver_state.reload_count, last_reload.via),
-            (1, ReloadTrigger::Auto)
+            (rig.driver.driver_state.reload_count, rig.driver.driver_state.last_reload),
+            (1, Some(LastReload { at: now.wall, via: ReloadTrigger::Auto })),
+            "at the step that ran it"
         );
         assert!(take_effects(&rig).is_empty(), "the actuator is handed nothing");
         let config_watch = rig.driver.engine.watch(CONFIG_WATCH).expect("the file's own watch");
@@ -2019,6 +2037,54 @@ actions   = [{{ exec = ["true"] }}]
             watch_lines(&mut rig, &mut stream, &["watch_fired", "run_failed"], 2),
             [("watch_fired", CONFIG_WATCH), ("run_failed", CONFIG_WATCH)]
                 .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
+        );
+    }
+
+    // ============================================================
+    // forward: the time a run and its end are told by
+    // ============================================================
+
+    /// A run and its end are each told by one time, the wall clock's as it came, on its line, on
+    /// `list` and on `show`: the run at eight hours and its command's failure at sixteen, neither
+    /// of which the engine's own clock moves by.
+    #[test]
+    fn a_run_and_its_end_are_each_told_by_one_time_over_a_sleep() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let mut rig =
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
+        let harness = closing(SETTLE_SPEC);
+        let read = harness.request("w");
+        let concludes = probe_response(read, harness.disk().probe(read));
+        let [ran, ended] = [8, 16].map(|hours| Moment {
+            wall: UNIX_EPOCH + Duration::from_hours(hours),
+            ..harness.moment()
+        });
+        rig.driver.engine = harness.into_engine();
+        let mut stream = subscribe(&mut rig, None, Vec::new());
+
+        rig.driver.step(concludes, ran);
+        let effects = take_effects(&rig);
+        let [effect] = &effects[..] else { panic!("w runs once: {effects:?}") };
+        let failure = EffectOutcome::Failed(Termination::Exit { code: 1 });
+        rig.driver.step(Input::EffectComplete(EffectCompletion::new(effect, failure)), ended);
+
+        let said = lines(&mut rig, &mut stream, &["watch_fired", "run_failed"], 2);
+        let [fired, failed] = &said[..] else { panic!("the run and its failure: {said:?}") };
+        let mut client = ipc_connect(&rig);
+        let mut answer = |request| {
+            serde_json::to_value(ipc_round_trip(&mut rig, &mut client, &request))
+                .expect("an answer is JSON")
+        };
+        let list = answer(WireRequest::List);
+        let show = answer(WireRequest::Show { name: CompactString::const_new("w") });
+        let row = &list["rows"][0];
+        assert_eq!(
+            [&fired["at"], &row["last_fired_at"], &show["last_fired_at"]],
+            ["1970-01-01T08:00:00Z"; 3],
+        );
+        assert_eq!(
+            [&failed["at"], &row["last_run"]["at"], &show["last_run"]["at"]],
+            ["1970-01-01T16:00:00Z"; 3],
         );
     }
 
@@ -2189,17 +2255,18 @@ actions   = [{{ exec = ["true"] }}]
         let other = WatchRef { id: key(7), name: "other".into(), minted_by: None };
         let mut out = StepOutput::default();
         out.diagnostics.push(Diagnostic::WatchRebound { watch: other });
-        rig.driver.forward(out, Instant::now());
+        rig.driver.forward(out, now());
         assert_eq!(
             watch_lines(&mut rig, &mut client, &["watch_rebound"], 1),
             [("watch_rebound".to_owned(), "other".to_owned())],
         );
     }
 
-    /// IPC `Reload` routes through the driver-side reload pipeline and records `last_reload_via =
-    /// Ipc`.
+    /// IPC `Reload` routes through the driver-side reload pipeline, and is recorded `via` `Ipc` at
+    /// the time it came: asked of a driver that waits, no earlier than it was asked, however long
+    /// the tick that takes it had been waiting.
     #[test]
-    fn ipc_reload_via_pipeline_records_ipc_trigger() {
+    fn ipc_reload_is_recorded_by_its_trigger_and_when_it_came() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         std::fs::write(&config_path, "").expect("write empty config");
@@ -2207,13 +2274,25 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
-        let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+        let asked_at = std::thread::scope(|scope| {
+            let asks = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                let asked_at = SystemTime::now();
+                write_request(&mut client, &WireRequest::Reload);
+                asked_at
+            });
+            while rig.driver.driver_state.reload_count == 0 {
+                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            }
+            asks.join().expect("the client asks")
+        });
 
-        assert_eq!(rig.driver.driver_state.reload_count, 1);
-        let last_reload =
+        let reply = run_until_response(&mut rig, &mut client);
+        assert!(matches!(reply, Some(ResponsePayload::Ok)), "got {reply:?}");
+        let LastReload { at, via } =
             rig.driver.driver_state.last_reload.expect("IPC reload populated the pair");
-        assert_eq!(last_reload.via, ReloadTrigger::Ipc);
+        assert_eq!((rig.driver.driver_state.reload_count, via), (1, ReloadTrigger::Ipc));
+        assert!(at >= asked_at, "told {at:?}, asked {asked_at:?}");
     }
 
     /// IPC `Reload` of a config the loader refuses answers why, as the loader says it, and leaves
@@ -2539,7 +2618,7 @@ actions = [{ exec = ["true"] }]
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -2831,7 +2910,7 @@ actions = [{ exec = ["true"] }]
         assert_eq!(fired.effects.len(), 1, "the watch fires");
         let fired_at = harness.now();
         rig.driver.engine = harness.into_engine();
-        rig.driver.forward(fired, Instant::now());
+        rig.driver.forward(fired, now());
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 

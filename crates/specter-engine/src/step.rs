@@ -1,12 +1,24 @@
-//! A step: one as it is taken, with what it owes before it ends ([`Step`]), and what it hands on
-//! ([`StepOutput`]), what it asks of the prober among it ([`ProbeOp`]).
+//! A step: when it is taken ([`Moment`]), one as it is taken, with what it owes before it ends
+//! ([`Step`]), and what it hands on ([`StepOutput`]), what it asks of the prober among it
+//! ([`ProbeOp`]).
 
 use crate::tree::ClaimKey;
 use crate::watch::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ProbeRequest, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
+
+/// When a step is taken, by both clocks: what falls due is asked of `instant`, and what an operator
+/// is told of the past is `wall`'s, stamped as it happens ([`crate::FireHistory`]).
+///
+/// Neither is worked out from the other: the wall clock is set and steered, and runs on over a sleep
+/// the other may stand through. So no step decides by it.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    pub instant: Instant,
+    pub wall: SystemTime,
+}
 
 /// What a step hands on: the reads it sends and cancels, the Effects it runs and the lines it says.
 /// A consumer takes it apart by every field's name, so that a stream added is a compile error there.
@@ -39,8 +51,8 @@ impl ProbeOp {
     }
 }
 
-/// One step as it is taken: the instant it is stepped at, what it owes before it ends, and what it
-/// hands on, which its own methods alone write.
+/// One step as it is taken: when, what it owes before it ends, and what it hands on, which its own
+/// methods alone write.
 ///
 /// What it owes is levels, each raised wherever it is caused, however often, and settled in one
 /// place: the round puts the asks and has the watches sent down their paths look
@@ -48,7 +60,7 @@ impl ProbeOp {
 /// ([`crate::Engine::step`]).
 #[derive(Debug)]
 pub(crate) struct Step {
-    pub(crate) now: Instant,
+    pub(crate) now: Moment,
     /// Who says what the round finds, to a claim that did not ask for it
     /// ([`crate::Engine::tell_news`]): an event, in the step of a drain, for nothing else leads that
     /// round anywhere; a bind another claim asked for, or none, in any other.
@@ -73,7 +85,7 @@ pub(crate) struct Step {
 impl Step {
     /// A step at `now` that owes nothing yet, and hands on nothing.
     #[must_use]
-    pub(crate) fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Moment) -> Self {
         Self {
             now,
             origin: NoteOrigin::Other,
@@ -123,6 +135,7 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::moment;
     use specter_core::testkit::{anchor_file_request, key};
     use std::path::Path;
 
@@ -130,7 +143,7 @@ mod tests {
     #[test]
     fn push_probe_op_replaces_prior_op_for_same_owner() {
         let watch = key(1);
-        let mut step = Step::new(Instant::now());
+        let mut step = Step::new(moment(Instant::now()));
         step.push_probe_op(ProbeOp::Probe {
             request: anchor_file_request(watch, Path::new("/y"), 7),
         });
@@ -149,7 +162,7 @@ mod tests {
     fn push_probe_op_keeps_distinct_owners() {
         let watch1 = key(1);
         let watch2 = key(2);
-        let mut step = Step::new(Instant::now());
+        let mut step = Step::new(moment(Instant::now()));
         step.push_probe_op(ProbeOp::Cancel { owner: watch2 });
         step.push_probe_op(ProbeOp::Probe {
             request: anchor_file_request(watch1, Path::new("/y"), 7),

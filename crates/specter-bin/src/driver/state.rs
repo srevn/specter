@@ -4,11 +4,8 @@
 //! The struct collects load-bearing process metadata that has no natural home on `Engine`, `Loader`,
 //! or any channel bundle:
 //!
-//! - **Start instants** (`start_instant`, `start_wall`) — captured once at [`DriverState::new`],
-//!   invariant for the process lifetime. `start_instant` is monotonic (`Instant`) for
-//!   elapsed-since-boot arithmetic; `start_wall` is wall-clock (`SystemTime`) for operator-meaningful
-//!   boot display. Both are sampled inside the constructor so wall and monotonic agree to within
-//!   their own nanosecond resolution.
+//! - **Start** (`start_wall`) — wall-clock (`SystemTime`), captured once at [`DriverState::new`],
+//!   invariant for the process lifetime: the boot display, and what the uptime is counted from.
 //! - **Reload counter** (`reload_count`) — bumped by [`DriverState::record_reload`] at each reload
 //!   the loader took, an unchanged file's too; a refused one is never counted.
 //! - **Most-recent reload attribution** (`last_reload`) — wall-clock and trigger lifted into a single
@@ -19,10 +16,9 @@
 //!   operators see the exact path the listener is serving.
 //!
 //! **Sole writer:** [`DriverState::record_reload`]. The counter and the [`LastReload`] pair move
-//! together as one observable transition; the edge method captures the wall-clock internally rather
-//! than taking it as a parameter. The [`LastReload`] sum type makes the "both attribution fields
-//! present together" invariant structural rather than a convention enforced across two `Option`
-//! fields.
+//! together as one observable transition. The [`LastReload`] sum type makes the "both attribution
+//! fields present together" invariant structural rather than a convention enforced across two
+//! `Option` fields.
 //!
 //! # Visibility
 //!
@@ -35,16 +31,13 @@
 use crate::ipc::protocol::{ReloadTrigger, WireLastReload};
 use crate::ipc::wire::WireTime;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 /// Driver-owned process facts. See module rustdoc.
 #[derive(Debug)]
 pub(crate) struct DriverState {
-    /// Monotonic startup instant — `Instant::now()` at [`Self::new`]. Elapsed-since-boot arithmetic
-    /// reads off this.
-    pub(crate) start_instant: Instant,
-    /// Wall-clock startup time — `SystemTime::now()` at [`Self::new`]. Operator-meaningful boot
-    /// display reads off this; sampled at the same physical moment as `start_instant`.
+    /// Wall-clock startup time — `SystemTime::now()` at [`Self::new`]. The operator-meaningful boot
+    /// display reads off this, and the uptime is counted from it.
     pub(crate) start_wall: SystemTime,
     /// Successful-reload counter. Bumped by [`Self::record_reload`] — covers SIGHUP, a run of the
     /// config file's own watch, and IPC reload. Parse-fail does NOT bump (the helper short-circuits
@@ -62,28 +55,20 @@ pub(crate) struct DriverState {
 }
 
 impl DriverState {
-    /// Construct at process boot. Captures `start_instant` / `start_wall` from a single physical
-    /// moment — both `now()` calls happen in this constructor, so the wall-clock and the monotonic
-    /// instant agree to within their own nanosecond resolution. Reload counters initialise to a
+    /// Construct at process boot, `start_wall` read here. Reload counters initialise to a
     /// fresh-process zero state. `socket_path` is the path the IPC server is bound to (resolved by
     /// `app::try_run` and threaded through `EngineDriver::new`).
     pub(crate) fn new(socket_path: PathBuf) -> Self {
-        Self {
-            start_instant: Instant::now(),
-            start_wall: SystemTime::now(),
-            reload_count: 0,
-            last_reload: None,
-            socket_path,
-        }
+        Self { start_wall: SystemTime::now(), reload_count: 0, last_reload: None, socket_path }
     }
 
     /// Record a reload the loader took — counter + attribution move together. Bumps
     /// [`Self::reload_count`] (with `saturating_add` guarding the practically-unreachable
-    /// `u64`-overflow case) and stamps [`Self::last_reload`] with the wall-clock at *this call* plus
-    /// the caller's `trigger`, packed as one [`LastReload`]. A refused reload never reaches it.
-    pub(crate) fn record_reload(&mut self, trigger: ReloadTrigger) {
+    /// `u64`-overflow case) and stamps [`Self::last_reload`] with `at` plus the caller's `trigger`,
+    /// packed as one [`LastReload`]. A refused reload never reaches it.
+    pub(crate) const fn record_reload(&mut self, trigger: ReloadTrigger, at: SystemTime) {
         self.reload_count = self.reload_count.saturating_add(1);
-        self.last_reload = Some(LastReload { at: SystemTime::now(), via: trigger });
+        self.last_reload = Some(LastReload { at, via: trigger });
     }
 }
 
@@ -94,8 +79,7 @@ impl DriverState {
 /// wire-side mirror [`WireLastReload`] keeps the JSON shape flat via `#[serde(flatten)]`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LastReload {
-    /// Wall-clock at the reload-record call site. Sampled with `SystemTime::now()` inside
-    /// [`DriverState::record_reload`].
+    /// When it was taken, by the wall clock.
     pub(crate) at: SystemTime,
     /// What drove this reload. See [`ReloadTrigger`].
     pub(crate) via: ReloadTrigger,

@@ -14,7 +14,7 @@ use specter_core::{
 };
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// What a step lends the watch whose turn it is, beside its state: what of the watch no turn moves,
 /// and what the watch may read and ask of the step.
@@ -73,7 +73,13 @@ impl<'s> Turn<'s> {
     /// The instant the step is taken at.
     #[must_use]
     pub(super) const fn now(&self) -> Instant {
-        self.step.now
+        self.step.now.instant
+    }
+
+    /// The wall clock's time as the step is taken, to stamp what the operator is told of.
+    #[must_use]
+    pub(super) const fn wall(&self) -> SystemTime {
+        self.step.now.wall
     }
 
     /// What the watch's bursts are timed by.
@@ -237,7 +243,7 @@ impl<'s> Turn<'s> {
         let view = held.view_dir();
         let (root, obligation) = walk(view, &self.seat.path, read)?;
         let prior = view.and_then(|view| listing_at(view, root.segments())).cloned();
-        let walk = Walk { correlation: self.correlations.next(), root, sent: self.step.now };
+        let walk = Walk { correlation: self.correlations.next(), root, sent: self.now() };
         self.step.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest {
                 owner: self.id,

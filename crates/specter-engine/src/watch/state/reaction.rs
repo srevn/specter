@@ -6,7 +6,7 @@ use crate::watch::state::burst::RunEnd;
 use specter_core::{AbsorbMode, ClassSet, ScanConfig, SettleSpec, SubtreeScan};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What a dynamic watch's own bursts, its walk's, are timed by.
 ///
@@ -68,17 +68,17 @@ impl SpawnState {
         self.suppressed_count
     }
 
-    /// A fire emitted `count` Effects at `now`: [`FireHistory::fire_count`] bumped by `count`,
+    /// A fire emitted `count` Effects at `at`: [`FireHistory::fire_count`] bumped by `count`,
     /// saturating, and [`FireHistory::last_fired_at`] stamped. `count` is a subtree run's `1`, or a
     /// per-file run's files.
-    pub(in crate::watch) fn record_fired(&mut self, count: NonZeroU32, now: Instant) {
+    pub(in crate::watch) fn record_fired(&mut self, count: NonZeroU32, at: SystemTime) {
         self.history.fire_count = self.history.fire_count.saturating_add(u64::from(count.get()));
-        self.history.last_fired_at = Some(now);
+        self.history.last_fired_at = Some(at);
     }
 
-    /// A run ended as `end` at `now`: [`FireHistory::last_run`].
-    pub(in crate::watch) const fn record_ended(&mut self, end: RunEnd, now: Instant) {
-        self.history.last_run = Some((now, end));
+    /// A run ended as `end` at `at`: [`FireHistory::last_run`].
+    pub(in crate::watch) const fn record_ended(&mut self, end: RunEnd, at: SystemTime) {
+        self.history.last_run = Some((at, end));
     }
 
     /// Arm the window, or re-arm it: last writer wins, over its mode and its expiry alike.
@@ -109,14 +109,14 @@ impl SpawnState {
 /// both.
 #[derive(Debug, Default)]
 pub struct FireHistory {
-    /// The engine's instant of the watch's last Effect emission; `None` until the first.
-    pub last_fired_at: Option<Instant>,
+    /// When the watch last emitted an Effect, by the wall clock; `None` until the first.
+    pub last_fired_at: Option<SystemTime>,
     /// Cumulative Effect emissions across the watch's lifetime — `SubtreeRoot` increments by 1 per
     /// fire, `PerStableFile` by the per-file count of the emission pass. Saturating.
     pub fire_count: u64,
-    /// How the watch's last run ended, at the engine instant its last command completed; `None` until
-    /// a first run has ended. Older than [`Self::last_fired_at`] while a run is in flight.
-    pub last_run: Option<(Instant, RunEnd)>,
+    /// How the watch's last run ended, and when its last command completed, by the wall clock; `None`
+    /// until a first run has ended. While a run is in flight it is the one before's.
+    pub last_run: Option<(SystemTime, RunEnd)>,
 }
 
 /// Operator `absorb` window — the per-watch record of intent that *outlives* individual bursts (a
@@ -205,14 +205,14 @@ impl MintState {
 mod tests {
     use super::{AbsorbMode, MintNarration, MintState, SpawnState};
     use std::num::NonZeroU32;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     /// `record_fired` accumulates per-pass counts into `fire_count` and stamps `last_fired_at` with
-    /// the supplied instant.
+    /// the supplied time.
     #[test]
     fn record_fired_bumps_count_and_stamps_last_fired() {
         let mut state = SpawnState::default();
-        let t0 = Instant::now();
+        let t0 = SystemTime::UNIX_EPOCH;
         state.record_fired(NonZeroU32::MIN, t0);
         assert_eq!(state.history().fire_count, 1, "first fire bumps count by 1");
         assert_eq!(state.history().last_fired_at, Some(t0), "first fire stamps timestamp");

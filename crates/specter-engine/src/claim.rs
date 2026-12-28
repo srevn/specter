@@ -283,7 +283,7 @@ mod tests {
     /// send it never leaves, which the step's probe ops alone show.
     mod round {
         use crate::input::Input;
-        use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, watches};
+        use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, moment, watches};
         use crate::{Engine, ProbeOp};
         use specter_core::testkit::DiskWatcher;
         use specter_core::{
@@ -374,7 +374,7 @@ mod tests {
                     let wanted = watches([anchor_request("a", &format!("{dir}/a"))]);
                     let now = Instant::now();
 
-                    let _ = engine.step(wanted, now, &mut watcher);
+                    let _ = engine.step(wanted, moment(now), &mut watcher);
 
                     let (looks, asks) = (watcher.watcher.looks(), watcher.watcher.asks());
                     let (batches, asked, rests) = match moves {
@@ -405,12 +405,16 @@ mod tests {
             let mut engine = Engine::new();
             let now = Instant::now();
             let first = anchor_request("p", "/w/a");
-            let _ = engine.step(watches([first.clone()]), now, &mut watcher);
+            let _ = engine.step(watches([first.clone()]), moment(now), &mut watcher);
             assert_eq!(watcher.watcher.looks(), ["/w", "/w/a", "/w", "/w/a"]);
             assert_eq!(watcher.watcher.asks(), ["/w/a", "/w", "/w/a"]);
             let (looked, asked) = (watcher.watcher.looks().len(), watcher.watcher.asks().len());
 
-            let _ = engine.step(watches([first, anchor_request("q", "/w/a")]), now, &mut watcher);
+            let _ = engine.step(
+                watches([first, anchor_request("q", "/w/a")]),
+                moment(now),
+                &mut watcher,
+            );
 
             assert_eq!(watcher.watcher.looks()[looked..], ["/w", "/w/a"]);
             assert_eq!(watcher.watcher.asks()[asked..], ["/w/a"]);
@@ -433,13 +437,13 @@ mod tests {
             };
             let mut engine = Engine::new();
             let now = Instant::now();
-            let _ = engine.step(watches([anchor_request("a", "/w/a")]), now, &mut watcher);
+            let _ = engine.step(watches([anchor_request("a", "/w/a")]), moment(now), &mut watcher);
             assert_eq!(engine.watch("a").expect("attached").label(), StateLabel::Verifying);
             watcher.moves = usize::MAX;
             let asked = watcher.watcher.asks().len();
 
             let overflow = Input::WatcherEvents(vec![watcher.watcher.overflow()]);
-            let _ = engine.step(overflow, now, &mut watcher);
+            let _ = engine.step(overflow, moment(now), &mut watcher);
 
             assert_eq!(watcher.watcher.asks()[asked..], ["/w", "/w/a"]);
             assert_eq!(engine.watch("a").expect("attached").state(now), waiting("a", "/w"));
@@ -460,12 +464,12 @@ mod tests {
             let mut engine = Engine::new();
             let now = Instant::now();
             let wanted = watches([anchor_request("n", "/v"), anchor_request("x", "/v/x")]);
-            let _ = engine.step(wanted, now, &mut watcher);
+            let _ = engine.step(wanted, moment(now), &mut watcher);
             watcher.moves = usize::MAX;
             let asked = watcher.watcher.asks().len();
 
             let overflow = Input::WatcherEvents(vec![watcher.watcher.overflow()]);
-            let _ = engine.step(overflow, now, &mut watcher);
+            let _ = engine.step(overflow, moment(now), &mut watcher);
 
             assert_eq!(watcher.watcher.asks()[asked..], ["/", "/v", "/v/x"]);
             assert_eq!(engine.watch("n").expect("attached").label(), StateLabel::Verifying);

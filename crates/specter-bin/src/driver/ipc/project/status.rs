@@ -8,18 +8,20 @@ use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastReload};
 use crate::ipc::wire::WireTime;
 use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
 use specter_core::{LossyPath, StateAccount};
-use specter_engine::{Engine, ReactionAccount};
+use specter_engine::{Engine, Moment, ReactionAccount};
 use specter_sensor::WatchCount;
 use std::time::Instant;
 
-/// Project the engine and the driver's state into a [`StatusResponse`], its uptime read at `now`,
-/// the instant the request is answered.
+/// Project the engine and the driver's state into a [`StatusResponse`], its uptime counted to `now`,
+/// when the request is answered.
 pub(crate) fn status(
     engine: &Engine, driver_state: &DriverState, loader: &Loader, kernel_watches: WatchCount,
-    now: Instant,
+    now: Moment,
 ) -> StatusResponse {
     StatusResponse {
-        uptime_secs: now.saturating_duration_since(driver_state.start_instant).as_secs(),
+        // By the clock the start is told by, so that the two add up: zero where it was set back past
+        // the start.
+        uptime_secs: now.wall.duration_since(driver_state.start_wall).unwrap_or_default().as_secs(),
         start_wall: WireTime::from(driver_state.start_wall),
         reload_count: driver_state.reload_count,
         last_reload: driver_state.last_reload.map(WireLastReload::from),
@@ -33,7 +35,7 @@ pub(crate) fn status(
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
         config_path: LossyPath::from(loader.path()),
-        config_watch: config_watch(engine, loader, now),
+        config_watch: config_watch(engine, loader, now.instant),
         socket_path: LossyPath::from(driver_state.socket_path.as_path()),
     }
 }
@@ -75,19 +77,20 @@ fn config_watch(engine: &Engine, loader: &Loader, now: Instant) -> WireConfigWat
 #[cfg(test)]
 mod tests {
     use super::status;
-    use crate::driver::DriverState;
-    use crate::ipc::protocol::{ReloadTrigger, WireConfigWatch};
+    use crate::driver::{DriverState, now};
+    use crate::ipc::protocol::{ReloadTrigger, WireConfigWatch, WireLastReload};
+    use crate::ipc::wire::WireTime;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state};
     use specter_config::Config;
     use specter_core::{LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
     use specter_engine::testkit::{Harness, anchor_request};
-    use specter_engine::{Engine, Input};
+    use specter_engine::{Engine, Input, Moment};
     use specter_sensor::WatchCount;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, UNIX_EPOCH};
 
     /// What a watcher that holds no watch and keeps no share says.
     const NONE_HELD: WatchCount = WatchCount { held: 0, share: None };
@@ -98,7 +101,7 @@ mod tests {
         let driver_state = fresh_state();
         let loader = fresh_loader(Config::from_str("").expect("empty config parses"));
 
-        let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
+        let response = status(&engine, &driver_state, &loader, NONE_HELD, now());
 
         assert_eq!(response.reload_count, 0);
         assert!(
@@ -123,46 +126,49 @@ mod tests {
             &fresh_state(),
             &fresh_loader(Config::from_str("").expect("empty config parses")),
             held,
-            Instant::now(),
+            now(),
         );
         assert_eq!((response.kernel_watch_held, response.kernel_watch_share), (205, Some(16_349)));
     }
 
+    /// The uptime is what the wall clock went by since the start, which is told by it: none where
+    /// it was set back past the start.
     #[test]
-    fn status_uptime_is_the_seconds_since_the_start() {
+    fn status_uptime_is_counted_by_the_clock_the_start_is_told_by() {
         let driver_state = fresh_state();
-        let response = status(
-            &Engine::new(),
-            &driver_state,
-            &fresh_loader(Config::from_str("").expect("empty config parses")),
-            NONE_HELD,
-            driver_state.start_instant + Duration::from_secs(90),
-        );
-        assert_eq!(response.uptime_secs, 90);
+        let loader = fresh_loader(Config::from_str("").expect("empty config parses"));
+        for (wall, uptime_secs) in
+            [(driver_state.start_wall + Duration::from_secs(90), 90), (UNIX_EPOCH, 0)]
+        {
+            let asked = Moment { wall, ..now() };
+            let response = status(&Engine::new(), &driver_state, &loader, NONE_HELD, asked);
+            assert_eq!(response.uptime_secs, uptime_secs, "{wall:?}");
+        }
     }
 
     #[test]
     fn status_post_reload_carries_attribution() {
         let engine = Engine::new();
         let mut driver_state = fresh_state();
-        driver_state.record_reload(ReloadTrigger::Sighup);
+        driver_state.record_reload(ReloadTrigger::Sighup, UNIX_EPOCH);
         let loader = fresh_loader(Config::from_str("").expect("empty config parses"));
 
-        let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
+        let response = status(&engine, &driver_state, &loader, NONE_HELD, now());
 
         assert_eq!(response.reload_count, 1);
-        let last_reload = response.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, ReloadTrigger::Sighup);
+        let last_reload =
+            WireLastReload { at: WireTime::from(UNIX_EPOCH), via: ReloadTrigger::Sighup };
+        assert_eq!(response.last_reload, Some(last_reload));
     }
 
     #[test]
     fn status_post_ipc_reload_carries_ipc_trigger() {
         let engine = Engine::new();
         let mut driver_state = fresh_state();
-        driver_state.record_reload(ReloadTrigger::Ipc);
+        driver_state.record_reload(ReloadTrigger::Ipc, UNIX_EPOCH);
         let loader = fresh_loader(Config::from_str("").expect("empty config parses"));
 
-        let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
+        let response = status(&engine, &driver_state, &loader, NONE_HELD, now());
         let last_reload = response.last_reload.expect("record_reload populated the pair");
         assert_eq!(last_reload.via, ReloadTrigger::Ipc);
     }
@@ -176,7 +182,7 @@ mod tests {
         loader.disable("foo".into());
         loader.disable("bar".into());
 
-        let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
+        let response = status(&engine, &driver_state, &loader, NONE_HELD, now());
         assert_eq!(response.watch_disabled_runtime, 2);
     }
 
@@ -189,7 +195,7 @@ mod tests {
             ("on_one", "/tmp", true),
         ]));
 
-        let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
+        let response = status(&engine, &driver_state, &loader, NONE_HELD, now());
         assert_eq!(response.watch_disabled_toml, 1, "one TOML-disabled watch");
     }
 
@@ -205,13 +211,8 @@ mod tests {
         ]);
         let harness = attached(&config);
 
-        let response = status(
-            harness.engine(),
-            &fresh_state(),
-            &fresh_loader(config),
-            NONE_HELD,
-            Instant::now(),
-        );
+        let response =
+            status(harness.engine(), &fresh_state(), &fresh_loader(config), NONE_HELD, now());
         assert_eq!(response.discovery_attached, 2, "one per template");
         assert_eq!(response.attached_count, 3, "templates count among the attached too");
     }
@@ -225,7 +226,7 @@ mod tests {
             Loader::new("/etc/specter.toml".into(), config, config_watch)
         };
         let config_watch = |engine: &Engine, loader: &Loader| {
-            status(engine, &fresh_state(), loader, NONE_HELD, Instant::now()).config_watch
+            status(engine, &fresh_state(), loader, NONE_HELD, now()).config_watch
         };
         let etc = || LossyPath::from(Path::new("/etc"));
         assert_eq!(config_watch(&Engine::new(), &loader(ConfigWatch::Off)), WireConfigWatch::Off);
@@ -265,7 +266,7 @@ mod tests {
         let driver_state = DriverState::new(PathBuf::from("/run/user/1000/custom.sock"));
         let loader = fresh_loader(Config::from_str("").expect("empty config parses"));
 
-        let response = status(&engine, &driver_state, &loader, NONE_HELD, Instant::now());
+        let response = status(&engine, &driver_state, &loader, NONE_HELD, now());
         assert_eq!(response.socket_path, LossyPath::from(Path::new("/run/user/1000/custom.sock")));
     }
 }

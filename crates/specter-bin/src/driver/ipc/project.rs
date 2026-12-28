@@ -1,7 +1,7 @@
 //! Free-function projections of engine + driver state into
 //! [`ResponsePayload`](crate::ipc::protocol::ResponsePayload)-bound carriers: what an operator's
-//! watch says of itself ([`watch`], [`watches`]), with what the engine cannot say — an instant on
-//! the wall clock, and what it runs in the config's keys.
+//! watch says of itself ([`watch`], [`watches`]), with what the engine cannot say — a time as the
+//! wire writes it, and what it runs in the config's keys.
 //!
 //! Pure functions: each carrier owns what it holds, written to a client after the borrow ends. No
 //! I/O, no `Arc<Mutex>`, no engine mutation.
@@ -20,11 +20,10 @@ pub(super) use list::list;
 pub(super) use show::show;
 pub(super) use status::status;
 
-use std::time::Instant;
+use std::time::SystemTime;
 
 use specter_engine::{Engine, RunEnd, WatchAccount};
 
-use crate::driver::DriverState;
 use crate::ipc::protocol::WireLastRun;
 use crate::ipc::wire::WireTime;
 use crate::loader::CONFIG_WATCH;
@@ -42,32 +41,9 @@ pub(super) fn watches(engine: &Engine) -> impl Iterator<Item = WatchAccount<'_>>
     engine.watches().filter(|watch| watch.name() != CONFIG_WATCH)
 }
 
-/// Project an engine-monotonic [`Instant`] onto the wire's wall clock through the driver's startup
-/// anchor pair.
-///
-/// `Instant` is monotonic and not directly displayable; the wire emits RFC3339 strings. The anchor
-/// pair (`start_wall`, `start_instant`) is captured atomically in [`DriverState::new`], so the
-/// projection agrees with the operator's wall clock at boot.
-///
-/// `at < start_instant` is structurally impossible (the engine records fires after the driver
-/// starts); `saturating_duration_since` guards the type-system corner anyway.
-///
-/// `start_wall + duration` overflow is unreachable in any realistic operating window (`i64::MAX`
-/// seconds past the epoch); no guard.
-pub(super) fn project_wall(driver_state: &DriverState, at: Instant) -> WireTime {
-    WireTime::from(
-        driver_state.start_wall + at.saturating_duration_since(driver_state.start_instant),
-    )
-}
-
-/// Project how a watch's last run ended, at `at` ([`specter_engine::FireHistory::last_run`]), onto
-/// the wire: the `list` row's and the `show` detail block's `last_run`.
-pub(super) fn project_last_run(
-    driver_state: &DriverState, (at, end): (Instant, RunEnd),
-) -> WireLastRun {
-    WireLastRun {
-        at: project_wall(driver_state, at),
-        commands: end.commands,
-        failures: end.failures,
+/// A watch's last run ([`specter_engine::FireHistory::last_run`]) as an answer tells it.
+impl From<(SystemTime, RunEnd)> for WireLastRun {
+    fn from((at, RunEnd { commands, failures }): (SystemTime, RunEnd)) -> Self {
+        Self { at: WireTime::from(at), commands, failures }
     }
 }

@@ -13,14 +13,14 @@ use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use crate::loader::CONFIG_WATCH;
 use specter_core::{Diagnostic, EffectCompletion, EffectOutcome, Termination};
-use specter_engine::{Input, ProbeOp, StepOutput};
+use specter_engine::{Input, Moment, ProbeOp, StepOutput};
 use specter_sensor::{FsWatcher, Prober};
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Step `input` at `now`, lent the watcher the driver thread owns — no channel between them
     /// ([`specter_engine::Engine::step`]) — and hand on what the step hands back ([`Self::forward`]).
-    pub(super) fn step(&mut self, input: Input, now: Instant) {
+    pub(super) fn step(&mut self, input: Input, now: Moment) {
         let out = self.engine.step(input, now, self.reactor.watcher_mut());
         self.forward(out, now);
     }
@@ -44,10 +44,10 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// once more by the run, which moves no watch. The channel has no bound
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops: it fails
     /// only once the actuator's run is over.
-    pub(super) fn forward(&mut self, out: StepOutput, now: Instant) {
+    pub(super) fn forward(&mut self, out: StepOutput, now: Moment) {
         let StepOutput { probe_ops, effects, diagnostics } = out;
 
-        self.forward_diagnostics(&diagnostics);
+        self.forward_diagnostics(&diagnostics, now.wall);
 
         for op in probe_ops.into_values() {
             match op {
@@ -85,27 +85,25 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// **Nothing is built for the log.** The log formats a diagnostic only where it takes its level;
     /// the stream lends each to one line, serialized once for the subscribers that take it.
     ///
-    /// **One time a call.** The wall clock is read and rendered once: every line of one engine
-    /// emission carries the same `at`, a clone of one `Arc<str>`, whatever each subscriber's delivery
-    /// cadence. A slow client cannot rewrite history; a fast client cannot observe a slower client's
-    /// `at`.
+    /// **One time a step**: `at`, by which the engine stamps what the step's runs leave, so `tail`,
+    /// `list` and `show` tell a run by one time. It is rendered once: every line carries a clone of
+    /// one `Arc<str>`, whatever each subscriber's delivery cadence.
     ///
     /// **Empty-slice short-circuit.** Most ticks emit zero diagnostics; the early return keeps the
-    /// [`SystemTime::now`] syscall and the time's rendering off the common path.
+    /// conn-map walk and the time's rendering off the common path.
     ///
     /// **Subscriber-empty short-circuit.** When no operator is subscribed
-    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), the stream has no time: the clock is
-    /// not read, and no line is built nor dispatched. For a `StepOutput` carrying N diagnostics on
-    /// a quiet daemon this collapses to N tracing emits plus one conn-map walk, rather than N walks
-    /// of the dispatch.
-    fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
+    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), no time is rendered, and no line is
+    /// built nor dispatched. For a `StepOutput` carrying N diagnostics on a quiet daemon this
+    /// collapses to N tracing emits plus one conn-map walk, rather than N walks of the dispatch.
+    fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic], at: SystemTime) {
         if diagnostics.is_empty() {
             return;
         }
-        let stream_at = self.ipc.has_any_subscriber().then(|| WireTime::from(SystemTime::now()));
+        let at = self.ipc.has_any_subscriber().then(|| WireTime::from(at));
         for diagnostic in diagnostics {
             log(diagnostic);
-            if let Some(at) = &stream_at {
+            if let Some(at) = &at {
                 self.ipc.dispatch_to_subscribers(&WireLine::new(at.clone(), diagnostic));
             }
         }

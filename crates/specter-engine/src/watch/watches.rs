@@ -427,7 +427,7 @@ mod tests {
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Instant, SystemTime};
 
     /// A Tree holding `/` and the slot `name` beneath it.
     fn tree_with(name: &str) -> (Tree, ResourceId) {
@@ -817,10 +817,10 @@ mod tests {
         state.history()
     }
 
-    /// `watch`, one that runs, ran `count` Effects at `now`.
-    fn record_fired(watches: &mut Watches, watch: WatchId, count: NonZeroU32, now: Instant) {
+    /// `watch`, one that runs, ran `count` Effects at `at`.
+    fn record_fired(watches: &mut Watches, watch: WatchId, count: NonZeroU32, at: SystemTime) {
         watches.lend(watch, |watch, _| match &mut watch.state.reaction {
-            Reaction::Spawn(state) => state.record_fired(count, now),
+            Reaction::Spawn(state) => state.record_fired(count, at),
             Reaction::Mint { .. } => panic!("a watch that runs"),
         });
     }
@@ -833,7 +833,7 @@ mod tests {
         let resource = tree.ensure_root();
         let mut watches = Watches::default();
         let watch = watches.insert(&mut tree, declared("w", resource));
-        let fired_at = Instant::now();
+        let fired_at = SystemTime::UNIX_EPOCH;
         record_fired(&mut watches, watch, NonZeroU32::new(7).expect("seven"), fired_at);
 
         let actions = anchor_request("w", "/w").parameters.spawn.actions;
@@ -884,7 +884,7 @@ mod tests {
         let other_a = watches.insert(&mut tree, minted(&watches, other, at_a, "/srv/a"));
         let op = watches.insert(&mut tree, declared("op", resource));
         let beside = [other_a, op];
-        record_fired(&mut watches, a, NonZeroU32::MIN, Instant::now());
+        record_fired(&mut watches, a, NonZeroU32::MIN, SystemTime::UNIX_EPOCH);
         // Whether `disc` makes a line it makes once: now, where it has not.
         let makes_its_line = |watches: &mut Watches| {
             watches.lend(disc, |watch, _| match &mut watch.state.reaction {

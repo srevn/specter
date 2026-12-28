@@ -215,7 +215,7 @@ mod tests {
     use super::Commit;
     use crate::Engine;
     use crate::step::Step;
-    use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
+    use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks, moment};
     use crate::tree::ClaimKey;
     use crate::watch::state::{HeldAnchor, PathSet, TreeSnapshot};
     use smallvec::smallvec;
@@ -237,7 +237,7 @@ mod tests {
 
     /// `watch` holds `answer`, a first read's, as its view ([`HeldAnchor::hold_view`]): the step.
     fn hold(engine: &mut Engine, watch: WatchId, answer: TreeSnapshot) -> Step {
-        let mut step = Step::new(Instant::now());
+        let mut step = Step::new(moment(Instant::now()));
         engine.lend(watch, &mut step, |state, turn| {
             state.held_mut().expect("it holds its anchor").hold_view(answer, turn);
         });
@@ -249,7 +249,7 @@ mod tests {
     fn commit(
         engine: &mut Engine, watch: WatchId, root: &str, answer: &TreeSnapshot,
     ) -> (Option<Commit>, Step) {
-        let mut step = Step::new(Instant::now());
+        let mut step = Step::new(moment(Instant::now()));
         let commit = engine
             .lend(watch, &mut step, |state, turn| {
                 let held = state.held_mut().expect("it holds its anchor");

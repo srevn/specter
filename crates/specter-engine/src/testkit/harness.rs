@@ -1,7 +1,7 @@
 //! The engine over a disk a test edits, driven through its edge ([`Harness`]).
 
-use crate::testkit::assert_invariants;
-use crate::{Engine, Input, ProbeOp, StepOutput, WatchAccount};
+use crate::testkit::{assert_invariants, moment};
+use crate::{Engine, Input, Moment, ProbeOp, StepOutput, WatchAccount};
 use specter_core::testkit::{Disk, DiskWatcher};
 use specter_core::{
     Effect, EffectCompletion, EffectOutcome, ProbeOutcome, ProbeRequest, ProbeResponse, StateLabel,
@@ -37,11 +37,12 @@ pub struct Harness {
     /// The watches last stepped as wanted: what [`Self::attach`] and [`Self::detach`] each step one
     /// request off.
     wanted: WatchSet,
-    now: Instant,
+    now: Moment,
 }
 
 impl Harness {
-    /// The engine over a disk holding `paths` ([`Disk`]), its clock at the instant it is made.
+    /// The engine over a disk holding `paths` ([`Disk`]), its clock at the instant it is made, and
+    /// the wall's at the epoch, so that no reading of a real one passes for it.
     #[must_use]
     pub fn new<const N: usize>(paths: [&str; N]) -> Self {
         Self {
@@ -50,7 +51,7 @@ impl Harness {
             reads: BTreeMap::new(),
             effects: Vec::new(),
             wanted: WatchSet::default(),
-            now: Instant::now(),
+            now: moment(Instant::now()),
         }
     }
 
@@ -115,6 +116,12 @@ impl Harness {
     /// The instant every act steps the engine at.
     #[must_use]
     pub const fn now(&self) -> Instant {
+        self.now.instant
+    }
+
+    /// When every act steps the engine, by both clocks: [`Self::now`], and the wall's time then.
+    #[must_use]
+    pub const fn moment(&self) -> Moment {
         self.now
     }
 
@@ -273,7 +280,7 @@ impl Harness {
         );
         while !self.watch(watch).is_probing() {
             let due = self.engine.next_due().expect("a resting burst is due");
-            self.advance(due.saturating_duration_since(self.now));
+            self.advance(due.saturating_duration_since(self.now()));
         }
     }
 
@@ -281,19 +288,20 @@ impl Harness {
     /// steps it: one [`Input::Due`] at each instant something falls due at, or at the clock where
     /// that has passed, an instant already past or left behind by a [`Self::delay`].
     pub fn advance(&mut self, by: Duration) {
-        let until = self.now + by;
+        let until = self.now() + by;
         while let Some(at) = self.engine.next_due().filter(|&at| at <= until) {
-            self.now = self.now.max(at);
+            self.delay(at.saturating_duration_since(self.now()));
             self.step(Input::Due);
         }
-        self.now = until;
+        self.delay(until - self.now());
     }
 
     /// The clock moved on by `by`, and nothing stepped: a driver that wakes late. What fell due on
     /// the way is stepped by the next [`Self::advance`], at the clock, after whatever the test steps
     /// first.
     pub fn delay(&mut self, by: Duration) {
-        self.now += by;
+        self.now.instant += by;
+        self.now.wall += by;
     }
 
     /// The next ask at `path` fails with `failure` ([`DiskWatcher::answer_next`]). It answers nothing

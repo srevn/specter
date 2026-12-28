@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use specter_core::millis;
 use specter_engine::{Engine, ReactionAccount, WatchAccount};
 
-use crate::driver::DriverState;
-use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKind};
+use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireLastRun, WireReactionKind};
+use crate::ipc::wire::WireTime;
 use crate::loader::Loader;
 
-use super::{project_last_run, project_wall, watches};
+use super::watches;
 
 /// Project the three populations into a [`ListResponse`], read in turn: the operator's watches the
 /// engine holds ([`watches`]) — declared, dynamic and minted — then the names `disable` holds off,
@@ -21,11 +21,11 @@ use super::{project_last_run, project_wall, watches};
 /// that one, and the file's is said once it has.
 ///
 /// A key borrows its name from its source, each of which outlives the map; a row owns its own.
-pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader) -> ListResponse {
+pub(crate) fn list(engine: &Engine, loader: &Loader) -> ListResponse {
     let mut rows: BTreeMap<&str, ListRow> = BTreeMap::new();
 
     for watch in watches(engine) {
-        rows.insert(watch.name(), attached_row(watch, driver_state));
+        rows.insert(watch.name(), attached_row(watch));
     }
 
     for name in loader.disabled_runtime() {
@@ -41,7 +41,7 @@ pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader)
 
 /// The row of a watch the engine holds. A dynamic watch runs nothing, so its fire columns stay
 /// `None`, its `reaction` saying why; a watch that runs actions fills them from its runs.
-fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow {
+fn attached_row(watch: WatchAccount<'_>) -> ListRow {
     let row = ListRow {
         name: watch.name().to_string(),
         state: Some(watch.label()),
@@ -58,8 +58,8 @@ fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow 
     };
     match watch.reaction() {
         ReactionAccount::Spawn { history, suppressed_count, .. } => ListRow {
-            last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
-            last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
+            last_fired_at: history.last_fired_at.map(WireTime::from),
+            last_run: history.last_run.map(WireLastRun::from),
             fire_count: Some(history.fire_count),
             dedup_suppressed_count: Some(suppressed_count),
             reaction: Some(WireReactionKind::Spawn),
@@ -90,11 +90,11 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
 
 #[cfg(test)]
 mod tests {
-    use super::{list, project_wall};
+    use super::list;
     use crate::ipc::protocol::{DisabledSource, WireLastRun, WireReactionKind};
+    use crate::ipc::wire::WireTime;
     use crate::testkit::{
-        attached, config_from_watches, fresh_loader, fresh_state, minted, ran,
-        woken_over_its_baseline,
+        attached, config_from_watches, fresh_loader, minted, ran, woken_over_its_baseline,
     };
     use specter_config::Config;
     use specter_core::EffectOutcome;
@@ -115,7 +115,7 @@ mod tests {
         let mut harness = Harness::new([]);
         harness.step(Input::Watches(loader.wanted()));
 
-        let response = list(harness.engine(), &fresh_state(), &loader);
+        let response = list(harness.engine(), &loader);
 
         assert_eq!(
             response.rows.len(),
@@ -153,7 +153,7 @@ mod tests {
         let mut loader = fresh_loader(config);
         loader.disable("twice".into());
 
-        let response = list(harness.engine(), &fresh_state(), &loader);
+        let response = list(harness.engine(), &loader);
 
         let [row] = &response.rows[..] else { panic!("one row a name: {:?}", response.rows) };
         assert_eq!(row.disabled, Some(DisabledSource::Runtime));
@@ -173,7 +173,7 @@ mod tests {
         let mut harness = Harness::new([]);
         harness.step(Input::Watches(loader.wanted()));
 
-        let response = list(harness.engine(), &fresh_state(), &loader);
+        let response = list(harness.engine(), &loader);
         let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
         let (harness, config) = woken_over_its_baseline();
-        let response = list(harness.engine(), &fresh_state(), &fresh_loader(config));
+        let response = list(harness.engine(), &fresh_loader(config));
         let row = &response.rows[0];
         assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
     }
@@ -197,12 +197,11 @@ mod tests {
     #[test]
     fn list_row_says_how_the_last_run_ended() {
         let (harness, config, fired) = ran(EffectOutcome::Ok);
-        let driver_state = fresh_state();
-        let response = list(harness.engine(), &driver_state, &fresh_loader(config));
-        let at = project_wall(&driver_state, harness.now());
+        let response = list(harness.engine(), &fresh_loader(config));
+        let at = WireTime::from(harness.moment().wall);
         let ended = WireLastRun { at, commands: NonZeroU32::MIN, failures: None };
         let row = &response.rows[0];
-        assert_eq!(row.last_fired_at, Some(project_wall(&driver_state, fired)));
+        assert_eq!(row.last_fired_at, Some(WireTime::from(fired)));
         assert_eq!(row.last_run, Some(ended));
     }
 
@@ -212,7 +211,7 @@ mod tests {
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
         let harness = attached(&config);
-        let response = list(harness.engine(), &fresh_state(), &fresh_loader(config));
+        let response = list(harness.engine(), &fresh_loader(config));
         let row = &response.rows[0];
 
         assert_eq!(row.name, "only");
@@ -238,7 +237,7 @@ mod tests {
         let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
         let harness = attached(&config);
 
-        let response = list(harness.engine(), &fresh_state(), &fresh_loader(config));
+        let response = list(harness.engine(), &fresh_loader(config));
         assert_eq!(response.rows.len(), 1);
         let row = &response.rows[0];
         assert_eq!(row.name, "disc");
@@ -256,11 +255,8 @@ mod tests {
         let harness = minted(["a"]);
         let template = harness.watch("disc").id();
 
-        let response = list(
-            harness.engine(),
-            &fresh_state(),
-            &fresh_loader(Config::from_str("").expect("empty config")),
-        );
+        let response =
+            list(harness.engine(), &fresh_loader(Config::from_str("").expect("empty config")));
         let row = response
             .rows
             .iter()

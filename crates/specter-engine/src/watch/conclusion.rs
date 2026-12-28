@@ -57,7 +57,7 @@ impl HeldAnchor {
                 failures,
             });
         }
-        state.record_ended(end, turn.now());
+        state.record_ended(end, turn.wall());
         // An awaited run commits nothing, so the view is still the tree the fire was decided on,
         // and the baseline moves to it here, once, before the read is sent: one that cannot read
         // leaves the run's input consumed, and a run that left nothing to read ends on this move,
@@ -85,7 +85,7 @@ impl WatchState {
             debug_assert!(false, "fire_burst: a watch that runs nothing (watch = {:?})", turn.id());
             return;
         };
-        state.record_fired(run.len(), turn.now());
+        state.record_fired(run.len(), turn.wall());
         held.fire_burst(run, reason);
     }
 

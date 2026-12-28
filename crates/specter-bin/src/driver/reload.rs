@@ -7,9 +7,8 @@ use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use specter_config::ConfigError;
-use specter_engine::Input;
+use specter_engine::{Input, Moment};
 use specter_sensor::{FsWatcher, Prober};
-use std::time::Instant;
 
 /// Why a reload took no file.
 #[derive(Debug)]
@@ -26,7 +25,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// `Ok` once the loader took the file, an unchanged one too, counted under `trigger`; `Err` where
     /// the reload takes nothing, said here, the running config kept.
     pub(super) fn reload(
-        &mut self, trigger: ReloadTrigger, now: Instant,
+        &mut self, trigger: ReloadTrigger, now: Moment,
     ) -> Result<(), ReloadRefusal> {
         // First, whatever the file holds and whether or not a stop has begun: a logrotate's reopen
         // waits on neither.
@@ -47,7 +46,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             ReloadRefusal::Config(refusal)
         })?;
 
-        self.driver_state.record_reload(trigger);
+        self.driver_state.record_reload(trigger, now.wall);
         // The log first: the level the file asks for governs what the loader says of the rest.
         self.log_handle.take(&new_config.log);
         self.loader.take(new_config);

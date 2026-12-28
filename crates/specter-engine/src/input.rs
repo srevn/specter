@@ -3,7 +3,7 @@
 //! and an operator's look, each told to a watch in its turn.
 
 use crate::Engine;
-use crate::step::Step;
+use crate::step::{Moment, Step};
 use crate::tree::Resource;
 use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, WatchState};
 use smallvec::SmallVec;
@@ -11,7 +11,7 @@ use specter_core::{
     Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet,
     WatcherEvent,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What one step is handed: what a watch or an actor says, what is due, or an operator's command.
 #[derive(Debug)]
@@ -51,7 +51,7 @@ impl Engine {
     /// ([`Self::answer_watches`]), and whether a hold may have dropped for the step's end
     /// ([`Self::step`]).
     #[must_use]
-    pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> Step {
+    pub(crate) fn dispatch(&mut self, input: Input, now: Moment) -> Step {
         let mut step = Step::new(now);
         match input {
             Input::WatcherEvents(events) => self.on_watcher_events(events, &mut step),
@@ -125,7 +125,7 @@ impl Engine {
     /// due instant later, or away, and writes no other watch, so the loop ends.
     fn on_due(&mut self, step: &mut Step) {
         while let Some(due @ (_, watch)) =
-            self.watches.due().first().copied().filter(|&(at, _)| at <= step.now)
+            self.watches.due().first().copied().filter(|&(at, _)| at <= step.now.instant)
         {
             self.lend(watch, step, WatchState::on_due);
             // In every build: a take that moved nothing would be met here again, without end.
@@ -227,7 +227,7 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::step::ProbeOp;
-    use crate::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
+    use crate::testkit::{DEFAULT_EVENTS, Harness, anchor_request, moment};
     use proptest::prelude::*;
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
@@ -358,7 +358,7 @@ mod tests {
             }
         };
 
-        let out = engine.dispatch(input, *t).into_output();
+        let out = engine.dispatch(input, moment(*t)).into_output();
         let sent = out.probe_ops.values().find_map(|op| match op {
             ProbeOp::Probe { request } => Some(request.correlation),
             ProbeOp::Cancel { .. } => None,

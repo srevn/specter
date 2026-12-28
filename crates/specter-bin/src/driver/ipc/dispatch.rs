@@ -10,9 +10,9 @@ use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRe
 use compact_str::CompactString;
 use mio::Token;
 use specter_core::{DiagnosticTag, WatchId};
-use specter_engine::{Input, WatchAccount};
+use specter_engine::{Input, Moment, WatchAccount};
 use specter_sensor::{FsWatcher, Prober};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Why a request was refused, as its client is told.
 struct RequestRefusal {
@@ -50,7 +50,7 @@ impl From<RequestRefusal> for ResponsePayload {
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Serve the clients for this tick: answer the next request of each, where one is due, then write
     /// what the tick queued for each, its steps' lines and the responses ([`super::Hub::flush`]).
-    pub(in crate::driver) fn serve_clients(&mut self, now: Instant) {
+    pub(in crate::driver) fn serve_clients(&mut self, now: Moment) {
         for (token, request) in self.ipc.take_requests() {
             let response =
                 self.on_request(token, &request, now).unwrap_or_else(ResponsePayload::from);
@@ -71,7 +71,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// actuator. The verbs that read, and a subscribe, which moves nothing of the engine's, are
     /// answered still, so a client can follow the stop.
     fn on_request(
-        &mut self, token: Token, request: &[u8], now: Instant,
+        &mut self, token: Token, request: &[u8], now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
         let request = parse_strict(request).map_err(|error| RequestRefusal {
             code: WireErrorCode::Malformed,
@@ -95,17 +95,14 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 self.reactor.watcher().count(),
                 now,
             ))),
-            WireRequest::List => Ok(ResponsePayload::List(project::list(
-                &self.engine,
-                &self.driver_state,
-                &self.loader,
-            ))),
+            WireRequest::List => {
+                Ok(ResponsePayload::List(project::list(&self.engine, &self.loader)))
+            }
             WireRequest::Show { name } => Ok(ResponsePayload::Show(project::show(
                 &self.engine,
-                &self.driver_state,
                 &self.loader,
                 &name,
-                now,
+                now.instant,
             ))),
             WireRequest::Subscribe { name, tags } => {
                 self.on_subscribe(token, name.as_deref(), tags)
@@ -157,7 +154,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     }
 
     /// Reload the config file, for an operator ([`Self::reload`]).
-    fn on_reload(&mut self, now: Instant) -> Result<ResponsePayload, RequestRefusal> {
+    fn on_reload(&mut self, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
         self.reload(ReloadTrigger::Ipc, now)?;
         Ok(ResponsePayload::Ok)
     }
@@ -168,7 +165,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Whether the loader holds the name off already is asked before [`Self::admit_watch`]: the
     /// engine holds no watch by such a name, so the admission would answer that none has it.
     fn on_disable(
-        &mut self, name: CompactString, now: Instant,
+        &mut self, name: CompactString, now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
         if self.loader.disabled_runtime().contains(name.as_str()) {
             return Err(RequestRefusal {
@@ -188,7 +185,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     ///
     /// The override goes though the file holds the block off as well (`enabled = false`): the watches
     /// wanted are then as they were, and nothing is stepped.
-    fn on_enable(&mut self, name: &str, now: Instant) -> Result<ResponsePayload, RequestRefusal> {
+    fn on_enable(&mut self, name: &str, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
         if !self.loader.enable(name) {
             return Err(RequestRefusal {
                 code: WireErrorCode::NotDisabled,
@@ -215,7 +212,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// A dynamic watch that holds no match arms nothing and is answered as one that does: refused,
     /// it would stop an `absorb && rsync` where the rsync is what makes the matches.
     fn on_absorb(
-        &mut self, name: &str, duration_millis: Option<u64>, now: Instant,
+        &mut self, name: &str, duration_millis: Option<u64>, now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
         let watch = self.admit_watch(name)?;
         let duration = duration_millis.map(Duration::from_millis);

@@ -19,12 +19,13 @@ pub(crate) use asks::asks;
 pub use harness::{Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 
+use crate::Moment;
 use specter_core::testkit::true_actions;
 use specter_core::{
     AttachPath, ClassSet, EffectScope, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
     WatchFailure, WatchParameters, WatchRequest, WatchTarget,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Debounce window every fixture uses.
 pub const SETTLE: Duration = Duration::from_millis(100);
@@ -43,6 +44,12 @@ pub const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 /// A watch refused for want of a descriptor: `EMFILE`, 24 on every supported kernel, written as a
 /// number since the engine keeps no `libc`.
 pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
+
+/// When a step is taken at `instant`, the wall clock at the epoch then.
+#[must_use]
+pub const fn moment(instant: Instant) -> Moment {
+    Moment { instant, wall: SystemTime::UNIX_EPOCH }
+}
 
 /// The fixtures' watch at `anchor`.
 ///

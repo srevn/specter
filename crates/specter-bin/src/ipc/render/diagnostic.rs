@@ -7,7 +7,7 @@
 //! <wall-clock>  <level>  <tag>  key=value  key=value  ...
 //! ```
 //!
-//! - `<wall-clock>` is the RFC 3339 timestamp the daemon captured at `forward()` fanout
+//! - `<wall-clock>` is when the step that said the line was taken, RFC 3339
 //!   ([`crate::ipc::wire::WireTime`], monospaced).
 //! - `<level>` is how loud the daemon judged the line ([`WireLine::level`]), padded to the longest
 //!   level word so every line's tag starts in one column.

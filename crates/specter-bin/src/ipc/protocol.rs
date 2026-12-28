@@ -179,10 +179,9 @@ specter_core::words!(DisabledSource { Runtime: "runtime", Toml: "toml" });
 /// and socket it runs on.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct StatusResponse {
-    /// Seconds since the daemon started, at the instant the request is answered.
+    /// Seconds from `start_wall` to the answer, by the same clock, so that the two add up.
     pub(crate) uptime_secs: u64,
-    /// Wall-clock of daemon boot — sampled in the same constructor as `start_instant` so the two
-    /// anchors agree.
+    /// Wall-clock of daemon boot.
     pub(crate) start_wall: WireTime,
     /// Cumulative successful reloads (SIGHUP + auto-reload + IPC).
     pub(crate) reload_count: u64,
@@ -215,10 +214,10 @@ pub(crate) struct StatusResponse {
     pub(crate) socket_path: LossyPath,
 }
 
-/// Most-recent successful reload as one wire observable — wall-clock at the reload-record call site
-/// plus the attribution enum that drove it. Mirrors `crate::driver::state::LastReload` on the wire;
-/// the JSON form stays flat (the two inner fields inline directly alongside [`StatusResponse`]'s
-/// siblings via `#[serde(flatten)]`) so operator scripts that parsed `status.last_reload_at` /
+/// Most-recent successful reload as one wire observable — wall-clock of when it was taken plus the
+/// attribution enum that drove it. Mirrors `crate::driver::state::LastReload` on the wire; the JSON
+/// form stays flat (the two inner fields inline directly alongside [`StatusResponse`]'s siblings
+/// via `#[serde(flatten)]`) so operator scripts that parsed `status.last_reload_at` /
 /// `status.last_reload_via` continue to read the same byte shape on the `Some` side. The `None` side
 /// omits both keys entirely — the type-driven encoding of "never reloaded yet."
 ///
@@ -297,8 +296,8 @@ pub(crate) struct ListRow {
     pub(crate) state: Option<StateLabel>,
     /// Anchor path. `None` for non-attached rows (no watch, no resource).
     pub(crate) anchor: Option<LossyPath>,
-    /// Wall-clock projection of the watch's last Effect emission. `None` for a never-fired watch,
-    /// `mint` rows, and non-attached rows.
+    /// Wall-clock of the watch's last Effect emission. `None` for a never-fired watch, `mint` rows,
+    /// and non-attached rows.
     pub(crate) last_fired_at: Option<WireTime>,
     /// How the watch's last run ended, and when. `None` before a first run has ended, for `mint`
     /// rows, and for non-attached rows.
@@ -414,7 +413,7 @@ pub(crate) enum WireReaction {
         /// What it runs, its `actions` in the config's keys: a line a process
         /// ([`action_lines`](crate::ipc::render::show::action_lines)).
         program: Vec<String>,
-        /// Wall-clock projection of the last Effect emission. `None` until the first fire.
+        /// Wall-clock of the last Effect emission. `None` until the first fire.
         last_fired_at: Option<WireTime>,
         /// How the last run ended, and when. `None` until a first run has ended.
         last_run: Option<WireLastRun>,
@@ -468,9 +467,9 @@ pub(crate) enum WireReactionKind {
 
 specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
 
-/// How a watch's last run ended, at the instant its last command completed: how many commands it
-/// handed out, and beside them the failures among them, where any failed. A spawn row's `last_run`
-/// on `show` and `list` ([`WireReaction::Spawn`], [`ListRow`]).
+/// How a watch's last run ended, and when its last command completed: how many commands it handed
+/// out, and beside them the failures among them, where any failed. A spawn row's `last_run` on `show`
+/// and `list` ([`WireReaction::Spawn`], [`ListRow`]).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastRun {
     pub(crate) at: WireTime,

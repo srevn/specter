@@ -65,7 +65,7 @@ use specter_core::{
     WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest, WatchSet,
     WatchTarget, WatcherEvent,
 };
-use specter_engine::testkit::assert_invariants;
+use specter_engine::testkit::{assert_invariants, moment};
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WorkerProber};
@@ -576,7 +576,7 @@ impl World {
         if let Input::Watches(wanted) = &input {
             self.wanted = wanted.clone();
         }
-        let now = self.clock.at(self.clock.now);
+        let now = moment(self.clock.at(self.clock.now));
         let mut asks =
             Asks { watcher: &mut self.watcher, paths: &mut self.paths, looks: Vec::new() };
         let StepOutput { probe_ops, effects, diagnostics } =

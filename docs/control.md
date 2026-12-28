@@ -87,6 +87,8 @@ config              /usr/local/etc/specter.toml (watched)
 socket              /var/run/specter/specter.sock
 ```
 
+`uptime` is counted from `started`, what the machine slept included.
+
 `watches … attached` counts every watch the config declares that the daemon
 holds: each static watch, each dynamic watch, and each of its matches.
 `active` counts the watches at work — settling, reading or running, or
