@@ -508,7 +508,6 @@ mod tests {
                 (DetachReason::Removed, "removed"),
                 (DetachReason::Replaced, "replaced"),
                 (DetachReason::MatchVanished, "match_vanished"),
-                (DetachReason::TemplateDetached, "template_detached"),
             ],
             DetachReason::ALL,
         );

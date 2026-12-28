@@ -28,29 +28,28 @@ crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
 /// Why a watch was detached from the engine, as [`Diagnostic::WatchDetached`] says it, so an operator
 /// tells the lifecycle paths apart without inferring the trigger from the lines around it.
 ///
+/// A dynamic watch's matches leave with it, for its reason.
+///
 /// - [`Self::Removed`]: the watches the operator wants no longer name it.
 /// - [`Self::Replaced`]: the watches the operator wants name it with another path, kind of path,
-///   scan or events: it is detached, and a watch of another number attached under its name. An edit
-///   of its parameters alone rebinds it in place, and says [`Diagnostic::WatchRebound`] and no
-///   `WatchDetached`.
+///   scan or events: it is detached, and another watch attached under its name in the same step. A
+///   match's name is taken again once the new dynamic watch lists it, and by none where that matches
+///   it no longer. An edit of a watch's parameters alone rebinds it in place, and says
+///   [`Diagnostic::WatchRebound`] and no `WatchDetached`.
 /// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at; one
-///   that appears again is minted afresh, under a new number. A match replaced under its name is
-///   still found, so its watch outlives the replace with its run history.
-/// - [`Self::TemplateDetached`]: the dynamic watch that minted this match was detached, whatever
-///   detached it, and its matches follow it.
+///   that appears again is minted afresh, another watch under the name. A match replaced under its
+///   name is still found, so its watch outlives the replace with its run history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DetachReason {
     Removed,
     Replaced,
     MatchVanished,
-    TemplateDetached,
 }
 
 crate::words!(DetachReason {
     Removed: "removed",
     Replaced: "replaced",
-    MatchVanished: "match_vanished",
-    TemplateDetached: "template_detached"
+    MatchVanished: "match_vanished"
 });
 
 /// What a watch without its anchor has seen of its path.

@@ -205,12 +205,12 @@ next reload. The commands the watch is running run on to their end, each
 stopped at its own timeout, as after a removal or an edit
 ([configuration.md](configuration.md#hot-reload)).
 
-On a dynamic watch it detaches the watch and every match with it; each
-match's `watch_detached` carries `reason=template_detached`. A match's own
-name is refused with `minted_watch_no_op`: the dynamic watch would find the
-match again at its next walk, so address the watch by its own name. A
-watch already disabled at runtime answers `not_disabled`; a name no attached
-watch holds, `unknown_watch`.
+On a dynamic watch it detaches the watch and every match with it, each
+saying `removed` on its `watch_detached`. A match's own name is refused
+with `minted_watch_no_op`: the dynamic watch would find the match again at
+its next walk, so address the watch by its own name. A watch already
+disabled at runtime answers `not_disabled`; a name no attached watch holds,
+`unknown_watch`.
 
 ### `enable <name>`
 
@@ -490,7 +490,7 @@ its `run_failed` says the daemon refused the file, for what the
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `watch_attached` | info, debug for a match | A watch was attached: its name and its number (`id`). A dynamic watch's match also carries the dynamic watch's number (`minted_by`), and `entry` says how it came: one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |
 | `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`anchor`), said once its commands have ended where they run, or the directory above it, where it hears its path come and go (`prefix`). |
-| `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
+| `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone). A dynamic watch's matches leave with it, for its reason. Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
 | `watch_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It waits in `prefix`: [`parked`](#states) says what resumes it. |
 | `watch_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. |

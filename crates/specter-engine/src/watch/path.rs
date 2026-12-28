@@ -30,8 +30,8 @@ use crate::watch::state::{
 };
 use crate::watch::turn::Turn;
 use specter_core::{
-    ClaimKind, ClassSet, Diagnostic, LossyPath, MintEntry, PathWitness, ProbeFailure, ResourceId,
-    ResourceKind, WatchRefusal,
+    ClaimKind, ClassSet, DetachReason, Diagnostic, LossyPath, MintEntry, PathWitness, ProbeFailure,
+    ResourceId, ResourceKind, WatchRefusal,
 };
 use std::sync::Arc;
 
@@ -427,10 +427,16 @@ impl WatchState {
         self.stop(finding, turn);
     }
 
-    /// The watch leaves, by a removal: the read it has in flight is cancelled, and each claim it
-    /// holds is let go by its key — its view's, its anchor's, and the one above its anchor, on its
-    /// prefix.
-    pub(crate) fn leave(&self, turn: &mut Turn<'_>) {
+    /// The watch leaves for `reason`, its last act: it says so, and how many commands of the run it
+    /// awaits are still out ([`Diagnostic::WatchDetached`]). The read it has in flight is cancelled,
+    /// and each claim it holds is let go by its key — its view's, its anchor's, and the one above
+    /// its anchor, on its prefix.
+    pub(crate) fn leave(&self, reason: DetachReason, turn: &mut Turn<'_>) {
+        turn.say(Diagnostic::WatchDetached {
+            watch: turn.reference(),
+            reason,
+            running: self.held().and_then(HeldAnchor::outstanding),
+        });
         if let Some(held) = self.held() {
             if held.walk().is_some() {
                 turn.cancel_walk();

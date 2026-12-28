@@ -194,7 +194,7 @@ impl HeldAnchor {
     /// one out: its last completion moves its burst on in the step that counts it
     /// ([`Run::outstanding`]).
     #[must_use]
-    pub(crate) const fn outstanding(&self) -> Option<NonZeroU32> {
+    pub(in crate::watch) const fn outstanding(&self) -> Option<NonZeroU32> {
         match &self.burst {
             Some(ActiveBurst::PostFire(burst)) => match &burst.phase {
                 PostFirePhase::Awaiting(run) => NonZeroU32::new(run.outstanding()),

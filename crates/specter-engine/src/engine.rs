@@ -5,11 +5,11 @@ use crate::counter::MonotonicCounter;
 use crate::input::Input;
 use crate::step::{Moment, Step, StepOutput};
 use crate::tree::Tree;
-use crate::watch::{HeldAnchor, Watches};
+use crate::watch::Watches;
 use smallvec::SmallVec;
 use specter_core::{
-    CorrelationId, DetachReason, Diagnostic, MintEntry, ProbeCorrelation, ResourceId, WatchId,
-    WatchRequest, Watcher,
+    CorrelationId, DetachReason, MintEntry, ProbeCorrelation, ResourceId, WatchId, WatchRequest,
+    Watcher,
 };
 use std::time::Instant;
 
@@ -81,33 +81,26 @@ impl Engine {
         self.lend(id, step, |state, turn| state.arrive(Some(entry), turn));
     }
 
-    /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. It lets go of
-    /// its read and its claims ([`crate::watch::WatchState::leave`]), and nothing of it is kept but
-    /// a run it started ([`Watches::remove`]). Its [`Diagnostic::WatchDetached`] says `reason`, and
-    /// what that run has still running; a number the registry does not hold is a breach, loud in a
-    /// debug build, and detaches nothing.
+    /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. It leaves for
+    /// `reason` ([`crate::watch::WatchState::leave`]), and nothing of it is kept but a run it started
+    /// ([`Watches::remove`]). A number the registry does not hold is a breach, loud in a debug build,
+    /// and detaches nothing.
     ///
-    /// **A dynamic watch's matches leave first**, whatever `reason` removed it: each is detached,
-    /// under [`DetachReason::TemplateDetached`], while the dynamic watch it reads through stands.
-    /// No other watch leaves, so a caller may collect the watches it detaches before the first.
+    /// **A dynamic watch's matches leave with it**, for its `reason`: each after it, so that their
+    /// lines read as what its own caused, and before the registry lets go of it, for they read their
+    /// parameters through it to the end. No other watch leaves, so a caller may collect the watches
+    /// it detaches before the first.
     pub(crate) fn detach(&mut self, id: WatchId, reason: DetachReason, step: &mut Step) {
-        let Some(watch) = self.watches.get(id) else {
+        if self.lend(id, step, |state, turn| state.leave(reason, turn)).is_none() {
             debug_assert!(false, "a detach is handed a watch the registry holds (watch = {id:?})");
             return;
-        };
-        // Said first, so each match's lines read as what its detach caused.
-        step.say(Diagnostic::WatchDetached {
-            watch: watch.reference(id),
-            reason,
-            running: watch.state.held().and_then(HeldAnchor::outstanding),
-        });
+        }
         // Collected before the first detach, which writes the set it is read from.
         let matches: SmallVec<[WatchId; 4]> =
             self.watches.minted(id).map(|(_, watch)| watch).collect();
         for minted in matches {
-            self.detach(minted, DetachReason::TemplateDetached, step);
+            self.detach(minted, reason, step);
         }
-        self.lend(id, step, |state, turn| state.leave(turn));
         // The registry keeps a dynamic watch that still holds a match, which only a cascade above
         // that left one hands it: in a release build it then stands with its claims let go, inert.
         self.watches.remove(&mut self.tree, id);
@@ -128,6 +121,7 @@ mod tests {
     use super::*;
     use crate::input::Input;
     use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, moment};
+    use crate::watch::HeldAnchor;
     use specter_core::WatchRequest;
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;

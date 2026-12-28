@@ -185,25 +185,22 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
 }
 
 /// An edit of a dynamic watch's seat replaces it and what it minted, in one step: the dynamic watch
-/// and its match detached, each under its reason, and the replacement attached, whose first walk
-/// mints the match again, of another number.
+/// and its match detached, both as replaced, and the replacement attached, whose first walk mints
+/// the match again, of another number.
 #[test]
 fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
     let mut harness = Harness::new(["/data/x/"]);
     harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     let (template, minted) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
-    let (disc, x) = (harness.watch("disc").reference(), harness.watch("disc@/data/x").reference());
+    let both = ["disc", "disc@/data/x"].map(|name| harness.watch(name).reference());
 
     let edit = harness.step(watches([WatchRequest {
         scan: one_level(),
         ..discovery_request("disc", "/data/*")
     }]));
 
-    assert_eq!(
-        detached(&edit),
-        [(disc, DetachReason::Replaced, None), (x, DetachReason::TemplateDetached, None)]
-    );
+    assert_eq!(detached(&edit), both.map(|watch| (watch, DetachReason::Replaced, None)));
     assert!(harness.engine().watch("disc@/data/x").is_none(), "its match detached");
     assert_ne!(harness.watch("disc").id(), template, "the replacement attached");
     harness.read("disc");
@@ -211,7 +208,7 @@ fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
 }
 
 /// A dynamic watch the set no longer names takes what it minted with it, in one step: it is detached,
-/// each match after it, every tree at rest reaped and every watch let go.
+/// each match after it, all as removed, every tree at rest reaped and every watch let go.
 #[test]
 fn a_removed_dynamic_watch_cascades() {
     let mut harness = Harness::new(["/data/x/", "/data/y/"]);
@@ -226,14 +223,8 @@ fn a_removed_dynamic_watch_cascades() {
 
     let removed = harness.detach("disc");
 
-    assert_eq!(
-        detached(&removed),
-        [
-            (disc, DetachReason::Removed, None),
-            (x, DetachReason::TemplateDetached, None),
-            (y, DetachReason::TemplateDetached, None),
-        ],
-    );
+    let removals = [disc, x, y].map(|watch| (watch, DetachReason::Removed, None));
+    assert_eq!(detached(&removed), removals);
     assert_eq!(harness.engine().watches().count(), 0);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }

@@ -18,8 +18,7 @@
 //!
 //! Membership is slot identity: `(parent, segment)` survives delete-and-recreate, so a match replaced
 //! in place stays in `M ∩ T` and keeps its watch — number, fire history, dedup identity — which holds
-//! what took its name, and runs on it. A dynamic watch's matches leave before it does
-//! ([`Engine::detach`]).
+//! what took its name, and runs on it. A dynamic watch's matches leave with it ([`Engine::detach`]).
 
 use crate::Engine;
 use crate::step::Step;

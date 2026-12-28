@@ -637,15 +637,15 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         (
             Diagnostic::WatchDetached {
                 watch: reference("watch@/srv/d", 153, Some(160)),
-                reason: DetachReason::TemplateDetached,
+                reason: DetachReason::Replaced,
                 running: None,
             },
             json!({
                 "diag": "watch_detached", "level": "info",
                 "watch": "watch@/srv/d", "id": id(153), "minted_by": id(160),
-                "reason": "template_detached", "running": null,
+                "reason": "replaced", "running": null,
             }),
-            "watch=watch@/srv/d  reason=template_detached",
+            "watch=watch@/srv/d  reason=replaced",
         ),
         (
             // A watch removed while its commands run, which run on to their end.

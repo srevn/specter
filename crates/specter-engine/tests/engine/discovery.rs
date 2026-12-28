@@ -1052,7 +1052,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     let alpha_tree = harness.watch("alpha@/data/a").reference();
     let detach = harness.detach("alpha");
     assert!(
-        detached(&detach).contains(&(alpha_tree, DetachReason::TemplateDetached, None)),
+        detached(&detach).contains(&(alpha_tree, DetachReason::Removed, None)),
         "premise: the match's tree reaped, its slot with it"
     );
 
