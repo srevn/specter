@@ -147,17 +147,20 @@ impl Sandbox {
         daemon
     }
 
-    /// One `[[watch]]` a watch, each running `/bin/sh` on its script, or the argv it was given.
+    /// One `[[watch]]` a watch, each running `/bin/sh` on its script, or what it was given.
     fn config(&self) -> String {
         self.watches.iter().map(|watch| self.table(watch)).collect::<Vec<_>>().join("\n")
     }
 
     fn table(&self, watch: &Watch) -> String {
-        let argv = match watch.action {
+        let timeout = watch.timeout.map_or_default(|millis| format!(r#", timeout = "{millis}ms""#));
+        let exec = |argv: &[&str]| format!("[{{ exec = {}{timeout} }}]", json(argv));
+        let actions = match watch.action {
             Action::Stamp { .. } => {
-                vec![String::from("/bin/sh"), self.script_path(watch.name).display().to_string()]
+                exec(&["/bin/sh", &self.script_path(watch.name).display().to_string()])
             }
-            Action::Exec(argv) => argv.iter().map(ToString::to_string).collect(),
+            Action::Exec(argv) => exec(argv),
+            Action::Toml(actions) => actions.to_owned(),
         };
         let path = self.root.join("tree").join(watch.path);
         let mut lines = vec![
@@ -179,8 +182,7 @@ impl Sandbox {
             .collect();
             format!("events = {}", json(&names))
         }));
-        let timeout = watch.timeout.map_or_default(|millis| format!(r#", timeout = "{millis}ms""#));
-        lines.push(format!("actions = [{{ exec = {}{timeout} }}]", json(&argv)));
+        lines.push(format!("actions = {actions}"));
         lines.join("\n") + "\n"
     }
 
@@ -227,6 +229,8 @@ enum Action {
     Stamp { then: &'static str },
     /// This argv, and no stamp.
     Exec(&'static [&'static str]),
+    /// These `actions`, as the config writes them, and no stamp.
+    Toml(&'static str),
 }
 
 impl Watch {
@@ -279,6 +283,12 @@ impl Watch {
     /// The command is `argv`, and stamps nothing.
     const fn exec(mut self, argv: &'static [&'static str]) -> Self {
         self.action = Action::Exec(argv);
+        self
+    }
+
+    /// The watch runs `toml`, its `actions` as the config writes them, and stamps nothing.
+    const fn actions(mut self, toml: &'static str) -> Self {
+        self.action = Action::Toml(toml);
         self
     }
 

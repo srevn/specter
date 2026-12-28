@@ -82,3 +82,34 @@ fn a_command_that_signals_its_own_group() {
         ",
     );
 }
+
+/// A block's `actions` from its file to their processes: a predicate that fails runs its `else`,
+/// one that exits 0 its `then`, a pipe, and what stands after the conditional runs after either.
+#[test]
+fn a_predicate_picks_the_branch_that_runs() {
+    let daemon = Sandbox::new()
+        .with(&Op::mkdir("w"))
+        .watch(Watch::at("w").actions(
+            r#"[
+  { when = { exec = ["test", "-f", "flag"] },
+    then = [{ pipe = [{ exec = ["echo", "then"] }, { exec = ["tee", "-a", "../../runs/w"] }] }],
+    else = [{ exec = ["sh", "-c", "echo else >> ../../runs/w"] }] },
+  { exec = ["sh", "-c", "echo after >> ../../runs/w"] },
+]"#,
+        ))
+        .start();
+    daemon.settles();
+    daemon.make(&Op::write("w/trig", 1));
+    daemon.settles();
+    daemon.make(&Op::write("w/flag", 1));
+    daemon.settles();
+    daemon.stop().pins(
+        "
+        #1 else
+        #2 after
+        #3 then
+        #4 after
+        end: idle; fired 2
+        ",
+    );
+}

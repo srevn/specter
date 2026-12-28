@@ -8,8 +8,9 @@ use super::{chains, detached, path, reads_whole, request, said};
 use specter_core::testkit::{Disk, root_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
-    EffectScope, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind, Sample, SpawnSpec,
-    StateAccount, StateLabel, UnwatchableKind, WatchId, WatchRef, WatchRequest,
+    EffectScope, GlobPattern, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind, Sample,
+    ScanConfig, SpawnSpec, StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId,
+    WatchRef, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -1154,6 +1155,37 @@ fn a_matched_file_written_as_its_pattern_settles_holds_no_mint_back() {
 
     let template = harness.watch("disc").id();
     assert_eq!(mints(&out), [(template, path("/srv/b.log"), MintEntry::Appeared)]);
+}
+
+/// A match reads its tree under its block's scan, each knob of it, and its run is told what that
+/// excludes.
+#[test]
+fn a_match_reads_under_its_blocks_scan_and_its_run_is_told_the_excludes() {
+    let glob = |source| GlobPattern::compile(source).expect("a glob");
+    let scan = SubtreeScan::builder()
+        .exclude(glob("*.tmp"))
+        .pattern(glob("*.log"))
+        .hidden(true)
+        .max_depth(NonZeroU32::new(2))
+        .build();
+    let mut harness = Harness::new(["/srv/a/x.log"]);
+    harness.attach(WatchRequest {
+        scan: scan.clone(),
+        events: DEFAULT_EVENTS,
+        ..discovery_request("disc", "/srv/*")
+    });
+    harness.read("disc");
+    let ProbeRead::Subtree(walk) = &harness.request("disc@/srv/a").read else {
+        panic!("a match that is a directory is walked")
+    };
+    assert_eq!(*walk.scan_config, ScanConfig::Subtree(scan.clone()));
+    harness.read("disc@/srv/a");
+
+    harness.edit(|disk| disk.write("/srv/a/x.log", 1));
+    let fired = harness.conclude("disc@/srv/a");
+
+    let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
+    assert_eq!(&effect.exclude, scan.exclude_globs());
 }
 
 /// A match's watch's run, per file, and a completion of its Effect the engine no longer waits for,
