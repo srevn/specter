@@ -75,9 +75,9 @@ specter list                        # every watch + state
 specter show <name>                 # one watch in detail
 specter disable <name>              # runtime override (survives reload)
 specter enable <name>               # clear the runtime override
-specter absorb <name> [--for …]     # fold the next change(s) instead of firing
+specter absorb <name> [--for …]     # take the next change(s) in, don't run
 specter reload                      # equivalent to SIGHUP
-specter tail [--filter <tag> …]     # stream diagnostics
+specter tail [--filter <tag> …]     # stream the daemon's lines
 specter wait <name> [--timeout …]   # block until the watch fires (or detaches)
 ```
 

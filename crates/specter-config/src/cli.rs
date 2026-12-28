@@ -63,7 +63,7 @@ pub enum Command {
     Absorb(AbsorbArgs),
     /// Reload the config file and look at every watched path again, as SIGHUP does.
     Reload(ClientArgs),
-    /// Stream diagnostics from the daemon.
+    /// Stream what the daemon says of its watches and its config file.
     Tail(TailArgs),
     /// Block until a watch fires or detaches.
     Wait(WaitArgs),
@@ -243,13 +243,12 @@ pub struct TailArgs {
     #[command(flatten)]
     pub client: ClientArgs,
 
-    /// Restrict the stream to one or more diagnostic tags (e.g. `watch_fired`, `watch_detached`).
-    /// Repeatable; case-sensitive. Empty (the default) streams every tag.
+    /// Hold the stream to the lines under a tag (e.g. `watch_fired`, `watch_detached`). Repeatable;
+    /// without it, every line.
     #[arg(long, value_parser = tag(), hide_possible_values = true)]
     pub filter: Vec<DiagnosticTag>,
 
-    /// Output format. `human` pretty-prints one event per line; `json` emits the lossless wire shape
-    /// (one JSON object per line, symmetric with the daemon's emission).
+    /// Output format.
     #[arg(long, short = 'o', value_enum, default_value_t = OutputFormat::Human)]
     pub output: OutputFormat,
 }
@@ -281,12 +280,12 @@ pub struct WaitArgs {
     pub timeout: Option<Duration>,
 }
 
-/// Output format shared by `status` / `list` / `show`.
+/// Output format shared by `status` / `list` / `show` / `tail`.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, ValueEnum)]
 pub enum OutputFormat {
     /// Human-readable rendering (default).
     Human,
-    /// Lossless JSON, one object per response.
+    /// Lossless JSON, an object a line.
     Json,
 }
 
@@ -304,13 +303,13 @@ pub enum ColorWhen {
     Never,
 }
 
-/// Event class for `specter wait`.
+/// What `specter wait` returns at.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, ValueEnum)]
 pub enum WaitKind {
     /// The watch fires (`watch_fired`); on a dynamic watch, any of its matches does.
     Fire,
     /// The watch itself leaves the daemon (`watch_detached`): `disable`, its removal from the config,
-    /// or an edit that replaces it — never a match's reap.
+    /// or an edit that replaces it — never one of its matches alone.
     Detach,
 }
 

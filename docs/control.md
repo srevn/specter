@@ -352,12 +352,16 @@ log: `config_taken`, or `config_refused` for each mistake
 
 ### `tail`
 
-Stream every line the daemon writes of its watches and of its config
-file, from the moment the subscription is acknowledged. A line says when,
-how loud and what: its time, its level (`error`, `warn`, `info`, `debug`
-or `trace`), its tag, and its fields. `tail` shows every level, whatever
-level the log keeps; the daemon's log prints the same line after its own
-time and level. [Lines](#lines) says what each tag means.
+Stream what the daemon says of its watches and of its config file, from
+the moment the subscription is acknowledged: a watch attached, fired,
+failed or parked, a file taken or refused. The daemon's log alone says how
+a command was stopped, which one could not be started, and why a path
+could not be looked up as the file was loaded.
+
+A line says when, how loud and what: its time, its level (`error`, `warn`,
+`info`, `debug` or `trace`), its tag, and its fields. `tail` shows every
+level, whatever level the log keeps; the daemon's log prints the same line
+after its own time and level. [Lines](#lines) says what each tag means.
 
 ```text
 2026-12-03T14:47:21Z  info   watch_fired  watch=build  count=1
@@ -499,9 +503,9 @@ it `show` says what the watch waits for.
 ## Output formats
 
 `status`, `list`, and `show` accept `-o human` (default, table-style)
-and `-o json` (lossless wire shape, one object). `tail` accepts the
-same flags but for the per-event line shape; `wait` always renders the
-matching event with the human renderer.
+and `-o json` (lossless wire shape, one object). `tail` takes the same two,
+and prints a line, or an object, for each line it streams; `wait` prints
+the line it returned at as `tail -o human` does.
 
 ## Lines
 

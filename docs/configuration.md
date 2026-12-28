@@ -21,9 +21,10 @@ stderr, which the service's supervisor captures (systemd's journal,
 launchd's `StandardErrorPath`, FreeBSD `daemon(8)`'s `-o` file). `path` is
 absolute, and a file that cannot be opened stops the start. `--log-level`
 and `--log-path` each stand over their key: `--log-path /dev/stderr` brings
-one run's log to the terminal. A line about a watch is the line
-`specter tail` prints, at its level: [control.md](control.md#lines) says
-what each tag means.
+one run's log to the terminal. What `specter tail` streams is in it too,
+each line at its level: [control.md](control.md#lines) says what each tag
+means. How a command was stopped, and which one could not be started, it
+alone says.
 
 A command's output never reaches it — see
 [Command output](#command-output).
