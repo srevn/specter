@@ -9,8 +9,8 @@ use specter_core::{SettleSpec, SpawnSpec, WatchName, WatchParameters, WatchReque
 use specter_engine::{ReactionAccount, WatchAccount};
 
 use crate::ipc::protocol::{
-    DisabledSource, ShowResponse, WatchDetails, WatchStatus, WireBlock, WireLastRun,
-    WireMatchesAbsorb, WireReaction,
+    DisabledSource, MatchesAbsorb, ShowResponse, WatchDetails, WatchStatus, WireBlock, WireLastRun,
+    WireReaction,
 };
 use crate::ipc::wire::WireTime;
 
@@ -56,9 +56,9 @@ fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
 
 /// The `absorb` windows across a dynamic watch's matches: how many, and the one that ends last;
 /// `None` where there is none.
-fn matches_absorb(watch: WatchAccount<'_>, now: Instant) -> Option<WireMatchesAbsorb> {
-    watch.absorb_windows(now).map(|last| WireMatchesAbsorb { armed: 1, last }).reduce(|sum, one| {
-        WireMatchesAbsorb {
+fn matches_absorb(watch: WatchAccount<'_>, now: Instant) -> Option<MatchesAbsorb> {
+    watch.absorb_windows(now).map(|last| MatchesAbsorb { armed: 1, last }).reduce(|sum, one| {
+        MatchesAbsorb {
             armed: sum.armed + one.armed,
             last: max_by_key(sum.last, one.last, |window| window.left_ms),
         }
@@ -86,7 +86,7 @@ fn block(request: &WatchRequest) -> WireBlock {
 mod tests {
     use super::{block, details, show_attached, show_disabled};
     use crate::ipc::protocol::{
-        DisabledSource, WireLastRun, WireMatchesAbsorb, WireReaction, WireWatchKind,
+        DisabledSource, MatchesAbsorb, WatchKind, WireLastRun, WireReaction,
     };
     use crate::ipc::wire::WireTime;
     use crate::testkit::{idle, matched, ran};
@@ -148,10 +148,10 @@ actions    = [
         let held = &config.blocks()["held"].request;
         let attached = |name| show_attached(harness.watch(name), harness.now());
         for (answer, name, watch_kind, path) in [
-            (attached("build"), "build", WireWatchKind::Static, "/srv/app"),
-            (attached("logs"), "logs", WireWatchKind::Dynamic, "/var/*/logs"),
-            (attached("logs@/var/a/logs"), "logs@/var/a/logs", WireWatchKind::Match, "/var/*/logs"),
-            (show_disabled(held, DisabledSource::Toml), "held", WireWatchKind::Dynamic, "/none/*"),
+            (attached("build"), "build", WatchKind::Static, "/srv/app"),
+            (attached("logs"), "logs", WatchKind::Dynamic, "/var/*/logs"),
+            (attached("logs@/var/a/logs"), "logs@/var/a/logs", WatchKind::Match, "/var/*/logs"),
+            (show_disabled(held, DisabledSource::Toml), "held", WatchKind::Dynamic, "/none/*"),
         ] {
             assert_eq!((&*answer.name, answer.watch_kind), (name, watch_kind));
             assert_eq!(
@@ -254,7 +254,7 @@ actions    = [
         let last = AbsorbAccount { left_ms: 118_000, mode: AbsorbMode::PersistUntil };
         assert_eq!(
             absorb(armed_at + Duration::from_secs(2)),
-            Some(WireMatchesAbsorb { armed: 2, last }),
+            Some(MatchesAbsorb { armed: 2, last }),
             "one past its end is not counted, and the last to end is shown",
         );
         assert_eq!(

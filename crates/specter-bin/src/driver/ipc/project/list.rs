@@ -70,7 +70,7 @@ fn block_row(name: &WatchName, request: &WatchRequest) -> ListRow {
 #[cfg(test)]
 mod tests {
     use super::list;
-    use crate::ipc::protocol::{DisabledSource, WireLastRun, WireWatchKind};
+    use crate::ipc::protocol::{DisabledSource, WatchKind, WireLastRun};
     use crate::ipc::wire::WireTime;
     use crate::testkit::{config_from_watches, fresh_loader, idle, ran, woken_over_its_baseline};
     use specter_config::Config;
@@ -111,7 +111,7 @@ mod tests {
             })
             .collect();
         let (runtime, toml) = (Some(DisabledSource::Runtime), Some(DisabledSource::Toml));
-        let (path, pattern) = (WireWatchKind::Static, WireWatchKind::Dynamic);
+        let (path, pattern) = (WatchKind::Static, WatchKind::Dynamic);
         assert_eq!(
             rows,
             [
@@ -178,14 +178,8 @@ actions = [{ exec = ["true"] }]
         assert_eq!(
             rows,
             [
-                ("logs", WireWatchKind::Dynamic, Path::new("/var"), None, None),
-                (
-                    "logs@/var/a/logs",
-                    WireWatchKind::Match,
-                    Path::new("/var/a/logs"),
-                    Some(0),
-                    Some(0),
-                ),
+                ("logs", WatchKind::Dynamic, Path::new("/var"), None, None),
+                ("logs@/var/a/logs", WatchKind::Match, Path::new("/var/a/logs"), Some(0), Some(0)),
             ],
         );
     }

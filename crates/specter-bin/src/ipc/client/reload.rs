@@ -2,8 +2,8 @@
 //! to a SIGHUP, but told as [`specter_core::ReloadTrigger::Ipc`]'s.
 //!
 //! The answer is the reload's: `ok` once the daemon took the file, and
-//! [`crate::ipc::protocol::WireErrorCode::ReloadRefused`] with each mistake of a file it refused,
-//! which exits `1` as every unit-ack verb's error does.
+//! [`crate::ipc::protocol::ErrorCode::ReloadRefused`] with each mistake of a file it refused, which
+//! exits `1` as every unit-ack verb's error does.
 
 use specter_config::ClientArgs;
 use std::process::ExitCode;

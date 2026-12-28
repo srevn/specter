@@ -1,5 +1,6 @@
 //! A line of the diagnostic stream — when, how loud, and what — and [`WireTime`], which a line and
-//! an answer both carry. A type an answer holds and no line does is [`super::protocol`]'s.
+//! an answer both carry. A type an answer holds and no line does is [`super::protocol`]'s, whose
+//! head says what the name `Wire…` marks.
 //!
 //! # Visibility
 //!
@@ -16,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::framing::InfallibleSerialize;
 
-/// RFC 3339 wall-clock projection at second resolution.
+/// A [`SystemTime`] in RFC 3339, at second resolution.
 ///
 /// Second precision matches the `SPECTER_TIME` subprocess env ([`specter_actuator`]'s `format_now`)
 /// so operators see one timestamp shape across both surfaces. Sub-second digits would be unread by
@@ -116,8 +117,8 @@ impl std::fmt::Display for WireTime {
 /// The stream's own word, in the key a line's tag has: how many lines a slow reader lost.
 const MISSED: &str = "_missed";
 
-/// A line of the stream, as the daemon writes it and as `tail` and `wait` read it back: when, how
-/// loud, and what.
+/// A [`Line`] as the stream carries it, which the daemon writes and `tail` and `wait` read back:
+/// when, how loud, and what.
 ///
 /// The daemon makes one with [`Self::new`], at the level [`level`] judges its diagnostic, or with
 /// [`Self::missed`]; a line read back keeps the level it was written at. It is written `at`, then
@@ -239,7 +240,8 @@ impl LineBody<'_> {
     }
 }
 
-/// How loud a line is: the level the daemon's log takes it at, which `tail` prints and paints.
+/// How loud a line is: the level the daemon's log takes it at ([`tracing::Level`]), which `tail`
+/// prints and paints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireLevel {
     Error,
@@ -320,7 +322,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 mod tests {
     use super::{MISSED, WireLevel, WireLine, WireTime};
     use crate::ipc::framing::encode_line;
-    use crate::ipc::protocol::{DisabledSource, WireErrorCode, WireWatchKind};
+    use crate::ipc::protocol::{DisabledSource, ErrorCode, WatchKind};
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
@@ -552,11 +554,11 @@ mod tests {
         );
         assert_words(
             [
-                (WireWatchKind::Static, "static"),
-                (WireWatchKind::Dynamic, "dynamic"),
-                (WireWatchKind::Match, "match"),
+                (WatchKind::Static, "static"),
+                (WatchKind::Dynamic, "dynamic"),
+                (WatchKind::Match, "match"),
             ],
-            WireWatchKind::ALL,
+            WatchKind::ALL,
         );
         assert_words(
             [
@@ -568,16 +570,16 @@ mod tests {
         );
         assert_words(
             [
-                (WireErrorCode::UnknownWatch, "unknown_watch"),
-                (WireErrorCode::Disabled, "disabled"),
-                (WireErrorCode::IsAMatch, "is_a_match"),
-                (WireErrorCode::ReloadRefused, "reload_refused"),
-                (WireErrorCode::Busy, "busy"),
-                (WireErrorCode::Malformed, "malformed"),
-                (WireErrorCode::AlreadySubscribed, "already_subscribed"),
-                (WireErrorCode::ShuttingDown, "shutting_down"),
+                (ErrorCode::UnknownWatch, "unknown_watch"),
+                (ErrorCode::Disabled, "disabled"),
+                (ErrorCode::IsAMatch, "is_a_match"),
+                (ErrorCode::ReloadRefused, "reload_refused"),
+                (ErrorCode::Busy, "busy"),
+                (ErrorCode::Malformed, "malformed"),
+                (ErrorCode::AlreadySubscribed, "already_subscribed"),
+                (ErrorCode::ShuttingDown, "shutting_down"),
             ],
-            WireErrorCode::ALL,
+            ErrorCode::ALL,
         );
         assert_words(
             [(DisabledSource::Runtime, "runtime"), (DisabledSource::Toml, "toml")],

@@ -24,7 +24,7 @@ use std::io;
 use anstyle::{AnsiColor, Style};
 use specter_config::ColorWhen;
 
-use crate::ipc::protocol::WireErrorCode;
+use crate::ipc::protocol::ErrorCode;
 use crate::ipc::wire::{WireLevel, WireTime};
 
 // --- Palette: semantic roles → `Style`. ------------------------------
@@ -167,7 +167,7 @@ macro_rules! leaf {
 // value: `str` (`&str` literals + keys), and `WireTime` (a line's time). The rest are painted by
 // value (`fmt::Arguments` for a body put together where it is painted, `PadRight` / `Rule` from the
 // layout primitives, the two enums painted directly).
-leaf!(str, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, WireErrorCode);
+leaf!(str, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, ErrorCode);
 
 // --- Paintable layout primitives. ------------------------------------
 

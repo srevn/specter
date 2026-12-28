@@ -11,7 +11,7 @@ use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
 use crate::ipc::framing::parse_strict;
-use crate::ipc::protocol::{DisabledSource, ResponsePayload, WireErrorCode, WireRequest};
+use crate::ipc::protocol::{DisabledSource, ErrorCode, ResponsePayload, WireRequest};
 use mio::Token;
 use specter_config::WatchBlock;
 use specter_core::{DiagnosticTag, ReloadTrigger};
@@ -21,7 +21,7 @@ use std::time::Duration;
 
 /// Why a request was refused, as its client is told.
 struct RequestRefusal {
-    code: WireErrorCode,
+    code: ErrorCode,
     error: String,
 }
 
@@ -29,7 +29,7 @@ impl RequestRefusal {
     /// What each verb that moves the engine is refused with once a stop has begun.
     fn shutting_down() -> Self {
         Self {
-            code: WireErrorCode::ShuttingDown,
+            code: ErrorCode::ShuttingDown,
             error: "daemon shutting down; mutating verbs refused".into(),
         }
     }
@@ -40,7 +40,7 @@ impl From<ReloadRefusal<'_>> for RequestRefusal {
         match refusal {
             ReloadRefusal::ShuttingDown => Self::shutting_down(),
             ReloadRefusal::Config(file) => {
-                Self { code: WireErrorCode::ReloadRefused, error: file.to_string() }
+                Self { code: ErrorCode::ReloadRefused, error: file.to_string() }
             }
         }
     }
@@ -79,7 +79,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         &mut self, token: Token, request: &[u8], now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
         let request = parse_strict(request).map_err(|error| RequestRefusal {
-            code: WireErrorCode::Malformed,
+            code: ErrorCode::Malformed,
             error: format!("json parse: {error}"),
         })?;
         if self.is_stopping()
@@ -122,13 +122,12 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             let block = self.loader.current_config().blocks().get(name);
             let (code, error) = match block.and_then(|block| self.loader.disabled_source(block)) {
                 Some(DisabledSource::Runtime) => {
-                    (WireErrorCode::Disabled, format!("{name} is off, by specter disable"))
+                    (ErrorCode::Disabled, format!("{name} is off, by specter disable"))
                 }
-                Some(DisabledSource::Toml) => (
-                    WireErrorCode::Disabled,
-                    format!("{name} is off in the file (enabled = false)"),
-                ),
-                None => (WireErrorCode::UnknownWatch, format!("no watch named {name}")),
+                Some(DisabledSource::Toml) => {
+                    (ErrorCode::Disabled, format!("{name} is off in the file (enabled = false)"))
+                }
+                None => (ErrorCode::UnknownWatch, format!("no watch named {name}")),
             };
             RequestRefusal { code, error }
         })
@@ -139,7 +138,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     fn find_block(&self, name: &str) -> Result<&WatchBlock, RequestRefusal> {
         self.loader.current_config().blocks().get(name).ok_or_else(|| match self.find_watch(name) {
             Ok(watch) => RequestRefusal {
-                code: WireErrorCode::IsAMatch,
+                code: ErrorCode::IsAMatch,
                 error: format!(
                     "{name} is a match of the dynamic watch {}; address the watch by its own name",
                     watch.name().block(),
@@ -171,7 +170,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         let watch = name.map(|name| self.find_watch(name)).transpose()?;
         let filter = StreamFilter { watch: watch.map(|watch| watch.name().clone()), tags };
         self.ipc.conn_mut(token).subscribe(filter).map_err(|_| RequestRefusal {
-            code: WireErrorCode::AlreadySubscribed,
+            code: ErrorCode::AlreadySubscribed,
             error: "conn already in subscribe mode".into(),
         })?;
         Ok(ResponsePayload::Ok)

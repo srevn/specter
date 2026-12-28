@@ -2,7 +2,7 @@
 //! anew where the file holds its block enabled. One that is on already answers `Ok`.
 //!
 //! Where the file holds the block off, the override is cleared all the same, and the answer is
-//! [`crate::ipc::protocol::WireErrorCode::Disabled`].
+//! [`crate::ipc::protocol::ErrorCode::Disabled`].
 //!
 //! Exit-code discipline matches the other unit-ack verbs.
 

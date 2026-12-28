@@ -45,7 +45,7 @@ pub(crate) struct Subscription {
 /// the stream loop.
 ///
 /// The daemon looks the name up as it subscribes the connection, so a `disable` either lands before
-/// that, answered `WireErrorCode::Disabled`, or after, said as `WatchDetached` on the stream.
+/// that, answered `ErrorCode::Disabled`, or after, said as `WatchDetached` on the stream.
 ///
 /// Every failure path fails `verb` (`tail` / `wait`) under its prefix: the connect stage through
 /// [`Verb::dial`] (the seam shared with the one-shot verbs), the remaining transport stages through

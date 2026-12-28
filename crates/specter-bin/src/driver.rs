@@ -62,7 +62,7 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 /// the reactor fails. A second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] exits the
 /// process ([`resolve_signal`]). The first SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms
 /// `first_termination`, and the driver keeps ticking: a mutating verb is refused with
-/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`], a reload takes nothing and no walk's answer
+/// [`crate::ipc::protocol::ErrorCode::ShuttingDown`], a reload takes nothing and no walk's answer
 /// is stepped, so no run starts, while effect completions arriving during the actuator's SIGTERM →
 /// grace → SIGKILL → reap-drain pipeline continue to flow through [`EngineDriver::forward`].
 /// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
@@ -288,8 +288,7 @@ mod tests {
     use super::{EngineDriver, Hub, Reactor, Stop, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
-        DisabledSource, ListRow, ResponsePayload, ShowResponse, WatchStatus, WireErrorCode,
-        WireRequest,
+        DisabledSource, ErrorCode, ListRow, ResponsePayload, ShowResponse, WatchStatus, WireRequest,
     };
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
     use crate::testkit::{MockLog, attached, config_from_watches, idle};
@@ -671,7 +670,7 @@ actions = [{{ exec = ["true"] }}]
     }
 
     /// After the driver observes a SIGINT, the `Reload` verb is refused with
-    /// [`WireErrorCode::ShuttingDown`], as every mutating verb is. The reload refuses itself
+    /// [`ErrorCode::ShuttingDown`], as every mutating verb is. The reload refuses itself
     /// ([`EngineDriver::reload`]); the rig holds no config file, so a reload let through would answer
     /// `reload_refused`.
     #[test]
@@ -688,13 +687,13 @@ actions = [{{ exec = ["true"] }}]
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
         match reply {
             ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::ShuttingDown);
+                assert_eq!(code, ErrorCode::ShuttingDown);
                 assert!(
                     error.contains("shutting down"),
                     "error carries the shutdown detail; got {error:?}",
                 );
             }
-            other => panic!("expected Err(WireErrorCode::ShuttingDown), got {other:?}"),
+            other => panic!("expected Err(ErrorCode::ShuttingDown), got {other:?}"),
         }
     }
 
@@ -913,7 +912,7 @@ actions = [{{ exec = ["true"] }}]
             for client in refused {
                 let reply = run_until_response(&mut rig, client);
                 assert!(
-                    matches!(reply, Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })),
+                    matches!(reply, Some(ResponsePayload::Err { code: ErrorCode::Busy, .. })),
                     "a client past the cap is refused busy: {reply:?}",
                 );
             }
@@ -950,7 +949,7 @@ actions = [{{ exec = ["true"] }}]
             assert!(
                 matches!(
                     run_until_response(&mut rig, &mut refused),
-                    Some(ResponsePayload::Err { code: WireErrorCode::Busy, .. })
+                    Some(ResponsePayload::Err { code: ErrorCode::Busy, .. })
                 ),
                 "the client is told it was refused",
             );
@@ -2202,7 +2201,7 @@ actions = [{{ exec = ["{exec}"] }}]
             match ipc_round_trip(&mut rig, &mut client, &named) {
                 ResponsePayload::Err { code, error } => assert_eq!(
                     (code, error.as_str()),
-                    (WireErrorCode::UnknownWatch, "no watch named nope")
+                    (ErrorCode::UnknownWatch, "no watch named nope")
                 ),
                 other => panic!("expected Err(UnknownWatch), got {other:?}"),
             }
@@ -2251,7 +2250,7 @@ actions = [{{ exec = ["{exec}"] }}]
             match ipc_round_trip(&mut rig, &mut client, &second) {
                 ResponsePayload::Err { code, error } => assert_eq!(
                     (code, error.as_str()),
-                    (WireErrorCode::AlreadySubscribed, "conn already in subscribe mode")
+                    (ErrorCode::AlreadySubscribed, "conn already in subscribe mode")
                 ),
                 other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
             }
@@ -2320,7 +2319,7 @@ actions = [{{ exec = ["{exec}"] }}]
 
             let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
             match reply {
-                ResponsePayload::Err { code: WireErrorCode::ReloadRefused, error } => {
+                ResponsePayload::Err { code: ErrorCode::ReloadRefused, error } => {
                     assert_eq!(error, refusal.to_string());
                 }
                 other => panic!("expected Err(ReloadRefused), got {other:?}"),

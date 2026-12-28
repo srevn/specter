@@ -200,7 +200,7 @@ fn col_settle(row: &ListRow) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireLastRun, WireWatchKind};
+    use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WatchKind, WireLastRun};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
     use crate::testkit::strip_ansi;
@@ -214,7 +214,7 @@ mod tests {
     fn row(name: &str, path: &str) -> ListRow {
         ListRow {
             name: watch_name(name),
-            watch_kind: WireWatchKind::Static,
+            watch_kind: WatchKind::Static,
             state: Some(StateLabel::Idle),
             disabled: None,
             path: path.to_owned(),
@@ -266,12 +266,9 @@ mod tests {
                 },
                 off(DisabledSource::Toml, row("held", "/srv/spool")),
                 off(DisabledSource::Runtime, row("later", "/srv/spool")),
+                ListRow { watch_kind: WatchKind::Dynamic, ..silent(row("logs", "/srv/*/logs")) },
                 ListRow {
-                    watch_kind: WireWatchKind::Dynamic,
-                    ..silent(row("logs", "/srv/*/logs"))
-                },
-                ListRow {
-                    watch_kind: WireWatchKind::Match,
+                    watch_kind: WatchKind::Match,
                     last_fired_at: Some(at(60)),
                     last_run: ran(None),
                     fire_count: Some(2),

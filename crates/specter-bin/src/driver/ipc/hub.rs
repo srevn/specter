@@ -30,7 +30,7 @@
 use super::conns::Conn;
 use crate::driver::reactor::TOKEN_LISTENER;
 use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
-use crate::ipc::protocol::{ResponsePayload, WireErrorCode};
+use crate::ipc::protocol::{ErrorCode, ResponsePayload};
 use crate::ipc::wire::WireLine;
 use mio::net::UnixStream;
 use mio::{Interest, Registry, Token};
@@ -136,9 +136,9 @@ impl Hub {
     /// # Refusals
     ///
     /// A client the daemon cannot take is accepted and refused: it is written one structured
-    /// [`WireErrorCode::Busy`] line, non-blocking and best-effort, and its connection closes, so it
-    /// is told rather than left queued. One arrives past [`MAX_IPC_CONNS`] live connections; one
-    /// whose client has closed since the last tick still counts, for it ends as this tick does
+    /// [`ErrorCode::Busy`] line, non-blocking and best-effort, and its connection closes, so it is
+    /// told rather than left queued. One arrives past [`MAX_IPC_CONNS`] live connections; one whose
+    /// client has closed since the last tick still counts, for it ends as this tick does
     /// ([`Self::flush`]). One arrives when the daemon has no descriptor free: each accept is made
     /// into the slot of the spare descriptor the hub gives up for it, and a connection that leaves
     /// no slot to take the spare back is refused, the spare taken back once it closes. So while the
@@ -301,12 +301,12 @@ fn spare() -> Option<File> {
     File::open("/dev/null").ok()
 }
 
-/// Refuse a client the daemon cannot take: one non-blocking write of a [`WireErrorCode::Busy`] line
+/// Refuse a client the daemon cannot take: one non-blocking write of a [`ErrorCode::Busy`] line
 /// saying why — `WouldBlock` against a peer whose receive buffer is full leaves it no bytes, and
 /// the reactor never blocks — then the connection closes.
 fn refuse(mut stream: UnixStream, why: &str) {
     use std::io::Write;
-    let refusal = ResponsePayload::Err { code: WireErrorCode::Busy, error: why.into() };
+    let refusal = ResponsePayload::Err { code: ErrorCode::Busy, error: why.into() };
     let _ = stream.write(&encode_line(&refusal));
 }
 

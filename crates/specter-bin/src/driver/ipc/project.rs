@@ -23,7 +23,7 @@ use std::time::SystemTime;
 use specter_core::{WatchName, WatchRequest, WatchTarget};
 use specter_engine::{Engine, RunEnd, WatchAccount};
 
-use crate::ipc::protocol::{WireLastRun, WireWatchKind};
+use crate::ipc::protocol::{WatchKind, WireLastRun};
 use crate::ipc::wire::WireTime;
 use crate::loader::CONFIG_WATCH;
 
@@ -42,11 +42,11 @@ pub(super) fn watches(engine: &Engine) -> impl Iterator<Item = WatchAccount<'_>>
 
 /// Which kind of watch `name` is, whose block asks for `request`: a match's is its dynamic watch's,
 /// under a name of its own.
-fn watch_kind(name: &WatchName, request: &WatchRequest) -> WireWatchKind {
+fn watch_kind(name: &WatchName, request: &WatchRequest) -> WatchKind {
     match request.target {
-        WatchTarget::Path(_) => WireWatchKind::Static,
-        WatchTarget::Pattern(_) if *name == request.name => WireWatchKind::Dynamic,
-        WatchTarget::Pattern(_) => WireWatchKind::Match,
+        WatchTarget::Path(_) => WatchKind::Static,
+        WatchTarget::Pattern(_) if *name == request.name => WatchKind::Dynamic,
+        WatchTarget::Pattern(_) => WatchKind::Match,
     }
 }
 

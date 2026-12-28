@@ -19,8 +19,7 @@ use std::time::Duration;
 
 use crate::escape::escaped;
 use crate::ipc::protocol::{
-    ShowResponse, WatchDetails, WatchStatus, WireBlock, WireLastRun, WireMatchesAbsorb,
-    WireReaction,
+    MatchesAbsorb, ShowResponse, WatchDetails, WatchStatus, WireBlock, WireLastRun, WireReaction,
 };
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{
@@ -88,7 +87,7 @@ fn details_lines(out: &mut String, styler: Styler, details: &WatchDetails, path:
             state_lines(out, styler, "looking for matches: ", state);
             unwatched_lines(out, styler, unwatched);
             value_line(out, styler, "matches", matches);
-            if let Some(WireMatchesAbsorb { armed, last }) = absorb {
+            if let Some(MatchesAbsorb { armed, last }) = absorb {
                 let matches = counted(*matches, "match", "matches");
                 absorbing_line(out, styler, format_args!("{armed} of {matches}, "), *last);
             }
@@ -354,8 +353,8 @@ fn exec_line(exec: &ExecAction) -> String {
 mod tests {
     use super::{action_lines, render};
     use crate::ipc::protocol::{
-        DisabledSource, ShowResponse, WatchDetails, WatchStatus, WireBlock, WireLastRun,
-        WireMatchesAbsorb, WireReaction, WireWatchKind,
+        DisabledSource, MatchesAbsorb, ShowResponse, WatchDetails, WatchKind, WatchStatus,
+        WireBlock, WireLastRun, WireReaction,
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
@@ -422,7 +421,7 @@ mod tests {
 
     /// What `show` answers of `name`, whose kind no line says.
     fn answer(name: &str, status: WatchStatus, block: WireBlock) -> ShowResponse {
-        ShowResponse { name: watch_name(name), watch_kind: WireWatchKind::Static, status, block }
+        ShowResponse { name: watch_name(name), watch_kind: WatchKind::Static, status, block }
     }
 
     fn rendered(answer: &ShowResponse, styler: Styler) -> String {
@@ -506,7 +505,7 @@ mod tests {
             },
             reaction: WireReaction::Discovery {
                 matches: 3,
-                absorb: Some(WireMatchesAbsorb {
+                absorb: Some(MatchesAbsorb {
                     armed: 2,
                     last: AbsorbAccount { left_ms: 0, mode: AbsorbMode::ConsumeOnFirst },
                 }),
@@ -849,7 +848,7 @@ actions             exec ["true"] (timeout 4h)
         let holds = |matches, absorb| attached(IDLE, WireReaction::Discovery { matches, absorb });
         let once = |left_ms| AbsorbAccount { left_ms, mode: AbsorbMode::ConsumeOnFirst };
         let persist = |left_ms| AbsorbAccount { left_ms, mode: AbsorbMode::PersistUntil };
-        let armed = |armed, last| Some(WireMatchesAbsorb { armed, last });
+        let armed = |armed, last| Some(MatchesAbsorb { armed, last });
         for (details, expected) in [
             (runs(None), None),
             (runs(Some(once(585))), Some("for 585ms more (consume-on-first)")),

@@ -2,8 +2,8 @@
 //!
 //! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
 //! daemon looks the name up as the connection subscribes, and a name nothing has, or whose block is
-//! off, fails the Subscribe at once (`WireErrorCode::{UnknownWatch, Disabled}`), for it would stand
-//! in silence. It then reads streamed lines until one matches the requested `--kind` (or the deadline
+//! off, fails the Subscribe at once (`ErrorCode::{UnknownWatch, Disabled}`), for it would stand in
+//! silence. It then reads streamed lines until one matches the requested `--kind` (or the deadline
 //! fires, or the stream ends without a match). The stream goes by the name, so a wait goes on across
 //! an edit that replaces the watch.
 //!
