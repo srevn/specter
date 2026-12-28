@@ -212,15 +212,9 @@ fn lower_spawn(body: SpawnBody, builder: &mut ProgramBuilder) -> Result<Vec<Tail
 #[cfg(test)]
 mod tests {
     use super::{Action, lower_to_program};
-    use specter_core::program::{
-        ActionProgram, ArgPart, ArgTemplate, BranchTarget, ExecAction, ProgramOp, SpawnBody,
-    };
+    use specter_core::program::{ActionProgram, BranchTarget, ExecAction, ProgramOp, SpawnBody};
+    use specter_core::testkit::exec;
     use std::sync::Arc;
-    use std::time::Duration;
-
-    fn exec_with_literal(literal: &str) -> ExecAction {
-        ExecAction::new([ArgTemplate::new([ArgPart::literal(literal)])], Duration::MAX)
-    }
 
     fn ops(program: &Arc<ActionProgram>) -> &[ProgramOp] {
         program.ops()
@@ -244,7 +238,7 @@ mod tests {
     /// (stop-on-failure).
     #[test]
     fn single_exec_lowers_to_one_op() {
-        let tree = [Action::Exec(exec_with_literal("/bin/build"))];
+        let tree = [Action::Exec(exec(["/bin/build"]))];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 1);
         assert!(matches!(ops(&program)[0].body(), SpawnBody::Exec(_)));
@@ -257,9 +251,9 @@ mod tests {
     #[test]
     fn multi_exec_chains_via_continue() {
         let tree = [
-            Action::Exec(exec_with_literal("/bin/first")),
-            Action::Exec(exec_with_literal("/bin/second")),
-            Action::Exec(exec_with_literal("/bin/third")),
+            Action::Exec(exec(["/bin/first"])),
+            Action::Exec(exec(["/bin/second"])),
+            Action::Exec(exec(["/bin/third"])),
         ];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 3);
@@ -277,8 +271,7 @@ mod tests {
     /// re-allocation.
     #[test]
     fn pipe_lowers_to_one_op_sharing_arc() {
-        let stages: Arc<[ExecAction]> =
-            Arc::from(vec![exec_with_literal("/bin/a"), exec_with_literal("/bin/b")]);
+        let stages: Arc<[ExecAction]> = Arc::from(vec![exec(["/bin/a"]), exec(["/bin/b"])]);
         let stages_for_assert = Arc::clone(&stages);
         let tree = [Action::Pipe { stages }];
         let program = lower_to_program(&tree).expect("lowering succeeds");
@@ -301,11 +294,11 @@ mod tests {
     #[test]
     fn pipe_and_exec_mixed_preserves_order() {
         let stages: Arc<[ExecAction]> =
-            Arc::from(vec![exec_with_literal("/bin/pipe-a"), exec_with_literal("/bin/pipe-b")]);
+            Arc::from(vec![exec(["/bin/pipe-a"]), exec(["/bin/pipe-b"])]);
         let tree = [
-            Action::Exec(exec_with_literal("/bin/pre")),
+            Action::Exec(exec(["/bin/pre"])),
             Action::Pipe { stages },
-            Action::Exec(exec_with_literal("/bin/post")),
+            Action::Exec(exec(["/bin/post"])),
         ];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 3);
@@ -325,8 +318,8 @@ mod tests {
     #[test]
     fn conditional_no_else_predicate_failed_escapes() {
         let tree = [Action::Conditional {
-            when: exec_with_literal("/bin/check"),
-            then: Box::new([Action::Exec(exec_with_literal("/bin/then"))]),
+            when: exec(["/bin/check"]),
+            then: Box::new([Action::Exec(exec(["/bin/then"]))]),
             otherwise: None,
         }];
         let program = lower_to_program(&tree).expect("lowering succeeds");
@@ -346,9 +339,9 @@ mod tests {
     #[test]
     fn conditional_with_else_routes_both_branches() {
         let tree = [Action::Conditional {
-            when: exec_with_literal("/bin/check"),
-            then: Box::new([Action::Exec(exec_with_literal("/bin/then"))]),
-            otherwise: Some(Box::new([Action::Exec(exec_with_literal("/bin/else"))])),
+            when: exec(["/bin/check"]),
+            then: Box::new([Action::Exec(exec(["/bin/then"]))]),
+            otherwise: Some(Box::new([Action::Exec(exec(["/bin/else"]))])),
         }];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 3);
@@ -369,9 +362,9 @@ mod tests {
     #[test]
     fn conditional_empty_then_nonempty_else() {
         let tree = [Action::Conditional {
-            when: exec_with_literal("/bin/check"),
+            when: exec(["/bin/check"]),
             then: Box::new([]),
-            otherwise: Some(Box::new([Action::Exec(exec_with_literal("/bin/else"))])),
+            otherwise: Some(Box::new([Action::Exec(exec(["/bin/else"]))])),
         }];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 2);
@@ -394,8 +387,8 @@ mod tests {
     #[test]
     fn conditional_some_empty_else_falls_through_like_none() {
         let tree = [Action::Conditional {
-            when: exec_with_literal("/bin/check"),
-            then: Box::new([Action::Exec(exec_with_literal("/bin/then"))]),
+            when: exec(["/bin/check"]),
+            then: Box::new([Action::Exec(exec(["/bin/then"]))]),
             otherwise: Some(Box::new([])),
         }];
         let program = lower_to_program(&tree).expect("lowering succeeds");
@@ -410,13 +403,13 @@ mod tests {
     #[test]
     fn nested_conditional_in_then_lowers_to_five_ops() {
         let tree = [Action::Conditional {
-            when: exec_with_literal("/bin/outer"),
+            when: exec(["/bin/outer"]),
             then: Box::new([Action::Conditional {
-                when: exec_with_literal("/bin/inner"),
-                then: Box::new([Action::Exec(exec_with_literal("/bin/inner-then"))]),
-                otherwise: Some(Box::new([Action::Exec(exec_with_literal("/bin/inner-else"))])),
+                when: exec(["/bin/inner"]),
+                then: Box::new([Action::Exec(exec(["/bin/inner-then"]))]),
+                otherwise: Some(Box::new([Action::Exec(exec(["/bin/inner-else"]))])),
             }]),
-            otherwise: Some(Box::new([Action::Exec(exec_with_literal("/bin/outer-else"))])),
+            otherwise: Some(Box::new([Action::Exec(exec(["/bin/outer-else"]))])),
         }];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 5, "5 ops (was 7 with Jumps)");
@@ -443,11 +436,11 @@ mod tests {
     fn conditional_in_non_last_position_chains_to_next() {
         let tree = [
             Action::Conditional {
-                when: exec_with_literal("/bin/check"),
-                then: Box::new([Action::Exec(exec_with_literal("/bin/then"))]),
+                when: exec(["/bin/check"]),
+                then: Box::new([Action::Exec(exec(["/bin/then"]))]),
                 otherwise: None,
             },
-            Action::Exec(exec_with_literal("/bin/after")),
+            Action::Exec(exec(["/bin/after"])),
         ];
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 3);

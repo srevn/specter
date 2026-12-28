@@ -16,4 +16,4 @@ pub use builders::{
 pub use disk::{Disk, DiskWatcher};
 pub use effect::effect;
 pub use prober::{anchor_file_request, root_path, subtree_walk};
-pub use program::{predicate_then_program, single_exec_program, true_program};
+pub use program::{arg, exec, predicate_then_program, single_exec_program, true_program};

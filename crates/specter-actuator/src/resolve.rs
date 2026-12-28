@@ -573,18 +573,17 @@ mod tests {
 
     use crate::env::EnvSnapshot;
     use crate::spawner::StageSpec;
-    use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::program::SpawnBody;
-    use specter_core::testkit::{effect, entry_path, single_exec_program};
+    use specter_core::testkit::{effect, entry_path, exec, single_exec_program};
     use specter_core::{
-        ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind,
-        EntryRef, ExecAction, FsIdentity, GlobPattern, Placeholder, Rename, ResourceKind,
+        CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryRef, ExecAction,
+        FsIdentity, GlobPattern, Rename, ResourceKind,
     };
     use std::borrow::Cow;
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
 
     /// An env snapshot that holds no variable: every `${env.<NAME>}` reads as unset.
     fn empty_env() -> EnvSnapshot {
@@ -622,8 +621,8 @@ mod tests {
     /// ⇒ per-file relative path); on the directory anchor it builds, the shape decides
     /// `SPECTER_EVENT_KIND`.
     fn make_effect(
-        watch_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
-        relative: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
+        watch_name: &str, scope: EffectScope, argv: &[&str], anchor_path: &Path, relative: &str,
+        forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
     ) -> Effect {
         let target = match scope {
             EffectScope::SubtreeRoot => EffectTarget::Subtree { diff },
@@ -639,21 +638,11 @@ mod tests {
             correlation,
             forced,
             watch_name: Arc::from(watch_name),
-            program: single_exec_program(argv, Duration::MAX),
+            program: single_exec_program(exec(argv)),
             anchor_path: Arc::from(anchor_path),
             target,
             ..effect()
         }
-    }
-
-    fn literal(text: &str) -> ArgPart {
-        ArgPart::literal(text)
-    }
-    fn placeholder(placeholder: Placeholder) -> ArgPart {
-        ArgPart::Placeholder(placeholder)
-    }
-    fn arg(parts: Vec<ArgPart>) -> ArgTemplate {
-        ArgTemplate::new(parts)
     }
 
     fn entry_ref(relative: &str, inode: u64) -> EntryRef {
@@ -671,7 +660,7 @@ mod tests {
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("make")])],
+            &["make"],
             Path::new("/proj"),
             "",
             false,
@@ -686,7 +675,7 @@ mod tests {
         let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Path)])],
+            &["fmt", "${specter.path}"],
             Path::new("/proj"),
             "src/a.c",
             false,
@@ -701,7 +690,7 @@ mod tests {
         let effect = make_effect(
             "log",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("log")]), arg(vec![placeholder(Placeholder::Relative)])],
+            &["log", "${specter.relative}"],
             Path::new("/proj"),
             "src/a.c",
             false,
@@ -716,7 +705,7 @@ mod tests {
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("build")]), arg(vec![placeholder(Placeholder::Anchor)])],
+            &["build", "${specter.anchor}"],
             Path::new("/proj"),
             "",
             false,
@@ -735,11 +724,7 @@ mod tests {
         let mut effect = make_effect(
             "rsync",
             EffectScope::SubtreeRoot,
-            vec![
-                arg(vec![literal("rsync")]),
-                arg(vec![literal("--exclude="), placeholder(Placeholder::Excluded)]),
-                arg(vec![literal("/src/")]),
-            ],
+            &["rsync", "--exclude=${specter.excluded}", "/src/"],
             Path::new("/p"),
             "",
             false,
@@ -768,11 +753,7 @@ mod tests {
         let effect = make_effect(
             "rsync",
             EffectScope::SubtreeRoot,
-            vec![
-                arg(vec![literal("rsync")]),
-                arg(vec![literal("--exclude="), placeholder(Placeholder::Excluded)]),
-                arg(vec![literal("/src/")]),
-            ],
+            &["rsync", "--exclude=${specter.excluded}", "/src/"],
             Path::new("/p"),
             "",
             false,
@@ -794,7 +775,7 @@ mod tests {
         let mut effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -818,7 +799,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -842,7 +823,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![placeholder(Placeholder::Time)])],
+            &["${specter.time}"],
             Path::new("/p"),
             "",
             false,
@@ -860,7 +841,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -882,7 +863,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![placeholder(Placeholder::Time)])],
+            &["${specter.time}"],
             Path::new("/p"),
             "",
             false,
@@ -916,7 +897,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![placeholder(Placeholder::Parent)])],
+            &["${specter.parent}"],
             Path::new("/anchor"),
             "foo.rs",
             false,
@@ -933,7 +914,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![placeholder(Placeholder::Parent)])],
+            &["${specter.parent}"],
             Path::new("/proj/sub"),
             "",
             false,
@@ -951,7 +932,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![placeholder(Placeholder::Parent)])],
+            &["${specter.parent}"],
             Path::new("/"),
             "foo.rs",
             false,
@@ -968,7 +949,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![placeholder(Placeholder::Parent)])],
+            &["${specter.parent}"],
             Path::new("/"),
             "",
             false,
@@ -987,7 +968,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/"),
             "",
             false,
@@ -1003,7 +984,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/anchor"),
             "src/foo.rs",
             false,
@@ -1021,10 +1002,7 @@ mod tests {
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![
-                arg(vec![literal("notify-send")]),
-                arg(vec![placeholder(Placeholder::Watch), literal(" settled")]),
-            ],
+            &["notify-send", "${specter.watch} settled"],
             Path::new("/proj"),
             "",
             false,
@@ -1042,7 +1020,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("--input="), placeholder(Placeholder::Path)])],
+            &["--input=${specter.path}"],
             Path::new("/proj"),
             "a.c",
             false,
@@ -1061,7 +1039,7 @@ mod tests {
         let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Created)])],
+            &["fmt", "${specter.created}"],
             Path::new("/proj"),
             "",
             false,
@@ -1083,7 +1061,7 @@ mod tests {
         let effect = make_effect(
             "rmlog",
             EffectScope::PerStableFile,
-            vec![arg(vec![placeholder(Placeholder::Deleted)])],
+            &["${specter.deleted}"],
             Path::new("/p"),
             "",
             false,
@@ -1099,7 +1077,7 @@ mod tests {
         let effect = make_effect(
             "lint",
             EffectScope::PerStableFile,
-            vec![arg(vec![placeholder(Placeholder::Modified)])],
+            &["${specter.modified}"],
             Path::new("/p"),
             "",
             false,
@@ -1121,11 +1099,7 @@ mod tests {
         let effect = make_effect(
             "mv",
             EffectScope::PerStableFile,
-            vec![
-                arg(vec![literal("mv")]),
-                arg(vec![placeholder(Placeholder::RenamedFrom)]),
-                arg(vec![placeholder(Placeholder::RenamedTo)]),
-            ],
+            &["mv", "${specter.renamed_from}", "${specter.renamed_to}"],
             Path::new("/p"),
             "",
             false,
@@ -1149,7 +1123,7 @@ mod tests {
         let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Created)])],
+            &["fmt", "${specter.created}"],
             Path::new("/p"),
             "",
             false,
@@ -1164,7 +1138,7 @@ mod tests {
         let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Created)])],
+            &["fmt", "${specter.created}"],
             Path::new("/p"),
             "",
             false,
@@ -1181,11 +1155,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![
-                arg(vec![literal("pre")]),
-                arg(vec![placeholder(Placeholder::Created)]),
-                arg(vec![literal("post")]),
-            ],
+            &["pre", "${specter.created}", "post"],
             Path::new("/p"),
             "",
             false,
@@ -1205,7 +1175,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("--out="), placeholder(Placeholder::Created)])],
+            &["--out=${specter.created}"],
             Path::new("/p"),
             "",
             false,
@@ -1220,10 +1190,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![
-                arg(vec![literal("fmt")]),
-                arg(vec![literal("--out="), placeholder(Placeholder::Created)]),
-            ],
+            &["fmt", "--out=${specter.created}"],
             Path::new("/p"),
             "",
             false,
@@ -1240,7 +1207,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("--out="), placeholder(Placeholder::Created)])],
+            &["--out=${specter.created}"],
             Path::new("/p"),
             "",
             false,
@@ -1271,7 +1238,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -1298,7 +1265,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -1327,7 +1294,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -1352,7 +1319,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -1387,7 +1354,7 @@ mod tests {
             ..make_effect(
                 "lint",
                 EffectScope::SubtreeRoot,
-                vec![arg(vec![literal("lint")]), arg(vec![placeholder(Placeholder::Modified)])],
+                &["lint", "${specter.modified}"],
                 Path::new("/p/f"),
                 "",
                 false,
@@ -1432,7 +1399,7 @@ mod tests {
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("make")])],
+            &["make"],
             Path::new("/proj"),
             "",
             false,
@@ -1449,7 +1416,7 @@ mod tests {
         let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("fmt")])],
+            &["fmt"],
             Path::new("/proj"),
             "a.c",
             false,
@@ -1466,7 +1433,7 @@ mod tests {
         let effect = make_effect(
             "b",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("x")])],
+            &["x"],
             Path::new("/p"),
             "",
             false,
@@ -1482,7 +1449,7 @@ mod tests {
         let effect = make_effect(
             "f",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("x")])],
+            &["x"],
             Path::new("/p"),
             "src/a.c",
             false,
@@ -1499,7 +1466,7 @@ mod tests {
             let effect = make_effect(
                 "x",
                 scope,
-                vec![arg(vec![literal("y")])],
+                &["y"],
                 Path::new("/anchor/dir"),
                 "",
                 false,
@@ -1517,7 +1484,7 @@ mod tests {
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             false,
@@ -1533,7 +1500,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             false,
@@ -1549,7 +1516,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             true,
@@ -1565,7 +1532,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             false,
@@ -1584,7 +1551,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "a",
             false,
@@ -1600,7 +1567,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             false,
@@ -1617,7 +1584,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "a",
             false,
@@ -1633,7 +1600,7 @@ mod tests {
         let effect = make_effect(
             "watch",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             false,
@@ -1672,7 +1639,7 @@ mod tests {
         let effect = make_effect(
             "watch",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("y")])],
+            &["y"],
             Path::new("/p"),
             "",
             false,
@@ -1732,7 +1699,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/proj/sub"),
             "",
             false,
@@ -1762,7 +1729,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/proj"),
             "a.c",
             false,
@@ -1788,7 +1755,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![literal("noop")])],
+            &["noop"],
             Path::new("/p"),
             "",
             false,
@@ -1815,14 +1782,14 @@ mod tests {
     // ---------- ${env.<NAME>} ----------
 
     /// `${env.NAME}` resolves to the snapshot's value when present. Default-bearing form is exercised
-    /// below; together they cover both lexer branches in the resolver pass.
+    /// below; together they cover both forms in the resolver pass.
     #[test]
     fn resolve_env_var_substitutes_from_snapshot() {
         let env = EnvSnapshot::from_vars_os([("HOME".into(), "/home/op".into())]);
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![ArgPart::EnvVar { name: "HOME".into(), default: None }])],
+            &["${env.HOME}"],
             Path::new("/p"),
             "",
             false,
@@ -1843,7 +1810,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![ArgPart::EnvVar { name: "MISSING".into(), default: None }])],
+            &["${env.MISSING}"],
             Path::new("/p"),
             "",
             false,
@@ -1864,13 +1831,7 @@ mod tests {
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![
-                arg(vec![ArgPart::EnvVar { name: "MISSING".into(), default: Some("/tmp".into()) }]),
-                arg(vec![ArgPart::EnvVar {
-                    name: "ALSO_MISSING".into(),
-                    default: Some(CompactString::new("")),
-                }]),
-            ],
+            &["${env.MISSING:-/tmp}", "${env.ALSO_MISSING:-}"],
             Path::new("/p"),
             "",
             false,

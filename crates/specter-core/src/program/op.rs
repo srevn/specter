@@ -31,12 +31,13 @@ use std::sync::Arc;
 /// Structural `Eq` propagates from [`SpawnBody`] and [`BranchTarget`].
 ///
 /// ```compile_fail
-/// use specter_core::program::{ProgramOp, SpawnBody, ExecAction, ArgTemplate, ArgPart, BranchTarget};
+/// use specter_core::ArgTemplate;
+/// use specter_core::program::{ProgramOp, SpawnBody, ExecAction, BranchTarget};
 /// use std::time::Duration;
 /// // must not compile: `ProgramOp` fields are private, no `pub` constructor
 /// let _ = ProgramOp {
 ///     body: SpawnBody::Exec(ExecAction::new(
-///         [ArgTemplate::new([ArgPart::literal("x")])],
+///         [ArgTemplate::parse("x").unwrap()],
 ///         Duration::MAX,
 ///     )),
 ///     on_ok: BranchTarget::Escape,
@@ -225,20 +226,16 @@ mod tests {
     use super::{BranchIndex, BranchTarget, MultiStage, ProgramOp, SpawnBody};
     use crate::effect::{EffectOutcome, Termination};
     use crate::program::ProgramError;
-    use crate::program::exec::{ArgPart, ArgTemplate, ExecAction, Placeholder};
+    use crate::program::exec::ExecAction;
+    use crate::testkit::exec;
     use std::sync::Arc;
-    use std::time::Duration;
-
-    fn exec_with(part: ArgPart) -> ExecAction {
-        ExecAction::new([ArgTemplate::new([part])], Duration::MAX)
-    }
 
     fn op_with_edges(body: SpawnBody, on_ok: BranchTarget, on_failed: BranchTarget) -> ProgramOp {
         ProgramOp::new(body, on_ok, on_failed)
     }
 
     fn exec_arc(literals: &[&str]) -> Arc<[ExecAction]> {
-        Arc::from(literals.iter().map(|s| exec_with(ArgPart::literal(*s))).collect::<Vec<_>>())
+        Arc::from(literals.iter().map(|command| exec([command])).collect::<Vec<_>>())
     }
 
     /// `MultiStage::new` is the spawn-body-shape seal: a pipe with fewer than two stages is a
@@ -281,7 +278,7 @@ mod tests {
     #[test]
     fn target_routes_ok_to_on_ok() {
         let op = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
+            SpawnBody::Exec(exec(["/bin/true"])),
             BranchTarget::Continue(BranchIndex::new(3)),
             BranchTarget::Terminate,
         );
@@ -291,7 +288,7 @@ mod tests {
     #[test]
     fn target_routes_failed_to_on_failed_regardless_of_payload() {
         let op = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
+            SpawnBody::Exec(exec(["/bin/true"])),
             BranchTarget::Escape,
             BranchTarget::Terminate,
         );
@@ -305,7 +302,7 @@ mod tests {
     #[test]
     fn references_diff_derived_false_for_anchor_only_exec() {
         let op = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::Placeholder(Placeholder::Path))),
+            SpawnBody::Exec(exec(["${specter.path}"])),
             BranchTarget::Escape,
             BranchTarget::Terminate,
         );
@@ -315,7 +312,7 @@ mod tests {
     #[test]
     fn references_diff_derived_true_for_diff_placeholder_exec() {
         let op = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::Placeholder(Placeholder::Created))),
+            SpawnBody::Exec(exec(["${specter.created}"])),
             BranchTarget::Escape,
             BranchTarget::Terminate,
         );
@@ -327,8 +324,8 @@ mod tests {
     /// in later stages).
     #[test]
     fn references_diff_derived_pipe_or_across_stages() {
-        let plain = exec_with(ArgPart::literal("/bin/cat"));
-        let diff = exec_with(ArgPart::Placeholder(Placeholder::Modified));
+        let plain = exec(["/bin/cat"]);
+        let diff = exec(["${specter.modified}"]);
 
         let plain_then_diff: Arc<[ExecAction]> =
             Arc::from(vec![plain.clone(), diff].into_boxed_slice());
@@ -360,12 +357,12 @@ mod tests {
     #[test]
     fn program_op_eq_is_structural() {
         let first = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
+            SpawnBody::Exec(exec(["/bin/true"])),
             BranchTarget::Continue(BranchIndex::new(2)),
             BranchTarget::Terminate,
         );
         let second = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
+            SpawnBody::Exec(exec(["/bin/true"])),
             BranchTarget::Continue(BranchIndex::new(2)),
             BranchTarget::Terminate,
         );
@@ -373,7 +370,7 @@ mod tests {
 
         // Mutate one edge → no longer equal.
         let mutated = op_with_edges(
-            SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
+            SpawnBody::Exec(exec(["/bin/true"])),
             BranchTarget::Continue(BranchIndex::new(2)),
             BranchTarget::Escape,
         );

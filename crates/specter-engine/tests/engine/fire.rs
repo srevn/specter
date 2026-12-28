@@ -3,13 +3,13 @@
 //! it left; one that concludes on its baseline runs nothing.
 
 use super::{chains, detached, path, reads_whole, said, unreadable};
-use specter_core::testkit::{single_exec_program, true_program};
+use specter_core::testkit::{exec, single_exec_program, true_program};
 use specter_core::{
-    ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag,
-    EffectCompletion, EffectOutcome, EffectScope, EffectTarget, EntryPath, Failures, FsEvent,
-    GlobPattern, LookOutcome, Placeholder, ProbeFailure, ProbeOutcome, ProbeRead, Rename,
-    ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount, StateLabel, SubtreeScan,
-    Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
+    ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag, EffectCompletion, EffectOutcome,
+    EffectScope, EffectTarget, EntryPath, Failures, FsEvent, GlobPattern, LookOutcome,
+    ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec,
+    StateAccount, StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest,
+    WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -121,10 +121,7 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
 fn a_run_whose_program_names_the_diff_is_handed_it() {
     let mut harness = Harness::new(["/src/"]);
     let request = request("fmt", "/src");
-    let program = single_exec_program(
-        [ArgTemplate::new([ArgPart::literal("fmt"), ArgPart::Placeholder(Placeholder::Created)])],
-        Duration::MAX,
-    );
+    let program = single_exec_program(exec(["fmt", "${specter.created}"]));
     let spawn = SpawnSpec::new(program, EffectScope::SubtreeRoot);
     harness.attach(WatchRequest {
         parameters: WatchParameters { spawn, ..request.parameters },

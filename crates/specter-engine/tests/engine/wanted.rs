@@ -6,11 +6,11 @@
 use super::detached;
 use proptest::prelude::*;
 use proptest::sample::select;
-use specter_core::testkit::single_exec_program;
+use specter_core::testkit::{exec, single_exec_program};
 use specter_core::{
-    ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, Failures, MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec, StateAccount,
-    StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
+    ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EffectScope, Failures,
+    MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec, StateAccount, StateLabel,
+    SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -256,8 +256,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let disc = harness.watch("disc").reference();
     let minted = matches.map(|name| harness.watch(name).id());
     let asked = harness.watcher().asks().len();
-    let program =
-        single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX);
+    let program = single_exec_program(exec(["/bin/new"]));
     let mut edit = watch;
     edit.parameters.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
 

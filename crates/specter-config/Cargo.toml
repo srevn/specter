@@ -10,13 +10,10 @@ specter-core = { path = "../specter-core" }
 serde.workspace            = true
 toml.workspace             = true
 clap.workspace             = true
-compact_str.workspace      = true
-globset.workspace          = true
-smallvec.workspace         = true
 jiff.workspace             = true
 
 [dev-dependencies]
-proptest.workspace = true
+specter-core = { path = "../specter-core", features = ["testkit"] }
 
 [lints]
 workspace = true

@@ -3,7 +3,8 @@
 use super::{load, lowered, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind, LogConfig, LogLevel};
 use specter_core::program::{BranchTarget, SpawnBody};
-use specter_core::{ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan};
+use specter_core::testkit::arg;
+use specter_core::{ClassSet, EffectScope, GlobPattern, SubtreeScan};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
@@ -39,11 +40,10 @@ fn full_fixture_round_trips_every_field() {
     let SpawnBody::Exec(exec) = &request.parameters.spawn.program().ops()[0].body() else {
         panic!("expected SpawnBody::Exec");
     };
-    assert_eq!(exec.argv().len(), 3);
-    assert_eq!(exec.argv()[0].parts()[0], ArgPart::literal("make"));
-    assert_eq!(exec.argv()[1].parts()[0], ArgPart::literal("--input="));
-    assert_eq!(exec.argv()[1].parts()[1], ArgPart::Placeholder(Placeholder::Path));
-    assert_eq!(exec.argv()[2].parts()[0], ArgPart::Placeholder(Placeholder::Created));
+    assert_eq!(
+        exec.argv(),
+        [arg("make"), arg("--input=${specter.path}"), arg("${specter.created}")],
+    );
 }
 
 /// The file `make install-config` seeds loads as it ships.
@@ -162,9 +162,7 @@ fn exec_zero_timeout_is_validation_error() {
     assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutZero), "got {errors:?}");
 }
 
-/// `${env.HOME:-/tmp}` lowers through validation into [`ArgPart::EnvVar`] inside the program.
-/// Confirms the lexer + lowering path is wired end-to-end; the default-bearing form covers both the
-/// `${env.NAME}` and `${env.NAME:-default}` lexer branches in one test.
+/// An argument that names a variable reaches the program as the file writes it.
 #[test]
 fn exec_env_placeholder_lowers_into_program() {
     let toml = "[[watch]]\nname = \"e\"\npath = \"/\"\n\
@@ -174,13 +172,7 @@ fn exec_env_placeholder_lowers_into_program() {
         SpawnBody::Exec(e) => e,
         other @ SpawnBody::Pipe(_) => panic!("expected SpawnBody::Exec, got {other:?}"),
     };
-    match &exec.argv()[1].parts()[0] {
-        ArgPart::EnvVar { name, default } => {
-            assert_eq!(name, "HOME");
-            assert_eq!(default.as_deref(), Some("/tmp"));
-        }
-        other => panic!("expected ArgPart::EnvVar, got {other:?}"),
-    }
+    assert_eq!(exec.argv(), [arg("echo"), arg("${env.HOME:-/tmp}")]);
 }
 
 /// Malformed env-var name (`1HOME`) surfaces as a validation issue rather than panicking. The
@@ -476,10 +468,8 @@ fn pipe_two_stages_lowers_to_single_op() {
     match &program.ops()[0].body() {
         SpawnBody::Pipe(stages) => {
             assert_eq!(stages.stages().len(), 2);
-            assert_eq!(stages.stages()[0].argv().len(), 2);
-            assert_eq!(stages.stages()[1].argv().len(), 1);
-            assert_eq!(stages.stages()[0].argv()[0].parts()[0], ArgPart::literal("grep"));
-            assert_eq!(stages.stages()[1].argv()[0].parts()[0], ArgPart::literal("sort"));
+            assert_eq!(stages.stages()[0].argv(), [arg("grep"), arg("foo")]);
+            assert_eq!(stages.stages()[1].argv(), [arg("sort")]);
         }
         other @ SpawnBody::Exec(_) => panic!("expected SpawnBody::Pipe; got {other:?}"),
     }

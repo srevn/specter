@@ -255,15 +255,13 @@ mod tests {
         EngineIn, MockSpawner, SignalRecord, SpawnRecord, actuator, file_effect, per_file_effect,
         pipe_program, steps_program, subtree_effect,
     };
-    use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
     use specter_core::testkit::{
-        non_zero, predicate_then_program, single_exec_program, true_program,
+        arg, exec, non_zero, predicate_then_program, single_exec_program, true_program,
     };
     use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, Effect, EffectCompletion, EffectOutcome, ExecAction,
-        Termination,
+        ActionProgram, Effect, EffectCompletion, EffectOutcome, ExecAction, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::Path;
@@ -885,18 +883,6 @@ mod tests {
 
     // ---------- ${env.<NAME>} strict + default ----------
 
-    /// Build a single-op program whose argv is the one given [`ArgPart`]. The actuator-level env
-    /// tests need to inject precise `EnvVar` placeholders without routing through the config layer.
-    fn env_var_program(name: &str, default: Option<&str>) -> Arc<ActionProgram> {
-        single_exec_program(
-            [ArgTemplate::new([ArgPart::EnvVar {
-                name: name.into(),
-                default: default.map(CompactString::from),
-            }])],
-            Duration::MAX,
-        )
-    }
-
     /// Strict-unset: a step that references an unset env var with no default never starts, and no
     /// errno says why: the system is not asked for it.
     #[test]
@@ -905,7 +891,7 @@ mod tests {
         harness.submit(per_file_effect(
             1,
             1,
-            env_var_program("UNSET_VAR_AVOID_AMBIENT_COLLISION", None),
+            single_exec_program(exec(["${env.UNSET_VAR_AVOID_AMBIENT_COLLISION}"])),
             Path::new("/"),
         ));
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -923,7 +909,7 @@ mod tests {
         harness.submit(per_file_effect(
             2,
             2,
-            env_var_program("UNSET_VAR_AVOID_AMBIENT_COLLISION", Some("/tmp")),
+            single_exec_program(exec(["${env.UNSET_VAR_AVOID_AMBIENT_COLLISION:-/tmp}"])),
             Path::new("/"),
         ));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
@@ -944,7 +930,7 @@ mod tests {
         harness.submit(per_file_effect(
             3,
             3,
-            env_var_program("SPECTER_TEST_X", None),
+            single_exec_program(exec(["${env.SPECTER_TEST_X}"])),
             Path::new("/"),
         ));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
@@ -959,14 +945,7 @@ mod tests {
     /// Build a single-op program with `timeout` set. Mirrors what the config layer would emit for
     /// `{ exec = ["..."], timeout = "..." }`.
     fn timeout_program(timeout: Duration) -> Arc<ActionProgram> {
-        let mut builder = ProgramBuilder::new();
-        let handle = builder.emit(SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            timeout,
-        )));
-        builder.patch_on_ok(handle, BranchTarget::Escape).unwrap();
-        builder.patch_on_failed(handle, BranchTarget::Terminate).unwrap();
-        Arc::new(builder.build().unwrap())
+        single_exec_program(ExecAction::new([arg("/bin/true")], timeout))
     }
 
     /// A child that doesn't complete within `timeout` receives SIGTERM from the per-step timer
@@ -1050,41 +1029,30 @@ mod tests {
     /// Escape` (the "branch, not guard" outcome elision — predicate Failed terminates the plan Ok
     /// without propagation), then the then-Exec.
     fn predicate_then_no_else(when_label: &str, then_label: &str) -> Arc<ActionProgram> {
-        predicate_then_program(
-            ExecAction::new([ArgTemplate::new([ArgPart::literal(when_label)])], Duration::MAX),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal(then_label)])], Duration::MAX),
-        )
+        predicate_then_program(exec([when_label]), exec([then_label]))
     }
 
     /// Build a program for `when=W; then=[T]; else=[E]`: three ops in CFG-shape.
     ///
-    /// - op 0: predicate `W`, its argv the one part `when` — `on_ok = Continue(1)` (then),
-    ///   `on_failed = Continue(2)` (else).
+    /// - op 0: predicate `W` — `on_ok = Continue(1)` (then), `on_failed = Continue(2)` (else).
     /// - op 1: then-Exec `T` — `on_ok = Escape` (skip else), `on_failed = Terminate`.
     /// - op 2: else-Exec `E` — `on_ok = Escape`, `on_failed = Terminate`.
     fn predicate_then_else(
-        when: ArgPart, then_label: &str, else_label: &str,
+        when_label: &str, then_label: &str, else_label: &str,
     ) -> Arc<ActionProgram> {
         let mut builder = ProgramBuilder::new();
-        let predicate = builder
-            .emit(SpawnBody::Exec(ExecAction::new([ArgTemplate::new([when])], Duration::MAX)));
+        let predicate = builder.emit(SpawnBody::Exec(exec([when_label])));
         // then enters at cursor 1
         let then_first = builder.continue_to_next();
         builder.patch_on_ok(predicate, then_first).unwrap();
-        let then_handle = builder.emit(SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal(then_label)])],
-            Duration::MAX,
-        )));
+        let then_handle = builder.emit(SpawnBody::Exec(exec([then_label])));
         // else enters at cursor 2 — patch predicate's on_failed to it, and then-Exec's on_ok is
         // Escape (skip past else).
         let else_first = builder.continue_to_next();
         builder.patch_on_failed(predicate, else_first).unwrap();
         builder.patch_on_ok(then_handle, BranchTarget::Escape).unwrap();
         builder.patch_on_failed(then_handle, BranchTarget::Terminate).unwrap();
-        let else_handle = builder.emit(SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal(else_label)])],
-            Duration::MAX,
-        )));
+        let else_handle = builder.emit(SpawnBody::Exec(exec([else_label])));
         builder.patch_on_ok(else_handle, BranchTarget::Escape).unwrap();
         builder.patch_on_failed(else_handle, BranchTarget::Terminate).unwrap();
         Arc::new(builder.build().unwrap())
@@ -1095,7 +1063,7 @@ mod tests {
     #[test]
     fn predicate_ok_spawns_then_branch_and_terminates_ok() {
         let mut harness = Harness::new(non_zero(4));
-        let program = predicate_then_else(ArgPart::literal("/bin/check"), "/bin/then", "/bin/else");
+        let program = predicate_then_else("/bin/check", "/bin/then", "/bin/else");
         harness.submit(per_file_effect(1, 1, program, Path::new("/")));
 
         // Predicate (cursor 0) spawns first.
@@ -1123,7 +1091,7 @@ mod tests {
     #[test]
     fn predicate_failed_spawns_else_branch_outcome_does_not_propagate() {
         let mut harness = Harness::new(non_zero(4));
-        let program = predicate_then_else(ArgPart::literal("/bin/check"), "/bin/then", "/bin/else");
+        let program = predicate_then_else("/bin/check", "/bin/then", "/bin/else");
         harness.submit(per_file_effect(2, 1, program, Path::new("/")));
 
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
@@ -1183,11 +1151,8 @@ mod tests {
     fn a_predicate_its_timeout_stopped_takes_its_failed_edge() {
         let mut harness = Harness::new(non_zero(4));
         let program = predicate_then_program(
-            ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/check")])],
-                Duration::from_millis(200),
-            ),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/then")])], Duration::MAX),
+            ExecAction::new([arg("/bin/check")], Duration::from_millis(200)),
+            exec(["/bin/then"]),
         );
         harness.submit(per_file_effect(12, 1, program, Path::new("/")));
         let pid = harness.wait_for_spawns(1, Duration::from_secs(1))[0].pid;
@@ -1213,10 +1178,8 @@ mod tests {
     /// branch runs.
     #[test]
     fn a_predicate_that_never_started_fails_its_plan_and_runs_no_branch() {
-        let unset =
-            ArgPart::EnvVar { name: "UNSET_VAR_AVOID_AMBIENT_COLLISION".into(), default: None };
-        for (when, refusal) in [(ArgPart::literal("/bin/check"), Some(libc::ENOENT)), (unset, None)]
-        {
+        let unset = "${env.UNSET_VAR_AVOID_AMBIENT_COLLISION}";
+        for (when, refusal) in [("/bin/check", Some(libc::ENOENT)), (unset, None)] {
             let mut harness = Harness::new(non_zero(4));
             if let Some(errno) = refusal {
                 harness.spawner.refuse_next(errno);
@@ -1247,24 +1210,15 @@ mod tests {
             // on_failed = Escape (no-else branch elision) op 2: Exec(c) — on_ok = Escape, on_failed =
             // Terminate
             let mut builder = ProgramBuilder::new();
-            let a = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/a")])],
-                Duration::MAX,
-            )));
+            let a = builder.emit(SpawnBody::Exec(exec(["/bin/a"])));
             let after_a = builder.continue_to_next();
             builder.patch_on_ok(a, after_a).unwrap();
             builder.patch_on_failed(a, BranchTarget::Terminate).unwrap();
-            let predicate = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/b")])],
-                Duration::MAX,
-            )));
+            let predicate = builder.emit(SpawnBody::Exec(exec(["/bin/b"])));
             let after_predicate = builder.continue_to_next();
             builder.patch_on_ok(predicate, after_predicate).unwrap();
             builder.patch_on_failed(predicate, BranchTarget::Escape).unwrap();
-            let c = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/c")])],
-                Duration::MAX,
-            )));
+            let c = builder.emit(SpawnBody::Exec(exec(["/bin/c"])));
             builder.patch_on_ok(c, BranchTarget::Escape).unwrap();
             builder.patch_on_failed(c, BranchTarget::Terminate).unwrap();
             Arc::new(builder.build().unwrap())
@@ -1343,10 +1297,7 @@ mod tests {
     /// ⇒ next action is skipped (stop-on-failure semantics, same as a plain Exec).
     #[test]
     fn pipe_followed_by_exec_runs_only_on_pipe_ok() {
-        let pipe_stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], Duration::MAX),
-        ]);
+        let pipe_stages: Arc<[ExecAction]> = Arc::from(vec![exec(["/bin/a"]), exec(["/bin/b"])]);
         let program = {
             let mut builder = ProgramBuilder::new();
             let pipe = builder.emit(SpawnBody::Pipe(
@@ -1355,10 +1306,7 @@ mod tests {
             let after = builder.continue_to_next();
             builder.patch_on_ok(pipe, after).unwrap();
             builder.patch_on_failed(pipe, BranchTarget::Terminate).unwrap();
-            let exec_after = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/after")])],
-                Duration::MAX,
-            )));
+            let exec_after = builder.emit(SpawnBody::Exec(exec(["/bin/after"])));
             builder.patch_on_ok(exec_after, BranchTarget::Escape).unwrap();
             builder.patch_on_failed(exec_after, BranchTarget::Terminate).unwrap();
             Arc::new(builder.build().unwrap())
@@ -1408,10 +1356,8 @@ mod tests {
     #[test]
     fn pipe_stage_timeout_sigterms_unfinished_stage() {
         let timeout = Duration::from_millis(60);
-        let stages: Arc<[ExecAction]> = Arc::from(vec![
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/a")])], Duration::MAX),
-            ExecAction::new([ArgTemplate::new([ArgPart::literal("/bin/b")])], timeout),
-        ]);
+        let stages: Arc<[ExecAction]> =
+            Arc::from(vec![exec(["/bin/a"]), ExecAction::new([arg("/bin/b")], timeout)]);
         let program = {
             let mut builder = ProgramBuilder::new();
             let pipe = builder

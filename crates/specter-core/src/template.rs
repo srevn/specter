@@ -1,9 +1,9 @@
-//! An argv slot's grammar: each `${specter.<name>}`, `${env.<NAME>}` and `$$` of one read into the
-//! parts of its [`ArgTemplate`], every other `$` left as it is written, and each refusal in words.
+//! An argument of an `exec` as the file writes it, and its grammar: each `${specter.<name>}`,
+//! `${env.<NAME>}` and `$$` of its text read into a part, every other `$` left as it is written,
+//! and each refusal in words.
 
 use compact_str::CompactString;
-use smallvec::smallvec;
-use specter_core::{ArgPart, ArgTemplate, Placeholder};
+use smallvec::{SmallVec, smallvec};
 use std::fmt;
 
 /// Namespace prefix that opens the Specter placeholder grammar. Anything not matching this exact
@@ -20,6 +20,119 @@ const NAMESPACE_ENV: &str = "${env.";
 /// are rejected at the lexer (no `${env.HOME:-${env.USER}}`); operators wanting composition wrap
 /// with shell.
 const ENV_DEFAULT_SEPARATOR: &str = ":-";
+
+/// One argument of an `exec`: its text, and the parts of it that the resolver renders into zero or
+/// more argv strings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArgTemplate {
+    source: CompactString,
+    /// A function of `source`: [`Self::parse`] is the one constructor.
+    parts: SmallVec<[ArgPart; 2]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ArgPart {
+    Literal(CompactString),
+    Placeholder(Placeholder),
+    /// `${env.<NAME>}` or `${env.<NAME>:-default}`. The default is a frozen literal — nested
+    /// placeholders are rejected at the lexer. Strict resolution: `default = None` AND env unset ⇒
+    /// `EffectOutcome::Failed`.
+    EnvVar {
+        name: CompactString,
+        default: Option<CompactString>,
+    },
+}
+
+impl ArgPart {
+    /// True iff this part is a multi-value [`Placeholder`]. Thin delegator over
+    /// [`Placeholder::is_multivalue`] for ergonomic `iter().any(ArgPart::is_multivalue)` use at call
+    /// sites that need to inspect mixed `Literal` / `Placeholder` parts. `EnvVar` is single-value
+    /// by construction.
+    #[must_use]
+    pub const fn is_multivalue(&self) -> bool {
+        match self {
+            Self::Placeholder(p) => p.is_multivalue(),
+            Self::Literal(_) | Self::EnvVar { .. } => false,
+        }
+    }
+
+    /// True iff this part is a diff-derived [`Placeholder`]. See [`Placeholder::is_diff_derived`]
+    /// for the precise predicate. `EnvVar` reads the actuator's captured environment snapshot, never
+    /// the burst's `Diff`, so it never flips this predicate.
+    #[must_use]
+    pub const fn is_diff_derived(&self) -> bool {
+        match self {
+            Self::Placeholder(p) => p.is_diff_derived(),
+            Self::Literal(_) | Self::EnvVar { .. } => false,
+        }
+    }
+}
+
+/// What a `${specter.<name>}` stands for.
+///
+/// Single-value variants (`Path`, `Relative`, `Anchor`, `Watch`, `Parent`, `Time`) render to one
+/// argv slot; multi-value ones ([`Self::is_multivalue`]) drop the surrounding argv slot when their
+/// source list is empty.
+///
+/// `Parent` semantics for the corner cases:
+///
+/// | Scope    | Anchor    | File       | `target_path`     | `Parent`          |
+/// |----------|-----------|------------|-------------------|-------------------|
+/// | PerFile  | `/anchor` | `foo.rs`   | `/anchor/foo.rs`  | `/anchor`         |
+/// | PerFile  | `/anchor` | `src/lib`  | `/anchor/src/lib` | `/anchor/src`     |
+/// | PerFile  | `/`       | `foo.rs`   | `/foo.rs`         | `/` (NOT empty)   |
+/// | Subtree  | `/anchor` | (n/a)      | `/anchor`         | `/`               |
+/// | Subtree  | `/`       | (n/a)      | `/`               | `""` (only case)  |
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum Placeholder {
+    Path,
+    Relative,
+    Anchor,
+    Watch,
+    Parent,
+    /// RFC 3339 UTC second-precision (`2026-05-10T12:34:56Z`). Sampled at spawn-time, not at engine
+    /// emit time — operators reading `$SPECTER_TIME` see the wall-clock instant immediately before
+    /// the kernel runs the user's command.
+    Time,
+    Created,
+    Deleted,
+    Modified,
+    RenamedFrom,
+    RenamedTo,
+    /// One argv slot per pattern of the Effect's `exclude`.
+    Excluded,
+}
+
+impl Placeholder {
+    /// True for any placeholder that can expand to >1 argv slot: `Created`, `Deleted`, `Modified`,
+    /// `RenamedFrom`, `RenamedTo`, `Excluded`. Drives the resolver's prefix-accumulator branching.
+    #[must_use]
+    pub const fn is_multivalue(self) -> bool {
+        matches!(
+            self,
+            Self::Created
+                | Self::Deleted
+                | Self::Modified
+                | Self::RenamedFrom
+                | Self::RenamedTo
+                | Self::Excluded
+        )
+    }
+
+    /// True for the multi-value placeholders the burst's `Diff` fills. `Excluded` is multi-value
+    /// but reads the Effect's `exclude`, NOT a `Diff`: it is kept out of this predicate so
+    /// [`crate::SpawnSpec::needs_diff`] does not ratchet on it.
+    ///
+    /// Invariant: `is_diff_derived ⇒ is_multivalue`. The converse does not hold (`Excluded` breaks
+    /// it).
+    #[must_use]
+    pub const fn is_diff_derived(self) -> bool {
+        matches!(
+            self,
+            Self::Created | Self::Deleted | Self::Modified | Self::RenamedFrom | Self::RenamedTo
+        )
+    }
+}
 
 /// Failures the lexer can surface from inside a recognised namespace placeholder.
 ///
@@ -112,79 +225,92 @@ impl fmt::Display for TemplateError {
 
 impl std::error::Error for TemplateError {}
 
-/// Parse one TOML argv string into an [`ArgTemplate`].
-///
-/// Recognises three `$`-prefix patterns; everything else passes through as a literal:
-///
-/// - `${specter.<name>}` — the Specter placeholder namespace. `<name>` must be a non-empty
-///   `[a-z0-9_]` sequence and must match a catalog entry (`path`, `relative`, `anchor`, `watch`,
-///   `parent`, `time`, `created`, `deleted`, `modified`, `renamed_from`, `renamed_to`, `excluded`);
-///   anything else inside the namespace returns an error.
-/// - `${env.<NAME>}` or `${env.<NAME>:-<default>}` — operator-env reference resolved at spawn time
-///   against the actuator's captured `EnvSnapshot`. `<NAME>` must be a `[A-Za-z_][A-Za-z0-9_]*`
-///   identifier. Strict by default: missing env var with no default ⇒ the plan fails
-///   (`EffectOutcome::Failed`). Explicit lenient opt-in via `${env.HOME:-}` (empty default) or
-///   `${env.HOME:-/tmp}`.
-/// - `$$` — escapes a literal `$`. The only way to write a single `$` that the spawned shell will
-///   not interpret as the start of an env var name; doubles up shell `$$` (PID expansion) as `$$$$`.
-///
-/// Every other `$`-bearing sequence is a literal: `$HOME`, `$path`, `$5`, `${VAR}`, `${specter}`
-/// (no dot), `${SPECTER.path}` (uppercase), `${capture.foo}` (unrecognised namespace) all pass
-/// through verbatim. The strict typo guard fires only inside the recognised namespaces; the shell
-/// can expand the rest as it likes.
-pub fn parse_arg(slot: &str) -> Result<ArgTemplate, TemplateError> {
-    let mut parts: smallvec::SmallVec<[ArgPart; 2]> = smallvec![];
-    let mut buf = CompactString::new("");
-    let bytes = slot.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        // Fast-forward to the next `$`. Bytes are pure ASCII for `$` and `{`, so byte-level scanning
-        // is correct without char boundary checks; non-ASCII content lives in `buf` as bytes which
-        // re-assemble into valid UTF-8 because we never split a code point.
-        if bytes[index] != b'$' {
-            // Push as a single char to preserve UTF-8 boundaries.
-            let character_start = index;
-            let character_end = next_char_boundary(slot, index);
-            buf.push_str(&slot[character_start..character_end]);
-            index = character_end;
-            continue;
-        }
+impl ArgTemplate {
+    /// `source` read as an argument of an `exec`, or why it is none.
+    ///
+    /// Recognises three `$`-prefix patterns; everything else passes through as a literal:
+    ///
+    /// - `${specter.<name>}` — the Specter placeholder namespace. `<name>` must be a non-empty
+    ///   `[a-z0-9_]` sequence and must match a catalog entry (`path`, `relative`, `anchor`, `watch`,
+    ///   `parent`, `time`, `created`, `deleted`, `modified`, `renamed_from`, `renamed_to`,
+    ///   `excluded`); anything else inside the namespace returns an error.
+    /// - `${env.<NAME>}` or `${env.<NAME>:-<default>}` — operator-env reference resolved at spawn
+    ///   time against the actuator's captured `EnvSnapshot`. `<NAME>` must be a
+    ///   `[A-Za-z_][A-Za-z0-9_]*` identifier. Strict by default: missing env var with no default ⇒
+    ///   the plan fails (`EffectOutcome::Failed`). Explicit lenient opt-in via `${env.HOME:-}` (empty
+    ///   default) or `${env.HOME:-/tmp}`.
+    /// - `$$` — a literal `$`: `$${specter.path}` is the text `${specter.path}`, and a shell's own
+    ///   `$$`, its process's number, is written `$$$$`.
+    ///
+    /// Every other `$`-bearing sequence is a literal: `$HOME`, `$path`, `$5`, `${VAR}`, `${specter}`
+    /// (no dot), `${SPECTER.path}` (uppercase), `${capture.foo}` (unrecognised namespace) all pass
+    /// through verbatim. The strict typo guard fires only inside the recognised namespaces; the shell
+    /// can expand the rest as it likes.
+    pub fn parse(source: &str) -> Result<Self, TemplateError> {
+        let mut parts: SmallVec<[ArgPart; 2]> = smallvec![];
+        let mut buf = CompactString::new("");
+        let bytes = source.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            // Fast-forward to the next `$`. Bytes are pure ASCII for `$` and `{`, so byte-level
+            // scanning is correct without char boundary checks; non-ASCII content lives in `buf` as
+            // bytes which re-assemble into valid UTF-8 because we never split a code point.
+            if bytes[index] != b'$' {
+                // Push as a single char to preserve UTF-8 boundaries.
+                let character_start = index;
+                let character_end = next_char_boundary(source, index);
+                buf.push_str(&source[character_start..character_end]);
+                index = character_end;
+                continue;
+            }
 
-        // `$$` — escape to literal `$`.
-        if matches!(bytes.get(index + 1), Some(&b'$')) {
+            // `$$` — escape to literal `$`.
+            if matches!(bytes.get(index + 1), Some(&b'$')) {
+                buf.push('$');
+                index += 2;
+                continue;
+            }
+
+            // Recognised namespace opener?
+            if let Some((kind, body_start)) = try_open_namespace(source, index) {
+                let Some(body_len) = source[body_start..].find('}') else {
+                    return Err(TemplateError::UnterminatedPlaceholder {
+                        partial: source[index..].to_owned(),
+                    });
+                };
+                let body = &source[body_start..body_start + body_len];
+                let part = dispatch_namespace(kind, body)?;
+                flush_literal(&mut parts, &mut buf);
+                parts.push(part);
+                index = body_start + body_len + 1;
+                continue;
+            }
+
+            // Lone `$` — literal pass-through.
             buf.push('$');
-            index += 2;
-            continue;
+            index += 1;
         }
 
-        // Recognised namespace opener?
-        if let Some((kind, body_start)) = try_open_namespace(slot, index) {
-            let Some(body_len) = slot[body_start..].find('}') else {
-                return Err(TemplateError::UnterminatedPlaceholder {
-                    partial: slot[index..].to_owned(),
-                });
-            };
-            let body = &slot[body_start..body_start + body_len];
-            let part = dispatch_namespace(kind, body)?;
-            flush_literal(&mut parts, &mut buf);
-            parts.push(part);
-            index = body_start + body_len + 1;
-            continue;
+        if !buf.is_empty() || parts.is_empty() {
+            parts.push(ArgPart::Literal(buf));
         }
-
-        // Lone `$` — literal pass-through.
-        buf.push('$');
-        index += 1;
+        Ok(Self { source: source.into(), parts })
     }
 
-    if !buf.is_empty() || parts.is_empty() {
-        parts.push(ArgPart::Literal(buf));
+    /// The argument as the file writes it.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
     }
-    Ok(ArgTemplate::new(parts))
+
+    #[must_use]
+    pub fn parts(&self) -> &[ArgPart] {
+        &self.parts
+    }
 }
 
-/// Tag identifying which namespace `parse_arg` just opened. The match is exhaustive across the
-/// recognised set; unknown openers (e.g. `${capture.…}`, `${SCOPE.…}`) fall through to literal
+/// Tag identifying which namespace [`ArgTemplate::parse`] just opened. The match is exhaustive across
+/// the recognised set; unknown openers (e.g. `${capture.…}`, `${SCOPE.…}`) fall through to literal
 /// pass-through before this enum is ever consulted.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum NamespaceKind {
@@ -195,10 +321,10 @@ enum NamespaceKind {
 /// Look for a recognised namespace opener at byte offset `index`. Returns `(kind, body_start)` where
 /// `body_start` is the byte index of the first character after the namespace dot (the start of
 /// `<name>`).
-fn try_open_namespace(slot: &str, index: usize) -> Option<(NamespaceKind, usize)> {
-    if slot[index..].starts_with(NAMESPACE_SPECTER) {
+fn try_open_namespace(source: &str, index: usize) -> Option<(NamespaceKind, usize)> {
+    if source[index..].starts_with(NAMESPACE_SPECTER) {
         Some((NamespaceKind::Specter, index + NAMESPACE_SPECTER.len()))
-    } else if slot[index..].starts_with(NAMESPACE_ENV) {
+    } else if source[index..].starts_with(NAMESPACE_ENV) {
         Some((NamespaceKind::Env, index + NAMESPACE_ENV.len()))
     } else {
         None
@@ -313,17 +439,17 @@ const fn find_placeholder(name: &str) -> Option<Placeholder> {
 /// Flush the in-flight literal buffer as one [`ArgPart::Literal`] when non-empty. Adjacent literals
 /// always coalesce because every literal byte goes into the same `buf` and we only flush at
 /// placeholder boundaries / end-of-input.
-fn flush_literal(parts: &mut smallvec::SmallVec<[ArgPart; 2]>, buf: &mut CompactString) {
+fn flush_literal(parts: &mut SmallVec<[ArgPart; 2]>, buf: &mut CompactString) {
     if !buf.is_empty() {
         parts.push(ArgPart::Literal(std::mem::take(buf)));
     }
 }
 
-/// Return the byte index just past the UTF-8 character starting at `index`. `slot.is_char_boundary`
-/// is the canonical Rust API; we trust the input `slot` is valid UTF-8 (it came from a `&str`) so a
-/// forward scan over continuation bytes is sufficient.
-const fn next_char_boundary(slot: &str, index: usize) -> usize {
-    let bytes = slot.as_bytes();
+/// Return the byte index just past the UTF-8 character starting at `index`. `source.is_char_boundary`
+/// is the canonical Rust API; we trust the input `source` is valid UTF-8 (it came from a `&str`) so
+/// a forward scan over continuation bytes is sufficient.
+const fn next_char_boundary(source: &str, index: usize) -> usize {
+    let bytes = source.as_bytes();
     let mut boundary = index + 1;
     while boundary < bytes.len() && (bytes[boundary] & 0b1100_0000) == 0b1000_0000 {
         boundary += 1;
@@ -333,21 +459,21 @@ const fn next_char_boundary(slot: &str, index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{TemplateError, parse_arg};
+    use super::{ArgPart, ArgTemplate, Placeholder, TemplateError};
     use compact_str::CompactString;
     use proptest::prelude::*;
-    use specter_core::{ArgPart, ArgTemplate, Placeholder};
 
     fn literal(text: &str) -> ArgPart {
-        ArgPart::literal(text)
+        ArgPart::Literal(text.into())
     }
 
     fn placeholder(placeholder: Placeholder) -> ArgPart {
         ArgPart::Placeholder(placeholder)
     }
 
-    fn parts(template: &ArgTemplate) -> Vec<ArgPart> {
-        template.parts().to_vec()
+    /// The parts `source` is read into.
+    fn parts(source: &str) -> Vec<ArgPart> {
+        ArgTemplate::parse(source).unwrap().parts().to_vec()
     }
 
     // === Catalog membership ===
@@ -368,17 +494,13 @@ mod tests {
             ("${specter.renamed_to}", Placeholder::RenamedTo),
             ("${specter.excluded}", Placeholder::Excluded),
         ] {
-            assert_eq!(
-                parts(&parse_arg(input).unwrap()),
-                vec![placeholder(expected)],
-                "input {input}"
-            );
+            assert_eq!(parts(input), vec![placeholder(expected)], "input {input}");
         }
     }
 
     #[test]
     fn unknown_placeholder_inside_namespace() {
-        let error = parse_arg("${specter.unknown}").unwrap_err();
+        let error = ArgTemplate::parse("${specter.unknown}").unwrap_err();
         assert_eq!(error, TemplateError::UnknownPlaceholder { name: "unknown".to_owned() });
     }
 
@@ -386,25 +508,25 @@ mod tests {
 
     #[test]
     fn pure_literal_input() {
-        assert_eq!(parts(&parse_arg("hello").unwrap()), vec![literal("hello")]);
+        assert_eq!(parts("hello"), vec![literal("hello")]);
     }
 
     #[test]
     fn empty_input_is_single_empty_literal() {
-        assert_eq!(parts(&parse_arg("").unwrap()), vec![literal("")]);
+        assert_eq!(parts(""), vec![literal("")]);
     }
 
     #[test]
     fn bare_dollar_name_is_literal() {
         // Under the new grammar, `$<name>` is shell territory regardless of catalog membership. The
         // lexer never touches it.
-        assert_eq!(parts(&parse_arg("$path").unwrap()), vec![literal("$path")]);
-        assert_eq!(parts(&parse_arg("$watch").unwrap()), vec![literal("$watch")]);
-        assert_eq!(parts(&parse_arg("$created").unwrap()), vec![literal("$created")]);
-        assert_eq!(parts(&parse_arg("$HOME").unwrap()), vec![literal("$HOME")]);
-        assert_eq!(parts(&parse_arg("$Path").unwrap()), vec![literal("$Path")]);
-        assert_eq!(parts(&parse_arg("$_x").unwrap()), vec![literal("$_x")]);
-        assert_eq!(parts(&parse_arg("$5").unwrap()), vec![literal("$5")]);
+        assert_eq!(parts("$path"), vec![literal("$path")]);
+        assert_eq!(parts("$watch"), vec![literal("$watch")]);
+        assert_eq!(parts("$created"), vec![literal("$created")]);
+        assert_eq!(parts("$HOME"), vec![literal("$HOME")]);
+        assert_eq!(parts("$Path"), vec![literal("$Path")]);
+        assert_eq!(parts("$_x"), vec![literal("$_x")]);
+        assert_eq!(parts("$5"), vec![literal("$5")]);
     }
 
     #[test]
@@ -412,59 +534,50 @@ mod tests {
         // `${VAR}`, `${HOME}` — shell-style braced expansion. The lexer doesn't open a namespace
         // here (the prefix is `${specter.`, requiring the lowercase `specter.` exactly), so the `$`
         // becomes a single literal char and `{HOME}` follows as plain bytes.
-        assert_eq!(parts(&parse_arg("${HOME}").unwrap()), vec![literal("${HOME}")]);
-        assert_eq!(parts(&parse_arg("${VAR}").unwrap()), vec![literal("${VAR}")]);
+        assert_eq!(parts("${HOME}"), vec![literal("${HOME}")]);
+        assert_eq!(parts("${VAR}"), vec![literal("${VAR}")]);
     }
 
     #[test]
     fn brace_namespace_no_dot_is_literal() {
         // `${specter}` (no dot) is NOT the namespace opener. The dot is load-bearing.
-        assert_eq!(parts(&parse_arg("${specter}").unwrap()), vec![literal("${specter}")]);
+        assert_eq!(parts("${specter}"), vec![literal("${specter}")]);
     }
 
     #[test]
     fn uppercase_namespace_is_literal() {
         // `${SPECTER.path}` is uppercase; the namespace prefix is lowercase only. Falls through as
         // literal.
-        assert_eq!(parts(&parse_arg("${SPECTER.path}").unwrap()), vec![literal("${SPECTER.path}")]);
+        assert_eq!(parts("${SPECTER.path}"), vec![literal("${SPECTER.path}")]);
     }
 
     #[test]
     fn space_after_dollar_is_literal() {
         // `$ {specter.path}` — must be `${` adjacent. The space breaks the prefix; lone `$` becomes
         // literal.
-        assert_eq!(
-            parts(&parse_arg("$ {specter.path}").unwrap()),
-            vec![literal("$ {specter.path}")]
-        );
+        assert_eq!(parts("$ {specter.path}"), vec![literal("$ {specter.path}")]);
     }
 
     // === Escape rules ===
 
     #[test]
     fn double_dollar_collapses_to_literal() {
-        assert_eq!(parts(&parse_arg("$$").unwrap()), vec![literal("$")]);
-        assert_eq!(parts(&parse_arg("$$$$").unwrap()), vec![literal("$$")]);
+        assert_eq!(parts("$$"), vec![literal("$")]);
+        assert_eq!(parts("$$$$"), vec![literal("$$")]);
     }
 
     #[test]
     fn double_dollar_then_namespace_escapes_namespace() {
         // `$${specter.path}` — `$$` consumes the leading `$`, leaving a literal `$` followed by
         // `{specter.path}` plain bytes.
-        assert_eq!(
-            parts(&parse_arg("$${specter.path}").unwrap()),
-            vec![literal("${specter.path}")]
-        );
+        assert_eq!(parts("$${specter.path}"), vec![literal("${specter.path}")]);
     }
 
     #[test]
     fn triple_dollar_then_namespace() {
         // `$$$` — `$$` collapses to literal `$`, then a lone `$` followed by `{specter.path}` opens
         // the namespace and resolves to a placeholder.
-        assert_eq!(
-            parts(&parse_arg("$$${specter.path}").unwrap()),
-            vec![literal("$"), placeholder(Placeholder::Path)]
-        );
+        assert_eq!(parts("$$${specter.path}"), vec![literal("$"), placeholder(Placeholder::Path)]);
     }
 
     // === Composition with literals and adjacent placeholders ===
@@ -472,7 +585,7 @@ mod tests {
     #[test]
     fn literal_prefix_then_placeholder() {
         assert_eq!(
-            parts(&parse_arg("--input=${specter.path}").unwrap()),
+            parts("--input=${specter.path}"),
             vec![literal("--input="), placeholder(Placeholder::Path)]
         );
     }
@@ -480,7 +593,7 @@ mod tests {
     #[test]
     fn placeholder_then_literal_suffix() {
         assert_eq!(
-            parts(&parse_arg("${specter.path}/foo").unwrap()),
+            parts("${specter.path}/foo"),
             vec![placeholder(Placeholder::Path), literal("/foo")]
         );
     }
@@ -490,7 +603,7 @@ mod tests {
         // The adjacent-literal coalescing invariant: one literal before, one placeholder, one literal
         // after — exactly three parts.
         assert_eq!(
-            parts(&parse_arg("abc${specter.path}xyz").unwrap()),
+            parts("abc${specter.path}xyz"),
             vec![literal("abc"), placeholder(Placeholder::Path), literal("xyz")]
         );
     }
@@ -498,7 +611,7 @@ mod tests {
     #[test]
     fn adjacent_placeholders() {
         assert_eq!(
-            parts(&parse_arg("${specter.path}${specter.relative}").unwrap()),
+            parts("${specter.path}${specter.relative}"),
             vec![placeholder(Placeholder::Path), placeholder(Placeholder::Relative)]
         );
     }
@@ -506,21 +619,21 @@ mod tests {
     #[test]
     fn unicode_literal_preserved() {
         assert_eq!(
-            parts(&parse_arg("build-🚀-${specter.path}").unwrap()),
+            parts("build-🚀-${specter.path}"),
             vec![literal("build-🚀-"), placeholder(Placeholder::Path)]
         );
     }
 
     #[test]
     fn bare_trailing_dollar_is_literal() {
-        assert_eq!(parts(&parse_arg("$").unwrap()), vec![literal("$")]);
+        assert_eq!(parts("$"), vec![literal("$")]);
     }
 
     // === Errors inside the namespace ===
 
     #[test]
     fn unterminated_placeholder() {
-        let error = parse_arg("${specter.path").unwrap_err();
+        let error = ArgTemplate::parse("${specter.path").unwrap_err();
         assert_eq!(
             error,
             TemplateError::UnterminatedPlaceholder { partial: "${specter.path".to_owned() }
@@ -529,13 +642,13 @@ mod tests {
 
     #[test]
     fn empty_placeholder_name() {
-        let error = parse_arg("${specter.}").unwrap_err();
+        let error = ArgTemplate::parse("${specter.}").unwrap_err();
         assert_eq!(error, TemplateError::EmptyPlaceholderName);
     }
 
     #[test]
     fn invalid_placeholder_char_uppercase() {
-        let error = parse_arg("${specter.PATH}").unwrap_err();
+        let error = ArgTemplate::parse("${specter.PATH}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidPlaceholderChar { name: "PATH".to_owned(), character: 'P' }
@@ -546,7 +659,7 @@ mod tests {
     fn invalid_placeholder_char_dot() {
         // Dots inside the name are reserved — no nested namespace (`${specter.renamed.from}` is not
         // how `renamed_from` is spelled).
-        let error = parse_arg("${specter.renamed.from}").unwrap_err();
+        let error = ArgTemplate::parse("${specter.renamed.from}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidPlaceholderChar {
@@ -559,7 +672,7 @@ mod tests {
     #[test]
     fn invalid_placeholder_char_dollar() {
         // Nested-dollar sentinel inside the name fails at the first `$`.
-        let error = parse_arg("${specter.${specter.foo}}").unwrap_err();
+        let error = ArgTemplate::parse("${specter.${specter.foo}}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidPlaceholderChar {
@@ -595,43 +708,37 @@ mod tests {
 
     #[test]
     fn env_var_simple_no_default() {
-        assert_eq!(parts(&parse_arg("${env.HOME}").unwrap()), vec![env("HOME", None)]);
+        assert_eq!(parts("${env.HOME}"), vec![env("HOME", None)]);
     }
 
     #[test]
     fn env_var_with_literal_default() {
-        assert_eq!(
-            parts(&parse_arg("${env.HOME:-/tmp}").unwrap()),
-            vec![env("HOME", Some("/tmp"))]
-        );
+        assert_eq!(parts("${env.HOME:-/tmp}"), vec![env("HOME", Some("/tmp"))]);
     }
 
     /// `${env.HOME:-}` — explicit lenient opt-in. The default is the empty string; resolver renders
     /// empty when HOME is unset rather than failing the plan.
     #[test]
     fn env_var_empty_default_is_explicit_lenient_opt_in() {
-        assert_eq!(parts(&parse_arg("${env.HOME:-}").unwrap()), vec![env("HOME", Some(""))]);
+        assert_eq!(parts("${env.HOME:-}"), vec![env("HOME", Some(""))]);
     }
 
     #[test]
     fn env_var_underscore_name_allowed() {
-        assert_eq!(parts(&parse_arg("${env._PRIVATE_X}").unwrap()), vec![env("_PRIVATE_X", None)]);
+        assert_eq!(parts("${env._PRIVATE_X}"), vec![env("_PRIVATE_X", None)]);
     }
 
     #[test]
     fn env_var_mixed_case_name_allowed() {
         // POSIX env-var grammar is case-sensitive and case-mixed; unlike `${specter.…}`
         // (lowercase-only), `${env.…}` accepts any well-formed identifier.
-        assert_eq!(
-            parts(&parse_arg("${env.PathSeparator2}").unwrap()),
-            vec![env("PathSeparator2", None)]
-        );
+        assert_eq!(parts("${env.PathSeparator2}"), vec![env("PathSeparator2", None)]);
     }
 
     #[test]
     fn env_var_empty_name_is_empty_placeholder_name() {
         // `${env.}` shares the empty-name policy with `${specter.}`.
-        let error = parse_arg("${env.}").unwrap_err();
+        let error = ArgTemplate::parse("${env.}").unwrap_err();
         assert_eq!(error, TemplateError::EmptyPlaceholderName);
     }
 
@@ -639,13 +746,13 @@ mod tests {
     /// empty-name error.
     #[test]
     fn env_var_empty_name_with_default_is_empty_placeholder_name() {
-        let error = parse_arg("${env.:-fallback}").unwrap_err();
+        let error = ArgTemplate::parse("${env.:-fallback}").unwrap_err();
         assert_eq!(error, TemplateError::EmptyPlaceholderName);
     }
 
     #[test]
     fn env_var_name_must_not_start_with_digit() {
-        let error = parse_arg("${env.1HOME}").unwrap_err();
+        let error = ArgTemplate::parse("${env.1HOME}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidEnvName { name: "1HOME".to_owned(), character: '1' }
@@ -654,7 +761,7 @@ mod tests {
 
     #[test]
     fn env_var_name_rejects_dash() {
-        let error = parse_arg("${env.MY-VAR}").unwrap_err();
+        let error = ArgTemplate::parse("${env.MY-VAR}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidEnvName { name: "MY-VAR".to_owned(), character: '-' }
@@ -663,7 +770,7 @@ mod tests {
 
     #[test]
     fn env_var_unterminated_is_unterminated_placeholder() {
-        let error = parse_arg("${env.HOME").unwrap_err();
+        let error = ArgTemplate::parse("${env.HOME").unwrap_err();
         assert_eq!(
             error,
             TemplateError::UnterminatedPlaceholder { partial: "${env.HOME".to_owned() }
@@ -675,7 +782,7 @@ mod tests {
         // `${env.HOME:-${env.USER}}` — the default contains `$`, which we reject for unambiguity.
         // The closing `}` after `USER` terminates the outer placeholder, so the lexer sees `default =
         // "${env.USER"`.
-        let error = parse_arg("${env.HOME:-${env.USER}}").unwrap_err();
+        let error = ArgTemplate::parse("${env.HOME:-${env.USER}}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidEnvDefault { default: "${env.USER".to_owned(), character: '$' }
@@ -686,7 +793,7 @@ mod tests {
     fn env_var_default_rejects_open_brace() {
         // Lone `{` is also reserved — even without a leading `$`, it's a signal that the operator
         // might be confused about the literal-only contract.
-        let error = parse_arg("${env.HOME:-{foo}").unwrap_err();
+        let error = ArgTemplate::parse("${env.HOME:-{foo}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::InvalidEnvDefault { default: "{foo".to_owned(), character: '{' }
@@ -698,7 +805,7 @@ mod tests {
     /// field?"), rejected outright by the strict grammar.
     #[test]
     fn env_var_default_rejects_separator_substring() {
-        let error = parse_arg("${env.X:-a:-b}").unwrap_err();
+        let error = ArgTemplate::parse("${env.X:-a:-b}").unwrap_err();
         assert_eq!(
             error,
             TemplateError::EnvDefaultContainsSeparator { default: "a:-b".to_owned() }
@@ -715,7 +822,7 @@ mod tests {
             ("${env.X:-col\tumn}", '\t'),
             ("${env.X:-\x00null}", '\0'),
         ] {
-            let error = parse_arg(input).unwrap_err();
+            let error = ArgTemplate::parse(input).unwrap_err();
             match error {
                 TemplateError::InvalidEnvDefault { character, .. } => {
                     assert_eq!(
@@ -754,7 +861,7 @@ mod tests {
             ("${env.ADDR:-127.0.0.1:8080}", "127.0.0.1:8080"),
             ("${env.LANG:-en_US.UTF-8}", "en_US.UTF-8"),
         ] {
-            let parsed = parse_arg(input).unwrap();
+            let parsed = ArgTemplate::parse(input).unwrap();
             let env_part = parsed.parts().iter().next().expect("at least one part");
             match env_part {
                 ArgPart::EnvVar { default, .. } => {
@@ -777,7 +884,7 @@ mod tests {
             "${Specter.path}",
         ] {
             assert_eq!(
-                parts(&parse_arg(input).unwrap()),
+                parts(input),
                 vec![literal(input)],
                 "unknown namespace `{input}` must pass through"
             );
@@ -789,7 +896,7 @@ mod tests {
         // Operator mixes both namespaces in one argv slot — each resolves independently into its
         // own ArgPart.
         assert_eq!(
-            parts(&parse_arg("${specter.path}-${env.USER:-anon}").unwrap()),
+            parts("${specter.path}-${env.USER:-anon}"),
             vec![placeholder(Placeholder::Path), literal("-"), env("USER", Some("anon")),]
         );
     }
@@ -797,26 +904,88 @@ mod tests {
     /// Two `${env.…}` placeholders adjacent — no separator, no confused parsing.
     #[test]
     fn adjacent_env_var_placeholders() {
-        assert_eq!(
-            parts(&parse_arg("${env.A}${env.B}").unwrap()),
-            vec![env("A", None), env("B", None)]
-        );
+        assert_eq!(parts("${env.A}${env.B}"), vec![env("A", None), env("B", None)]);
     }
 
     /// `$${env.HOME}` — the `$$` escape consumes the leading `$`, leaving a literal `$` followed by
     /// `{env.HOME}` as plain bytes. Matches the existing `$${specter.path}` escape contract.
     #[test]
     fn double_dollar_then_env_namespace_escapes_namespace() {
-        assert_eq!(parts(&parse_arg("$${env.HOME}").unwrap()), vec![literal("${env.HOME}")]);
+        assert_eq!(parts("$${env.HOME}"), vec![literal("${env.HOME}")]);
+    }
+
+    // === What a part stands for ===
+
+    /// `ArgPart::EnvVar` never flips `is_diff_derived` — the resolver reads the actuator's captured
+    /// snapshot, not the burst's diff — so an env-only argv needs no diff (`SpawnSpec::needs_diff`).
+    #[test]
+    fn env_var_arg_part_is_not_diff_derived() {
+        let part = ArgPart::EnvVar { name: "HOME".into(), default: None };
+        assert!(!part.is_diff_derived());
+        assert!(!part.is_multivalue());
+    }
+
+    /// `Placeholder::is_multivalue` covers the five diff entries plus `Excluded`. Single-value
+    /// variants stay outside the set.
+    #[test]
+    fn placeholder_is_multivalue_includes_excluded() {
+        for placeholder in [
+            Placeholder::Created,
+            Placeholder::Deleted,
+            Placeholder::Modified,
+            Placeholder::RenamedFrom,
+            Placeholder::RenamedTo,
+            Placeholder::Excluded,
+        ] {
+            assert!(placeholder.is_multivalue(), "{placeholder:?}: must be multi-value");
+        }
+        for placeholder in [
+            Placeholder::Path,
+            Placeholder::Relative,
+            Placeholder::Anchor,
+            Placeholder::Watch,
+            Placeholder::Parent,
+            Placeholder::Time,
+        ] {
+            assert!(!placeholder.is_multivalue(), "{placeholder:?}: must not be multi-value");
+        }
+    }
+
+    /// `Placeholder::is_diff_derived` covers only the five a `Diff` fills: `Excluded`, multi-value,
+    /// reads the Effect's `exclude`, so a program that names it alone needs no diff.
+    #[test]
+    fn placeholder_is_diff_derived_excludes_excluded() {
+        for placeholder in [
+            Placeholder::Created,
+            Placeholder::Deleted,
+            Placeholder::Modified,
+            Placeholder::RenamedFrom,
+            Placeholder::RenamedTo,
+        ] {
+            assert!(placeholder.is_diff_derived(), "{placeholder:?}: must be diff-derived");
+        }
+        for placeholder in [
+            Placeholder::Path,
+            Placeholder::Relative,
+            Placeholder::Anchor,
+            Placeholder::Watch,
+            Placeholder::Parent,
+            Placeholder::Time,
+            Placeholder::Excluded,
+        ] {
+            assert!(!placeholder.is_diff_derived(), "{placeholder:?}: must not be diff-derived");
+        }
     }
 
     // === Property tests ===
 
     proptest! {
-        /// Total: any UTF-8 input parses without panic.
+        /// Total: any UTF-8 input parses without panic, and what is read gives its text back.
         #[test]
         fn prop_parser_is_total(input in "[\\PC]{0,64}") {
-            let _ = parse_arg(&input);
+            if let Ok(template) = ArgTemplate::parse(&input) {
+                prop_assert_eq!(template.source(), input);
+            }
         }
 
         /// Bare `$<name>` — regardless of casing, digits, underscores — passes through verbatim.
@@ -824,8 +993,7 @@ mod tests {
         #[test]
         fn prop_bare_dollar_name_literal(name in "[A-Za-z_][A-Za-z0-9_]{0,15}") {
             let input = format!("${name}");
-            let parsed = parse_arg(&input).unwrap();
-            prop_assert_eq!(parts(&parsed), vec![literal(&input)]);
+            prop_assert_eq!(parts(&input), vec![literal(&input)]);
         }
 
         /// `${VAR}` braced shell-style expansion is literal regardless of content — only
@@ -833,8 +1001,7 @@ mod tests {
         #[test]
         fn prop_brace_non_namespace_literal(name in "[A-Z_][A-Z0-9_]{0,15}") {
             let input = format!("${{{name}}}");
-            let parsed = parse_arg(&input).unwrap();
-            prop_assert_eq!(parts(&parsed), vec![literal(&input)]);
+            prop_assert_eq!(parts(&input), vec![literal(&input)]);
         }
 
         /// Every well-formed `${env.<NAME>}` round-trips to an `ArgPart::EnvVar { name, default:
@@ -843,9 +1010,8 @@ mod tests {
         #[test]
         fn prop_env_var_no_default_round_trips(name in "[A-Za-z_][A-Za-z0-9_]{0,15}") {
             let input = format!("${{env.{name}}}");
-            let parsed = parse_arg(&input).unwrap();
             prop_assert_eq!(
-                parts(&parsed),
+                parts(&input),
                 vec![ArgPart::EnvVar {
                     name: CompactString::from(name.as_str()),
                     default: None,

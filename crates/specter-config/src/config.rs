@@ -6,7 +6,6 @@ use crate::action::{Action, lower_to_program};
 use crate::duration::DisplayDuration;
 use crate::error::{ConfigError, IssueKind, ValidationIssue};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
-use crate::template;
 use clap::ValueEnum as _;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
@@ -528,7 +527,7 @@ fn validate_exec_argv(
             ));
             continue;
         }
-        match template::parse_arg(slot) {
+        match ArgTemplate::parse(slot) {
             Ok(arg) => argv.push(arg),
             Err(error) => {
                 errors.push(ValidationIssue::new(
@@ -899,9 +898,9 @@ mod tests {
     use super::{Config, LogConfig, LogLevel, WatchTarget};
     use crate::error::{ConfigError, IssueKind};
     use specter_core::program::SpawnBody;
+    use specter_core::testkit::arg;
     use specter_core::{
-        ArgPart, AttachPath, ClassSet, EffectScope, GlobPattern, PatternSpec, Placeholder,
-        SubtreeScan, WatchRequest,
+        AttachPath, ClassSet, EffectScope, GlobPattern, PatternSpec, SubtreeScan, WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::str::FromStr;
@@ -1283,12 +1282,10 @@ mod tests {
         let SpawnBody::Exec(exec) = request.parameters.spawn.program().ops()[0].body() else {
             panic!("expected SpawnBody::Exec");
         };
-        let argv = exec.argv();
-        assert_eq!(argv.len(), 3);
-        assert_eq!(argv[0].parts()[0], ArgPart::literal("fmt"));
-        assert_eq!(argv[1].parts()[0], ArgPart::literal("--input="));
-        assert_eq!(argv[1].parts()[1], ArgPart::Placeholder(Placeholder::Path));
-        assert_eq!(argv[2].parts()[0], ArgPart::Placeholder(Placeholder::Created));
+        assert_eq!(
+            exec.argv(),
+            [arg("fmt"), arg("--input=${specter.path}"), arg("${specter.created}")],
+        );
     }
 
     #[test]

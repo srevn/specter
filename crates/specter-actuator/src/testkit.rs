@@ -8,20 +8,18 @@
 
 use crate::spawner::{Child, Spawner, StageSpec};
 use crate::{EffectCompleteSender, SendError};
-use compact_str::CompactString;
 use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
-use specter_core::testkit::{effect, entry_path, key};
+use specter_core::testkit::{effect, entry_path, exec, key};
 use specter_core::{
-    ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
-    EffectTarget, EntryKind, EntryRef, ExecAction, FsIdentity,
+    ActionProgram, Diff, Effect, EffectCompletion, EffectOutcome, EffectTarget, EntryKind,
+    EntryRef, FsIdentity,
 };
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// One recorded stage — what the controller passed to `Spawner::spawn`, a stage at a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,19 +203,19 @@ impl EffectCompleteSender for EngineIn {
     }
 }
 
-/// `steps` run in turn, each an `Exec` of its literal argv that no deadline stops: a step's success
-/// goes on to the next, the last's escapes, and any step's failure ends the plan with its outcome.
+/// `steps` run in turn, each an [`exec`] of its argv: a step's success goes on to the next, the
+/// last's escapes, and any step's failure ends the plan with its outcome.
 #[must_use]
 pub fn steps_program<S, A>(steps: S) -> Arc<ActionProgram>
 where
     S: IntoIterator<Item = A>,
     A: IntoIterator,
-    A::Item: Into<CompactString>,
+    A::Item: AsRef<str>,
 {
     let mut builder = ProgramBuilder::new();
     let mut steps = steps.into_iter().peekable();
     while let Some(argv) = steps.next() {
-        let step = builder.emit(SpawnBody::Exec(literal_exec(argv)));
+        let step = builder.emit(SpawnBody::Exec(exec(argv)));
         let on_ok =
             if steps.peek().is_some() { builder.continue_to_next() } else { BranchTarget::Escape };
         builder.patch_on_ok(step, on_ok).expect("the next slot and an escape are both accepted");
@@ -226,34 +224,22 @@ where
     Arc::new(builder.build().expect("each step's edges patched, its next step emitted"))
 }
 
-/// One op piping `stages`, each an `Exec` of its literal argv that no deadline stops: its success
-/// escapes and its failure ends the plan.
+/// One op piping `stages`, each an [`exec`] of its argv: its success escapes and its failure ends
+/// the plan.
 #[must_use]
 pub fn pipe_program<S, A>(stages: S) -> Arc<ActionProgram>
 where
     S: IntoIterator<Item = A>,
     A: IntoIterator,
-    A::Item: Into<CompactString>,
+    A::Item: AsRef<str>,
 {
-    let stages = MultiStage::new(stages.into_iter().map(literal_exec).collect())
+    let stages = MultiStage::new(stages.into_iter().map(exec).collect())
         .expect("a pipe of two stages or more");
     let mut builder = ProgramBuilder::new();
     let pipe = builder.emit(SpawnBody::Pipe(stages));
     builder.patch_on_ok(pipe, BranchTarget::Escape).expect("an escape is accepted");
     builder.patch_on_failed(pipe, BranchTarget::Terminate).expect("a terminate is accepted");
     Arc::new(builder.build().expect("one op, both edges patched"))
-}
-
-/// An `Exec` of the literal `argv`, which no deadline stops.
-fn literal_exec<A>(argv: A) -> ExecAction
-where
-    A: IntoIterator,
-    A::Item: Into<CompactString>,
-{
-    ExecAction::new(
-        argv.into_iter().map(|arg| ArgTemplate::new([ArgPart::literal(arg)])),
-        Duration::MAX,
-    )
 }
 
 /// The per-file Effect of the watch `watch` for the file `f` under its anchor, correlated

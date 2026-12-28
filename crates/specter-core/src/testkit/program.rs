@@ -2,18 +2,27 @@
 //!
 //! The production lowering path lives in `specter-config`; consumers of the engine and actuator don't
 //! depend on `specter-config`, so they need a backdoor for fixture construction. These helpers are
-//! the canonical shape — a fixture built via `single_exec_program(argv, timeout)` is operationally
-//! identical to one produced by config lowering of a single `[[watch.actions]] exec = [...]` entry
-//! whose deadline is `timeout`.
+//! the canonical shape — a fixture built via `single_exec_program(exec)` is operationally identical
+//! to one produced by config lowering of a single `[[watch.actions]] exec = [...]` entry.
 
-use crate::program::{
-    ActionProgram, ArgPart, ArgTemplate, BranchTarget, ExecAction, ProgramBuilder, SpawnBody,
-};
+use crate::program::{ActionProgram, BranchTarget, ExecAction, ProgramBuilder, SpawnBody};
+use crate::template::ArgTemplate;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Single-exec program, its process stopped `timeout` after it starts: a fixture whose command no
-/// deadline should stop passes `Duration::MAX`.
+/// `source` read as an argument of an `exec`, as the config reads one.
+#[must_use]
+pub fn arg(source: &str) -> ArgTemplate {
+    ArgTemplate::parse(source).expect("a test argument")
+}
+
+/// An exec of `argv`, each argument written as a config writes it, which no deadline stops.
+#[must_use]
+pub fn exec<A: AsRef<str>>(argv: impl IntoIterator<Item = A>) -> ExecAction {
+    ExecAction::new(argv.into_iter().map(|source| arg(source.as_ref())), Duration::MAX)
+}
+
+/// The program of `exec` alone.
 ///
 /// Covers the common fixture shape used across engine and actuator tests. The returned `Arc` is the
 /// same shape `lower_to_program` mints, so it can flow directly into a [`crate::SpawnSpec`] or an
@@ -23,11 +32,9 @@ use std::time::Duration;
 /// - `on_ok = Escape` (natural completion at top level).
 /// - `on_failed = Terminate` (stop-on-failure, outcome propagates).
 #[must_use]
-pub fn single_exec_program(
-    argv: impl IntoIterator<Item = ArgTemplate>, timeout: Duration,
-) -> Arc<ActionProgram> {
+pub fn single_exec_program(exec: ExecAction) -> Arc<ActionProgram> {
     let mut builder = ProgramBuilder::new();
-    let handle = builder.emit(SpawnBody::Exec(ExecAction::new(argv, timeout)));
+    let handle = builder.emit(SpawnBody::Exec(exec));
     builder
         .patch_on_ok(handle, BranchTarget::Escape)
         .expect("Escape target is unconditionally accepted");
@@ -41,7 +48,7 @@ pub fn single_exec_program(
 /// that reads no argv runs.
 #[must_use]
 pub fn true_program() -> Arc<ActionProgram> {
-    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
+    single_exec_program(exec(["/bin/true"]))
 }
 
 /// Two-op `[pred (on_ok=Continue(1), on_failed=Escape), then-exec (on_ok=Escape,

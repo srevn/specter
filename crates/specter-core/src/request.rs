@@ -197,16 +197,16 @@ mod tests {
         EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
     };
     use crate::path::AttachPath;
-    use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
+    use crate::program::ActionProgram;
     use crate::scan::SubtreeScan;
-    use crate::testkit::single_exec_program;
+    use crate::testkit::{exec, single_exec_program};
     use crate::watcher::ClassSet;
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A program whose one argument is `placeholder`.
-    fn program_with(placeholder: Placeholder) -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::Placeholder(placeholder)])], Duration::MAX)
+    /// A program whose one argument is `source`.
+    fn program_with(source: &str) -> Arc<ActionProgram> {
+        single_exec_program(exec([source]))
     }
 
     /// A request of `name` at `/a`, debounced at `settle`.
@@ -218,26 +218,26 @@ mod tests {
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
             parameters: WatchParameters {
                 settle: SettleSpec { settle, max_settle: Duration::from_hours(1) },
-                spawn: SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot),
+                spawn: SpawnSpec::new(program_with("${specter.path}"), EffectScope::SubtreeRoot),
             },
         }
     }
 
     #[test]
     fn needs_diff_set_for_per_stable_file_scope() {
-        let spec = SpawnSpec::new(program_with(Placeholder::Path), EffectScope::PerStableFile);
+        let spec = SpawnSpec::new(program_with("${specter.path}"), EffectScope::PerStableFile);
         assert!(spec.needs_diff());
     }
 
     #[test]
     fn needs_diff_set_for_diff_placeholder_in_subtree_scope() {
-        let spec = SpawnSpec::new(program_with(Placeholder::Created), EffectScope::SubtreeRoot);
+        let spec = SpawnSpec::new(program_with("${specter.created}"), EffectScope::SubtreeRoot);
         assert!(spec.needs_diff());
     }
 
     #[test]
     fn needs_diff_false_for_anchor_subtree_combo() {
-        let spec = SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot);
+        let spec = SpawnSpec::new(program_with("${specter.path}"), EffectScope::SubtreeRoot);
         assert!(!spec.needs_diff());
     }
 

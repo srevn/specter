@@ -28,7 +28,7 @@ mod op;
 
 pub use builder::{Edge, OpHandle, ProgramBuilder};
 pub use error::ProgramError;
-pub use exec::{ArgPart, ArgTemplate, ExecAction, Placeholder};
+pub use exec::ExecAction;
 pub use op::{BranchIndex, BranchTarget, MultiStage, ProgramOp, SpawnBody};
 
 /// Lowered execution program — a CFG-shaped bytecode IR.
@@ -60,7 +60,7 @@ impl ActionProgram {
     }
 
     /// `true` iff any op in the program references a diff-derived placeholder (see
-    /// [`Placeholder::is_diff_derived`]). Linear scan: a spec derives it once
+    /// [`crate::Placeholder::is_diff_derived`]). Linear scan: a spec derives it once
     /// ([`crate::SpawnSpec::needs_diff`]).
     #[must_use]
     pub fn references_diff_derived(&self) -> bool {
@@ -71,8 +71,7 @@ impl ActionProgram {
 #[cfg(test)]
 mod tests {
     use super::{ActionProgram, BranchIndex, BranchTarget, ProgramBuilder, ProgramOp, SpawnBody};
-    use crate::program::exec::{ArgPart, ArgTemplate, ExecAction, Placeholder};
-    use std::time::Duration;
+    use crate::testkit::exec;
 
     fn build_one_op_program(body: SpawnBody) -> ActionProgram {
         let mut builder = ProgramBuilder::new();
@@ -84,13 +83,7 @@ mod tests {
 
     #[test]
     fn references_diff_derived_false_for_anchor_only_program() {
-        let body = SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([
-                ArgPart::literal("/bin/build"),
-                ArgPart::Placeholder(Placeholder::Path),
-            ])],
-            Duration::MAX,
-        ));
+        let body = SpawnBody::Exec(exec(["/bin/build${specter.path}"]));
         let program = build_one_op_program(body);
         assert!(!program.references_diff_derived());
     }
@@ -98,20 +91,17 @@ mod tests {
     #[test]
     fn references_diff_derived_true_for_diff_placeholder_program() {
         for placeholder in [
-            Placeholder::Created,
-            Placeholder::Deleted,
-            Placeholder::Modified,
-            Placeholder::RenamedFrom,
-            Placeholder::RenamedTo,
+            "${specter.created}",
+            "${specter.deleted}",
+            "${specter.modified}",
+            "${specter.renamed_from}",
+            "${specter.renamed_to}",
         ] {
-            let body = SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::Placeholder(placeholder)])],
-                Duration::MAX,
-            ));
+            let body = SpawnBody::Exec(exec([placeholder]));
             let program = build_one_op_program(body);
             assert!(
                 program.references_diff_derived(),
-                "ActionProgram::references_diff_derived must propagate from {placeholder:?}"
+                "ActionProgram::references_diff_derived must propagate from {placeholder}"
             );
         }
     }
@@ -120,14 +110,8 @@ mod tests {
     fn action_program_structural_equality() {
         let make = || {
             let mut builder = ProgramBuilder::new();
-            let handle0 = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-                Duration::MAX,
-            )));
-            let handle1 = builder.emit(SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::literal("/bin/false")])],
-                Duration::MAX,
-            )));
+            let handle0 = builder.emit(SpawnBody::Exec(exec(["/bin/true"])));
+            let handle1 = builder.emit(SpawnBody::Exec(exec(["/bin/false"])));
             builder.patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
             builder.patch_on_failed(handle0, BranchTarget::Terminate).unwrap();
             builder.patch_on_ok(handle1, BranchTarget::Escape).unwrap();
@@ -147,10 +131,7 @@ mod tests {
     fn program_op_is_clone_not_copy() {
         // The lack of `Copy` is enforced by the type system; this test just exercises the `Clone`
         // path so the trait bound stays referenced and any accidental Copy-derive surfaces.
-        let body = SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            Duration::MAX,
-        ));
+        let body = SpawnBody::Exec(exec(["/bin/true"]));
         let op = ProgramOp::new(body, BranchTarget::Escape, BranchTarget::Terminate);
         let cloned = op.clone();
         assert_eq!(op, cloned);

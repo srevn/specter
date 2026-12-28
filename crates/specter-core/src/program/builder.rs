@@ -216,15 +216,11 @@ const fn check_final_in_bounds(
 #[cfg(test)]
 mod tests {
     use super::{ActionProgram, Edge, OpHandle, ProgramBuilder, ProgramError};
-    use crate::program::exec::{ArgPart, ArgTemplate, ExecAction};
     use crate::program::op::{BranchIndex, BranchTarget, SpawnBody};
-    use std::time::Duration;
+    use crate::testkit::exec;
 
     fn exec_body() -> SpawnBody {
-        SpawnBody::Exec(ExecAction::new(
-            [ArgTemplate::new([ArgPart::literal("/bin/true")])],
-            Duration::MAX,
-        ))
+        SpawnBody::Exec(exec(["/bin/true"]))
     }
 
     /// A builder of no op builds the program of no command, the program's `Default`, which names no

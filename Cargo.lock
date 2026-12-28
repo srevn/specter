@@ -778,12 +778,8 @@ name = "specter-config"
 version = "0.6.4"
 dependencies = [
  "clap",
- "compact_str",
- "globset",
  "jiff",
- "proptest",
  "serde",
- "smallvec",
  "specter-core",
  "toml",
 ]

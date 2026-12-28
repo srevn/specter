@@ -56,14 +56,14 @@ use crossbeam::channel::{Receiver, unbounded};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{root_path, single_exec_program, subtree_walk};
+use specter_core::testkit::{arg, root_path, single_exec_program, subtree_walk};
 use specter_core::{
-    ArgPart, ArgTemplate, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
-    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
-    ProofAuthority, ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk,
-    Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest,
-    WatchSet, WatchTarget, WatcherEvent,
+    AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
+    EffectScope, EffectTarget, ExecAction, LookOutcome, PatternSpec, ProbeCorrelation,
+    ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
+    ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk, Termination,
+    WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest, WatchSet,
+    WatchTarget, WatcherEvent,
 };
 use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
@@ -541,13 +541,10 @@ impl World {
         // A program that names what the change created is handed the diff, which the answer shows.
         // Its exec sets no `timeout`, so it is stopped four `max_settle` after it starts, as a config
         // lowers it.
-        let program = single_exec_program(
-            [
-                ArgTemplate::new([ArgPart::literal("true")]),
-                ArgTemplate::new([ArgPart::Placeholder(Placeholder::Created)]),
-            ],
+        let program = single_exec_program(ExecAction::new(
+            [arg("true"), arg("${specter.created}")],
             max_settle.saturating_mul(4),
-        );
+        ));
         WatchRequest {
             name: Arc::from(watch.name.as_str()),
             target,

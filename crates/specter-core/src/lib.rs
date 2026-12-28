@@ -21,6 +21,7 @@ mod request;
 mod scan;
 mod sink;
 mod snapshot;
+mod template;
 mod watcher;
 mod words;
 
@@ -42,7 +43,7 @@ pub use prober::{
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
     ProofAuthority, ProofObligation, SubtreeWalk,
 };
-pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
+pub use program::{ActionProgram, ExecAction};
 pub use request::{
     EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
@@ -54,6 +55,7 @@ pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
     ResourceKind, Stamp, UnwatchableKind, diff_dir_pair, diff_leaf, keeping, listing_at, splice,
 };
+pub use template::{ArgPart, ArgTemplate, Placeholder, TemplateError};
 pub use watcher::{
     ClassSet, Departure, FsEvent, LookOutcome, WatchFailure, WatchOutcome, Watcher, WatcherEvent,
 };
