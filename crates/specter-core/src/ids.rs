@@ -12,62 +12,57 @@
 //!   not slotmap keys — the per-mint state lives elsewhere (the walk a burst waits for, or its run),
 //!   and a cancelled or completed token is not reusable, only distinguishable.
 //!
-//! Every id, of either family, is known outside the engine by one number, its `as_u64` — a key's
-//! `(version << 32) | index`, a token's count — which the wire carries and its `Display` prints, so
-//! a log line and a `tail` line spell one id alike.
+//! A token, and a slot's key, is known outside the engine by one number, its `as_u64` — a token's
+//! count, a key's `(version << 32) | index` — which the wire carries and its `Display` prints, so a
+//! log line and a `tail` line spell one alike. A watch's key has neither: a watch is told of by its
+//! name ([`WatchName`](crate::WatchName)), and a line or an answer that would carry its number does
+//! not compile.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use slotmap::{Key as _, KeyData};
+use std::fmt;
 
 slotmap::new_key_type! {
     pub struct ResourceId;
     pub struct WatchId;
 }
 
-/// Give each slotmap key the number it is known by outside the engine, a `Display` that prints it,
-/// and the serialization that carries it.
-macro_rules! key_number {
-    ($($name:ident),+) => {$(
-        impl $name {
-            /// The number this key is known by outside the engine: slotmap's
-            /// [`KeyData::as_ffi`](slotmap::KeyData::as_ffi), `(version << 32) | index`, stable
-            /// across its releases.
-            #[must_use]
-            pub fn as_u64(self) -> u64 {
-                slotmap::Key::data(&self).as_ffi()
-            }
-        }
-
-        impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                std::fmt::Display::fmt(&self.as_u64(), f)
-            }
-        }
-
-        impl serde::Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_u64(self.as_u64())
-            }
-        }
-
-        /// The key a number makes where that key says the number back, and a refusal elsewhere:
-        /// slotmap's [`KeyData::from_ffi`](slotmap::KeyData::from_ffi) makes some key of any number
-        /// (`lib.rs` `from_ffi`: "otherwise the behavior is safe but unspecified").
-        impl<'de> serde::Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let number = <u64 as serde::Deserialize>::deserialize(deserializer)?;
-                let key = Self::from(slotmap::KeyData::from_ffi(number));
-                if key.as_u64() == number {
-                    Ok(key)
-                } else {
-                    Err(<D::Error as serde::de::Error>::invalid_value(
-                        serde::de::Unexpected::Unsigned(number),
-                        &"a key's number",
-                    ))
-                }
-            }
-        }
-    )+};
+impl ResourceId {
+    /// The number a slot is known by outside the engine: slotmap's
+    /// [`KeyData::as_ffi`](slotmap::KeyData::as_ffi), `(version << 32) | index`, stable across its
+    /// releases.
+    #[must_use]
+    pub fn as_u64(self) -> u64 {
+        self.data().as_ffi()
+    }
 }
 
-key_number!(ResourceId, WatchId);
+impl fmt::Display for ResourceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.as_u64(), f)
+    }
+}
+
+impl Serialize for ResourceId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(self.as_u64())
+    }
+}
+
+/// The key a number makes where that key says the number back, and a refusal elsewhere: slotmap's
+/// [`KeyData::from_ffi`] makes some key of any number (`lib.rs` `from_ffi`: "otherwise the behavior
+/// is safe but unspecified").
+impl<'de> Deserialize<'de> for ResourceId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let number = u64::deserialize(deserializer)?;
+        let key = Self::from(KeyData::from_ffi(number));
+        if key.as_u64() == number {
+            Ok(key)
+        } else {
+            Err(de::Error::invalid_value(de::Unexpected::Unsigned(number), &"a slot's number"))
+        }
+    }
+}
 
 /// Declare a correlation token: a number the engine sends out with a request, and knows the answer
 /// that echoes it by.
@@ -79,9 +74,7 @@ key_number!(ResourceId, WatchId);
 macro_rules! monotonic_id {
     ($(#[$attribute:meta])* $name:ident) => {
         $(#[$attribute])*
-        #[derive(
-            Copy, Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize,
-        )]
+        #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(u64);
 
@@ -101,9 +94,9 @@ macro_rules! monotonic_id {
             }
         }
 
-        impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                std::fmt::Display::fmt(&self.0, f)
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
             }
         }
     };
@@ -131,20 +124,18 @@ monotonic_id! {
 
 #[cfg(test)]
 mod tests {
-    use super::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
+    use super::{CorrelationId, ProbeCorrelation, ResourceId};
     use serde::Deserialize;
     use serde::de::IntoDeserializer;
     use serde::de::value::Error;
     use slotmap::KeyData;
 
-    /// Every id prints as the number the wire carries: a key its `(version << 32) | index`, a token
-    /// its count.
+    /// An id prints as the number the wire carries: a slot's key its `(version << 32) | index`, a
+    /// token its count.
     #[test]
     fn an_id_prints_as_the_number_the_wire_carries() {
         // `from_ffi` makes a version odd, so slot 5's first key is version 1.
-        let key = KeyData::from_ffi(5);
-        let keys = [ResourceId::from(key).to_string(), WatchId::from(key).to_string()];
-        assert_eq!(keys, ["4294967301"; 2]);
+        assert_eq!(ResourceId::from(KeyData::from_ffi(5)).to_string(), "4294967301");
         let tokens = [CorrelationId::from(41).to_string(), ProbeCorrelation::from(41).to_string()];
         assert_eq!(tokens, ["41"; 2]);
     }
@@ -153,10 +144,10 @@ mod tests {
     /// `5`, of version 0, makes slot 5's first key, which says `4294967301`.
     #[test]
     fn a_number_no_key_says_back_is_refused() {
-        let read = |number: u64| -> Result<WatchId, Error> {
-            WatchId::deserialize(number.into_deserializer())
+        let read = |number: u64| -> Result<ResourceId, Error> {
+            ResourceId::deserialize(number.into_deserializer())
         };
-        assert_eq!(read(4_294_967_301), Ok(WatchId::from(KeyData::from_ffi(5))));
+        assert_eq!(read(4_294_967_301), Ok(ResourceId::from(KeyData::from_ffi(5))));
         assert!(read(5).is_err());
     }
 }

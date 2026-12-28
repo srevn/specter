@@ -7,9 +7,8 @@ use crate::driver::EngineDriver;
 use crate::driver::reload::ReloadRefusal;
 use crate::ipc::framing::parse_strict;
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireRequest};
-use compact_str::CompactString;
 use mio::Token;
-use specter_core::{DiagnosticTag, ReloadTrigger, WatchId};
+use specter_core::{DiagnosticTag, ReloadTrigger};
 use specter_engine::{Input, Moment, WatchAccount};
 use specter_sensor::{FsWatcher, Prober};
 use std::time::Duration;
@@ -109,7 +108,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 self.on_subscribe(token, name.as_deref(), tags)
             }
             WireRequest::Reload => self.on_reload(now),
-            WireRequest::Disable { name } => self.on_disable(name, now),
+            WireRequest::Disable { name } => self.on_disable(&name, now),
             WireRequest::Enable { name } => self.on_enable(&name, now),
             WireRequest::Absorb { name, duration_ms } => self.on_absorb(&name, duration_ms, now),
         }
@@ -123,20 +122,22 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         })
     }
 
-    /// The number of the declared watch `name` names, a dynamic one among them, for a verb that moves
-    /// it. A match is not declared: its refusal names the dynamic watch it is of.
-    fn admit_watch(&self, name: &str) -> Result<WatchId, RequestRefusal> {
+    /// The declared watch `name` names, a dynamic one among them, for a verb that moves it. A match
+    /// is not declared: its name is not its block's, and its refusal names the dynamic watch it is
+    /// of.
+    fn admit_watch(&self, name: &str) -> Result<WatchAccount<'_>, RequestRefusal> {
         let watch = self.find_watch(name)?;
-        match watch.template() {
-            None => Ok(watch.id()),
-            Some(template) => Err(RequestRefusal {
+        let block = watch.name().block();
+        if *watch.name() != *block {
+            return Err(RequestRefusal {
                 code: WireErrorCode::MintedWatchNoOp,
                 error: format!(
-                    "{name} is a match of the dynamic watch {}; address the watch by its own name",
-                    template.name(),
+                    "{name} is a match of the dynamic watch {block}; address the watch by its own \
+                     name",
                 ),
-            }),
+            });
         }
+        Ok(watch)
     }
 
     /// Subscribe the client of `token` to the lines about the watch `name`, one the engine holds
@@ -164,17 +165,15 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     ///
     /// Whether the loader holds the name off already is asked before [`Self::admit_watch`]: the
     /// engine holds no watch by such a name, so the admission would answer that none has it.
-    fn on_disable(
-        &mut self, name: CompactString, now: Moment,
-    ) -> Result<ResponsePayload, RequestRefusal> {
-        if self.loader.disabled_runtime().contains(name.as_str()) {
+    fn on_disable(&mut self, name: &str, now: Moment) -> Result<ResponsePayload, RequestRefusal> {
+        if self.loader.disabled_runtime().contains(name) {
             return Err(RequestRefusal {
                 code: WireErrorCode::NotDisabled,
                 error: "already disabled at runtime".into(),
             });
         }
-        self.admit_watch(&name)?;
-        self.loader.disable(name);
+        let watch = self.admit_watch(name)?.name().clone();
+        self.loader.disable(watch);
         self.step_watches(now);
         Ok(ResponsePayload::Ok)
     }
@@ -214,7 +213,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     fn on_absorb(
         &mut self, name: &str, duration_millis: Option<u64>, now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
-        let watch = self.admit_watch(name)?;
+        let watch = self.admit_watch(name)?.id();
         let duration = duration_millis.map(Duration::from_millis);
         self.step(Input::ArmAbsorb { watch, duration }, now);
         Ok(ResponsePayload::Ok)

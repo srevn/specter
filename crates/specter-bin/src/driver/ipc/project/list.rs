@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use specter_core::millis;
+use specter_core::{WatchName, millis};
 use specter_engine::{Engine, ReactionAccount, WatchAccount};
 
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireLastRun, WireReactionKind};
@@ -20,9 +20,9 @@ use super::watches;
 /// then the blocks the file holds off. A name held off by both is the override's row: `enable` clears
 /// that one, and the file's is said once it has.
 ///
-/// A key borrows its name from its source, each of which outlives the map; a row owns its own.
+/// A key borrows its name from its source, each of which outlives the map; a row holds a count of it.
 pub(crate) fn list(engine: &Engine, loader: &Loader) -> ListResponse {
-    let mut rows: BTreeMap<&str, ListRow> = BTreeMap::new();
+    let mut rows: BTreeMap<&WatchName, ListRow> = BTreeMap::new();
 
     for watch in watches(engine) {
         rows.insert(watch.name(), attached_row(watch));
@@ -43,7 +43,7 @@ pub(crate) fn list(engine: &Engine, loader: &Loader) -> ListResponse {
 /// `None`, its `reaction` saying why; a watch that runs actions fills them from its runs.
 fn attached_row(watch: WatchAccount<'_>) -> ListRow {
     let row = ListRow {
-        name: watch.name().to_string(),
+        name: watch.name().clone(),
         state: Some(watch.label()),
         anchor: Some(watch.anchor().into()),
         last_fired_at: None,
@@ -53,8 +53,6 @@ fn attached_row(watch: WatchAccount<'_>) -> ListRow {
         settle_ms: Some(millis(watch.settle_spec().settle)),
         reaction: Some(WireReactionKind::Mint),
         disabled: None,
-        id: Some(watch.id()),
-        minted_by: watch.minted_by(),
     };
     match watch.reaction() {
         ReactionAccount::Spawn { history, suppressed_count, .. } => ListRow {
@@ -71,9 +69,9 @@ fn attached_row(watch: WatchAccount<'_>) -> ListRow {
 
 /// Construct a row for a non-attached watch (runtime-disabled or TOML-disabled). Every engine-derived
 /// field is `None`; only `name` and `disabled` are set.
-fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
+fn disabled_row(name: &WatchName, source: DisabledSource) -> ListRow {
     ListRow {
-        name: name.to_string(),
+        name: name.clone(),
         state: None,
         anchor: None,
         last_fired_at: None,
@@ -83,8 +81,6 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
         settle_ms: None,
         reaction: None,
         disabled: Some(source),
-        id: None,
-        minted_by: None,
     }
 }
 
@@ -98,6 +94,7 @@ mod tests {
     };
     use specter_config::Config;
     use specter_core::EffectOutcome;
+    use specter_core::testkit::watch_name;
     use specter_engine::Input;
     use specter_engine::testkit::Harness;
     use std::num::NonZeroU32;
@@ -111,7 +108,7 @@ mod tests {
             ("runtime_off", "/tmp/r", true),
             ("toml_off", "/tmp/b", false),
         ]));
-        loader.disable("runtime_off".into());
+        loader.disable(watch_name("runtime_off"));
         let mut harness = Harness::new([]);
         harness.step(Input::Watches(loader.wanted()));
 
@@ -124,24 +121,21 @@ mod tests {
             response.rows.len(),
         );
         // Alphabetic order is structural via BTreeMap.
-        let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<_> = response.rows.iter().map(|row| &*row.name).collect();
         assert_eq!(names, vec!["attached_a", "runtime_off", "toml_off"]);
 
         // Field discrimination by source.
         let attached = &response.rows[0];
         assert!(attached.disabled.is_none(), "engine row carries no disabled");
         assert!(attached.state.is_some(), "engine row carries state");
-        assert!(attached.id.is_some(), "engine row carries its number");
 
         let runtime = &response.rows[1];
         assert_eq!(runtime.disabled, Some(DisabledSource::Runtime));
         assert!(runtime.state.is_none());
-        assert!(runtime.id.is_none());
 
         let toml = &response.rows[2];
         assert_eq!(toml.disabled, Some(DisabledSource::Toml));
         assert!(toml.state.is_none());
-        assert!(toml.id.is_none());
     }
 
     /// A watch disabled at runtime whose block a reload then holds off is held off twice: its one
@@ -151,7 +145,7 @@ mod tests {
         let config = config_from_watches(&[("twice", "/w", false)]);
         let harness = attached(&config);
         let mut loader = fresh_loader(config);
-        loader.disable("twice".into());
+        loader.disable(watch_name("twice"));
 
         let response = list(harness.engine(), &loader);
 
@@ -169,12 +163,12 @@ mod tests {
             ("middle_runtime", "/tmp/m", true),
             ("alpha_attached", "/tmp/a", true),
         ]));
-        loader.disable("middle_runtime".into());
+        loader.disable(watch_name("middle_runtime"));
         let mut harness = Harness::new([]);
         harness.step(Input::Watches(loader.wanted()));
 
         let response = list(harness.engine(), &loader);
-        let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<_> = response.rows.iter().map(|row| &*row.name).collect();
         assert_eq!(
             names,
             vec!["alpha_attached", "middle_runtime", "zebra_toml"],
@@ -205,8 +199,8 @@ mod tests {
         assert_eq!(row.last_run, Some(ended));
     }
 
-    /// Attached row carries every engine-derived field: state, its number, fire counters (`Some(0)`
-    /// for a never-fired watch), settle ms, and a null `minted_by` for a static watch.
+    /// Attached row carries every engine-derived field: state, fire counters (`Some(0)` for a
+    /// never-fired watch) and settle ms.
     #[test]
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
@@ -214,9 +208,8 @@ mod tests {
         let response = list(harness.engine(), &fresh_loader(config));
         let row = &response.rows[0];
 
-        assert_eq!(row.name, "only");
+        assert_eq!(row.name, *"only");
         assert!(row.state.is_some(), "attached row carries state");
-        assert!(row.id.is_some(), "attached row carries its number");
         assert_eq!(row.fire_count, Some(0), "a never-fired watch carries Some(0), not None");
         assert_eq!(row.dedup_suppressed_count, Some(0));
         assert!(row.settle_ms.is_some(), "attached row carries settle_ms");
@@ -225,7 +218,6 @@ mod tests {
             Some(WireReactionKind::Spawn),
             "a static watch discriminates as spawn",
         );
-        assert!(row.minted_by.is_none(), "a static watch has no minted_by");
         assert!(row.disabled.is_none(), "attached row's disabled is None");
     }
 
@@ -240,28 +232,23 @@ mod tests {
         let response = list(harness.engine(), &fresh_loader(config));
         assert_eq!(response.rows.len(), 1);
         let row = &response.rows[0];
-        assert_eq!(row.name, "disc");
+        assert_eq!(row.name, *"disc");
         assert_eq!(row.reaction, Some(WireReactionKind::Mint));
         assert_eq!(row.fire_count, None, "a template has no fire count");
         assert_eq!(row.dedup_suppressed_count, None);
         assert!(row.last_fired_at.is_none());
         assert!(row.state.is_some(), "the template row is attached");
-        assert!(row.id.is_some(), "attached ⇒ its number present");
     }
 
-    /// A match's row names its template.
+    /// A match has a row of its own, by its own name, beside its dynamic watch's: it runs, and that
+    /// one mints.
     #[test]
-    fn list_minted_watch_carries_minted_by() {
+    fn list_gives_a_match_a_row_beside_its_dynamic_watchs() {
         let harness = minted(["a"]);
-        let template = harness.watch("disc").id();
-
         let response =
             list(harness.engine(), &fresh_loader(Config::from_str("").expect("empty config")));
-        let row = response
-            .rows
-            .iter()
-            .find(|row| row.name == "disc@/srv/a")
-            .expect("the match has a row");
-        assert_eq!(row.minted_by, Some(template));
+        let rows: Vec<_> = response.rows.iter().map(|row| (&*row.name, row.reaction)).collect();
+        let (mint, spawn) = (Some(WireReactionKind::Mint), Some(WireReactionKind::Spawn));
+        assert_eq!(rows, [("disc", mint), ("disc@/srv/a", spawn)]);
     }
 }

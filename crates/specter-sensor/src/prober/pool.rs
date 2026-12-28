@@ -50,7 +50,7 @@
 
 use crate::prober::walk::{probe_anchor_file, probe_subtree};
 use crate::{Prober, ProberResponseSender};
-use crossbeam::channel::{Receiver, Sender};
+use crossbeam::channel::{Receiver, SendError, Sender};
 use specter_core::{
     ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, WatchId,
 };
@@ -157,8 +157,9 @@ impl Prober for WorkerProber {
         // The queue closes once every worker has returned, each on a closed sink: whoever submits
         // past that let the sink's receiver go first. A controller bug, said at `debug!` as each
         // worker's exit was, and no reason to panic.
-        if self.queue_tx.send(request).is_err() {
-            tracing::debug!(%owner, %correlation, "prober queue closed; submit dropped");
+        if let Err(SendError(request)) = self.queue_tx.send(request) {
+            let anchor = &request.anchor_path;
+            tracing::debug!(?anchor, %correlation, "prober queue closed; submit dropped");
         }
     }
 
@@ -189,21 +190,22 @@ fn run_worker<F>(
     F: Fn(&ProbeRequest) -> ProbeOutcome,
 {
     while let Ok(request) = rx.recv() {
-        let (owner, correlation) = (request.owner, request.correlation);
+        let (owner, correlation, anchor) =
+            (request.owner, request.correlation, &request.anchor_path);
         // Pre-run cancel check: the request was queued at submit time; a `cancel` since then (or a
         // fresh `submit` with a new correlation) means our `(owner, correlation)` no longer matches
         // the latest expectation. Skip the syscall *and* the response — the engine has structurally
         // closed the per-owner probe channel on cancel-emit, so a missing response is harmless.
         let still_wanted = lock_expected(expected).get(&owner).copied() == Some(correlation);
         if !still_wanted {
-            tracing::debug!(%owner, %correlation, "probe cancelled before dispatch");
+            tracing::debug!(?anchor, %correlation, "probe cancelled before dispatch");
             continue;
         }
 
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| probe(&request)))
             .unwrap_or_else(|_| {
                 tracing::error!(
-                    %owner,
+                    ?anchor,
                     %correlation,
                     "prober worker panicked; emitting Failed(EIO)",
                 );

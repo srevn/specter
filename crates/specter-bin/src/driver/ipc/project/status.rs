@@ -89,6 +89,7 @@ mod tests {
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader};
     use specter_config::Config;
+    use specter_core::testkit::watch_name;
     use specter_core::{LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
     use specter_engine::testkit::{Harness, anchor_request};
     use specter_engine::{Engine, Input, Moment};
@@ -159,8 +160,8 @@ mod tests {
     fn status_disabled_runtime_count_from_set() {
         let mut loader =
             fresh_loader(config_from_watches(&[("foo", "/tmp", true), ("bar", "/tmp", true)]));
-        loader.disable("foo".into());
-        loader.disable("bar".into());
+        loader.disable(watch_name("foo"));
+        loader.disable(watch_name("bar"));
 
         assert_eq!(answer(&Engine::new(), &loader).watch_disabled_runtime, 2);
     }

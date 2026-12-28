@@ -12,19 +12,19 @@ use specter_core::{
     StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchName, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
-use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot};
+use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The names of the watches `template` minted, in name order.
+/// The names of the matches `template` holds, in name order.
 fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
-    let template = harness.watch(template).id();
     let mut names: Vec<&str> = harness
         .engine()
         .watches()
-        .filter(|watch| watch.minted_by() == Some(template))
-        .map(|watch| &**watch.name())
+        .map(WatchAccount::name)
+        .filter(|name| name.block() == template && **name != *template)
+        .map(|name| &**name)
         .collect();
     names.sort_unstable();
     names

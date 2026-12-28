@@ -28,12 +28,12 @@ pub(crate) fn show(engine: &Engine, loader: &Loader, name: &str, now: Instant) -
         return ShowResponse::Active(Box::new(details(watch, now)));
     }
 
-    if loader.disabled_runtime().contains(name) {
-        return ShowResponse::Disabled { name: name.to_string(), source: DisabledSource::Runtime };
+    if let Some(name) = loader.disabled_runtime().get(name) {
+        return ShowResponse::Disabled { name: name.clone(), source: DisabledSource::Runtime };
     }
 
-    if loader.current_config().disabled().contains(name) {
-        return ShowResponse::Disabled { name: name.to_string(), source: DisabledSource::Toml };
+    if let Some(name) = loader.current_config().disabled().get(name) {
+        return ShowResponse::Disabled { name: name.clone(), source: DisabledSource::Toml };
     }
 
     ShowResponse::Unknown { name: name.to_string() }
@@ -68,14 +68,12 @@ fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
     };
     let SettleSpec { settle, max_settle } = watch.settle_spec();
     WatchDetails {
-        name: watch.name().to_string(),
-        id: watch.id(),
+        name: watch.name().clone(),
         state: watch.state(now),
         anchor: watch.anchor().into(),
         unwatched: watch.unwatched(),
         settle_ms: millis(settle),
         max_settle_ms: millis(max_settle),
-        minted_by: watch.minted_by(),
         reaction,
     }
 }
@@ -100,6 +98,7 @@ mod tests {
     use crate::ipc::wire::WireTime;
     use crate::testkit::{attached, config_from_watches, fresh_loader, minted, ran};
     use specter_config::Config;
+    use specter_core::testkit::watch_name;
     use specter_core::{
         AbsorbAccount, AbsorbMode, ClassSet, EffectOutcome, Failures, StateAccount, Termination,
     };
@@ -118,8 +117,7 @@ mod tests {
         let response = show(harness.engine(), &fresh_loader(config), "watched", Instant::now());
         match response {
             ShowResponse::Active(details) => {
-                assert_eq!(details.name, "watched");
-                assert!(details.minted_by.is_none(), "a static watch has no minted_by");
+                assert_eq!(details.name, *"watched");
                 assert_eq!(details.max_settle_ms, 3_600_000, "the ceiling a config leaves unsaid");
                 match details.reaction {
                     WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
@@ -180,11 +178,11 @@ mod tests {
     fn show_runtime_disabled() {
         let engine = Engine::new();
         let mut loader = fresh_loader(config_from_watches(&[("paused", "/tmp", true)]));
-        loader.disable("paused".into());
+        loader.disable(watch_name("paused"));
         let response = show(&engine, &loader, "paused", Instant::now());
         match response {
             ShowResponse::Disabled { name, source } => {
-                assert_eq!(name, "paused");
+                assert_eq!(name, *"paused");
                 assert_eq!(source, DisabledSource::Runtime);
             }
             other => panic!("expected Disabled(Runtime), got {other:?}"),
@@ -200,7 +198,7 @@ mod tests {
         let response = show(harness.engine(), &fresh_loader(config), "off_by_toml", Instant::now());
         match response {
             ShowResponse::Disabled { name, source } => {
-                assert_eq!(name, "off_by_toml");
+                assert_eq!(name, *"off_by_toml");
                 assert_eq!(source, DisabledSource::Toml);
             }
             other => panic!("expected Disabled(Toml), got {other:?}"),
@@ -231,7 +229,7 @@ mod tests {
         let config = config_from_watches(&[("twice", "/w", false)]);
         let harness = attached(&config);
         let mut loader = fresh_loader(config);
-        loader.disable("twice".into());
+        loader.disable(watch_name("twice"));
 
         let response = show(harness.engine(), &loader, "twice", Instant::now());
         assert!(
@@ -281,12 +279,10 @@ mod tests {
     }
 
     /// A match of a dynamic watch is shown as any watch is, by the name `list` gives it: its own
-    /// state, its own run, and the dynamic watch that minted it.
+    /// state, and its own run.
     #[test]
     fn show_answers_a_match_as_any_watch() {
         let harness = minted(["a"]);
-        let (template, a) = (harness.watch("disc").id(), harness.watch("disc@/srv/a").id());
-
         let response = show(
             harness.engine(),
             &fresh_loader(Config::from_str("").expect("empty")),
@@ -296,7 +292,7 @@ mod tests {
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
-        assert_eq!((details.id, details.minted_by), (a, Some(template)));
+        assert_eq!(details.name, *"disc@/srv/a");
         assert!(
             matches!(details.state, StateAccount::Verifying { .. }),
             "its own Seed reads: {:?}",
@@ -308,9 +304,9 @@ mod tests {
         );
     }
 
-    /// A discovery **template** is operator-declared (no `minted_by`), so `show` resolves it `Active`
-    /// like any static watch, with what its own walk is timed by and what its matches take. The
-    /// fixture goes through the real config lowering: a glob-bearing path lowers to a template.
+    /// A discovery **template** is operator-declared, so `show` resolves it `Active` like any static
+    /// watch, with what its own walk is timed by and what its matches take. The fixture goes through
+    /// the real config lowering: a glob-bearing path lowers to a template.
     #[test]
     fn show_discovery_template_returns_active() {
         let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
@@ -323,8 +319,7 @@ mod tests {
         let response = show(harness.engine(), &fresh_loader(config), "disc", Instant::now());
         match response {
             ShowResponse::Active(details) => {
-                assert_eq!(details.name, "disc");
-                assert!(details.minted_by.is_none(), "a template is operator-declared, not minted");
+                assert_eq!(details.name, *"disc");
                 assert_eq!(
                     (details.settle_ms, details.max_settle_ms),
                     (150, 2_000),

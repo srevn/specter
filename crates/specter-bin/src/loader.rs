@@ -4,7 +4,6 @@
 
 mod path;
 
-use compact_str::CompactString;
 use path::PathRefusal;
 use specter_config::Config;
 use specter_core::{
@@ -45,7 +44,7 @@ pub(crate) struct Loader {
     /// The names `specter disable` holds off, each a `[[watch]]` of `current_config`:
     /// [`Self::disable`] is handed a watch the engine holds, and [`Self::take`] lets go of each name
     /// the file it takes lacks.
-    disabled_runtime: BTreeSet<CompactString>,
+    disabled_runtime: BTreeSet<WatchName>,
     reloads: Reloads,
 }
 
@@ -152,7 +151,7 @@ impl Loader {
     }
 
     /// The names `specter disable` holds off.
-    pub(crate) const fn disabled_runtime(&self) -> &BTreeSet<CompactString> {
+    pub(crate) const fn disabled_runtime(&self) -> &BTreeSet<WatchName> {
         &self.disabled_runtime
     }
 
@@ -172,7 +171,7 @@ impl Loader {
         self.current_config
             .watches()
             .iter()
-            .filter(|request| !self.disabled_runtime.contains(&*request.name))
+            .filter(|request| !self.disabled_runtime.contains(&request.name))
             .map(|request| {
                 let mut request = WatchRequest::clone(request);
                 let path = request.target.path_mut();
@@ -212,7 +211,7 @@ impl Loader {
     }
 
     /// Hold off `name`, a watch the engine holds and so a `[[watch]]` the config holds enabled.
-    pub(crate) fn disable(&mut self, name: CompactString) {
+    pub(crate) fn disable(&mut self, name: WatchName) {
         self.disabled_runtime.insert(name);
     }
 
@@ -323,6 +322,7 @@ mod tests {
     use super::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{MockLog, config_from_watches, fresh_loader};
     use specter_config::Config;
+    use specter_core::testkit::watch_name;
     use specter_core::{PatternSpec, ReloadTrigger, WatchTarget};
     use specter_sensor::testkit::ModeGuard;
     use std::fs::{self, File};
@@ -346,7 +346,7 @@ mod tests {
             ("off", "/w", false),
             ("logs", "/srv/*", true),
         ]));
-        loader.disable("held".into());
+        loader.disable(watch_name("held"));
 
         let wanted = loader.wanted();
         assert!(
@@ -571,13 +571,13 @@ mod tests {
             ("gone", "/w", true),
         ]));
         for name in ["kept", "held", "gone"] {
-            loader.disable(name.into());
+            loader.disable(watch_name(name));
         }
 
         take(&mut loader, config_from_watches(&[("kept", "/w", true), ("held", "/w", false)]));
 
         assert!(
-            loader.disabled_runtime().iter().eq(["held", "kept"]),
+            loader.disabled_runtime().iter().map(|name| &**name).eq(["held", "kept"]),
             "the file holds off `held` and keeps `kept`, and has no block of `gone`: {:?}",
             loader.disabled_runtime(),
         );

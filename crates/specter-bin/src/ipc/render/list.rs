@@ -1,7 +1,7 @@
 //! `specter list -o human` renderer — column-padded table.
 //!
 //! Default columns: `NAME STATE ANCHOR LAST_FIRED FIRES LAST_RUN REACTION DISABLED`. `--wide` adds:
-//! `ID DEDUP_SUPPRESSED SETTLE`.
+//! `DEDUP_SUPPRESSED SETTLE`.
 //!
 //! `&[Column]` of `fn` pointers is the dispatch — no trait, no generics, no `Box`. Adding a column
 //! is one `Column { header, render }` literal. The two column sets are `const &[Column]` so the
@@ -21,9 +21,9 @@ use crate::ipc::render::style::{self, PadRight, Rule, Styler};
 
 /// Render the response as one operator-readable block into the caller's buffer.
 ///
-/// `wide = true` includes the three extra columns. Writes `no watches declared\n` for an empty
-/// response so the operator sees a definite signal, not blank output. `styler` gates ANSI styling
-/// on the resolved stdout stream.
+/// `wide = true` includes the two extra columns. Writes `no watches declared\n` for an empty response
+/// so the operator sees a definite signal, not blank output. `styler` gates ANSI styling on the
+/// resolved stdout stream.
 pub(crate) fn render(out: &mut String, response: &ListResponse, wide: bool, styler: Styler) {
     if response.rows.is_empty() {
         out.push_str("no watches declared\n");
@@ -90,7 +90,7 @@ impl Cell {
 
 /// Map an `Option` to a cell: `Some` through `present`, `None` to the shared [`Cell::missing`]
 /// marker. Collapses the `Option → "-"` arm every optional column would otherwise restate — including
-/// the styled present-arms (`state`, `disabled`, the ids), since `present` returns any [`Cell`].
+/// the styled present-arms (`state`, `disabled`), since `present` returns any [`Cell`].
 fn present_or_missing<T>(value: Option<T>, present: impl FnOnce(T) -> Cell) -> Cell {
     value.map_or_else(Cell::missing, present)
 }
@@ -115,7 +115,6 @@ const ALL_COLUMNS: &[Column] = &[
     Column { header: "LAST_RUN", render: col_last_run },
     Column { header: "REACTION", render: col_reaction },
     Column { header: "DISABLED", render: col_disabled },
-    Column { header: "ID", render: col_id },
     Column { header: "DEDUP_SUPPRESSED", render: col_dedup },
     Column { header: "SETTLE", render: col_settle },
 ];
@@ -156,11 +155,11 @@ fn write_row(
 
 // --- Per-column renderers. Each returns a [`Cell`]; `-` (painted [`style::MISSING`]) is the
 // operator-visible "missing" marker shared with `show`'s vocabulary. `state` carries its phase hue,
-// `disabled` is [`style::OFF`], a failed last run [`style::ERROR`], the ids are [`style::SECONDARY`];
-// every other value is unstyled data.
+// `disabled` is [`style::OFF`], a failed last run [`style::ERROR`]; every other value is unstyled
+// data.
 
 fn col_name(row: &ListRow) -> Cell {
-    Cell::data(row.name.clone())
+    Cell::data(row.name.to_string())
 }
 
 fn col_state(row: &ListRow) -> Cell {
@@ -197,10 +196,6 @@ fn col_disabled(row: &ListRow) -> Cell {
     present_or_missing(row.disabled, |source| Cell::styled(source.to_string(), style::OFF))
 }
 
-fn col_id(row: &ListRow) -> Cell {
-    present_or_missing(row.id, |id| Cell::styled(id.to_string(), style::SECONDARY))
-}
-
 fn col_dedup(row: &ListRow) -> Cell {
     present_or_missing(row.dedup_suppressed_count, |n| Cell::data(n.to_string()))
 }
@@ -217,7 +212,7 @@ mod tests {
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
-    use specter_core::testkit::key;
+    use specter_core::testkit::watch_name;
     use specter_core::{Failures, LossyPath, StateLabel, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -225,7 +220,7 @@ mod tests {
 
     fn attached_row(name: &str) -> ListRow {
         ListRow {
-            name: name.to_string(),
+            name: watch_name(name),
             state: Some(StateLabel::Idle),
             anchor: Some(LossyPath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
@@ -235,15 +230,13 @@ mod tests {
             settle_ms: Some(500),
             reaction: Some(WireReactionKind::Spawn),
             disabled: None,
-            id: Some(key(11)),
-            minted_by: None,
         }
     }
 
     /// A discovery-template row — `mint` reaction, structurally absent fire stats.
     fn mint_row(name: &str) -> ListRow {
         ListRow {
-            name: name.to_string(),
+            name: watch_name(name),
             state: Some(StateLabel::Idle),
             anchor: Some(LossyPath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
@@ -253,14 +246,12 @@ mod tests {
             settle_ms: Some(150),
             reaction: Some(WireReactionKind::Mint),
             disabled: None,
-            id: Some(key(33)),
-            minted_by: None,
         }
     }
 
     fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
         ListRow {
-            name: name.to_string(),
+            name: watch_name(name),
             state: None,
             anchor: None,
             last_fired_at: None,
@@ -270,8 +261,6 @@ mod tests {
             settle_ms: None,
             reaction: None,
             disabled: Some(source),
-            id: None,
-            minted_by: None,
         }
     }
 
@@ -289,8 +278,7 @@ mod tests {
     }
 
     /// Default columns include `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`, `FIRES`, `LAST_RUN`,
-    /// `REACTION` and `DISABLED`, and NOT the three wide-only columns (`ID`, `DEDUP_SUPPRESSED`,
-    /// `SETTLE`).
+    /// `REACTION` and `DISABLED`, and NOT the two wide-only columns (`DEDUP_SUPPRESSED`, `SETTLE`).
     #[test]
     fn list_table_default_columns_excludes_wide_only() {
         let response = ListResponse { rows: vec![attached_row("foo")] };
@@ -302,7 +290,7 @@ mod tests {
         {
             assert!(header.contains(&label), "missing column {label}: {out}");
         }
-        for wide in ["ID", "DEDUP_SUPPRESSED", "SETTLE"] {
+        for wide in ["DEDUP_SUPPRESSED", "SETTLE"] {
             assert!(
                 !header.contains(&wide),
                 "default mode must not include wide column {wide}: {out}"
@@ -310,10 +298,10 @@ mod tests {
         }
     }
 
-    /// `--wide` adds the three extra columns. The default columns remain present (wide is additive,
+    /// `--wide` adds the two extra columns. The default columns remain present (wide is additive,
     /// not replacing).
     #[test]
-    fn list_table_wide_adds_id_dedup_settle() {
+    fn list_table_wide_adds_dedup_settle() {
         let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
         render(&mut out, &response, true, Styler::Plain);
@@ -326,7 +314,6 @@ mod tests {
             "FIRES",
             "REACTION",
             "DISABLED",
-            "ID",
             "DEDUP_SUPPRESSED",
             "SETTLE",
         ] {

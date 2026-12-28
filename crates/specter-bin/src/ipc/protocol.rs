@@ -9,7 +9,7 @@ use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
     AbsorbAccount, ClassSet, ConfigRefusal, DiagnosticTag, EffectScope, Failures, LossyPath,
-    ReloadTrigger, Sample, StateAccount, StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
+    ReloadTrigger, Sample, StateAccount, StateLabel, UnwatchableKind, UnwatchedAccount, WatchName,
 };
 
 use super::framing::InfallibleSerialize;
@@ -19,11 +19,8 @@ use std::num::NonZeroU32;
 /// Operator-facing wire request — the shape the daemon parses from the socket and the client
 /// constructs at write time.
 ///
-/// The type carries name-only addressing by construction: no variant holds a key, so clients cannot
-/// round-trip a slotmap key whose generation has since expired engine-side (a fresh disable/enable
-/// would reuse the slot index and the cached id would silently resolve to a different watch). The
-/// structural floor lives in the field shapes, not in a missing `Serialize` impl — both directions
-/// of the wire round-trip the same JSON object.
+/// A watch is asked for by its name, as every answer and line tells it. The name is a text here,
+/// where theirs is a [`WatchName`]: whose it is, if anyone's, is the daemon's to find.
 ///
 /// Tagged internally on `op`; both the tag value and the field names use `snake_case` so the wire
 /// form matches the operator vocabulary (`{"op":"status"}`, `{"op":"show","name":"foo"}`).
@@ -49,12 +46,11 @@ pub(crate) enum WireRequest {
     },
     /// Arm an `absorb` window on each tree the named watch fires on — its own, or each one a dynamic
     /// watch's template minted onto — folding the next fireable burst there into the baseline instead
-    /// of firing (the signal that an expected replication is absorbed). `name` resolves to the watch
-    /// driver-side; the wire carries no id, same name-only addressing as every other verb.
-    /// `duration_ms` is the window length: `None` ⇒ the engine's default (one `settle` interval,
-    /// consume-on-first); `Some(ms)` ⇒ a time-boxed window. The wire has no `Duration` type, so the
-    /// duration rides as a scalar millisecond count (matching [`WireTime`]'s hand-rolled-scalar
-    /// discipline); the driver rebuilds the `Duration` before lifting `Input::ArmAbsorb`.
+    /// of firing (the signal that an expected replication is absorbed). `duration_ms` is the window
+    /// length: `None` ⇒ the engine's default (one `settle` interval, consume-on-first); `Some(ms)`
+    /// ⇒ a time-boxed window. The wire has no `Duration` type, so the duration rides as a scalar
+    /// millisecond count (matching [`WireTime`]'s hand-rolled-scalar discipline); the driver rebuilds
+    /// the `Duration` before lifting `Input::ArmAbsorb`.
     Absorb {
         name: CompactString,
         #[serde(default)]
@@ -243,9 +239,8 @@ pub(crate) enum WireConfigWatch {
     Unresolved { why: String },
 }
 
-/// `specter list` response — every attached watch, each match of a dynamic watch under its
-/// `<template_name>@<matched_path>` among them, and every runtime- and TOML-disabled watch: one row
-/// per name, alphabetically.
+/// `specter list` response — every attached watch, each match of a dynamic watch among them, and
+/// every runtime- and TOML-disabled watch: one row per name, alphabetically.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ListResponse {
     pub(crate) rows: Vec<ListRow>,
@@ -266,9 +261,7 @@ pub(crate) struct ListResponse {
 /// fire" / "not attached" (`None`, split by `reaction` / `disabled`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ListRow {
-    /// Operator-facing name. A static watch's: `[[watch]].name`. A match's:
-    /// `<template_name>@<matched_path>`.
-    pub(crate) name: String,
+    pub(crate) name: WatchName,
     /// Eight-phase operator-display state. `None` for non-attached rows.
     pub(crate) state: Option<StateLabel>,
     /// Anchor path. `None` for non-attached rows (no watch, no resource).
@@ -293,12 +286,6 @@ pub(crate) struct ListRow {
     pub(crate) reaction: Option<WireReactionKind>,
     /// Disable-source discriminator. `None` for attached rows.
     pub(crate) disabled: Option<DisabledSource>,
-    /// The watch, by its number. `None` for non-attached rows.
-    pub(crate) id: Option<WatchId>,
-    /// The dynamic watch a match was minted by, by its number
-    /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch and for non-attached
-    /// rows.
-    pub(crate) minted_by: Option<WatchId>,
 }
 
 /// `specter show <name>` response — internally tagged on `status` so the three operator outcomes
@@ -314,8 +301,9 @@ pub(crate) enum ShowResponse {
     /// the other two arms many times over.
     Active(Box<WatchDetails>),
     /// The watch is operator-declared but not attached. `source` says why.
-    Disabled { name: String, source: DisabledSource },
-    /// The watch is not operator-declared at all (no `[[watch]]`, no runtime disable record).
+    Disabled { name: WatchName, source: DisabledSource },
+    /// The watch is not operator-declared at all (no `[[watch]]`, no runtime disable record): `name`
+    /// is the text the request sent, and no watch's.
     Unknown { name: String },
 }
 
@@ -339,10 +327,7 @@ impl InfallibleSerialize for ResponsePayload {}
 /// are exactly the ones that hold for *any* attached watch.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct WatchDetails {
-    /// Operator-facing name.
-    pub(crate) name: String,
-    /// The watch, by its number.
-    pub(crate) id: WatchId,
+    pub(crate) name: WatchName,
     /// The state and what it waits for, flattened — see [`StateAccount`].
     #[serde(flatten)]
     pub(crate) state: StateAccount,
@@ -357,10 +342,6 @@ pub(crate) struct WatchDetails {
     pub(crate) settle_ms: u64,
     /// Its own `max_settle` in milliseconds: on a `mint` row its walk's, as `settle_ms` is.
     pub(crate) max_settle_ms: u64,
-    /// The dynamic watch a match was minted by, by its number
-    /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch. Top-level rather
-    /// than in the `spawn` payload: it is the watch's identity, not its reaction.
-    pub(crate) minted_by: Option<WatchId>,
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
     pub(crate) reaction: WireReaction,
@@ -475,10 +456,9 @@ mod tests {
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
-    use crate::testkit::id;
     use compact_str::CompactString;
     use serde_json::{Value, json};
-    use specter_core::testkit::{key, watch_name};
+    use specter_core::testkit::watch_name;
     use specter_core::{
         AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, ConfigRefusal, DiagnosticTag,
         EffectScope, Failures, Holder, LossyPath, ReloadTrigger, Sample, ScopeAccount,
@@ -688,8 +668,8 @@ mod tests {
     /// and watches its config file, but for what the row sets: a reload; each other state of that
     /// watch; the file refused, read or not. A block's rows are one watch's, which runs actions and
     /// never fired, but for what each row sets, in the order the block declares its fields: each
-    /// state; what holds no kernel watch; a match; a run; a dynamic watch. Every path ends in a byte
-    /// that is not UTF-8, which the answer says as U+FFFD.
+    /// state; what holds no kernel watch; a run; a dynamic watch. Every path ends in a byte that is
+    /// not UTF-8, which the answer says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -699,14 +679,12 @@ mod tests {
         let at = |secs| WireTime::from(UNIX_EPOCH + Duration::from_secs(secs));
         let commands = NonZeroU32::new(4).expect("four");
         let details = |state| WatchDetails {
-            name: "foo".to_string(),
-            id: key(1),
+            name: watch_name("foo"),
             state,
             anchor: path(b"/srv/app\xff"),
             unwatched: UnwatchedAccount { unannounced: ClassSet::EMPTY, entries: paths(0, &[]) },
             settle_ms: 500,
             max_settle_ms: 3_600_000,
-            minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
@@ -749,7 +727,7 @@ mod tests {
             Some(WireLastRefusal { at: at(180), refusals })
         };
         let attached = |name: &str, reaction| ListRow {
-            name: name.to_string(),
+            name: watch_name(name),
             state: Some(StateLabel::Batching),
             anchor: Some(path(b"/srv/app\xff")),
             last_fired_at: Some(at(60)),
@@ -759,8 +737,6 @@ mod tests {
             settle_ms: Some(500),
             reaction: Some(reaction),
             disabled: None,
-            id: Some(key(11)),
-            minted_by: None,
         };
         vec![
             (ResponsePayload::Ok, json!({"kind": "ok"})),
@@ -864,11 +840,7 @@ mod tests {
                             ..attached("disc", WireReactionKind::Mint)
                         },
                         ListRow {
-                            minted_by: Some(key(33)),
-                            ..attached("disc@/srv/a", WireReactionKind::Spawn)
-                        },
-                        ListRow {
-                            name: "off".to_string(),
+                            name: watch_name("off"),
                             state: None,
                             anchor: None,
                             last_fired_at: None,
@@ -878,8 +850,6 @@ mod tests {
                             settle_ms: None,
                             reaction: None,
                             disabled: Some(DisabledSource::Runtime),
-                            id: None,
-                            minted_by: None,
                         },
                     ],
                 }),
@@ -889,27 +859,18 @@ mod tests {
                         "last_fired_at": "1970-01-01T00:01:00Z",
                         "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
                         "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
-                        "reaction": "spawn", "disabled": null, "id": id(11), "minted_by": null,
+                        "reaction": "spawn", "disabled": null,
                     },
                     {
                         "name": "disc", "state": "batching", "anchor": "/srv/app\u{fffd}",
                         "last_fired_at": null, "last_run": null, "fire_count": null,
                         "dedup_suppressed_count": null, "settle_ms": 150, "reaction": "mint",
-                        "disabled": null, "id": id(11), "minted_by": null,
-                    },
-                    {
-                        "name": "disc@/srv/a", "state": "batching", "anchor": "/srv/app\u{fffd}",
-                        "last_fired_at": "1970-01-01T00:01:00Z",
-                        "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
-                        "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
-                        "reaction": "spawn", "disabled": null, "id": id(11),
-                        "minted_by": id(33),
+                        "disabled": null,
                     },
                     {
                         "name": "off", "state": null, "anchor": null, "last_fired_at": null,
                         "last_run": null, "fire_count": null, "dedup_suppressed_count": null,
-                        "settle_ms": null, "reaction": null, "disabled": "runtime", "id": null,
-                        "minted_by": null,
+                        "settle_ms": null, "reaction": null, "disabled": "runtime",
                     },
                 ]}),
             ),
@@ -1042,17 +1003,6 @@ mod tests {
             ),
             (
                 answer(WatchDetails {
-                    name: "disc@/srv/a".to_string(),
-                    minted_by: Some(key(9)),
-                    ..details(idle())
-                }),
-                block(json!({
-                    "state": "idle", "left_unread": null, "name": "disc@/srv/a",
-                    "minted_by": id(9),
-                })),
-            ),
-            (
-                answer(WatchDetails {
                     reaction: WireReaction::Spawn {
                         scope: EffectScope::SubtreeRoot,
                         events: ClassSet::DEFAULT_SUBTREE_ROOT,
@@ -1105,11 +1055,11 @@ mod tests {
                     ..details(idle())
                 }),
                 json!({
-                    "kind": "show", "status": "active", "name": "foo", "id": id(1),
+                    "kind": "show", "status": "active", "name": "foo",
                     "state": "idle", "left_unread": null,
                     "anchor": "/srv/app\u{fffd}",
                     "unwatched": {"unannounced": [], "count": 0, "first": []},
-                    "settle_ms": 150, "max_settle_ms": 2_000, "minted_by": null, "reaction": "mint",
+                    "settle_ms": 150, "max_settle_ms": 2_000, "reaction": "mint",
                     "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
                     "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
@@ -1136,11 +1086,11 @@ mod tests {
                     ..details(idle())
                 }),
                 json!({
-                    "kind": "show", "status": "active", "name": "foo", "id": id(1),
+                    "kind": "show", "status": "active", "name": "foo",
                     "state": "idle", "left_unread": null,
                     "anchor": "/srv/app\u{fffd}",
                     "unwatched": {"unannounced": [], "count": 0, "first": []},
-                    "settle_ms": 150, "max_settle_ms": 2_000, "minted_by": null, "reaction": "mint",
+                    "settle_ms": 150, "max_settle_ms": 2_000, "reaction": "mint",
                     "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
                     "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
@@ -1152,7 +1102,7 @@ mod tests {
             ),
             (
                 ResponsePayload::Show(ShowResponse::Disabled {
-                    name: "foo".to_string(),
+                    name: watch_name("foo"),
                     source: DisabledSource::Runtime,
                 }),
                 json!({"kind": "show", "status": "disabled", "name": "foo", "source": "runtime"}),
@@ -1194,10 +1144,10 @@ mod tests {
     fn block(keys: Value) -> Value {
         let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
         let mut block = json!({
-            "kind": "show", "status": "active", "name": "foo", "id": id(1),
+            "kind": "show", "status": "active", "name": "foo",
             "anchor": "/srv/app\u{fffd}",
             "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 500,
-            "minted_by": null, "reaction": "spawn", "scope": "subtree_root",
+            "reaction": "spawn", "scope": "subtree_root",
             "max_settle_ms": 3_600_000, "events": ["structure", "content"], "program": [],
             "last_fired_at": null, "last_run": null, "fire_count": 0,
             "dedup_suppressed_count": 0, "absorb": null, "absorb_count": 0,

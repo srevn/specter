@@ -186,8 +186,8 @@ pub struct ListArgs {
     #[arg(long, short = 'o', value_enum, default_value_t = OutputFormat::Human)]
     pub output: OutputFormat,
 
-    /// Include rarely-needed columns (the watch's number, dedup count, settle ms). Only affects `-o
-    /// human`; `-o json` is always lossless.
+    /// Include rarely-needed columns (dedup count, settle ms). Only affects `-o human`; `-o json`
+    /// is always lossless.
     #[arg(long)]
     pub wide: bool,
 }

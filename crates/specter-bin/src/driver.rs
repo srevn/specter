@@ -1518,11 +1518,11 @@ actions = [{{ exec = ["{exec}"] }}]
             let mut rig =
                 rig_over(["/w/a/access.log", "/w/b/access.log"], &runs("true"), config_path);
             let template = watch(&rig, "logs").id();
-            // The template's matches, in id order.
+            // The numbers of the template's matches.
             let matches = |engine: &Engine| -> Vec<WatchId> {
                 engine
                     .watches()
-                    .filter(|watch| watch.minted_by() == Some(template))
+                    .filter(|watch| watch.name().starts_with("logs@"))
                     .map(WatchAccount::id)
                     .collect()
             };
@@ -2394,7 +2394,7 @@ actions = [{ exec = ["true"] }]
             ResponsePayload::Err { code, error } => {
                 assert_eq!(code, WireErrorCode::MintedWatchNoOp);
                 assert!(
-                    error.contains("a match of the dynamic watch disc"),
+                    error.contains("a match of the dynamic watch disc;"),
                     "the refusal names the watch: {error:?}",
                 );
             }
@@ -2419,7 +2419,6 @@ actions = [{ exec = ["true"] }]
             matches!(logs.reaction(), ReactionAccount::Mint { .. }),
             "fixture lowered to a template",
         );
-        assert!(logs.minted_by().is_none(), "a template is operator-declared");
 
         let mut client_a = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -2636,7 +2635,7 @@ actions = [{ exec = ["true"] }]
 
         match ipc_round_trip(&mut rig, &mut client, &WireRequest::List) {
             ResponsePayload::List(list) => {
-                let names: Vec<&str> = list.rows.iter().map(|row| row.name.as_str()).collect();
+                let names: Vec<&str> = list.rows.iter().map(|row| &*row.name).collect();
                 assert_eq!(names, ["w"]);
             }
             other => panic!("expected List, got {other:?}"),

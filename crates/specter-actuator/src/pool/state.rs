@@ -192,8 +192,13 @@ impl<'a> ActuatorState<'a> {
     /// nor an Effect that waits, so the plan ends as its step did, and its cursor is not asked: it
     /// would end a plan well whose last step, a predicate with no `else`, the stop ended.
     pub(super) fn on_shutdown_reap(&mut self, reaped: ReapedStep) {
-        tracing::trace!(id = %reaped.watch, outcome = ?reaped.outcome, "shutdown reap");
         if let Some((RunningPlan { plan, .. }, outcome)) = self.take_running(reaped) {
+            tracing::trace!(
+                watch = %plan.effect.watch_name,
+                file = plan.effect.file().map(display),
+                ?outcome,
+                "shutdown reap",
+            );
             self.finish(plan, outcome);
         }
     }
@@ -205,7 +210,7 @@ impl<'a> ActuatorState<'a> {
         &mut self, ReapedStep { watch, outcome }: ReapedStep,
     ) -> Option<(RunningPlan, EffectOutcome)> {
         let Some(running) = self.slots.get_mut(&watch).and_then(|slot| slot.running.take()) else {
-            tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
+            tracing::error!(?watch, ?outcome, "a reap names no running plan; dropped");
             return None;
         };
         Some((running, outcome))

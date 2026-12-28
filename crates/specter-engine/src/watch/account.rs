@@ -204,19 +204,7 @@ impl<'e> WatchAccount<'e> {
         })
     }
 
-    /// The dynamic watch it is a match of; `None` for a watch a request declared.
-    #[must_use]
-    pub fn template(self) -> Option<Self> {
-        Self::new(self.engine, self.watch.origin.minted_by()?)
-    }
-
-    /// The number of the dynamic watch it is a match of; `None` for a watch a request declared.
-    #[must_use]
-    pub const fn minted_by(self) -> Option<WatchId> {
-        self.watch.origin.minted_by()
-    }
-
-    /// Its number, which a verb's input and an answer carry.
+    /// Its number, which an input names it by. An operator is told its name.
     #[must_use]
     pub const fn id(self) -> WatchId {
         self.id

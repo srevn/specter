@@ -69,7 +69,6 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// last fired          2026-05-23T11:43:00Z
 /// last run            2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
 /// absorbing           for 28s more (persist)
-/// id                  1234
 ///
 /// program:
 ///   exec ["/bin/build", "all"] (timeout 10m)
@@ -98,14 +97,13 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// minted scope        subtree-root
 /// minted events       structure, content
 /// absorbing           2 of 3 matches, for 28s more (persist)
-/// id                  1234
 ///
 /// minted program:
 ///   exec ["/bin/rotate"] (timeout 4h)
 /// ```
 fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
     out.reserve(512);
-    let _ = writeln!(out, "{}", styler.paint(style::LABEL, details.name.as_str()));
+    let _ = writeln!(out, "{}", styler.paint(style::LABEL, &*details.name));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(details.name.len().max(40))));
     state_lines(out, &details.state, styler);
     let _ = writeln!(out, "{}{}", label_cell(styler, "anchor"), details.anchor);
@@ -216,12 +214,6 @@ fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
             (minted_program, "minted program")
         }
     };
-    // Label matches the wire key, so an operator correlating `-o human` with `-o json` reads one
-    // vocabulary.
-    if let Some(template) = details.minted_by {
-        let _ = writeln!(out, "{}{}", label_cell(styler, "minted_by"), template);
-    }
-    let _ = writeln!(out, "{}{}", label_cell(styler, "id"), details.id);
     out.push('\n');
     // The program header is a section label, painted `LABEL` like the others; the lines below it
     // stay plain — the daemon renders each ([`action_lines`]), an opaque string here.
@@ -472,7 +464,7 @@ mod tests {
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
-    use specter_core::testkit::{exec, key, watch_name};
+    use specter_core::testkit::{exec, watch_name};
     use specter_core::{
         AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction,
         Failures, Holder, LossyPath, MultiStage, Sample, ScopeAccount, StateAccount, Termination,
@@ -485,8 +477,7 @@ mod tests {
     /// [`mint_details`] builds a template's.
     fn details(name: &str, program: Vec<String>) -> WatchDetails {
         WatchDetails {
-            name: name.to_string(),
-            id: key(1),
+            name: watch_name(name),
             state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/etc/specter")),
             unwatched: UnwatchedAccount {
@@ -495,7 +486,6 @@ mod tests {
             },
             settle_ms: 500,
             max_settle_ms: 3_600_000,
-            minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
@@ -514,8 +504,7 @@ mod tests {
     /// honest-render tests read.
     fn mint_details(name: &str, minted_program: Vec<String>) -> WatchDetails {
         WatchDetails {
-            name: name.to_string(),
-            id: key(1),
+            name: watch_name(name),
             state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/srv/logs")),
             unwatched: UnwatchedAccount {
@@ -524,7 +513,6 @@ mod tests {
             },
             settle_ms: 150,
             max_settle_ms: 2_000,
-            minted_by: None,
             reaction: WireReaction::Mint {
                 minted_settle_ms: 500,
                 minted_max_settle_ms: 3_600_000,
@@ -1006,13 +994,14 @@ mod tests {
     /// `Disabled` arm renders a one-liner naming the source.
     #[test]
     fn show_human_disabled_renders_source() {
-        let response =
-            ShowResponse::Disabled { name: "paused".into(), source: DisabledSource::Runtime };
+        let (name, source) = (watch_name("paused"), DisabledSource::Runtime);
+        let response = ShowResponse::Disabled { name, source };
         let mut out = String::new();
         render(&mut out, &response, Styler::Plain);
         assert_eq!(out, "paused: disabled (runtime)\n");
 
-        let response = ShowResponse::Disabled { name: "off".into(), source: DisabledSource::Toml };
+        let (name, source) = (watch_name("off"), DisabledSource::Toml);
+        let response = ShowResponse::Disabled { name, source };
         let mut buf = String::new();
         render(&mut buf, &response, Styler::Plain);
         assert_eq!(buf, "off: disabled (toml)\n");
@@ -1048,8 +1037,8 @@ mod tests {
             "disc",
             vec![r#"exec ["/bin/rotate"] (timeout 4h)"#.to_string()],
         )));
-        let disabled_arm =
-            ShowResponse::Disabled { name: "paused".into(), source: DisabledSource::Runtime };
+        let (name, source) = (watch_name("paused"), DisabledSource::Runtime);
+        let disabled_arm = ShowResponse::Disabled { name, source };
         let unknown_arm = ShowResponse::Unknown { name: "ghost".into() };
         for response in [&active_arm, &mint_arm, &disabled_arm, &unknown_arm] {
             let mut active = String::new();

@@ -16,7 +16,7 @@ use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
     discovery_request, probe_response, watches,
 };
-use specter_engine::{Input, ProbeOp, ReactionAccount};
+use specter_engine::{Input, ProbeOp, ReactionAccount, WatchAccount};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -476,8 +476,9 @@ proptest! {
         let mut declared: Vec<&str> = harness
             .engine()
             .watches()
-            .filter(|watch| watch.minted_by().is_none())
-            .map(|watch| &**watch.name())
+            .map(WatchAccount::name)
+            .filter(|name| **name == *name.block())
+            .map(|name| &**name)
             .collect();
         declared.sort_unstable();
         let named: Vec<&str> = wanted.iter().map(|request| &*request.name).collect();

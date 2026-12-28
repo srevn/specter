@@ -129,9 +129,8 @@ Every attached watch, each match of a dynamic watch as its own
 `<name>@<path>` row, and every runtime-disabled and TOML-disabled watch —
 one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
 `FIRES`, `LAST_RUN`, `REACTION`, `DISABLED` columns; `--wide` adds
-`ID`, `DEDUP_SUPPRESSED`, `SETTLE`. Under `-o json` a match's row carries
-its dynamic watch's number (`minted_by`). [States](#states) says what each
-`STATE` means.
+`DEDUP_SUPPRESSED`, `SETTLE`. [States](#states) says what each `STATE`
+means.
 
 `FIRES` counts the commands the watch handed out — one a run, or one a
 file for a per-file watch, however many `actions` it holds — and
@@ -173,8 +172,7 @@ One watch in detail. Three outcomes:
   max_settle`, `minted scope`, `minted events`, `minted program`), how many
   matches it holds (`minted live`), and while any of them is absorbing, how
   many and for how long (`absorbing 2 of 3 matches, for 28s more
-  (persist)`). A match's own name shows the match, as any watch, with the
-  dynamic watch's number beside it (`minted_by`).
+  (persist)`). A match's own name shows the match, as any watch.
 - `disabled` — the watch is operator-declared but not attached; the
   response carries the `source` (`runtime` / `toml`) so the operator
   knows what to do next.

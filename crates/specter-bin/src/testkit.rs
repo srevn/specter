@@ -15,7 +15,7 @@ use specter_core::{
     AbsorbMode, ClaimKind, ClassSet, ConfigRefusal, CorrelationId, Departure, DetachReason,
     Diagnostic, EffectOutcome, Failures, FsEvent, Line, LossyPath, MintEntry, PathWitness,
     ProbeCorrelation, ProbeFailure, ReloadTrigger, ResourceKind, StateLabel, Termination,
-    UnwatchableKind, WatchFailure, WatchId, WatchRefusal, WindowOrigin, WindowTrigger,
+    UnwatchableKind, WatchFailure, WatchRefusal, WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -256,7 +256,10 @@ pub fn diagnostic_lines() -> Vec<(Line, Value, &'static str)> {
                 watch: None,
                 diagnostic: Diagnostic::EventOnUnwatchedResource { resource: key(42) },
             },
-            json!({"diag": "event_on_unwatched_resource", "level": "warn", "resource": id(42)}),
+            json!({
+                "diag": "event_on_unwatched_resource", "level": "warn",
+                "resource": 4_294_967_338_u64,
+            }),
             "resource=4294967338",
         ),
         (
@@ -780,12 +783,6 @@ pub fn stream_lines() -> Vec<(Value, &'static str)> {
 fn at_the_epoch(mut line: Value) -> Value {
     line["at"] = json!("1970-01-01T00:00:00Z");
     line
-}
-
-/// The number the wire carries for slot `number`'s first key.
-#[must_use]
-pub fn id(number: u64) -> u64 {
-    key::<WatchId>(number).as_u64()
 }
 
 /// A pin where the platform's watcher decides it: kqueue's, or inotify's.
