@@ -6,12 +6,13 @@ mod path;
 
 use compact_str::CompactString;
 use path::PathRefusal;
-use specter_config::{Config, ConfigError};
+use specter_config::Config;
 use specter_core::{
-    AttachPath, ClassSet, EffectScope, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters,
-    WatchRequest, WatchSet, WatchTarget,
+    AttachPath, ClassSet, ConfigRefusal, EffectScope, SettleSpec, SpawnSpec, SubtreeScan,
+    WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _, Seek as _};
 use std::num::NonZeroU32;
@@ -60,13 +61,37 @@ pub(crate) enum ConfigWatch {
     Unresolved(String),
 }
 
+/// The config file at `path`, as a read refused it: for each of `refusals`, one at least, in the
+/// file's order.
+#[derive(Debug)]
+pub(crate) struct RefusedFile {
+    path: PathBuf,
+    refusals: Vec<ConfigRefusal>,
+}
+
+impl fmt::Display for RefusedFile {
+    /// A line a refusal, as a compiler writes one, which a terminal or an editor opens the file at.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        let mut joiner = "";
+        for ConfigRefusal { line, why } in &self.refusals {
+            match line {
+                Some(line) => write!(f, "{joiner}{path}:{line}: {why}")?,
+                None => write!(f, "{joiner}{path}: {why}")?,
+            }
+            joiner = "\n";
+        }
+        Ok(())
+    }
+}
+
 impl Loader {
     /// Read the config file at `path`, as the start and each reload do: refused whole — unreadable
     /// or no regular file, not TOML, or invalid — or its config.
-    pub(crate) fn read(path: &Path) -> Result<Config, ConfigError> {
-        let text =
-            read_file(path).map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
-        Config::from_toml(&text, Some(path))
+    pub(crate) fn read(path: &Path) -> Result<Config, RefusedFile> {
+        let refused = |refusals| RefusedFile { path: path.to_owned(), refusals };
+        let unread = |error: io::Error| vec![ConfigRefusal { line: None, why: error.to_string() }];
+        read_file(path).map_err(unread).and_then(|text| text.parse()).map_err(refused)
     }
 
     /// The loader of the file the daemon starts on, at `path`: its config, whose paths are looked
@@ -248,11 +273,10 @@ fn refuse_irregular(metadata: &Metadata) -> io::Result<()> {
 mod tests {
     use super::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{MockLog, config_from_watches, fresh_loader};
-    use specter_config::ConfigError;
     use specter_core::{PatternSpec, WatchTarget};
     use specter_sensor::testkit::ModeGuard;
     use std::fs::{self, File};
-    use std::io::{self, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::symlink;
     use std::path::Path;
@@ -515,42 +539,30 @@ mod tests {
         assert!(config.watches().iter().map(|request| &*request.name).eq(["x"]));
     }
 
-    /// A file that is not there is refused, unreadable, under its name.
+    /// A file refused is told by its path, a line a mistake: each at the line it is written on, or
+    /// at none where the file could not be read, one that is not there or a directory, which an open
+    /// takes.
     #[test]
-    fn a_file_that_is_not_there_is_refused_under_its_name() {
+    fn a_file_refused_is_told_by_its_path_a_line_a_mistake() {
         let temp_dir = TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
+        let refused =
+            |path: &Path| Loader::read(path).expect_err("the file is refused").to_string();
 
-        let Err(ConfigError::Io { path, source }) = Loader::read(&config_path) else {
-            panic!("a file that is not there is refused unreadable");
-        };
-        assert_eq!((path, source.kind()), (config_path, io::ErrorKind::NotFound));
-    }
+        let absent = fs::read(&config_path).unwrap_err();
+        assert_eq!(refused(&config_path), format!("{}: {absent}", config_path.display()));
+        let dir = temp_dir.path();
+        assert_eq!(refused(dir), format!("{}: not a regular file", dir.display()));
 
-    /// Text that is not TOML is refused, under the file's name.
-    #[test]
-    fn text_that_is_not_toml_is_refused_under_the_files_name() {
-        let temp_dir = TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        fs::write(&config_path, "this-is-not = = valid toml\n").unwrap();
-
-        let Err(ConfigError::Parse { path, .. }) = Loader::read(&config_path) else {
-            panic!("text that is not TOML is refused at its parse");
-        };
-        assert_eq!(path, Some(config_path));
-    }
-
-    /// What is no regular file is refused, under its name: here a directory, which an open takes
-    /// and only a read refuses.
-    #[test]
-    fn a_directory_at_the_path_is_refused_as_no_regular_file() {
-        let temp_dir = TempDir::new().unwrap();
-
-        let Err(ConfigError::Io { path, source }) = Loader::read(temp_dir.path()) else {
-            panic!("a directory is refused unreadable");
-        };
-        assert_eq!(path, temp_dir.path());
-        assert_eq!(source.to_string(), "not a regular file");
+        let text = ONE_WATCH.replace("\"/\"", "\"srv\"") + "settle = \"0s\"\n";
+        fs::write(&config_path, text).unwrap();
+        let file = config_path.display();
+        assert_eq!(
+            refused(&config_path),
+            format!(
+                "{file}:3: path `srv` must be absolute\n{file}:5: settle `0s` must be longer than 0"
+            ),
+        );
     }
 
     /// A read reads the file from its first byte, wherever its handle stands: a name under /dev/fd

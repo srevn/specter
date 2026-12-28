@@ -1,5 +1,0 @@
-[[watch]]
-name    = "build"
-path    = "/"
-actions = [{ exec = ["echo"] }]
-pattern = "[bad"

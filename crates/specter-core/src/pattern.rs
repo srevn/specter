@@ -40,16 +40,18 @@ enum PatternComponent {
     Glob(GlobPattern),
 }
 
-/// Why [`PatternSpec::parse`] refuses a dynamic watch's path.
+/// Why [`PatternSpec::parse`] refuses a dynamic watch's path, told as a predicate of its text:
+/// whoever holds the text opens the sentence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PatternError {
     /// A `**`: a glob matches within one segment.
     GlobstarUnsupported,
-    /// `globset` refused a segment's glob.
-    InvalidGlob { source: String, message: String },
-    /// It does not begin at `/`.
-    NonAbsolute,
-    /// A `..` anywhere, or a `.` in the chain, which no listed entry is named.
+    /// A segment's glob is refused: by `globset` alone, for a segment that holds a glob character
+    /// is not empty, `.` or `..`, and holds no `/`.
+    InvalidGlob { segment: String, error: GlobError },
+    /// Its prefix is no path a watch attaches at.
+    Prefix(AttachPathError),
+    /// A `.` or a `..` in the chain, which no listed entry is named.
     NonCanonical,
     /// An empty segment in the chain: a `//`, or a trailing `/`, from the first glob on.
     EmptySegment,
@@ -60,49 +62,24 @@ pub enum PatternError {
 impl fmt::Display for PatternError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GlobstarUnsupported => f.write_str("`**` (recursive glob) is not supported"),
-            Self::InvalidGlob { source, message } => {
-                write!(f, "invalid glob segment `{source}`: {message}")
+            Self::GlobstarUnsupported => {
+                f.write_str("must not contain `**`: a glob matches within one segment")
             }
-            Self::NonAbsolute => f.write_str("pattern must be absolute (start with `/`)"),
+            Self::InvalidGlob { segment, error } => write!(f, "holds `{segment}`, which {error}"),
+            Self::Prefix(error) => write!(f, "{error}"),
             Self::NonCanonical => {
-                f.write_str("`..` segments are not allowed, nor `.` segments after the first glob")
+                f.write_str("must not contain `..`, nor `.` from its first glob on")
             }
-            Self::EmptySegment => {
-                f.write_str("empty path segment (consecutive `/` or trailing `/`)")
-            }
-            Self::NotDynamic => f.write_str(
-                "pattern is pure-literal (no `*`, `?`, `[`, `{`); not a dynamic watch pattern",
+            Self::EmptySegment => f.write_str(
+                "must not contain an empty segment from its first glob on: a `//`, or a `/` at \
+                 its end",
             ),
+            Self::NotDynamic => f.write_str("holds no glob character"),
         }
     }
 }
 
 impl std::error::Error for PatternError {}
-
-/// A segment the chain compiles holds a glob character, so it is never empty, `.` or `..`, and holds
-/// no `/`: no pattern meets [`GlobError::Unreachable`], which folds into
-/// [`PatternError::InvalidGlob`] beside what `globset` refuses.
-impl From<GlobError> for PatternError {
-    fn from(error: GlobError) -> Self {
-        match error {
-            GlobError::Invalid { source, message } => Self::InvalidGlob { source, message },
-            GlobError::Unreachable { source, reason } => {
-                Self::InvalidGlob { source, message: reason }
-            }
-        }
-    }
-}
-
-/// The prefix's refusals, each the pattern's of the same name.
-impl From<AttachPathError> for PatternError {
-    fn from(error: AttachPathError) -> Self {
-        match error {
-            AttachPathError::NonAbsolute => Self::NonAbsolute,
-            AttachPathError::NonCanonical => Self::NonCanonical,
-        }
-    }
-}
 
 impl PatternSpec {
     /// Whether `source` is a pattern: whether it holds a glob character.
@@ -118,7 +95,8 @@ impl PatternSpec {
         // With no `/` before the first glob the prefix is empty, and so not absolute.
         let (prefix, chain) =
             source.split_at(source[..first_glob].rfind('/').map_or(0, |slash| slash + 1));
-        Ok(Self { prefix: AttachPath::parse(prefix)?, chain: Arc::new(MatchChain::parse(chain)?) })
+        let prefix = AttachPath::parse(prefix).map_err(PatternError::Prefix)?;
+        Ok(Self { prefix, chain: Arc::new(MatchChain::parse(chain)?) })
     }
 }
 
@@ -133,9 +111,9 @@ impl MatchChain {
                 "" => Err(PatternError::EmptySegment),
                 "." | ".." => Err(PatternError::NonCanonical),
                 _ if segment.contains("**") => Err(PatternError::GlobstarUnsupported),
-                _ if segment.contains(GLOB_CHARACTERS) => {
-                    Ok(PatternComponent::Glob(GlobPattern::compile(segment)?))
-                }
+                _ if segment.contains(GLOB_CHARACTERS) => GlobPattern::compile(segment)
+                    .map(PatternComponent::Glob)
+                    .map_err(|error| PatternError::InvalidGlob { segment: segment.into(), error }),
                 _ => Ok(PatternComponent::Literal(segment.into())),
             })
             .collect::<Result<_, PatternError>>()?;
@@ -180,6 +158,7 @@ impl fmt::Debug for MatchChain {
 #[cfg(test)]
 mod tests {
     use super::{PatternComponent, PatternError, PatternSpec};
+    use crate::path::AttachPathError;
 
     /// `is_dynamic` flips `true` for each of the four glob characters and stays `false` for plain
     /// absolute paths.
@@ -219,8 +198,9 @@ mod tests {
     /// Without a `/` before its first glob a pattern is not absolute, whatever precedes the glob.
     #[test]
     fn parse_rejects_non_absolute() {
-        assert_eq!(PatternSpec::parse("var/log/*"), Err(PatternError::NonAbsolute));
-        assert_eq!(PatternSpec::parse("*.log"), Err(PatternError::NonAbsolute));
+        let non_absolute = PatternError::Prefix(AttachPathError::NonAbsolute);
+        assert_eq!(PatternSpec::parse("var/log/*"), Err(non_absolute.clone()));
+        assert_eq!(PatternSpec::parse("*.log"), Err(non_absolute));
     }
 
     #[test]
@@ -247,9 +227,12 @@ mod tests {
         assert_eq!(PatternSpec::parse("/var/log/*/./x"), Err(PatternError::NonCanonical));
     }
 
+    /// A `..` is refused in the prefix, as in a static path, and in the chain.
     #[test]
     fn parse_rejects_dotdot_segment() {
-        assert_eq!(PatternSpec::parse("/var/../log/*"), Err(PatternError::NonCanonical));
+        let in_the_prefix = PatternError::Prefix(AttachPathError::NonCanonical);
+        assert_eq!(PatternSpec::parse("/var/../log/*"), Err(in_the_prefix));
+        assert_eq!(PatternSpec::parse("/var/log/*/.."), Err(PatternError::NonCanonical));
     }
 
     /// A colon is a byte of a name, before the first glob and after it.
@@ -354,32 +337,5 @@ mod tests {
         assert!(!chain.matches_at(0, "srv"));
         assert!(!chain.matches_at(3, "log"));
         assert!(!chain.matches_at(u32::MAX, "log"));
-    }
-
-    /// `Display` produces human-readable, operator-friendly messages. The config validator routes
-    /// parse errors through `IssueKind:: InvalidPattern`; the rendered detail surfaces these strings,
-    /// so a regression in wording would silently degrade error UX.
-    #[test]
-    fn pattern_error_display_is_human_readable() {
-        for (error, needle) in [
-            (PatternError::GlobstarUnsupported, "recursive glob"),
-            (PatternError::NonAbsolute, "absolute"),
-            (PatternError::NonCanonical, "`.` segments after the first glob"),
-            (PatternError::EmptySegment, "empty path segment"),
-            (PatternError::NotDynamic, "pure-literal"),
-        ] {
-            let message = error.to_string();
-            assert!(
-                message.contains(needle),
-                "expected `{needle}` in display of {error:?}, got `{message}`"
-            );
-        }
-        let invalid = PatternError::InvalidGlob {
-            source: "[bad".to_owned(),
-            message: "unbalanced `[`".to_owned(),
-        };
-        let message = invalid.to_string();
-        assert!(message.contains("[bad"), "got `{message}`");
-        assert!(message.contains("unbalanced"), "got `{message}`");
     }
 }

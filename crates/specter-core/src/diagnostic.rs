@@ -135,6 +135,14 @@ pub struct WatchRefusal {
     pub failure: WatchFailure,
 }
 
+/// One mistake a config file is refused for: the line it is written on, and why.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfigRefusal {
+    /// None where the file could not be read.
+    pub line: Option<usize>,
+    pub why: String,
+}
+
 /// A path a line or an answer says. The operator is told its text, a U+FFFD where its bytes are not
 /// UTF-8, and a value read back holds the path of that text.
 ///

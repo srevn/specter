@@ -270,13 +270,14 @@ look at every watched path again, whatever the file changed, for
 [what only a reload finds](configuration.md#path). The answer comes once
 both are done, so a `status` read after it sees the new state and counts
 the reload (`via ipc`). A file the daemon refuses — unreadable, not TOML,
-or invalid — answers `reload_refused` with why, and the client exits `1`;
-the running config stays, and `reloads` does not count it:
+or invalid — answers `reload_refused` with every mistake at its line, or
+the first alone where the text is not TOML, and the client exits `1`; the
+running config stays, and `reloads` does not count it:
 
 ```sh
 $ specter reload
-specter reload: reload_refused: /usr/local/etc/specter.toml: 1 validation error(s):
-  watch[0].max_settle: max_settle (1s) must be ≥ 4 × settle (500ms) (max-settle-too-small)
+specter reload: reload_refused: /usr/local/etc/specter.toml:6: max_settle `1s` must be at least 2s, four times its settle
+/usr/local/etc/specter.toml:9: name `build` is taken at line 2
 ```
 
 A watched path that cannot be looked up refuses no file: the log says which

@@ -134,7 +134,8 @@ impl Placeholder {
     }
 }
 
-/// Failures the lexer can surface from inside a recognised namespace placeholder.
+/// Failures the lexer can surface from inside a recognised namespace placeholder, told as a predicate
+/// of the argument's text: whoever holds the text opens the sentence.
 ///
 /// Outside the recognised namespaces (`${specter.<name>}`, `${env.<name>}`), the lexer never errors
 /// — any other `$`-bearing byte sequence passes through verbatim, freeing operators to write
@@ -144,8 +145,8 @@ pub enum TemplateError {
     /// `${specter.<name>}` where `<name>` is not in the placeholder catalog. Catches mistypes
     /// (`${specter.ptah}`) and members of the catalog that aren't yet implemented.
     UnknownPlaceholder { name: String },
-    /// A recognised namespace opener (`${specter.…}` or `${env.…}`) reached end-of-string without a
-    /// closing `}`. `partial` is the substring from the opening `${` to end-of-input.
+    /// A recognised namespace opener (`${specter.…}` or `${env.…}`) with no closing `}` on its line.
+    /// `partial` is the text from the opening `${` to the line's end.
     UnterminatedPlaceholder { partial: String },
     /// `${specter.}` or `${env.}` — the namespace was opened but no name follows. The empty-name
     /// policy is shared across namespaces.
@@ -160,7 +161,7 @@ pub enum TemplateError {
     /// any ASCII / Unicode control character (`is_control()`). Nested substitution inside defaults
     /// isn't supported — the default is a literal byte sequence up to the first closing `}`.
     /// Operators wanting composition wrap with shell. Control chars are rejected so an unintended
-    /// newline or tab in a default doesn't silently make it into argv.
+    /// tab in a default doesn't silently make it into argv.
     InvalidEnvDefault { default: String, character: char },
     /// `${env.<NAME>:-<default>}` whose default contains the literal `:-` separator substring. The
     /// separator is reserved for the name/default split itself; allowing it inside defaults would
@@ -174,51 +175,38 @@ impl fmt::Display for TemplateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownPlaceholder { name } => {
-                write!(f, "unknown placeholder `${{specter.{name}}}`")
+                write!(f, "holds an unknown placeholder `${{specter.{name}}}`")
             }
             Self::UnterminatedPlaceholder { partial } => {
-                write!(f, "unterminated placeholder `{partial}` (missing `}}`)")
+                write!(f, "holds an unterminated placeholder `{partial}` (missing `}}`)")
             }
             Self::EmptyPlaceholderName => f.write_str(
-                "empty placeholder name (expected `${specter.<name>}` or `${env.<name>}`)",
+                "holds a placeholder with no name \
+                 (expected `${specter.<name>}` or `${env.<name>}`)",
             ),
-            Self::InvalidPlaceholderChar { name, character } => {
-                write!(
-                    f,
-                    "invalid character `{character}` in placeholder name `{name}` \
-                     (expected `[a-z0-9_]`)",
-                )
-            }
-            Self::InvalidEnvName { name, character } => {
-                write!(
-                    f,
-                    "invalid character `{character}` in `${{env.{name}}}` \
-                     (expected `[A-Za-z_][A-Za-z0-9_]*`)",
-                )
-            }
-            Self::InvalidEnvDefault { default, character } => {
-                // Render both the offending char and the surrounding default via `escape_default`
-                // so control chars (e.g., `\n`, `\t`, DEL) appear as readable escapes rather than
-                // literal bytes that would wreck the log line. Printable chars like `$` / `{` pass
-                // through unchanged.
-                let escaped_character: String = character.escape_default().collect();
-                let escaped_default: String = default.escape_default().collect();
-                write!(
-                    f,
-                    "invalid character `{escaped_character}` in `${{env.<NAME>:-<default>}}` \
-                     literal `{escaped_default}` (defaults are literal-only; `$`, `{{`, and \
-                     control characters are reserved)",
-                )
-            }
-            Self::EnvDefaultContainsSeparator { default } => {
-                let escaped_default: String = default.escape_default().collect();
-                write!(
-                    f,
-                    "default `{escaped_default}` contains reserved separator `:-` \
-                     in `${{env.<NAME>:-<default>}}` (defaults containing `:-` are \
-                     unrepresentable; wrap with shell for composition)",
-                )
-            }
+            Self::InvalidPlaceholderChar { name, character } => write!(
+                f,
+                "holds an invalid character `{character}` in `${{specter.{name}}}` \
+                 (expected `[a-z0-9_]`)",
+            ),
+            Self::InvalidEnvName { name, character } => write!(
+                f,
+                "holds an invalid character `{character}` in `${{env.{name}}}` \
+                 (expected `[A-Za-z_][A-Za-z0-9_]*`)",
+            ),
+            // A default is escaped, in both: what it is refused for may be what no line can show.
+            Self::InvalidEnvDefault { default, character } => write!(
+                f,
+                "holds an invalid character `{}` in the default `{}` \
+                 (a default is a literal: no `$`, `{{` or control character)",
+                character.escape_debug(),
+                default.escape_debug(),
+            ),
+            Self::EnvDefaultContainsSeparator { default } => write!(
+                f,
+                "holds a second `:-` in the default `{}` (a default is a literal: no `:-`)",
+                default.escape_debug(),
+            ),
         }
     }
 }
@@ -273,16 +261,18 @@ impl ArgTemplate {
 
             // Recognised namespace opener?
             if let Some((kind, body_start)) = try_open_namespace(source, index) {
-                let Some(body_len) = source[body_start..].find('}') else {
+                // Closed on the line it opens on, or not at all: no name or default holds a newline,
+                // and in a script the next `}` further down is another's.
+                let line = source[index..].lines().next().unwrap_or_default();
+                let Some((body, _)) = line[body_start - index..].split_once('}') else {
                     return Err(TemplateError::UnterminatedPlaceholder {
-                        partial: source[index..].to_owned(),
+                        partial: line.to_owned(),
                     });
                 };
-                let body = &source[body_start..body_start + body_len];
                 let part = dispatch_namespace(kind, body)?;
                 flush_literal(&mut parts, &mut buf);
                 parts.push(part);
-                index = body_start + body_len + 1;
+                index = body_start + body.len() + 1;
                 continue;
             }
 
@@ -342,8 +332,7 @@ fn dispatch_namespace(kind: NamespaceKind, body: &str) -> Result<ArgPart, Templa
 
 /// Validate `name` against the Specter namespace grammar and resolve it to a catalog [`Placeholder`].
 ///
-/// `[a-z0-9_]+` and a catalog entry. Any deviation surfaces a typed error so the validator can render
-/// a useful operator-facing message.
+/// `[a-z0-9_]+` and a catalog entry.
 fn parse_specter_name(name: &str) -> Result<Placeholder, TemplateError> {
     if name.is_empty() {
         return Err(TemplateError::EmptyPlaceholderName);
@@ -397,9 +386,9 @@ fn validate_env_name(name: &str) -> Result<(), TemplateError> {
 ///    outright. `${env.X:-a:-b}` ⇒ [`TemplateError::EnvDefaultContainsSeparator`].
 /// 2. `$` and `{`. Both hint at nested substitution / a stray opener — feedback to the operator that
 ///    defaults are literal-only.
-/// 3. Any control character (`is_control()`). An unintended `\n` or `\t` would silently make it into
-///    argv and (worse) into log lines if the default ever appears in a diagnostic; rendering as a
-///    Rust-source escape (via Display's `escape_default`) keeps the operator-facing error readable.
+/// 3. Any control character (`is_control()`). An unintended `\t` would silently make it into argv
+///    and (worse) into log lines if the default ever appears in a diagnostic; rendering as a
+///    Rust-source escape (via Display's `escape_debug`) keeps the operator-facing error readable.
 ///
 /// The closing `}` cannot appear inside the default because the placeholder lexer terminates on the
 /// first one — this branch never sees it.
@@ -640,6 +629,34 @@ mod tests {
         );
     }
 
+    /// A script's lines each close their own: one left open is told by its line, and takes no `}`
+    /// further down for its end.
+    #[test]
+    fn a_placeholder_is_closed_on_the_line_it_opens_on() {
+        let script = "cp ${specter.path} /srv\r\nls ${env.HOME:-/tmp}\n";
+        assert_eq!(
+            parts(script),
+            vec![
+                literal("cp "),
+                placeholder(Placeholder::Path),
+                literal(" /srv\r\nls "),
+                env("HOME", Some("/tmp")),
+                literal("\n"),
+            ],
+        );
+        for (script, partial) in [
+            ("cp ${specter.path /srv\nls ${env.HOME}", "${specter.path /srv"),
+            ("ls ${env.HOME:-/tmp\r\nf() { cp; }\r\n", "${env.HOME:-/tmp"),
+        ] {
+            let error = ArgTemplate::parse(script).unwrap_err();
+            assert_eq!(
+                error,
+                TemplateError::UnterminatedPlaceholder { partial: partial.to_owned() },
+                "{script:?}"
+            );
+        }
+    }
+
     #[test]
     fn empty_placeholder_name() {
         let error = ArgTemplate::parse("${specter.}").unwrap_err();
@@ -679,24 +696,6 @@ mod tests {
                 name: "${specter.foo".to_owned(),
                 character: '$'
             }
-        );
-    }
-
-    // === Display rendering ===
-
-    #[test]
-    fn template_error_display_renders_specter_namespace() {
-        assert_eq!(
-            TemplateError::UnknownPlaceholder { name: "Foo".to_owned() }.to_string(),
-            "unknown placeholder `${specter.Foo}`"
-        );
-        assert_eq!(
-            TemplateError::EmptyPlaceholderName.to_string(),
-            "empty placeholder name (expected `${specter.<name>}` or `${env.<name>}`)"
-        );
-        assert_eq!(
-            TemplateError::InvalidEnvName { name: "1HOME".to_owned(), character: '1' }.to_string(),
-            "invalid character `1` in `${env.1HOME}` (expected `[A-Za-z_][A-Za-z0-9_]*`)"
         );
     }
 
@@ -813,15 +812,13 @@ mod tests {
     }
 
     /// Control characters in defaults would silently end up in argv and (worse) corrupt log lines
-    /// if surfaced in diagnostics. The grammar rejects every `is_control()` char; newline and tab
-    /// are the cases an operator is most likely to typo.
+    /// if surfaced in diagnostics. The grammar rejects every `is_control()` char; a tab is the case
+    /// an operator is most likely to typo.
     #[test]
     fn env_var_default_rejects_control_chars() {
-        for (input, expected_character) in [
-            ("${env.X:-line\nbreak}", '\n'),
-            ("${env.X:-col\tumn}", '\t'),
-            ("${env.X:-\x00null}", '\0'),
-        ] {
+        for (input, expected_character) in
+            [("${env.X:-col\tumn}", '\t'), ("${env.X:-\x00null}", '\0')]
+        {
             let error = ArgTemplate::parse(input).unwrap_err();
             match error {
                 TemplateError::InvalidEnvDefault { character, .. } => {
@@ -833,21 +830,6 @@ mod tests {
                 other => panic!("input `{input}`: expected InvalidEnvDefault, got {other:?}"),
             }
         }
-    }
-
-    /// Display rendering for control chars uses `escape_default` so the error message stays readable
-    /// in a log stream. A literal newline in the message would otherwise wreck downstream
-    /// line-oriented parsing.
-    #[test]
-    fn invalid_env_default_display_escapes_control_chars() {
-        let message =
-            TemplateError::InvalidEnvDefault { default: "x\ny".to_owned(), character: '\n' }
-                .to_string();
-        assert!(message.contains(r"\n"), "Display should escape `\\n` literally, got `{message}`");
-        assert!(
-            !message.contains('\n'),
-            "Display message must not contain a raw newline, got `{message}`"
-        );
     }
 
     #[test]

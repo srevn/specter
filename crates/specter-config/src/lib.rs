@@ -11,8 +11,7 @@
 mod cli;
 mod config;
 mod duration;
-mod error;
-mod raw;
+mod value;
 
 pub use cli::{
     AbsorbArgs, Cli, ClientArgs, ColorWhen, Command, DaemonArgs, ListArgs, LogArgs, NameTargetArgs,
@@ -20,4 +19,3 @@ pub use cli::{
 };
 pub use config::{Config, LogConfig, LogLevel};
 pub use duration::DisplayDuration;
-pub use error::{ConfigError, IssueKind, ValidationIssue};

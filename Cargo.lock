@@ -779,7 +779,6 @@ version = "0.6.4"
 dependencies = [
  "clap",
  "jiff",
- "serde",
  "specter-core",
  "toml",
 ]

@@ -16,13 +16,15 @@ use std::time::Duration;
 static PARSER: SpanParser = SpanParser::new();
 static PRINTER: SpanPrinter = SpanPrinter::new();
 
-/// Parse one duration token. The error's `Display` is operator-facing — clap and the TOML layer both
-/// surface it verbatim, beside the token.
+/// Parse one duration token, refused in words that stand after it, as clap and the file's reader
+/// both tell them: jiff's own name its types.
 ///
 /// It has no ceiling: one that no `Instant` holds added, some 292 billion years, panics where it is
 /// added.
-pub(crate) fn parse(token: &str) -> Result<Duration, jiff::Error> {
-    PARSER.parse_unsigned_duration(token)
+pub(crate) fn parse(token: &str) -> Result<Duration, &'static str> {
+    PARSER
+        .parse_unsigned_duration(token)
+        .map_err(|_| "must be written as `500ms`, `1m 30s` or `24h`, its longest unit the hour")
 }
 
 /// Renders a [`Duration`] in the grammar `parse` accepts (`5s`, `1m 30s`, `1s 500ms`), writing

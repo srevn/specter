@@ -15,7 +15,8 @@ use std::path::Path;
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct AttachPath(Box<str>);
 
-/// Why [`AttachPath::parse`] refuses a path.
+/// Why [`AttachPath::parse`] refuses a path, told as a predicate of its text: whoever holds the text
+/// opens the sentence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttachPathError {
     /// It does not begin at `/`, the empty path among them.
@@ -23,6 +24,17 @@ pub enum AttachPathError {
     /// It holds a `..`, which no spelling resolves: the segment before it may name a link.
     NonCanonical,
 }
+
+impl fmt::Display for AttachPathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NonAbsolute => "must be absolute",
+            Self::NonCanonical => "must not contain `..`",
+        })
+    }
+}
+
+impl std::error::Error for AttachPathError {}
 
 impl AttachPath {
     /// `path` spelled once: each empty segment and each `.` dropped, as the kernel reads them.

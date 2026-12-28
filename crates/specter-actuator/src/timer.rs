@@ -33,7 +33,7 @@ use tracing::field::display;
 /// Arms the timer of stage `index` of `step`: SIGTERM at its exec's deadline, SIGKILL `grace` later,
 /// unless the stage ends first. An error is the timer thread's, which could not start.
 ///
-/// That the deadline is past zero is config validation's to uphold (`IssueKind::TimeoutZero`); the
+/// That the deadline is past zero is the config's to uphold, which refuses a `timeout` of zero; the
 /// `debug_assert!` catches a regression there.
 pub(crate) fn arm_timer(grace: Duration, step: Arc<Step>, index: usize) -> io::Result<()> {
     let stage = &step.stages[index];

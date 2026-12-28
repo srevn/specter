@@ -1,9 +1,0 @@
-[[watch]]
-name    = "build"
-path    = "/"
-actions = [{ exec = ["echo"] }]
-
-[[watch]]
-name    = "build"
-path    = "/"
-actions = [{ exec = ["echo"] }]

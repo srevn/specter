@@ -393,8 +393,8 @@ pipe = [
   stages after it finish on their own: the next one reads what the
   failed stage wrote to the end, which comes once the failed stage, and
   any process it started, has exited.
-- Pipes require **at least two stages** — `pipe = [{...}]` is rejected
-  as `single-stage-pipe`; use top-level `exec` directly.
+- Pipes require **at least two stages** — `pipe = [{...}]` is refused;
+  use top-level `exec` directly.
 - A stage's `timeout` stops that stage and every process it started; a
   `timeout` on the pipe itself is rejected. Stages that set none share
   one, from the pipe's start: give the stage that may hang the shorter

@@ -198,9 +198,9 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// Garbage TOML is refused at the auto-reload, which logs the parse error and keeps the running
-/// config; a valid edit after it still reloads: the refused run keeps the watch's baseline, which
-/// the next edit differs from.
+/// Garbage TOML is refused at the auto-reload, which logs why and keeps the running config; a valid
+/// edit after it still reloads: the refused run keeps the watch's baseline, which the next edit
+/// differs from.
 #[test]
 fn parse_failure_keeps_config_after_auto_pulse() {
     let sb = Sandbox::new();

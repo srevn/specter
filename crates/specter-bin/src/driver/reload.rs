@@ -5,8 +5,7 @@
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
-use crate::loader::Loader;
-use specter_config::ConfigError;
+use crate::loader::{Loader, RefusedFile};
 use specter_engine::{Input, Moment};
 use specter_sensor::{FsWatcher, Prober};
 
@@ -16,7 +15,7 @@ pub(super) enum ReloadRefusal {
     /// A stop has begun: the file is not read.
     ShuttingDown,
     /// The loader refused the file: unreadable, not TOML, or invalid.
-    Config(ConfigError),
+    Config(RefusedFile),
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
@@ -37,13 +36,9 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             return Err(ReloadRefusal::ShuttingDown);
         }
 
-        let new_config = Loader::read(self.loader.path()).map_err(|refusal| {
-            tracing::error!(
-                error = %refusal,
-                path = %self.loader.path().display(),
-                "config reload failed; keeping running config",
-            );
-            ReloadRefusal::Config(refusal)
+        let new_config = Loader::read(self.loader.path()).map_err(|file| {
+            tracing::error!(error = %file, "config reload failed; keeping running config");
+            ReloadRefusal::Config(file)
         })?;
 
         self.driver_state.record_reload(trigger, now.wall);

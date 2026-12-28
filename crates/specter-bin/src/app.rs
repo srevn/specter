@@ -113,8 +113,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         .map_err(|error| eprintln!("specter: signal-hook init failed: {error}"))?;
 
     // The config, read before the log stands: its refusal is said on stderr.
-    let initial_config = Loader::read(&config)
-        .map_err(|error| eprintln!("specter: config load failed:\n{error}"))?;
+    let initial_config =
+        Loader::read(&config).map_err(|file| eprintln!("specter: config load failed:\n{file}"))?;
 
     // `_log_guard` drops last, after the last line, and its drop stops the log file's writer once
     // it has written what was queued.

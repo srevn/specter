@@ -1,7 +1,7 @@
-//! Integration tests: parse + validate against TOML fixtures.
+//! What a config that is taken is read into.
 
-use super::{load, lowered, validation_errors};
-use specter_config::{Config, ConfigError, IssueKind, LogConfig, LogLevel};
+use super::{load, lowered};
+use specter_config::{Config, LogConfig, LogLevel};
 use specter_core::testkit::exec;
 use specter_core::{
     Action, ClassSet, EffectScope, ExecAction, GlobPattern, MultiStage, SubtreeScan,
@@ -12,13 +12,13 @@ use std::time::Duration;
 
 #[test]
 fn minimal_fixture_round_trips() {
-    let config = load("minimal.toml").unwrap();
+    let config = load("minimal.toml");
     assert!(config.watches().iter().map(|request| &*request.name).eq(["build"]));
 }
 
 #[test]
 fn full_fixture_round_trips_every_field() {
-    let config = load("full.toml").unwrap();
+    let config = load("full.toml");
     assert_eq!(
         config.log,
         LogConfig { level: LogLevel::Debug, path: Some("/var/log/specter.log".into()) },
@@ -55,7 +55,7 @@ fn the_example_config_loads() {
 /// The file writes `build`, `lint`, `fmt`; the set holds them in the names' order.
 #[test]
 fn three_watches_are_held_in_the_names_order() {
-    let config = load("three-watches.toml").unwrap();
+    let config = load("three-watches.toml");
     assert!(
         config.watches().iter().map(|request| &*request.name).eq(["build", "fmt", "lint"]),
         "{config:?}",
@@ -69,57 +69,19 @@ fn three_watches_are_held_in_the_names_order() {
 
 #[test]
 fn unicode_name_preserved_byte_equal() {
-    let config = load("unicode-name.toml").unwrap();
+    let config = load("unicode-name.toml");
     assert!(config.watches().iter().map(|request| &*request.name).eq(["build-🚀"]));
 }
 
 #[test]
-fn invalid_glob_fixture_yields_validate_error() {
-    let error = load("invalid-glob.toml").unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::InvalidGlob));
-}
-
-#[test]
-fn unknown_placeholder_fixture_yields_validate_error() {
-    let error = load("unknown-placeholder.toml").unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::UnknownPlaceholder));
-}
-
-#[test]
-fn unknown_field_fixture_yields_parse_error() {
-    let error = load("unknown-field.toml").unwrap_err();
-    assert!(matches!(error, ConfigError::Parse { .. }));
-}
-
-#[test]
-fn duplicate_name_fixture_yields_validate_error() {
-    let error = load("duplicate-name.toml").unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::DuplicateName));
-}
-
-#[test]
 fn all_defaults_fixture_applies_documented_defaults() {
-    let config = load("all-defaults.toml").unwrap();
+    let config = load("all-defaults.toml");
     let request = config.watches().get("minimal").expect("the fixture enables `minimal`");
     assert_eq!(request.scan, SubtreeScan::builder().build());
     assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
     assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
     assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
-}
-
-/// `enabled` is a `bool` in `RawWatch`; toml's standard type-check rejects non-bool values at parse
-/// time, so the most common typo (quoting the bool by reflex) surfaces as a parse error rather than
-/// a validation issue.
-#[test]
-fn enabled_string_value_yields_parse_error() {
-    let toml = "[[watch]]\nname = \"a\"\npath = \"/\"\n\
-                actions = [{ exec = [\"echo\"] }]\nenabled = \"true\"";
-    let error = Config::from_str(toml).unwrap_err();
-    assert!(matches!(error, ConfigError::Parse { .. }), "got {error:?}");
 }
 
 /// A block's `actions` are read as the file has them: each argument in its own text; each `timeout`
@@ -169,193 +131,4 @@ fn actions_are_read_as_the_file_has_them() {
         let request = lowered(&format!("[[watch]]\n{block}"));
         assert_eq!(request.parameters.spawn.actions[..], actions[..], "{toml}");
     }
-}
-
-/// Zero-duration timeouts (`"0s"`, `"0ms"`) are a near-certain typo — the SIGTERM would fire before
-/// the child can make progress. Surface as [`IssueKind::TimeoutZero`] rather than silently parsing.
-#[test]
-fn exec_zero_timeout_is_validation_error() {
-    let toml = "[[watch]]\nname = \"t\"\npath = \"/\"\n\
-                actions = [{ exec = [\"echo\"], timeout = \"0s\" }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutZero), "got {errors:?}");
-}
-
-/// Malformed env-var name (`1HOME`) surfaces as a validation issue rather than panicking. The
-/// template layer's `InvalidEnvName` is collapsed onto [`IssueKind::UnknownPlaceholder`] so
-/// operator-facing output stays consistent across both namespaces; the detail message carries the
-/// specific cause.
-#[test]
-fn exec_env_invalid_name_yields_validation_error() {
-    let toml = "[[watch]]\nname = \"e\"\npath = \"/\"\n\
-                actions = [{ exec = [\"echo\", \"${env.1HOME}\"] }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.kind == IssueKind::UnknownPlaceholder && e.detail.contains("1HOME")),
-        "got {errors:?}",
-    );
-}
-
-// ----- Conditional actions (`when` / `then` / `else`) -----
-
-/// `when` without `then` is rejected at the variant-completeness gate as
-/// [`IssueKind::ConditionalIncomplete`]. Operators get a single, clear "you wrote half a conditional"
-/// error.
-#[test]
-fn conditional_when_without_then_is_rejected() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [{ when = { exec = [\"check\"] } }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::ConditionalIncomplete), "got {errors:?}");
-}
-
-/// `then` without `when` is the symmetric case — also flagged as
-/// [`IssueKind::ConditionalIncomplete`].
-#[test]
-fn conditional_then_without_when_is_rejected() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [{ then = [{ exec = [\"y\"] }] }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::ConditionalIncomplete), "got {errors:?}");
-}
-
-/// Conditional with empty `then` and no `else` (or empty `else`) is pointless — the predicate would
-/// have no observable effect. Rejected as [`IssueKind::EmptyConditional`].
-#[test]
-fn conditional_empty_then_and_no_else_is_rejected() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [{ when = { exec = [\"check\"] }, then = [] }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::EmptyConditional), "got {errors:?}");
-}
-
-/// Conditional with both `exec` and `when` set is ambiguous — flagged as
-/// [`IssueKind::ActionAmbiguousVariant`]. The exactly-one-variant rule applies across exec / pipe /
-/// conditional uniformly.
-#[test]
-fn exec_and_conditional_together_is_rejected() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { exec = [\"a\"], when = { exec = [\"b\"] }, then = [{ exec = [\"c\"] }] },\n\
-                ]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::ActionAmbiguousVariant), "got {errors:?}");
-}
-
-/// Top-level `timeout` on a conditional action is rejected — the predicate carries its own per-step
-/// timeout inside the nested `RawExec`. Operators sometimes try `timeout` at the outer scope; the
-/// validator catches it as [`IssueKind::TimeoutNotApplicable`].
-#[test]
-fn conditional_top_level_timeout_is_rejected() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"check\"] }, \
-                    then = [{ exec = [\"y\"] }], timeout = \"5s\" },\n\
-                ]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutNotApplicable), "got {errors:?}");
-}
-
-/// An action that sets no variant is rejected as [`IssueKind::ActionMissingVariant`], and as that
-/// alone where it sets a top-level `timeout`: the timeout has no variant to be misplaced on.
-#[test]
-fn action_without_variant_is_rejected() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [{ timeout = \"5s\" }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let kinds: Vec<_> = validation_errors(error).iter().map(|e| e.kind).collect();
-    assert_eq!(kinds, [IssueKind::ActionMissingVariant]);
-}
-
-/// Empty pipe is rejected as `IssueKind::EmptyPipe`.
-#[test]
-fn pipe_empty_rejected() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
-                actions = [{ pipe = [] }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(
-        errors.iter().any(|e| e.kind == IssueKind::EmptyPipe),
-        "expected EmptyPipe; got {errors:?}",
-    );
-}
-
-/// Single-stage pipe is rejected as `IssueKind::SingleStagePipe` — degenerate, the operator should
-/// use top-level `exec` directly.
-#[test]
-fn pipe_single_stage_rejected() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
-                actions = [{ pipe = [{ exec = [\"solo\"] }] }]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(
-        errors.iter().any(|e| e.kind == IssueKind::SingleStagePipe),
-        "expected SingleStagePipe; got {errors:?}",
-    );
-}
-
-/// Top-level `timeout` on a pipe action is rejected — pipe stages each set their own `timeout` on
-/// the nested `RawExec`.
-#[test]
-fn pipe_top_level_timeout_rejected() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
-                actions = [\n\
-                  { pipe = [\n\
-                    { exec = [\"a\"] },\n\
-                    { exec = [\"b\"] },\n\
-                  ], timeout = \"5s\" },\n\
-                ]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(
-        errors.iter().any(|e| e.kind == IssueKind::TimeoutNotApplicable),
-        "expected TimeoutNotApplicable; got {errors:?}",
-    );
-}
-
-/// `exec` and `pipe` set simultaneously is rejected as `IssueKind::ActionAmbiguousVariant`.
-#[test]
-fn pipe_with_exec_simultaneously_rejected() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
-                actions = [\n\
-                  { exec = [\"a\"], pipe = [\n\
-                    { exec = [\"b\"] },\n\
-                    { exec = [\"c\"] },\n\
-                  ] },\n\
-                ]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(
-        errors.iter().any(|e| e.kind == IssueKind::ActionAmbiguousVariant),
-        "expected ActionAmbiguousVariant; got {errors:?}",
-    );
-}
-
-/// An empty `exec` argv inside a pipe stage surfaces as `IssueKind::EmptyArgv` with a path label
-/// that locates the offending stage. The structural pipe check (>=2 stages) still passes — the
-/// per-stage validation catches the empty argv.
-#[test]
-fn pipe_stage_with_empty_argv_rejected() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
-                actions = [\n\
-                  { pipe = [\n\
-                    { exec = [\"a\"] },\n\
-                    { exec = [] },\n\
-                  ] },\n\
-                ]";
-    let error = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(error);
-    assert!(
-        errors.iter().any(|e| e.kind == IssueKind::EmptyArgv),
-        "expected EmptyArgv on stage 1; got {errors:?}",
-    );
 }

@@ -34,8 +34,8 @@ impl From<ReloadRefusal> for RequestRefusal {
     fn from(refusal: ReloadRefusal) -> Self {
         match refusal {
             ReloadRefusal::ShuttingDown => Self::shutting_down(),
-            ReloadRefusal::Config(error) => {
-                Self { code: WireErrorCode::ReloadRefused, error: error.to_string() }
+            ReloadRefusal::Config(file) => {
+                Self { code: WireErrorCode::ReloadRefused, error: file.to_string() }
             }
         }
     }

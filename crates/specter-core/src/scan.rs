@@ -25,28 +25,17 @@ pub struct GlobPattern {
 }
 
 impl GlobPattern {
-    /// Compile a glob pattern. Two failure paths:
+    /// `source` compiled, or why no walk can use it: `globset` refuses it ([`GlobError::Invalid`]),
+    /// or takes it and it matches no path below an anchor ([`GlobError::Unreachable`]).
     ///
-    /// - [`GlobError::Unreachable`] — the source is syntactically *valid* per `globset` but cannot
-    ///   match any non-empty relative path under the walker's anchor-relative semantics (empty,
-    ///   `"."`/`".."`, leading `/`, trailing `/` without `**`). Rejected at the floor so every
-    ///   downstream consumer of a compiled `GlobPattern` is one that can potentially match something
-    ///   — the gitignore-canonical `target/` footgun in particular fails fast rather than silently
-    ///   doing nothing.
-    /// - [`GlobError::Invalid`] — `globset` rejected the source itself (unbalanced brackets,
-    ///   malformed alternation, etc.). The `globset::Error` is not `Clone`, so its display message
-    ///   is rendered into a `String`.
-    ///
-    /// The unreachability check runs *before* `globset::Glob::new` so the variants are unambiguous:
-    /// if `globset` accepts it, the only remaining failure is structural unreachability, and vice
-    /// versa.
+    /// The second is refused here, so whoever holds a `GlobPattern` holds one that may match: the
+    /// `target/` a `.gitignore` takes is told, where a walk would pass it over in silence.
     pub fn compile(source: impl Into<CompactString>) -> Result<Self, GlobError> {
         let source: CompactString = source.into();
         validate_source_reachability(source.as_str())?;
-        let glob = Glob::new(&source).map_err(|error| GlobError::Invalid {
-            source: source.to_string(),
-            message: error.to_string(),
-        })?;
+        // The kind alone: the error's own words say the glob again.
+        let glob = Glob::new(&source)
+            .map_err(|error| GlobError::Invalid { message: error.kind().to_string() })?;
         Ok(Self { source, matcher: glob.compile_matcher() })
     }
 
@@ -411,56 +400,41 @@ pub enum Denial {
     Bound,
 }
 
-/// Why [`GlobPattern::compile`] refuses a glob source.
+/// Why [`GlobPattern::compile`] refuses a glob, told as a predicate of its text: whoever holds the
+/// text opens the sentence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GlobError {
-    /// `globset` rejected the glob source (e.g. unbalanced brackets, malformed alternation).
-    /// `message` is the rendered `globset::Error` text (the original is not `Clone`).
-    Invalid { source: String, message: String },
-    /// The glob is syntactically valid per `globset` but cannot match any non-empty relative path
-    /// in the walker's semantics. Surfaced at the [`GlobPattern::compile`] floor so a typo (`target/`
-    /// vs `target/**`) or a misunderstanding (leading `/` in a relative-path glob) fails fast rather
-    /// than silently doing nothing. `reason` is an operator-facing explanation of the specific shape
-    /// that's unreachable.
-    Unreachable { source: String, reason: String },
+    /// `globset` refuses it, as `message` says: a bracket left open, a malformed alternation.
+    Invalid { message: String },
+    /// `globset` takes it, and it matches no path below an anchor, for `reason`.
+    Unreachable { reason: &'static str },
 }
 
-/// Reject globs that `globset` would happily compile but that cannot match any non-empty relative
-/// path the walker produces. The four shapes are empirically derived against `globset` 0.4 — each
-/// parses as a valid `Glob`, but their matchers return false on every plausible input. Catching them
-/// here is the cheapest way to give the operator a "this glob does nothing" error instead of a silent
-/// no-op.
-///
-/// Universal-match globs (`**`, `**/*`) are deliberately not rejected: they're equivalent to no
-/// pattern, which is sometimes the intended shape (e.g. for the exclude list's "match everything
-/// below" form `<name>/**`).
-fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
-    // The tail-`/` arm rejects any glob whose last byte is `/`. `ends_with('/')` is a cheap
-    // single-byte test and needs no companion guard: `**` (universal-match) and `<name>/**` (the
-    // valid exclude shape) end in `*`, not `/`, so they can never reach this arm in the first place.
-    let reason = match source {
-        "" => Some("glob is empty — matches no entry"),
-        "." | ".." => Some(
-            "lone `.` or `..` matches nothing — globs are matched against entry paths \
-             relative to the anchor, which never equal `.` or `..`",
-        ),
-        s if s.starts_with('/') => Some(
-            "leading `/` makes the glob absolute, but glob patterns are matched against \
-             paths relative to the watch anchor — drop the `/` (e.g. `foo/**`, not `/foo/**`)",
-        ),
-        s if s.ends_with('/') => Some(
-            "trailing `/` matches no entry — use `<name>/**` to exclude contents, or \
-             `<name>` to match the directory itself (gitignore-style `target/` is not supported)",
-        ),
-        _ => None,
-    };
-    if let Some(reason) = reason {
-        return Err(GlobError::Unreachable {
-            source: source.to_owned(),
-            reason: reason.to_owned(),
-        });
+impl fmt::Display for GlobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid { message } => write!(f, "is no glob: {message}"),
+            Self::Unreachable { reason } => write!(f, "matches no entry: {reason}"),
+        }
     }
-    Ok(())
+}
+
+impl std::error::Error for GlobError {}
+
+/// Refuse a glob that `globset` compiles and that matches no path below an anchor. The four shapes
+/// were found by trying each on `globset` 0.4. One that matches every path, as `**`, is taken: as a
+/// `pattern` it says what none at all says.
+fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
+    let reason = match source {
+        "" => "it is empty",
+        "." | ".." => "a path below the watched one is never `.` or `..`",
+        _ if source.starts_with('/') => {
+            "a path below the watched one begins with no `/`, so drop it"
+        }
+        _ if source.ends_with('/') => "a path below the watched one ends in no `/`, so drop it",
+        _ => return Ok(()),
+    };
+    Err(GlobError::Unreachable { reason })
 }
 
 #[cfg(test)]
@@ -489,12 +463,7 @@ mod tests {
 
     #[test]
     fn glob_compile_failure_returns_invalid_glob() {
-        let error = GlobPattern::compile("[invalid").expect_err("malformed glob must fail");
-        let GlobError::Invalid { source, message } = error else {
-            panic!("expected Invalid, got {error:?}");
-        };
-        assert_eq!(source, "[invalid");
-        assert_ne!(message, "");
+        assert!(matches!(GlobPattern::compile("[invalid"), Err(GlobError::Invalid { .. })));
     }
 
     #[test]

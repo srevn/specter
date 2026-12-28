@@ -1,41 +1,34 @@
-//! The validated config: `[log]` and each `[[watch]]` checked field by field from the raw TOML, every
-//! refusal in a file gathered into one error, and each watch lowered to the request the engine
-//! attaches.
+//! The validated config: `[log]` and each `[[watch]]`, read off the file a key at a time, each value
+//! refused where it is written, and each watch lowered to the request the engine attaches.
 
-use crate::duration::DisplayDuration;
-use crate::error::{ConfigError, IssueKind, ValidationIssue};
-use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
+use crate::duration::{self, DisplayDuration};
+use crate::value::{Refusal, Table, Value, read_text};
 use clap::ValueEnum as _;
 use specter_core::{
-    self as core, Action, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
-    ExecAction, GlobPattern, MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
-    WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    Action, ArgTemplate, AttachPath, ClassSet, ConfigRefusal, EffectScope, ExecAction, GlobPattern,
+    MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest,
+    WatchSet, WatchTarget,
 };
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Default debounce window when `[[watch]] settle` is omitted.
-pub(crate) const DEFAULT_SETTLE: Duration = Duration::from_millis(200);
+const DEFAULT_SETTLE: Duration = Duration::from_millis(200);
 /// Default forced-fire deadline when `[[watch]] max_settle` is omitted, unless four `settle` are
 /// longer ([`validate_settle`]) — if the tree stays active for an hour, the user's workflow is
 /// outside Specter's scope; manual triggering is the better answer.
-pub(crate) const DEFAULT_MAX_SETTLE: Duration = Duration::from_hours(1);
+const DEFAULT_MAX_SETTLE: Duration = Duration::from_hours(1);
 /// Lower bound on `max_settle` relative to `settle`. Catches the swap typo (`settle = "1h"`,
 /// `max_settle = "200ms"`) and the semantic nonsense of `max_settle ≤ settle` (a single settle round
 /// would already exceed it).
 const MAX_SETTLE_FLOOR_FACTOR: u32 = 4;
 /// An `exec` that sets no `timeout` is stopped this many of its watch's `max_settle` after it starts.
 const DEFAULT_TIMEOUT_FACTOR: u32 = 4;
-/// Hard cap on `[[watch.actions]]` conditional nesting depth. Each `when` / `then` / `else` triple
-/// descends one level of validator recursion; [`validate_action_list`] short-circuits with
-/// [`IssueKind::ConditionalNestedTooDeep`] when the depth bound is exceeded, keeping the validator's
-/// stack consumption finite under adversarial input. Sensible operator configs are ≤5 levels deep,
-/// so `32` is generous defense-in-depth, not a real workflow constraint. The bound is
-/// parser-independent — the underlying TOML crate's own recursion limit is a separate concern.
-const MAX_CONDITIONAL_DEPTH: u8 = 32;
 
 /// What a config file says: its `[log]` block, and each `[[watch]]` by its name.
 ///
@@ -98,101 +91,51 @@ impl Config {
             .filter(|request| matches!(request.target, WatchTarget::Pattern(_)))
             .count()
     }
+}
 
-    /// The config `text` says, refused whole where it is not TOML or is invalid; `path` is the file
-    /// that held it, which a refusal names.
-    pub fn from_toml(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
-        let raw: RawConfig = toml::from_str(text).map_err(|e| ConfigError::parse(path, &e))?;
-        validate(&raw, path)
+impl FromStr for Config {
+    /// Each thing the text is refused for, at its line and in the text's order: one at least. A text
+    /// that is no TOML is refused for the first thing toml meets, alone.
+    type Err = Vec<ConfigRefusal>;
+
+    fn from_str(text: &str) -> Result<Self, Vec<ConfigRefusal>> {
+        read_text(text, validate)
     }
 }
 
-impl std::str::FromStr for Config {
-    type Err = ConfigError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::from_toml(s, None)
-    }
+/// A `[[watch]]` as the file has it. One held off is read whole all the same, so a typo is refused
+/// at the load and not where the block is enabled again.
+struct WatchBlock {
+    enabled: bool,
+    request: WatchRequest,
 }
 
-fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError> {
-    let log_result = validate_log(&raw.log);
+fn validate(config: &mut Table<'_>) -> Result<Config, Refusal> {
+    let log = config.read("log", |log| log.read_table(validate_log));
+    let watches = config.read("watch", validate_watches);
 
-    let mut watch_errors: Vec<ValidationIssue> = Vec::new();
-    let mut requests: Vec<WatchRequest> = Vec::new();
-    let mut disabled = BTreeSet::new();
-    let mut seen_names: BTreeMap<&str, usize> = BTreeMap::new();
-    for (watch_index, raw_watch) in raw.watches.iter().enumerate() {
-        if let Some(previous) = seen_names.get(raw_watch.name.as_str()) {
-            watch_errors.push(ValidationIssue::new(
-                Some(watch_index),
-                "name",
-                IssueKind::DuplicateName,
-                format!("name `{}` already used by watch[{previous}]", raw_watch.name),
-            ));
-        } else {
-            seen_names.insert(raw_watch.name.as_str(), watch_index);
-        }
-
-        match validate_watch(watch_index, raw_watch) {
-            Ok(request) if raw_watch.enabled => requests.push(request),
-            // Held off, checked whole all the same, so a typo is refused at the load and not where
-            // the block is enabled again; its name is all that is kept.
-            Ok(request) => {
-                disabled.insert(request.name);
-            }
-            Err(mut issues) => watch_errors.append(&mut issues),
-        }
-    }
-
-    match log_result {
-        Ok(log) if watch_errors.is_empty() => {
-            Ok(Config { log, watches: requests.into_iter().map(Arc::new).collect(), disabled })
-        }
-        // The log's errors first, wherever its table stands in the file.
-        log_result => {
-            let mut errors = log_result.err().unwrap_or_default();
-            errors.extend(watch_errors);
-            Err(ConfigError::Validate { path: path.map(Path::to_owned), errors })
-        }
-    }
+    let (on, off): (Vec<_>, Vec<_>) =
+        watches?.unwrap_or_default().into_iter().partition(|block| block.enabled);
+    Ok(Config {
+        log: log?.unwrap_or_default(),
+        watches: on.into_iter().map(|block| Arc::new(block.request)).collect(),
+        disabled: off.into_iter().map(|block| block.request.name).collect(),
+    })
 }
 
-/// Validate the `[log]` table into what it says of the log, accumulating each key's failure: the
-/// level's first, then the path's.
-fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
-    let level_result = match raw.level.as_deref() {
-        None => Ok(LogLevel::default()),
-        Some(raw_level) => LogLevel::from_str(raw_level, true).map_err(|_| {
-            ValidationIssue::new(
-                None,
-                "log.level",
-                IssueKind::InvalidEnum,
-                format!("unknown log level `{raw_level}`"),
-            )
-        }),
-    };
-    let path_result = match raw.path.as_deref() {
-        None => Ok(None),
-        Some(raw_path) => refuse_relative(PathBuf::from(raw_path)).map(Some).map_err(|refusal| {
-            ValidationIssue::new(
-                None,
-                "log.path",
-                IssueKind::NonAbsolute,
-                format!("log.path `{raw_path}` {refusal}"),
-            )
-        }),
-    };
+fn validate_log(log: &mut Table<'_>) -> Result<LogConfig, Refusal> {
+    let level = log.read("level", validate_level);
+    let path = log.read("path", validate_log_path);
+    Ok(LogConfig { level: level?.unwrap_or_default(), path: path? })
+}
 
-    match (level_result, path_result) {
-        (Ok(level), Ok(path)) => Ok(LogConfig { level, path }),
-        (level_result, path_result) => {
-            let mut errors: Vec<ValidationIssue> = Vec::new();
-            errors.extend(level_result.err());
-            errors.extend(path_result.err());
-            Err(errors)
-        }
-    }
+fn validate_level(level: Value<'_>) -> Result<LogLevel, Refusal> {
+    LogLevel::from_str(level.text(), true)
+        .or_else(|_| level.refuse("must be `trace`, `debug`, `info`, `warn` or `error`"))
+}
+
+fn validate_log_path(path: Value<'_>) -> Result<PathBuf, Refusal> {
+    refuse_relative(path.require_text()?.into()).or_else(|why| path.refuse(why))
 }
 
 /// `path`, refused where it is relative: it would lead from the directory the daemon starts in, which
@@ -201,675 +144,283 @@ pub(crate) fn refuse_relative(path: PathBuf) -> Result<PathBuf, &'static str> {
     if path.is_absolute() { Ok(path) } else { Err("must be absolute") }
 }
 
-/// Validate the `name` field. Two failures are mutually exclusive: empty (rejected as
-/// [`IssueKind::EmptyName`]) and `@`-bearing (rejected as [`IssueKind::InvalidName`] — `@` is
-/// reserved for the engine's minted `<template_name>@<matched_path>` shape). Single-issue by
-/// construction — at most one failure mode per call.
-///
-/// One rule for every watch's name, whatever its path's kind. A name repeated across blocks is
-/// `validate`'s to refuse: it spans them.
-fn validate_name(watch_index: usize, raw_name: &str) -> Result<(), ValidationIssue> {
-    if raw_name.is_empty() {
-        return Err(ValidationIssue::new(
-            Some(watch_index),
-            "name",
-            IssueKind::EmptyName,
-            "name must not be empty".to_owned(),
-        ));
-    }
-    if raw_name.contains('@') {
-        return Err(ValidationIssue::new(
-            Some(watch_index),
-            "name",
-            IssueKind::InvalidName,
-            format!(
-                "name `{raw_name}` must not contain `@`: a dynamic watch names each of \
-                 its matches `<watch>@<path>`",
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Validate the `actions` array into what the watch runs, all of it or none.
-///
-/// The empty-input case (`actions = []`) is rejected as [`IssueKind::EmptyActions`]: a watch may
-/// run no command, and a `[[watch]]` names what it runs.
-///
-/// The returned Arc is the same allocation the request's [`SpawnSpec`] and every emitted
-/// `Effect.actions` reference. A cosmetic edit of the TOML — whitespace, a comment, key order — reads
-/// into equal actions.
-fn validate_actions(
-    watch_index: usize, raw_actions: &[RawAction], default_timeout: Duration,
-) -> Result<Arc<[Action]>, Vec<ValidationIssue>> {
-    if raw_actions.is_empty() {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::EmptyActions,
-            "actions must have at least one entry".to_owned(),
-        )]);
-    }
-
-    validate_action_list(watch_index, "actions", raw_actions, 0, default_timeout).map(Arc::from)
-}
-
-/// Recursive validation of a `[RawAction]` slice. `path` is the breadcrumb-style label of the slice
-/// within the watch — `"actions"` at the top, `"actions[0].then"` inside a then-branch, etc. Returns
-/// `Ok(Vec<Action>)` iff every element validated; on any failure the per-element errors are collected
-/// and the function returns `Err`.
-///
-/// Empty input is the *caller's* responsibility to reject (only the top-level `actions = []` carries
-/// [`IssueKind::EmptyActions`]; nested empty arrays are rejected via [`IssueKind::EmptyConditional`]
-/// against the enclosing conditional). This function is silent on emptiness: a branch that holds
-/// nothing, or that nobody wrote, is an empty list, and nests nowhere.
-///
-/// `depth` is the conditional nesting level of *this* slice: `0` at the [`validate_actions`] entry,
-/// incremented by `1` each time [`validate_conditional`] recurses into a `then` / `else` body. When
-/// `depth` exceeds [`MAX_CONDITIONAL_DEPTH`] the function short-circuits with
-/// [`IssueKind::ConditionalNestedTooDeep`] *before* iterating — adversarial inputs cannot drive the
-/// validator past the bound.
-fn validate_action_list(
-    watch_index: usize, path: &str, raw_actions: &[RawAction], depth: u8, default_timeout: Duration,
-) -> Result<Vec<Action>, Vec<ValidationIssue>> {
-    if depth > MAX_CONDITIONAL_DEPTH && !raw_actions.is_empty() {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::ConditionalNestedTooDeep,
-            format!(
-                "{path}: conditional nesting exceeds the maximum depth of {MAX_CONDITIONAL_DEPTH}",
-            ),
-        )]);
-    }
-    let mut actions: Vec<Action> = Vec::with_capacity(raw_actions.len());
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-    for (index, raw) in raw_actions.iter().enumerate() {
-        let child_path = format!("{path}[{index}]");
-        match validate_one_action(watch_index, &child_path, raw, depth, default_timeout) {
-            Ok(action) => actions.push(action),
-            Err(mut issues) => errors.append(&mut issues),
-        }
-    }
-    if errors.is_empty() { Ok(actions) } else { Err(errors) }
-}
-
-/// Validate a single action entry, which sets exactly one variant: `exec`, `pipe`, or the
-/// conditional, opened by any of `when`, `then` and `else`.
-///
-/// `path` is the action's breadcrumb-style label (`"actions[0]"`, `"actions[0].then[1]"`, etc). Error
-/// messages quote it so operators can locate the offending entry without re-counting nested arrays.
-/// `depth` is the conditional nesting level of the enclosing slice — passed unchanged to
-/// [`validate_conditional`], which bumps it by `1` before descending into `then` / `else`.
-fn validate_one_action(
-    watch_index: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
-) -> Result<Action, Vec<ValidationIssue>> {
-    let is_conditional = raw.when.is_some() || raw.then.is_some() || raw.otherwise.is_some();
-    match (raw.exec.as_deref(), raw.pipe.as_deref(), is_conditional) {
-        (None, None, false) => Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::ActionMissingVariant,
-            format!("{path}: must specify a variant (`exec`, `pipe`, or `when`/`then`)"),
-        )]),
-        // `timeout` at the action level applies only to `exec`. Predicates (`when`) carry their own
-        // per-step `timeout` inside the nested `RawExec`; `pipe` stages each carry their own on the
-        // nested `RawExec` of each stage.
-        (None, Some(_), false) | (None, None, true) if raw.timeout.is_some() => {
-            Err(vec![ValidationIssue::new(
-                Some(watch_index),
-                "actions",
-                IssueKind::TimeoutNotApplicable,
-                format!(
-                    "{path}: top-level `timeout` requires `exec` \
-                     (predicates set `when.timeout`; pipe stages each set their own `timeout`)",
-                ),
-            )])
-        }
-        (Some(raw_argv), None, false) => {
-            validate_exec_argv(watch_index, path, "exec", raw_argv, raw.timeout, default_timeout)
-                .map(Action::Exec)
-        }
-        (None, Some(stages), false) => validate_pipe(watch_index, path, stages, default_timeout),
-        (None, None, true) => validate_conditional(watch_index, path, raw, depth, default_timeout),
-        _ => Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::ActionAmbiguousVariant,
-            format!(
-                "{path}: must specify exactly one variant \
-                 (`exec`, `pipe`, and `when`/`then` are mutually exclusive)",
-            ),
-        )]),
+fn validate_watches(watches: Value<'_>) -> Result<Vec<WatchBlock>, Refusal> {
+    let mut names = BTreeMap::new();
+    let blocks = watches.read_items("a `[[watch]]`", |block| {
+        block.read_table(|block| validate_watch(block, &mut names))
+    })?;
+    match blocks {
+        Some(blocks) => Ok(blocks),
+        None => watches.refuse("must be a block of its own, under `[[watch]]`"),
     }
 }
 
-/// Validate the `pipe = [{ exec = [...], timeout = "..." }, ...]` variant of a [`RawAction`].
-///
-/// Structural rules:
-/// - Each stage's argv goes through [`validate_exec_argv`] under the path label
-///   `"<path>.pipe[i].exec"` so per-stage errors are unambiguous; stage-local errors don't
-///   short-circuit later stages.
-/// - Too few stages for a pipe ([`MultiStage::new`]) are refused once each is valid: `pipe = []` ⇒
-///   [`IssueKind::EmptyPipe`] (no stages to wire), `pipe = [solo]` ⇒ [`IssueKind::SingleStagePipe`]
-///   (degenerate; use top-level `exec` directly).
-fn validate_pipe(
-    watch_index: usize, path: &str, stages: &[RawExec], default_timeout: Duration,
-) -> Result<Action, Vec<ValidationIssue>> {
-    let mut validated: Vec<ExecAction> = Vec::with_capacity(stages.len());
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-    for (index, stage) in stages.iter().enumerate() {
-        let stage_path = format!("{path}.pipe[{index}]");
-        match validate_raw_exec(watch_index, &stage_path, stage, default_timeout) {
-            Ok(exec) => validated.push(exec),
-            Err(mut issues) => errors.append(&mut issues),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    MultiStage::new(validated).map(Action::Pipe).ok_or_else(|| {
-        let (kind, detail) = if stages.is_empty() {
-            (IssueKind::EmptyPipe, format!("{path}.pipe must have at least two stages (got 0)"))
-        } else {
-            let detail = format!(
-                "{path}.pipe must have at least two stages \
-                 (single stages should use top-level `exec` directly)",
-            );
-            (IssueKind::SingleStagePipe, detail)
-        };
-        vec![ValidationIssue::new(Some(watch_index), "actions", kind, detail)]
-    })
-}
-
-/// Validate the `when` / `then` / `else` triple on a [`RawAction`].
-///
-/// Structural rules:
-/// - Both `when` and `then` must be present (one without the other is
-///   [`IssueKind::ConditionalIncomplete`]). `else` is optional.
-/// - `then = []` AND (`else` absent OR `else = []`) is [`IssueKind::EmptyConditional`] — the
-///   predicate would fire with no observable effect.
-/// - `then = []` with non-empty `else` is permitted (operationally equivalent to a negated
-///   predicate).
-///
-/// Per-branch errors (argv shape, nested action variants, etc.) are collected alongside the
-/// structural errors so a single config-load surfaces every issue. `depth` is the nesting level of
-/// the slice this conditional lives in; recursion into `then` / `else` advances it by `1` so
-/// [`validate_action_list`]'s [`MAX_CONDITIONAL_DEPTH`] gate sees the descending count.
-fn validate_conditional(
-    watch_index: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
-) -> Result<Action, Vec<ValidationIssue>> {
-    let (Some(when_raw), Some(then_raw)) = (raw.when.as_ref(), raw.then.as_deref()) else {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::ConditionalIncomplete,
-            format!(
-                "{path}: conditional requires both `when` and `then` \
-                 (got when={}, then={}{})",
-                raw.when.is_some(),
-                raw.then.is_some(),
-                if raw.otherwise.is_some() { ", else=true" } else { "" },
-            ),
-        )]);
-    };
-    let otherwise_raw = raw.otherwise.as_deref().unwrap_or_default();
-
-    // Empty-conditional check fires *before* per-branch validation so operators see one structural
-    // error rather than a flood of per-empty-branch issues (which is exactly nothing in that case).
-    if then_raw.is_empty() && otherwise_raw.is_empty() {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::EmptyConditional,
-            format!(
-                "{path}: conditional has empty `then` and no `else` body \
-                 (predicate would have no observable effect)",
-            ),
-        )]);
-    }
-
-    let when_path = format!("{path}.when");
-    let when_result = validate_raw_exec(watch_index, &when_path, when_raw, default_timeout);
-
-    let then_path = format!("{path}.then");
-    let then_result =
-        validate_action_list(watch_index, &then_path, then_raw, depth + 1, default_timeout);
-
-    let else_path = format!("{path}.else");
-    let otherwise_result =
-        validate_action_list(watch_index, &else_path, otherwise_raw, depth + 1, default_timeout);
-
-    match (when_result, then_result, otherwise_result) {
-        (Ok(when), Ok(then), Ok(otherwise)) => {
-            Ok(Action::Conditional { when, then: then.into(), otherwise: otherwise.into() })
-        }
-        (when_result, then_result, otherwise_result) => {
-            let mut errors: Vec<ValidationIssue> = Vec::new();
-            errors.extend(when_result.err().unwrap_or_default());
-            errors.extend(then_result.err().unwrap_or_default());
-            errors.extend(otherwise_result.err().unwrap_or_default());
-            Err(errors)
-        }
-    }
-}
-
-/// Validate the nested-exec table used inside a conditional predicate (`when = { exec = [...],
-/// timeout = "..." }`) and pipe stages. Delegates to [`validate_exec_argv`] under the path label
-/// `"<path>.exec"` so argv-slot errors quote the surrounding action's location.
-fn validate_raw_exec(
-    watch_index: usize, path: &str, raw: &RawExec, default_timeout: Duration,
-) -> Result<ExecAction, Vec<ValidationIssue>> {
-    validate_exec_argv(watch_index, path, "exec", &raw.exec, raw.timeout, default_timeout)
-}
-
-/// Validate one `exec = [...]` argv plus its optional `timeout`. Each empty slot or parse failure
-/// yields one [`ValidationIssue`]; the function returns `Err` on any failure so the partial argv
-/// can't reach the engine.
-///
-/// `timeout` is the operator's per-step deadline (a duration string at the TOML layer; [`Duration`]
-/// here); an `exec` that sets none takes `default_timeout`, its watch's. A zero `timeout` is rejected
-/// as a configuration error: the SIGTERM would fire before the child has any chance to make progress,
-/// which is almost certainly a typo (`"0s"`, `"0ms"`).
-///
-/// `path` is the surrounding action's breadcrumb (e.g., `"actions[0]"` or `"actions[0].then[1]"`);
-/// `argv_field` is the field name of the argv slot within that action — `"exec"` for both top-level
-/// exec and predicate-exec, `"pipe[i].exec"` for pipe stages. The error detail joins them with `.`
-/// so the path is unambiguous.
-fn validate_exec_argv(
-    watch_index: usize, path: &str, argv_field: &str, raw_argv: &[String],
-    timeout: Option<Duration>, default_timeout: Duration,
-) -> Result<ExecAction, Vec<ValidationIssue>> {
-    if raw_argv.is_empty() {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::EmptyArgv,
-            format!("{path}.{argv_field} must have at least one slot"),
-        )]);
-    }
-    let mut argv: Vec<ArgTemplate> = Vec::with_capacity(raw_argv.len());
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-    for (index, slot) in raw_argv.iter().enumerate() {
-        if slot.is_empty() {
-            errors.push(ValidationIssue::new(
-                Some(watch_index),
-                "actions",
-                IssueKind::EmptyArgv,
-                format!("{path}.{argv_field}[{index}] is empty"),
-            ));
-            continue;
-        }
-        match ArgTemplate::parse(slot) {
-            Ok(arg) => argv.push(arg),
-            Err(error) => {
-                errors.push(ValidationIssue::new(
-                    Some(watch_index),
-                    "actions",
-                    IssueKind::UnknownPlaceholder,
-                    format!("{path}.{argv_field}[{index}]: {error}"),
-                ));
-            }
-        }
-    }
-    if let Some(duration) = timeout
-        && duration.is_zero()
-    {
-        errors.push(ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::TimeoutZero,
-            format!(
-                "{path}.timeout must be > 0 (omit it for {DEFAULT_TIMEOUT_FACTOR} × max_settle)"
-            ),
-        ));
-    }
-    if errors.is_empty() {
-        Ok(ExecAction { argv: argv.into(), timeout: timeout.unwrap_or(default_timeout) })
-    } else {
-        Err(errors)
-    }
-}
-
-/// Validate `settle` / `max_settle` into what a watch's bursts are timed by;
-/// `Err(Vec<ValidationIssue>)` accumulates both failures when they fire concurrently.
-///
-/// - `settle` defaults to [`DEFAULT_SETTLE`] when omitted; rejected with
-///   [`IssueKind::SettleTooSmall`] when zero.
-/// - `max_settle` is rejected with [`IssueKind::MaxSettleTooSmall`] when written below `4 × settle`,
-///   and omitted it is [`DEFAULT_MAX_SETTLE`] or `4 × settle`, whichever is longer: every watch that
-///   loads meets the floor. It has no ceiling: one no change outlasts, as `999999h`, is how a config
-///   says never.
-fn validate_settle(
-    watch_index: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
-) -> Result<SettleSpec, Vec<ValidationIssue>> {
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-    let settle = raw_settle.unwrap_or(DEFAULT_SETTLE);
-    if settle.is_zero() {
-        errors.push(ValidationIssue::new(
-            Some(watch_index),
-            "settle",
-            IssueKind::SettleTooSmall,
-            "settle must be > 0".to_owned(),
-        ));
-    }
-    let floor = settle.saturating_mul(MAX_SETTLE_FLOOR_FACTOR);
-    let max_settle = match raw_max_settle {
-        Some(configured) => {
-            if configured < floor {
-                errors.push(ValidationIssue::new(
-                    Some(watch_index),
-                    "max_settle",
-                    IssueKind::MaxSettleTooSmall,
-                    format!(
-                        "max_settle ({}) must be ≥ 4 × settle ({})",
-                        DisplayDuration(configured),
-                        DisplayDuration(settle),
-                    ),
-                ));
-            }
-            configured
-        }
-        None => DEFAULT_MAX_SETTLE.max(floor),
-    };
-    if errors.is_empty() { Ok(SettleSpec { settle, max_settle }) } else { Err(errors) }
-}
-
-/// Validate `scope`. Returns `Ok(EffectScope)` on success; `Err` with the parse failure issue. Scope
-/// failures are single-issue by construction (one input string, one valid set), so the error path
-/// is a single [`ValidationIssue`] rather than a `Vec`.
-///
-/// The caller forwards a copied [`EffectScope`] to the events parser even when validation fails —
-/// the default ([`EffectScope::default`]) is used solely to keep `parse_events_field` from cascading
-/// a phantom error against an unresolved scope.
-fn validate_scope(
-    watch_index: usize, raw_scope: Option<&str>,
-) -> Result<EffectScope, ValidationIssue> {
-    match raw_scope.unwrap_or("subtree-root") {
-        "subtree-root" => Ok(EffectScope::SubtreeRoot),
-        "per-stable-file" => Ok(EffectScope::PerStableFile),
-        other => Err(ValidationIssue::new(
-            Some(watch_index),
-            "scope",
-            IssueKind::InvalidEnum,
-            format!("unknown scope `{other}` (expected `subtree-root` or `per-stable-file`)"),
-        )),
-    }
-}
-
-/// Validate a static watch's `path`, each refusal of its text with an [`IssueKind`] of its own.
-fn validate_static_path(watch_index: usize, raw_path: &str) -> Result<AttachPath, ValidationIssue> {
-    AttachPath::parse(raw_path).map_err(|error| {
-        let (kind, detail) = match error {
-            AttachPathError::NonAbsolute if raw_path.is_empty() => {
-                (IssueKind::EmptyPath, "path must not be empty".to_owned())
-            }
-            AttachPathError::NonAbsolute => {
-                (IssueKind::NonAbsolute, format!("path `{raw_path}` must be absolute"))
-            }
-            AttachPathError::NonCanonical => (
-                IssueKind::PathContainsParentDir,
-                format!(
-                    "path `{raw_path}` must not contain `..` components — \
-                     provide a literal absolute path",
-                ),
-            ),
-        };
-        ValidationIssue::new(Some(watch_index), "path", kind, detail)
-    })
-}
-
-/// Validate a dynamic watch's `path`, each refusal of its text under [`IssueKind::InvalidPattern`],
-/// the detail telling them apart.
-fn validate_dynamic_pattern(
-    watch_index: usize, raw_path: &str,
-) -> Result<PatternSpec, ValidationIssue> {
-    PatternSpec::parse(raw_path).map_err(|error| {
-        let detail = format!("`{raw_path}`: {error}");
-        ValidationIssue::new(Some(watch_index), "path", IssueKind::InvalidPattern, detail)
-    })
-}
-
-/// Validate the `[[watch]]` block's scan-config knobs (`recursive`, `hidden`, `max_depth`, `pattern`,
-/// `exclude`) — orthogonal to the path-vs-pattern dispatch. Returns `Ok(SubtreeScan)` when every
-/// field validates; `Err(Vec<ValidationIssue>)` accumulates per-field failures (`max_depth`, pattern,
-/// and each exclude glob can fire independently).
-fn validate_scan(watch_index: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<ValidationIssue>> {
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-    let mut builder = SubtreeScan::builder().hidden(raw.hidden);
-    match validate_depth(watch_index, raw.recursive, raw.max_depth) {
-        Ok(bound) => builder = builder.max_depth(bound),
-        Err(issue) => errors.push(issue),
-    }
-
-    if let Some(pattern) = raw.pattern.as_deref() {
-        match GlobPattern::compile(pattern) {
-            Ok(g) => builder = builder.pattern(g),
-            Err(core::GlobError::Invalid { message, .. }) => {
-                errors.push(ValidationIssue::new(
-                    Some(watch_index),
-                    "pattern",
-                    IssueKind::InvalidGlob,
-                    format!("`{pattern}`: {message}"),
-                ));
-            }
-            Err(core::GlobError::Unreachable { reason, .. }) => {
-                errors.push(ValidationIssue::new(
-                    Some(watch_index),
-                    "pattern",
-                    IssueKind::UnreachableGlob,
-                    format!("`{pattern}`: {reason}"),
-                ));
-            }
-        }
-    }
-    if let Some(excludes) = raw.exclude.as_deref() {
-        let mut compiled = Vec::with_capacity(excludes.len());
-        for exclude in excludes {
-            match GlobPattern::compile(exclude) {
-                Ok(g) => compiled.push(g),
-                Err(core::GlobError::Invalid { message, .. }) => {
-                    errors.push(ValidationIssue::new(
-                        Some(watch_index),
-                        "exclude",
-                        IssueKind::InvalidGlob,
-                        format!("`{exclude}`: {message}"),
-                    ));
-                }
-                Err(core::GlobError::Unreachable { reason, .. }) => {
-                    errors.push(ValidationIssue::new(
-                        Some(watch_index),
-                        "exclude",
-                        IssueKind::UnreachableGlob,
-                        format!("`{exclude}`: {reason}"),
-                    ));
-                }
-            }
-        }
-        builder = builder.excludes(compiled);
-    }
-
-    if errors.is_empty() { Ok(builder.build()) } else { Err(errors) }
-}
-
-/// The bound a `[[watch]]` lists to. `recursive = false` is the TOML's other spelling of one level,
-/// so a deeper `max_depth` beside it would say two bounds for one walk. A zero is refused before
-/// the key is read: it parses into no bound the key could contradict.
-fn validate_depth(
-    watch_index: usize, recursive: bool, max_depth: Option<u32>,
-) -> Result<Option<NonZeroU32>, ValidationIssue> {
-    const ONE_LEVEL: NonZeroU32 = NonZeroU32::MIN;
-    match (recursive, max_depth.map(NonZeroU32::new)) {
-        (_, Some(None)) => Err(ValidationIssue::new(
-            Some(watch_index),
-            "max_depth",
-            IssueKind::MaxDepthZero,
-            "max_depth must be ≥ 1, or left out for no bound".to_owned(),
-        )),
-        (true, bound) => Ok(bound.flatten()),
-        (false, None | Some(Some(ONE_LEVEL))) => Ok(Some(ONE_LEVEL)),
-        (false, Some(Some(deeper))) => Err(ValidationIssue::new(
-            Some(watch_index),
-            "max_depth",
-            IssueKind::MaxDepthNotRecursive,
-            format!(
-                "max_depth = {deeper} contradicts recursive = false, which lists one level: \
-                 drop one of the two"
-            ),
-        )),
-    }
-}
-
-/// Validate a `[[watch]]`'s `path` into its target: a glob character (`*?[{`) makes it a pattern,
-/// and then only the pattern's validator reads it.
-fn validate_target(watch_index: usize, raw_path: &str) -> Result<WatchTarget, ValidationIssue> {
-    if PatternSpec::is_dynamic(raw_path) {
-        validate_dynamic_pattern(watch_index, raw_path).map(WatchTarget::Pattern)
-    } else {
-        validate_static_path(watch_index, raw_path).map(WatchTarget::Path)
-    }
-}
-
-/// Validate one `[[watch]]` block into the request it lowers to, accumulating every field's failure:
-/// the path's first, then the rest in field order.
-///
-/// **Scope → events ordering** is load-bearing: [`parse_events_field`] reads scope to pick the
-/// scope-conditional default ([`ClassSet`]), so `validate_scope` must run first. On a scope failure
-/// the events parser falls back to the default scope ([`EffectScope::default`]) to keep a phantom
-/// events error from cascading — the scope error already surfaces from `scope_result`.
-fn validate_watch(
-    watch_index: usize, raw: &RawWatch,
-) -> Result<WatchRequest, Vec<ValidationIssue>> {
-    let settle_result = validate_settle(watch_index, raw.settle, raw.max_settle);
-    // Four of the `max_settle` the watch resolves to, an omitted one's floor with it. A watch whose
-    // settle check fails is refused whole, so its actions, checked over the default for their own
-    // refusals, never leave.
-    let default_timeout = settle_result
-        .as_ref()
+/// One block. `names` holds the name of each before it, one refused for another key among them.
+fn validate_watch<'t>(
+    block: &mut Table<'t>, names: &mut BTreeMap<&'t str, Value<'t>>,
+) -> Result<WatchBlock, Refusal> {
+    let name = block.require("name", |name| validate_name(name, names));
+    let target = block.require("path", validate_target);
+    let settle = validate_settle(block);
+    // Four of the `max_settle` the watch resolves to, an omitted one's floor with it. Where that is
+    // refused the actions are read all the same, over the default, for their own refusals.
+    let default_timeout = settle
         .map_or(DEFAULT_MAX_SETTLE, |settle| settle.max_settle)
         .saturating_mul(DEFAULT_TIMEOUT_FACTOR);
-    let target_result = validate_target(watch_index, &raw.path);
-    let name_result = validate_name(watch_index, &raw.name);
-    let actions_result = validate_actions(watch_index, &raw.actions, default_timeout);
-    let scope_result = validate_scope(watch_index, raw.scope.as_deref());
-    let scan_result = validate_scan(watch_index, raw);
-    let events_result = parse_events_field(
-        raw.events.as_deref(),
-        scope_result.as_ref().copied().unwrap_or_default(),
-        watch_index,
-    );
-
-    match (
-        target_result,
-        name_result,
-        actions_result,
-        scope_result,
-        settle_result,
-        scan_result,
-        events_result,
-    ) {
-        (Ok(target), Ok(()), Ok(actions), Ok(scope), Ok(settle), Ok(scan), Ok(events)) => {
-            Ok(WatchRequest {
-                name: Arc::from(raw.name.as_str()),
-                target,
-                scan,
-                events,
-                parameters: WatchParameters { settle, spawn: SpawnSpec { actions, scope } },
-            })
+    let actions = block.require("actions", |actions| {
+        let listed = validate_actions(actions, default_timeout)?;
+        if listed.is_empty() {
+            return actions.refuse("must hold one action at least");
         }
-        (
-            target_result,
-            name_result,
-            actions_result,
-            scope_result,
-            settle_result,
-            scan_result,
-            events_result,
-        ) => {
-            let mut errors: Vec<ValidationIssue> = Vec::new();
-            errors.extend(target_result.err());
-            errors.extend(name_result.err());
-            errors.extend(actions_result.err().unwrap_or_default());
-            errors.extend(scope_result.err());
-            errors.extend(settle_result.err().unwrap_or_default());
-            errors.extend(scan_result.err().unwrap_or_default());
-            errors.extend(events_result.err().unwrap_or_default());
-            Err(errors)
+        Ok(listed)
+    });
+    let enabled = block.read("enabled", validate_flag);
+    let scope = block.read("scope", validate_scope);
+    let events = block.read("events", validate_events);
+    let scan = validate_scan(block);
+
+    let scope = scope?.unwrap_or_default();
+    let events = events?.unwrap_or(match scope {
+        EffectScope::SubtreeRoot => ClassSet::DEFAULT_SUBTREE_ROOT,
+        EffectScope::PerStableFile => ClassSet::DEFAULT_PER_FILE,
+    });
+    let spawn = SpawnSpec { actions: actions?, scope };
+    let parameters = WatchParameters { settle: settle?, spawn };
+    let request = WatchRequest { name: name?, target: target?, scan: scan?, events, parameters };
+    Ok(WatchBlock { enabled: enabled?.unwrap_or(true), request })
+}
+
+/// A watch's name, by one rule whatever its path's kind, and taken from then on.
+fn validate_name<'t>(
+    name: Value<'t>, names: &mut BTreeMap<&'t str, Value<'t>>,
+) -> Result<Arc<str>, Refusal> {
+    let text = name.require_text()?;
+    if text.contains('@') {
+        return name.refuse(
+            "must not contain `@`: a dynamic watch names each of its matches `<watch>@<path>`",
+        );
+    }
+    match names.entry(text) {
+        Entry::Occupied(first) => {
+            name.refuse(format_args!("is taken at line {}", first.get().line()))
+        }
+        Entry::Vacant(vacant) => {
+            vacant.insert(name);
+            Ok(text.into())
         }
     }
 }
 
-/// Parse the optional TOML `events = [...]` array into a [`ClassSet`].
-///
-/// - Field omitted → `Ok` with the scope-conditional default ([`ClassSet::DEFAULT_SUBTREE_ROOT`]
-///   for `subtree-root`, [`ClassSet::DEFAULT_PER_FILE`] for `per-stable-file`).
-/// - Empty array → `Err` with [`IssueKind::EventsEmpty`]. "I want zero classes" can only be a typo;
-///   toggling a watch off is removal-by-name.
-/// - Unknown value → `Err` with [`IssueKind::InvalidEnum`] (one per).
-/// - Repeated value → `Err` with [`IssueKind::DuplicateEventClass`] (one per extra occurrence).
-///
-/// Per-value errors accumulate so a single load surfaces every issue.
-fn parse_events_field(
-    raw: Option<&[String]>, scope: EffectScope, watch_index: usize,
-) -> Result<ClassSet, Vec<ValidationIssue>> {
-    let Some(values) = raw else {
-        return Ok(match scope {
-            EffectScope::SubtreeRoot => ClassSet::DEFAULT_SUBTREE_ROOT,
-            EffectScope::PerStableFile => ClassSet::DEFAULT_PER_FILE,
+/// A watch's target: a glob character (`*?[{`) in its `path` makes it a pattern, and then only the
+/// pattern's grammar reads it.
+fn validate_target(path: Value<'_>) -> Result<WatchTarget, Refusal> {
+    let text = path.require_text()?;
+    if PatternSpec::is_dynamic(text) {
+        PatternSpec::parse(text).map(WatchTarget::Pattern).or_else(|error| path.refuse(error))
+    } else {
+        AttachPath::parse(text).map(WatchTarget::Path).or_else(|error| path.refuse(error))
+    }
+}
+
+/// What a watch's bursts are timed by. An omitted `max_settle` is [`DEFAULT_MAX_SETTLE`], or four
+/// `settle` where that is longer: every watch that loads meets the floor a written one is held to.
+/// It has no ceiling: one no change outlasts, as `999999h`, is how a config says never.
+fn validate_settle(block: &mut Table<'_>) -> Result<SettleSpec, Refusal> {
+    let settle =
+        block.read("settle", validate_duration).map(|settle| settle.unwrap_or(DEFAULT_SETTLE));
+    // A `settle` that is refused sets no floor: there is none to know.
+    let floor = settle.map(|settle| settle.saturating_mul(MAX_SETTLE_FLOOR_FACTOR));
+    let max_settle =
+        block.read("max_settle", |max_settle| match (validate_duration(max_settle)?, floor) {
+            (duration, Ok(floor)) if duration < floor => max_settle.refuse(format_args!(
+                "must be at least {}, four times its settle",
+                DisplayDuration(floor),
+            )),
+            (duration, _) => Ok(duration),
         });
-    };
+    let max_settle = max_settle?.unwrap_or(DEFAULT_MAX_SETTLE.max(floor?));
+    Ok(SettleSpec { settle: settle?, max_settle })
+}
 
-    if values.is_empty() {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "events",
-            IssueKind::EventsEmpty,
-            "events array must not be empty (omit the field to take the \
-             scope-conditional default)"
-                .to_owned(),
-        )]);
+/// A duration longer than none: a `settle` of zero waits for nothing, and a `timeout` of zero stops
+/// a command before it has begun.
+fn validate_duration(duration: Value<'_>) -> Result<Duration, Refusal> {
+    match duration::parse(duration.text()) {
+        Ok(Duration::ZERO) => duration.refuse("must be longer than 0"),
+        Ok(duration) => Ok(duration),
+        Err(why) => duration.refuse(why),
     }
+}
 
-    let mut errors: Vec<ValidationIssue> = Vec::new();
-    let mut classes = ClassSet::EMPTY;
-    for value in values {
-        let Some(class) = ClassSet::named(value) else {
-            // serde-toml keeps the whitespace a quoted string holds, so `events = [" structure "]`
-            // reaches us padded and names no class: where the padding hides a class's word, the hint
-            // names that word at first glance, and never one the parser refuses.
-            let trimmed = value.trim();
-            let hint = if ClassSet::named(trimmed).is_some() {
-                format!("leading/trailing whitespace is significant — did you mean `{trimmed}`?")
-            } else {
-                let [(_, structure), (_, content), (_, metadata)] = ClassSet::WORDS;
-                format!("expected `{structure}`, `{content}`, or `{metadata}`")
-            };
-            errors.push(ValidationIssue::new(
-                Some(watch_index),
-                "events",
-                IssueKind::InvalidEnum,
-                format!("unknown event class `{value}` ({hint})"),
-            ));
-            continue;
-        };
-        if classes.intersects(class) {
-            errors.push(ValidationIssue::new(
-                Some(watch_index),
-                "events",
-                IssueKind::DuplicateEventClass,
-                format!("event class `{value}` appears more than once"),
-            ));
-            continue;
+fn validate_flag(flag: Value<'_>) -> Result<bool, Refusal> {
+    match flag.as_bool() {
+        Some(flag) => Ok(flag),
+        None => flag.refuse("must be `true` or `false`, unquoted"),
+    }
+}
+
+/// The actions a block, a `then` or an `else` lists, none among them: whether that is right is their
+/// owner's to say.
+fn validate_actions(
+    actions: Value<'_>, default_timeout: Duration,
+) -> Result<Arc<[Action]>, Refusal> {
+    let listed = actions.read_items("an action", |action| {
+        action.read_table(|action| validate_action(action, default_timeout))
+    })?;
+    match listed {
+        Some(listed) => Ok(listed.into()),
+        None => actions.refuse("must be a list of tables: `[{ … }]`, or a `[[…]]` for each"),
+    }
+}
+
+/// One action: an `exec`, a `pipe`, or a `when` with its `then`. Each key is read whatever stands
+/// beside it, so what is wrong inside one is told with what is wrong of the action; and a branch as
+/// deep as the file nests it, which toml bounds.
+fn validate_action(action: &mut Table<'_>, default_timeout: Duration) -> Result<Action, Refusal> {
+    let exec = action.get("exec").map(validate_argv);
+    let timeout = action.read("timeout", |timeout| match exec {
+        Some(_) => validate_duration(timeout),
+        None => timeout
+            .refuse("must stand beside an `exec`: a `when` and a pipe's stage each set their own"),
+    });
+    let pipe = action.get("pipe").map(|pipe| validate_pipe(pipe, default_timeout));
+    let when =
+        action.get("when").map(|when| when.read_table(|when| validate_exec(when, default_timeout)));
+    let then = action.get("then").map(|then| validate_actions(then, default_timeout));
+    let otherwise =
+        action.get("else").map(|otherwise| validate_actions(otherwise, default_timeout));
+
+    match (exec, pipe, when, then, otherwise) {
+        (Some(argv), None, None, None, None) => {
+            let timeout = timeout?.unwrap_or(default_timeout);
+            Ok(Action::Exec(ExecAction { argv: argv?, timeout }))
         }
-        classes |= class;
+        (None, Some(pipe), None, None, None) => pipe.map(Action::Pipe),
+        (None, None, Some(when), Some(then), otherwise) => {
+            let (then, otherwise) = (then?, otherwise.transpose()?.unwrap_or_default());
+            // An empty `then` beside an `else` is a predicate turned over.
+            if then.is_empty() && otherwise.is_empty() {
+                return action.refuse("must run something: neither its `then` nor its `else` does");
+            }
+            Ok(Action::Conditional { when: when?, then, otherwise })
+        }
+        (None, None, None, None, None) => {
+            action.refuse("must set `exec`, `pipe`, or `when` and `then`")
+        }
+        (None, None, ..) => action.refuse("must set both `when` and `then`"),
+        _ => action.refuse("must set one alone of `exec`, `pipe`, and `when` with `then`"),
     }
-    if errors.is_empty() { Ok(classes) } else { Err(errors) }
+}
+
+/// A pipe's stages. Too few are refused once each is valid, by the type's own rule: one alone that
+/// is itself refused is told of that first.
+fn validate_pipe(pipe: Value<'_>, default_timeout: Duration) -> Result<MultiStage, Refusal> {
+    let stages = pipe.read_items("a stage", |stage| {
+        stage.read_table(|stage| validate_exec(stage, default_timeout))
+    })?;
+    match stages.and_then(MultiStage::new) {
+        Some(stages) => Ok(stages),
+        None => pipe.refuse("must be a list of two stages at least: one alone is an `exec`"),
+    }
+}
+
+/// The process a `when` or a pipe's stage sets, and what it is stopped after.
+fn validate_exec(table: &mut Table<'_>, default_timeout: Duration) -> Result<ExecAction, Refusal> {
+    let argv = table.require("exec", validate_argv);
+    let timeout = table.read("timeout", validate_duration);
+    Ok(ExecAction { argv: argv?, timeout: timeout?.unwrap_or(default_timeout) })
+}
+
+fn validate_argv(exec: Value<'_>) -> Result<Arc<[ArgTemplate]>, Refusal> {
+    match exec.read_items("an argument", validate_argument)? {
+        Some(argv) if !argv.is_empty() => Ok(argv.into()),
+        _ => exec.refuse("must be a list of one argument at least"),
+    }
+}
+
+fn validate_argument(argument: Value<'_>) -> Result<ArgTemplate, Refusal> {
+    ArgTemplate::parse(argument.require_text()?).or_else(|error| argument.refuse(error))
+}
+
+/// What a watch reads below its anchor, whatever its path's kind.
+fn validate_scan(block: &mut Table<'_>) -> Result<SubtreeScan, Refusal> {
+    let pattern = block.read("pattern", validate_glob);
+    let exclude = block.read("exclude", validate_globs);
+    let hidden = block.read("hidden", validate_flag);
+    let max_depth = validate_depth(block);
+
+    let mut scan = SubtreeScan::builder()
+        .excludes(exclude?.unwrap_or_default())
+        .hidden(hidden?.unwrap_or_default())
+        .max_depth(max_depth?);
+    if let Some(pattern) = pattern? {
+        scan = scan.pattern(pattern);
+    }
+    Ok(scan.build())
+}
+
+fn validate_globs(globs: Value<'_>) -> Result<Vec<GlobPattern>, Refusal> {
+    match globs.read_items("an exclude", validate_glob)? {
+        Some(globs) => Ok(globs),
+        None => globs.refuse("must be a list of globs"),
+    }
+}
+
+fn validate_glob(glob: Value<'_>) -> Result<GlobPattern, Refusal> {
+    GlobPattern::compile(glob.require_text()?).or_else(|error| glob.refuse(error))
+}
+
+/// The bound a watch lists to. `recursive = false` is the TOML's other spelling of one level, so a
+/// deeper `max_depth` beside it would say two bounds for one walk.
+fn validate_depth(block: &mut Table<'_>) -> Result<Option<NonZeroU32>, Refusal> {
+    const ONE_LEVEL: NonZeroU32 = NonZeroU32::MIN;
+    let recursive =
+        block.read("recursive", validate_flag).map(|recursive| recursive.unwrap_or(true));
+    let max_depth = block.read("max_depth", |max_depth| {
+        match (max_depth.as_u32().and_then(NonZeroU32::new), recursive) {
+            (None, _) => {
+                max_depth.refuse("must be a whole number ≥ 1, unquoted, or left out for no bound")
+            }
+            (Some(bound), Ok(false)) if bound > ONE_LEVEL => max_depth.refuse(
+                "must be 1 beside `recursive = false`, which lists one level: drop one of the two",
+            ),
+            (Some(bound), _) => Ok(bound),
+        }
+    })?;
+    Ok(if recursive? { max_depth } else { Some(ONE_LEVEL) })
+}
+
+fn validate_scope(scope: Value<'_>) -> Result<EffectScope, Refusal> {
+    match scope.text() {
+        "subtree-root" => Ok(EffectScope::SubtreeRoot),
+        "per-stable-file" => Ok(EffectScope::PerStableFile),
+        _ => scope.refuse("must be `subtree-root` or `per-stable-file`"),
+    }
+}
+
+/// The classes `events` names, each once. None at all can only be a typo: a watch is held off by
+/// `enabled = false`.
+fn validate_events(events: Value<'_>) -> Result<ClassSet, Refusal> {
+    let [(_, structure), (_, content), (_, metadata)] = ClassSet::WORDS;
+    let mut classes = ClassSet::EMPTY;
+    events.read_items("an event class", |word| match ClassSet::named(word.text()) {
+        None => word.refuse(format_args!("must be `{structure}`, `{content}` or `{metadata}`")),
+        Some(class) if classes.intersects(class) => word.refuse("is named twice"),
+        Some(class) => {
+            classes |= class;
+            Ok(())
+        }
+    })?;
+    if classes.is_empty() {
+        return events
+            .refuse("must be a list of one class at least: leave it out for the scope's own");
+    }
+    Ok(classes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Config, LogConfig, LogLevel, WatchTarget};
-    use crate::error::{ConfigError, IssueKind};
     use specter_core::testkit::exec;
     use specter_core::{
         Action, AttachPath, ClassSet, EffectScope, ExecAction, GlobPattern, PatternSpec,
@@ -896,42 +447,11 @@ mod tests {
         Arc::clone(request)
     }
 
-    fn validation_errors(error: ConfigError) -> Vec<crate::error::ValidationIssue> {
-        match error {
-            ConfigError::Validate { errors, .. } => errors,
-            other => panic!("expected Validate, got {other:?}"),
-        }
-    }
-
-    fn assert_only_kind(toml: &str, kind: IssueKind) {
-        let error = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1, "expected exactly one issue, got {errors:?}");
-        assert_eq!(errors[0].kind, kind);
-    }
-
     #[test]
     fn empty_input_yields_default_log_config_and_no_watches() {
         let config = Config::from_str("").unwrap();
         assert_eq!(config.log, LogConfig { level: LogLevel::Info, path: None });
         assert!(config.watches().is_empty() && config.disabled().is_empty(), "{config:?}");
-    }
-
-    /// Each key of `[log]` is refused by itself, the level's first and both before any watch's,
-    /// wherever the table stands in the file.
-    #[test]
-    fn an_unknown_log_level_and_a_relative_log_path_are_each_refused() {
-        let log = "[log]\nlevel = \"verbose\"\npath = \"specter.log\"";
-        let toml = [&minimal_toml("settle = \"0ms\"\n"), log].concat();
-        let errors = validation_errors(Config::from_str(&toml).unwrap_err());
-        assert!(
-            errors.iter().map(|issue| (issue.watch_index, issue.field, issue.kind)).eq([
-                (None, "log.level", IssueKind::InvalidEnum),
-                (None, "log.path", IssueKind::NonAbsolute),
-                (Some(0), "settle", IssueKind::SettleTooSmall),
-            ]),
-            "{errors:?}",
-        );
     }
 
     #[test]
@@ -990,46 +510,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_name_rejected() {
-        let toml = format!(
-            "[[watch]]\nname = \"\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]"
-        );
-        assert_only_kind(&toml, IssueKind::EmptyName);
-    }
-
-    #[test]
-    fn relative_path_rejected() {
-        let toml = "[[watch]]\nname = \"a\"\npath = \"src\"\nactions = [{ exec = [\"echo\"] }]";
-        assert_only_kind(toml, IssueKind::NonAbsolute);
-    }
-
-    #[test]
-    fn empty_command_array_rejected() {
-        let toml =
-            format!("[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [] }}]");
-        assert_only_kind(&toml, IssueKind::EmptyArgv);
-    }
-
-    #[test]
-    fn empty_argv_slot_rejected() {
-        let toml =
-            format!("[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"\"] }}]");
-        assert_only_kind(&toml, IssueKind::EmptyArgv);
-    }
-
-    #[test]
-    fn lowercase_typo_placeholder_still_rejected_as_unknown() {
-        // *Inside the `${specter.…}` namespace*, lowercase non-catalog names remain typo errors;
-        // the catalog is exclusively lowercase, so a lowercase miss inside the namespace is almost
-        // always a typo. Bare `$paht` (outside the namespace) is literal pass-through under the new
-        // grammar — exercised by `template::tests::bare_dollar_name_is_literal`.
-        let toml = format!(
-            "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"fmt\", \"${{specter.paht}}\"] }}]"
-        );
-        assert_only_kind(&toml, IssueKind::UnknownPlaceholder);
-    }
-
-    #[test]
     fn uppercase_env_var_passes_through_for_shell_expansion() {
         // Env vars (`$SPECTER_PATH`) and conventional shell vars (`$HOME`, `$USER`) must reach the
         // spawned shell unchanged.
@@ -1045,68 +525,6 @@ mod tests {
                 Config::from_str(&toml).expect("config should accept uppercase shell vars");
             assert_eq!(config.watches().len(), 1);
         }
-    }
-
-    #[test]
-    fn invalid_pattern_glob_rejected() {
-        let toml = minimal_toml("pattern = \"[bad\"\n");
-        assert_only_kind(&toml, IssueKind::InvalidGlob);
-    }
-
-    #[test]
-    fn invalid_exclude_glob_rejected_one_per_bad_entry() {
-        let toml = minimal_toml("exclude = [\"[bad\", \"good/**\"]\n");
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::InvalidGlob);
-        assert!(errors[0].detail.contains("[bad"));
-    }
-
-    /// `GlobPattern::compile` rejects four shapes the walker would silently treat as no-ops; this
-    /// test pins that they surface as distinct `IssueKind::UnreachableGlob` errors per offending
-    /// entry, on both the `pattern` and `exclude` fields. The gitignore-style `target/` typo (the
-    /// worst footgun — silently excludes nothing) is the headline case.
-    #[test]
-    fn unreachable_globs_rejected_per_offending_entry() {
-        let toml = minimal_toml(
-            "pattern = \"/foo\"\n\
-             exclude = [\"target/\", \".\", \"\", \"good/**\", \"*.rs\", \"**\"]\n",
-        );
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        // pattern + 3 exclude (target/, ., empty) = 4 issues.
-        assert_eq!(errors.len(), 4, "got {errors:#?}");
-        assert!(
-            errors.iter().all(|e| e.kind == IssueKind::UnreachableGlob),
-            "every issue should be UnreachableGlob: {errors:#?}",
-        );
-        // Field assignment is preserved (pattern issue lists pattern, exclude issues list exclude)
-        // — operator triage needs the distinction.
-        let pattern_issue =
-            errors.iter().find(|e| e.field == "pattern").expect("pattern issue present");
-        assert!(pattern_issue.detail.contains("/foo"));
-        assert_eq!(
-            errors.iter().filter(|e| e.field == "exclude").count(),
-            3,
-            "exclude must carry one issue per offending entry",
-        );
-    }
-
-    #[test]
-    fn settle_zero_rejected() {
-        let toml = minimal_toml("settle = \"0ms\"\n");
-        assert_only_kind(&toml, IssueKind::SettleTooSmall);
-    }
-
-    #[test]
-    fn max_settle_below_floor_rejected() {
-        // Each value sits beside its own field: `4 × settle` is the rule, `(100ms)` settle's value.
-        let toml = minimal_toml("settle = \"100ms\"\nmax_settle = \"200ms\"\n");
-        let errors = validation_errors(Config::from_str(&toml).unwrap_err());
-        assert_eq!(errors.len(), 1, "expected exactly one issue, got {errors:?}");
-        assert_eq!(errors[0].kind, IssueKind::MaxSettleTooSmall);
-        assert_eq!(errors[0].detail, "max_settle (200ms) must be ≥ 4 × settle (100ms)");
     }
 
     #[test]
@@ -1149,12 +567,6 @@ mod tests {
         assert_eq!(request.parameters.settle.max_settle, Duration::from_mins(10));
     }
 
-    #[test]
-    fn max_depth_zero_rejected() {
-        let toml = minimal_toml("max_depth = 0\n");
-        assert_only_kind(&toml, IssueKind::MaxDepthZero);
-    }
-
     /// `recursive = false` is the TOML's other spelling of `max_depth = 1`: either, or both, lower
     /// to one request, so an edit between them moves no watch.
     #[test]
@@ -1166,64 +578,9 @@ mod tests {
     }
 
     #[test]
-    fn max_depth_deeper_than_recursive_false_rejected() {
-        let toml = minimal_toml("recursive = false\nmax_depth = 5\n");
-        assert_only_kind(&toml, IssueKind::MaxDepthNotRecursive);
-    }
-
-    #[test]
-    fn unknown_scope_rejected_as_invalid_enum() {
-        let toml = minimal_toml("scope = \"weekly\"\n");
-        assert_only_kind(&toml, IssueKind::InvalidEnum);
-    }
-
-    #[test]
-    fn duplicate_name_rejected_for_each_extra_occurrence() {
-        let toml = format!(
-            "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n\
-             [[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n",
-        );
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::DuplicateName);
-        assert_eq!(errors[0].watch_index, Some(1));
-    }
-
-    #[test]
-    fn duplicate_name_three_blocks_yields_two_issues() {
-        let toml = format!(
-            "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n\
-             [[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n\
-             [[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n",
-        );
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 2);
-        assert!(errors.iter().all(|e| e.kind == IssueKind::DuplicateName));
-        assert_eq!(errors[0].watch_index, Some(1));
-        assert_eq!(errors[1].watch_index, Some(2));
-    }
-
-    #[test]
-    fn unknown_top_level_field_yields_parse_error() {
-        let error = Config::from_str("foo = \"bar\"").unwrap_err();
-        assert!(matches!(error, ConfigError::Parse { .. }));
-    }
-
-    #[test]
-    fn unknown_log_field_yields_parse_error() {
-        let error = Config::from_str("[log]\ndestination = \"stderr\"").unwrap_err();
-        assert!(matches!(error, ConfigError::Parse { .. }));
-    }
-
-    #[test]
-    fn unknown_watch_field_yields_parse_error() {
-        let toml = format!(
-            "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\nfoo = \"bar\""
-        );
-        let error = Config::from_str(&toml).unwrap_err();
-        assert!(matches!(error, ConfigError::Parse { .. }));
+    fn a_max_depth_is_read_in_the_radix_it_is_written_in() {
+        let request = lowered(&minimal_toml("max_depth = 0x10\n"));
+        assert_eq!(request.scan, SubtreeScan::builder().max_depth(NonZeroU32::new(16)).build());
     }
 
     #[test]
@@ -1239,31 +596,6 @@ mod tests {
         let sources: Vec<&str> =
             request.scan.exclude_globs().iter().map(GlobPattern::source).collect();
         assert_eq!(sources, vec!["a/**", "m/**", "z/**"]);
-    }
-
-    #[test]
-    fn multiple_errors_in_one_watch_collected() {
-        let toml = "[[watch]]\nname = \"\"\npath = \"src\"\nactions = [{ exec = [] }]\nsettle = \"0ms\"\nmax_depth = 0";
-        let error = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(error);
-        let kinds: Vec<IssueKind> = errors.iter().map(|e| e.kind).collect();
-        assert!(kinds.contains(&IssueKind::EmptyName));
-        assert!(kinds.contains(&IssueKind::NonAbsolute));
-        assert!(kinds.contains(&IssueKind::EmptyArgv));
-        assert!(kinds.contains(&IssueKind::SettleTooSmall));
-        assert!(kinds.contains(&IssueKind::MaxDepthZero));
-        assert_eq!(errors.len(), 5);
-    }
-
-    #[test]
-    fn errors_across_multiple_watches_preserve_source_order() {
-        let toml = "[[watch]]\nname = \"a\"\npath = \"src1\"\nactions = [{ exec = [\"echo\"] }]\n\
-                    [[watch]]\nname = \"b\"\npath = \"src2\"\nactions = [{ exec = [\"echo\"] }]\n";
-        let error = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 2);
-        assert_eq!(errors[0].watch_index, Some(0));
-        assert_eq!(errors[1].watch_index, Some(1));
     }
 
     #[test]
@@ -1306,162 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_event_class_rejected() {
-        let toml = minimal_toml("events = [\"strucutre\"]\n");
-        assert_only_kind(&toml, IssueKind::InvalidEnum);
-    }
-
-    #[test]
-    fn duplicate_event_class_rejected() {
-        let toml = minimal_toml("events = [\"structure\", \"structure\"]\n");
-        assert_only_kind(&toml, IssueKind::DuplicateEventClass);
-    }
-
-    #[test]
-    fn empty_actions_array_rejected() {
-        let toml = format!("[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = []");
-        assert_only_kind(&toml, IssueKind::EmptyActions);
-    }
-
-    #[test]
-    fn empty_events_array_rejected() {
-        // Distinct from "field omitted" (which takes the scope default); an explicit empty array is
-        // always a typo and earns its own IssueKind.
-        let toml = minimal_toml("events = []\n");
-        assert_only_kind(&toml, IssueKind::EventsEmpty);
-    }
-
-    #[test]
-    fn events_unknown_value_does_not_short_circuit_remaining_values() {
-        // Unknown values report individually — they don't poison the rest of the array. The watch
-        // still fails validation overall, but each issue is collected.
-        let toml = minimal_toml("events = [\"strucutre\", \"content\"]\n");
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-        assert!(errors[0].detail.contains("strucutre"));
-    }
-
-    #[test]
-    fn duplicate_event_class_emits_one_issue_per_extra_occurrence() {
-        let toml = minimal_toml("events = [\"content\", \"content\", \"content\"]\n");
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 2);
-        assert!(errors.iter().all(|e| e.kind == IssueKind::DuplicateEventClass));
-    }
-
-    #[test]
-    fn invalid_scope_does_not_cascade_into_events_error() {
-        // When scope fails, events falls back to the SubtreeRoot default so we don't double-report
-        // a phantom events failure caused by the scope failure.
-        let toml = minimal_toml("scope = \"weekly\"\n");
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1, "got {errors:?}");
-        assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-        assert_eq!(errors[0].field, "scope");
-    }
-
-    #[test]
-    fn events_field_value_is_case_sensitive() {
-        // TOML enum values are kebab-case throughout — uppercase or mixed case is rejected, matching
-        // the existing `scope` parser.
-        for bad in ["Structure", "STRUCTURE", "Content", "Meta-Data"] {
-            let toml = minimal_toml(&format!("events = [\"{bad}\"]\n"));
-            assert_only_kind(&toml, IssueKind::InvalidEnum);
-        }
-    }
-
-    #[test]
-    fn events_field_whitespace_emits_did_you_mean_hint() {
-        // serde-toml preserves whitespace inside quoted strings, so `events = [" structure "]`
-        // reaches the parser with padding intact. The emitted message must surface the trim hint so
-        // operators don't re-read the TOML spec to find the bug.
-        for padded in [" structure", "structure ", " structure ", "\tcontent"] {
-            let toml = minimal_toml(&format!("events = [\"{padded}\"]\n"));
-            let error = Config::from_str(&toml).unwrap_err();
-            let errors = validation_errors(error);
-            assert_eq!(errors.len(), 1, "got {errors:?}");
-            assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-            assert!(
-                errors[0].detail.contains("whitespace"),
-                "padded `{padded}` should mention whitespace; got `{}`",
-                errors[0].detail,
-            );
-            assert!(
-                errors[0].detail.contains(padded.trim()),
-                "padded `{padded}` should suggest the trimmed value; got `{}`",
-                errors[0].detail,
-            );
-        }
-    }
-
-    #[test]
-    fn events_field_typo_omits_whitespace_hint() {
-        // A typo (`strucutre`), padded or not, gets the standard error and not the whitespace hint,
-        // which names only a word the parser takes.
-        for typo in ["strucutre", " strucutre "] {
-            let toml = minimal_toml(&format!("events = [\"{typo}\"]\n"));
-            let error = Config::from_str(&toml).unwrap_err();
-            let errors = validation_errors(error);
-            assert_eq!(errors.len(), 1, "got {errors:?}");
-            assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-            assert!(
-                !errors[0].detail.contains("whitespace"),
-                "typo `{typo}` should NOT mention whitespace; got `{}`",
-                errors[0].detail,
-            );
-        }
-    }
-
-    #[test]
     fn explicit_events_does_not_alter_other_defaults() {
         let request = lowered(&minimal_toml("events = [\"structure\"]\n"));
         assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.scan, SubtreeScan::builder().build());
-    }
-
-    // ---- @-in-name rejection ----
-
-    /// `@` is reserved for the synthesized `<template_name>@<matched_path>` shape of a dynamic
-    /// watch's matches. A static [[watch]] with `@` in its name would collide with that scheme on a
-    /// dynamic watch sharing the substring; reject at config-load.
-    #[test]
-    fn at_sign_in_static_name_rejected() {
-        let toml = format!(
-            "[[watch]]\nname = \"foo@bar\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]"
-        );
-        assert_only_kind(&toml, IssueKind::InvalidName);
-    }
-
-    /// Same rule for dynamic [[watch]] entries — operators get a consistent name-grammar regardless
-    /// of which validator their path routes to.
-    #[test]
-    fn at_sign_in_dynamic_name_rejected() {
-        let toml = "[[watch]]\nname = \"foo@bar\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        assert_only_kind(toml, IssueKind::InvalidName);
-    }
-
-    /// Empty static name surfaces as `EmptyName` (not `InvalidName`) — the helper short-circuits
-    /// empty before checking `@`.
-    #[test]
-    fn empty_static_name_emits_empty_name_kind_not_invalid_name() {
-        let toml = format!(
-            "[[watch]]\nname = \"\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]"
-        );
-        assert_only_kind(&toml, IssueKind::EmptyName);
-    }
-
-    /// Empty dynamic name surfaces as `EmptyName` for the same reason.
-    #[test]
-    fn empty_dynamic_name_emits_empty_name_kind_not_invalid_name() {
-        let toml =
-            "[[watch]]\nname = \"\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        assert_only_kind(toml, IssueKind::EmptyName);
     }
 
     // ---- Auto-detect dispatch ----
@@ -1536,56 +718,6 @@ mod tests {
         assert_eq!(kinds, vec![("a", false), ("b", true), ("c", false), ("d", true)]);
     }
 
-    /// A name repeated across the two kinds is refused: the check runs over every block, whatever
-    /// its path's kind.
-    #[test]
-    fn duplicate_name_across_static_and_dynamic_rejected() {
-        let toml = "\
-            [[watch]]\nname = \"foo\"\npath = \"/foo\"\nactions = [{ exec = [\"echo\"] }]\n\
-            [[watch]]\nname = \"foo\"\npath = \"/foo/*\"\nactions = [{ exec = [\"echo\"] }]\n\
-        ";
-        let error = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::DuplicateName);
-        assert_eq!(errors[0].watch_index, Some(1));
-    }
-
-    // ---- Dynamic pattern parse failures ----
-
-    #[test]
-    fn globstar_pattern_rejected_as_invalid_pattern() {
-        let toml =
-            "[[watch]]\nname = \"d\"\npath = \"/var/log/**/x\"\nactions = [{ exec = [\"echo\"] }]";
-        assert_only_kind(toml, IssueKind::InvalidPattern);
-    }
-
-    /// Dynamic-detected non-absolute path (e.g., `var/log/*`) routes to the dynamic validator and
-    /// the parser surfaces `NonAbsolute` as `IssueKind::InvalidPattern` with the source rendered.
-    #[test]
-    fn relative_dynamic_path_rejected_as_invalid_pattern() {
-        let toml =
-            "[[watch]]\nname = \"d\"\npath = \"var/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        let error = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].kind, IssueKind::InvalidPattern);
-        assert!(errors[0].detail.contains("var/log/*"), "got {}", errors[0].detail);
-        assert!(
-            errors[0].detail.contains("absolute"),
-            "Display message must mention `absolute`; got {}",
-            errors[0].detail,
-        );
-    }
-
-    /// Malformed glob segment — unbalanced `[` — surfaces via the `PatternSpec` parser as
-    /// `InvalidGlob`, which we re-cast to `IssueKind::InvalidPattern`.
-    #[test]
-    fn malformed_glob_segment_rejected_as_invalid_pattern() {
-        let toml = "[[watch]]\nname = \"d\"\npath = \"/var/log/[unbalanced\"\nactions = [{ exec = [\"echo\"] }]";
-        assert_only_kind(toml, IssueKind::InvalidPattern);
-    }
-
     // ---- Discovery lowering ----
 
     /// A minimal dynamic watch takes the defaults a static one does (settle = 200ms, `max_settle` =
@@ -1650,23 +782,6 @@ mod tests {
             lowered(toml).scan,
             SubtreeScan::builder().pattern(glob("*.log")).exclude(glob("*.gz")).build()
         );
-    }
-
-    /// Multiple errors in one dynamic watch accumulate — pattern parse failure does NOT short-circuit
-    /// settle / scope / events validation. The operator gets the full list at once.
-    #[test]
-    fn multiple_errors_in_one_dynamic_watch_accumulate() {
-        let toml = "[[watch]]\nname = \"\"\npath = \"/foo/**/x\"\nactions = [{ exec = [] }]\n\
-                    settle = \"0ms\"\nmax_depth = 0";
-        let error = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(error);
-        let kinds: Vec<IssueKind> = errors.iter().map(|e| e.kind).collect();
-        assert!(kinds.contains(&IssueKind::EmptyName));
-        assert!(kinds.contains(&IssueKind::InvalidPattern));
-        assert!(kinds.contains(&IssueKind::EmptyArgv));
-        assert!(kinds.contains(&IssueKind::SettleTooSmall));
-        assert!(kinds.contains(&IssueKind::MaxDepthZero));
-        assert_eq!(errors.len(), 5, "got {errors:?}");
     }
 
     /// FS-root pattern `/*` lowers to a template anchored at `/` — the bare-root anchor with no

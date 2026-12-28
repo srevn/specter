@@ -1,21 +1,20 @@
 //! The config end to end: each module loads a `Config` from TOML, inline or one of `fixtures/`, and
-//! pins what it parses or refuses.
+//! pins what it is read into, or what it is refused for.
 
 mod parse;
-mod validation;
+mod refusals;
 
-use specter_config::{Config, ConfigError, ValidationIssue};
+use specter_config::Config;
 use specter_core::WatchRequest;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
-/// What `fixtures/<name>` loads to: its text, parsed as the daemon parses its config file's.
-fn load(name: &str) -> Result<Config, ConfigError> {
+/// The config `fixtures/<name>` holds.
+fn load(name: &str) -> Config {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/config/fixtures").join(name);
-    let text = fs::read_to_string(&path).expect("read the fixture");
-    Config::from_toml(&text, Some(&path))
+    fs::read_to_string(path).expect("read the fixture").parse().expect("a valid config")
 }
 
 /// The request the one `[[watch]]` of `toml` lowers to.
@@ -24,11 +23,4 @@ fn lowered(toml: &str) -> Arc<WatchRequest> {
     let requests: Vec<_> = config.watches().iter().collect();
     let [request] = requests[..] else { panic!("one block, enabled: {config:?}") };
     Arc::clone(request)
-}
-
-fn validation_errors(error: ConfigError) -> Vec<ValidationIssue> {
-    match error {
-        ConfigError::Validate { errors, .. } => errors,
-        other => panic!("expected Validate, got {other:?}"),
-    }
 }
