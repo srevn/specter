@@ -96,10 +96,10 @@ counted until they end.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds, the two on its config file among them.
 On macOS and FreeBSD each holds a file descriptor, and the share is what
-the open-file limit leaves them: past it a watch is refused
+the open-file limit leaves them: past it the next is refused
 ([what then goes unheard](configuration.md#events)), and `show`'s
-`unwatched` says which watch went without. On Linux the line says the
-count alone: the kernel's `max_user_watches` is the limit there.
+`unwatched` counts a watch's entries that went without. On Linux the line
+says the count alone: the kernel's `max_user_watches` is the limit there.
 
 `config` is the file the daemon loaded, and whether a change of it
 reloads: `(watched)`; `(waiting for <name> under <directory>)` while the
@@ -146,14 +146,14 @@ One watch in detail. Three outcomes:
 
 - `active` — the watch's block: its state and what it waits for
   ([States](#states)), anchor, scope, `settle`, `max_settle`, what the
-  watch wakes for and what holds no kernel watch (below), last-fired,
-  fire / suppress / absorb counters, how the last run ended (`last run
-  <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4 commands`), any
-  live `absorb` window, and the actions as it runs them. For a dynamic
-  watch the block says what its walk for matches is timed by (`settle`,
-  `max_settle`), which directories it looks in for matches hold no
-  kernel watch (`unwatched`), what each match runs (`minted settle`,
-  `minted max_settle`, `minted scope`, `minted events`, `minted
+  watch wakes for and which entries were refused a kernel watch (below),
+  last-fired, fire / suppress / absorb counters, how the last run ended
+  (`last run <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4
+  commands`), any live `absorb` window, and the actions as it runs them.
+  For a dynamic watch the block says what its walk for matches is timed by
+  (`settle`, `max_settle`), which directories it looks in for matches were
+  refused a kernel watch (`unwatched`), what each match runs (`minted
+  settle`, `minted max_settle`, `minted scope`, `minted events`, `minted
   program`), how many matches it holds (`minted live`), and while any of
   them is absorbing, how many and until when (`absorbing 2 of 3 matches,
   until <T> (persist)`). A match's own name shows the match, as any
@@ -444,7 +444,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `_missed` | warn | This reader fell behind and lost `count` lines, the first at the marker's time. |
 | `absorb_armed` | info | `absorb` armed a window: the next change (`consume_on_first`), or each change until the window ends (`persist_until`), is taken in without running the watch. |
 | `anchor_kind_mismatch` | error | A read found the watched path a file where the daemon held a directory, or the reverse: a daemon fault, recovered by reading the path afresh. Report it. |
-| `bound_not_as_read` | debug | A watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
+| `bound_not_as_read` | debug | A kernel watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
 | `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
 | `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
 | `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |
@@ -470,7 +470,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`anchor`), said once its commands have ended where they run, or the directory above it, where it hears its path come and go (`prefix`). |
 | `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
 | `watch_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
-| `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It starts again at a change in `prefix`, at a kernel watch newly taken on its own path for another watch, at an overflow, at `specter reload` or a SIGHUP, or when attached again. |
+| `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It waits in `prefix`: [`parked`](#states) says what resumes it. |
 | `watch_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. |
 | `watch_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 

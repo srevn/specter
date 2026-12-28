@@ -44,7 +44,7 @@ everything else has a default.
 | `scope`      | `subtree-root`       | `subtree-root` \| `per-stable-file`.               |
 | `events`     | (depends on scope)   | What wakes the watch — see below.                  |
 | `pattern`    | unset (match-all)    | Glob on a file's path below `path`: `*.c` matches at any depth. |
-| `exclude`    | `[]`                 | Globs to leave out, read the same way; a directory goes with all it holds. |
+| `exclude`    | `[]`                 | Globs to leave out, read the same way: `target` is the one directly in `path`, `**/target` any. A directory goes with all it holds. |
 | `hidden`     | `false`              | Scan dotfiles.                                     |
 | `recursive`  | `true`               | `false` lists one level, as `max_depth = 1`.       |
 | `max_depth`  | unbounded            | Levels listed; above 1 only with `recursive`.      |
@@ -79,12 +79,13 @@ directory it is in. Some things move a path and wake no watch:
   sits in it.
 
 The watch goes on reading `idle`, `pending` or `parked` until a change it
-still hears has it look at its path, until another watch finds the path, or
-a directory on the way, gone from its own tree, or until you ask: `specter
-reload`, or a SIGHUP, looks at every watched path again, and a watch runs
-on what changed there, by its own command too. The reload an edit of the
-config file brings does not look. Where a path is on a volume mounted at
-boot, start specter after it (systemd: `RequiresMountsFor=`).
+still hears has it look at its path, or until you ask: `specter reload`, or
+a SIGHUP, looks at every watched path again, and a watch runs on what
+changed there, by its own command too. The reload an edit of the config
+file brings does not look. One that reads `idle` or `pending` looks as well
+where another watch finds that path, or a directory on the way, gone from
+its own tree. Where a path is on a volume mounted at boot, start specter
+after it (systemd: `RequiresMountsFor=`).
 
 ### `scope`
 
@@ -139,11 +140,11 @@ counts; where the limit leaves no share, it says so at start and every
 watch parks. On FreeBSD a watch also keeps its volume busy: `disable` it
 before an unmount, or unmount by force. On Linux each is an inotify watch,
 bounded by the kernel's `fs.inotify.max_user_watches`, which every program
-of the same user spends; a file's names share one. A watch the kernel
-refuses at an entry of a tree is not asked again while the entry stays, but
-by `disable` and `enable`; one refused at a watch's own path, or at a
-directory on the way to it, is asked again at each change beside it. The
-daemon warns at its first refusal for want of a resource, once, and `show`'s
+of the same user spends; a file's names share one. A kernel watch refused
+at an entry of a tree is not asked for again while the entry stays, but by
+`disable` and `enable`; one refused at a watch's own path, or at a directory
+on the way to it, is asked for again at each change beside it. The daemon
+warns at its first refusal for want of a resource, once, and `show`'s
 `unwatched` counts the entries refused, watch by watch.
 
 **Past the limit.** Directories take their kernel watches before files.
@@ -193,11 +194,12 @@ memory mapping wakes the watch only when the last process holding the file
 lets it go: where a process a command left behind holds it past the
 command's exit, the watch runs again on its own command's write.
 
-**What no read sees.** On macOS, and on FreeBSD's ZFS, a mapped write
-never synced is never seen, nor, on FreeBSD's tmpfs, a hole punched in a
-file. On a volume whose times are coarser than a create (HFS+, FAT, some
-network mounts), an entry made in a directory just after the watch read
-it can go unseen until something else changes there.
+**What no read sees.** What a volume mounted inside the tree holds is
+neither heard nor read: give it a watch of its own. On macOS, and on
+FreeBSD's ZFS, a mapped write never synced is never seen, nor, on FreeBSD's
+tmpfs, a hole punched in a file. On a volume whose times are coarser than a
+create (HFS+, FAT, some network mounts), an entry made in a directory just
+after the watch read it can go unseen until something else changes there.
 
 ## When a watch runs
 
