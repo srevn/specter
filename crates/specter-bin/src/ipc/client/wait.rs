@@ -1,75 +1,54 @@
 //! `specter wait <name>` client handler.
 //!
-//! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
-//! daemon looks the name up as the connection subscribes, and a name nothing has, or whose block is
-//! off, fails the Subscribe at once (`ErrorCode::{UnknownWatch, Disabled}`), for it would stand in
-//! silence. It then reads streamed lines until one matches the requested `--kind` (or the deadline
-//! fires, or the stream ends without a match). The stream goes by the name, so a wait goes on across
-//! an edit that replaces the watch.
+//! Subscribes to the watch's stream by name, under the tags of the lines that may end it ([`tags`]),
+//! and reads until it returns at one, its deadline falls, or the stream ends. A name nothing has,
+//! or whose block is off, is refused as it subscribes (`ErrorCode::{UnknownWatch, Disabled}`), for
+//! it would stand in silence. The stream goes by the name, so a wait goes on across an edit that
+//! replaces the watch.
 //!
 //! # Exit codes
 //!
-//! - `0` — matched the requested kind. The matching event renders to stdout for the operator's
-//!   confirmation (one human line).
-//! - `1` — connect / subscribe failure (the daemon's structured refusal of the name among them), or
-//!   the stream ended without a match (daemon shutdown closed the conn, peer terminated mid-stream,
-//!   etc.).
-//! - `2` — precondition violated mid-wait: `--kind fire` observed the watch's own
-//!   [`Diagnostic::WatchDetached`] before the requested fire, and not as replaced. The watch is gone;
-//!   no fire is coming, an indefinite wait would hang for an event that will never arrive.
-//! - `124` — deadline elapsed (POSIX `timeout(1)` convention).
+//! - `0` — it returned, and printed the line it returned at.
+//! - `1` — the connect, the subscribe, a read or the print failed, the daemon's refusal of the name
+//!   among them, or the stream ended first.
+//! - `2` — `--kind fire`, and the watch's own [`Diagnostic::WatchDetached`] came first, not as
+//!   replaced: no fire is to come, and to wait on would be to wait for good.
+//! - `124` — the deadline fell (POSIX `timeout(1)`).
 //!
-//! # Deadline mechanics
+//! # The deadline
 //!
-//! `--timeout` is the *total* budget from handler entry to match. The deadline is captured once
-//! before subscribing (so the budget covers the connect / ack handshake too) and re-applied as the
-//! remaining time before every read. The connect-time 5s ack deadline is intentionally kept for the
-//! ack itself: if `--timeout < 5s` and the daemon hangs the ack, the user sees a "receive failed:
-//! …" message (a daemon problem) instead of the `124` "didn't fire in time" exit code — the two
-//! failure modes stay distinguishable.
+//! `--timeout` bounds the whole wait, from the handler's entry: before each read, what is left of
+//! it is what the read may take. The answer to the subscribe alone is read under the connect's own
+//! deadline, so that a daemon that does not answer is told as one ("receive failed: …") and not as
+//! a watch that did not fire.
 //!
-//! `Duration::ZERO` on `set_read_timeout` is implementation-defined on Linux (older glibc returned
-//! `EINVAL`; newer kernels treat it as non-blocking). The handler explicitly maps a zero / past-due
-//! remaining to exit `124` *before* the syscall, so the syscall never sees a zero argument.
-//!
-//! # Per-recv approximation
-//!
-//! `set_read_timeout(Some(remaining))` writes `SO_RCVTIMEO`, which the kernel applies per `recv(2)`
-//! syscall — every recv that returns `Ok(n > 0)` resets the per-syscall timer. A daemon trickling
-//! diagnostic bytes one-at-a-time could in principle exceed the loop's cumulative `remaining` budget
-//! by many seconds inside a single `read_line` (which may issue multiple `recv`s to fill the line).
-//!
-//! In practice the daemon writes whole lines, a tick's in one write, and part of one only where this
-//! reader is behind by all its socket holds, the rest as it reads: the per-syscall and cumulative
-//! budgets agree to within scheduler jitter. A cumulative-deadline implementation (mio on the client
-//! side) is heavyweight for a single-stream client; the per-syscall approximation is the right shape
-//! for the operator's typical use.
+//! The kernel counts that timeout for each `recv(2)`, so a line that came in pieces could hold one
+//! read past the deadline. The daemon writes a tick's lines in one write, and part of one only where
+//! this reader is behind by all its socket holds: the two bounds agree to within a scheduler's
+//! jitter.
 
-use compact_str::CompactString;
-use specter_config::{WaitArgs, WaitKind};
+use specter_config::{OutputFormat, WaitArgs, WaitKind};
 use specter_core::{DetachReason, Diagnostic, DiagnosticTag, Line};
-use std::io::{self, Write};
+use std::io;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use crate::ipc::client::connect::Verb;
 use crate::ipc::client::subscribe;
 use crate::ipc::render::diagnostic;
-use crate::ipc::wire::WireLine;
 
 /// Run the `specter wait` stream loop.
 pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     let verb = Verb::new(&args.client, "wait");
     let deadline = args.timeout.map(|d| Instant::now() + d);
+    let name = args.name.as_str();
 
-    let name = CompactString::from(args.name.as_str());
-    let mut subscription = match subscribe::open(verb, Some(name), tags(args.kind).to_vec()) {
+    let mut subscription = match subscribe::open(verb, Some(name.into()), tags(args.kind).into()) {
         Ok(s) => s,
         Err(code) => return code,
     };
 
-    // Indefinite wait: clear the connect-time 5s deadline once. Re-clearing on every iteration would
-    // waste a syscall per event with no observable effect.
+    // The connect's own deadline is cleared once, where no other is to take its place.
     if deadline.is_none()
         && let Err(error) = subscription.set_read_timeout(None)
     {
@@ -77,13 +56,9 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     }
 
     loop {
-        // Per-iteration deadline application: read horizon shrinks with each iteration. The
-        // pre-syscall zero check converts `now >= deadline` into a clean `124` exit instead of a
-        // platform-dependent `set_read_timeout(0)` call.
         if let Some(until) = deadline {
-            let Some(remaining) = until.checked_duration_since(Instant::now()) else {
-                return ExitCode::from(124);
-            };
+            let remaining = until.saturating_duration_since(Instant::now());
+            // Told before the read, for std refuses a timeout of zero.
             if remaining.is_zero() {
                 return ExitCode::from(124);
             }
@@ -93,16 +68,19 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         }
 
         match subscription.read_next() {
-            Ok(Some(line)) => match classify(args.kind, line.body().line(), &args.name) {
-                Match::Matched => return emit_matched(verb, &line),
-                Match::DetachBeforeFire(reason) => {
-                    let name = &args.name;
+            Ok(Some(line)) => match classify(args.kind, line.body().line(), name) {
+                WaitVerdict::Returned => {
+                    return verb.render_response(OutputFormat::Human, &line, diagnostic::render);
+                }
+                WaitVerdict::Detached(reason) => {
                     verb.emit_error(format_args!("{name} detached before it fired ({reason})"));
                     return ExitCode::from(2);
                 }
-                Match::Skip => {}
+                WaitVerdict::ReadOn => {}
             },
-            Ok(None) => return verb.fail(format_args!("daemon disconnected before match")),
+            Ok(None) => {
+                return verb.fail(format_args!("daemon disconnected while waiting for {name}"));
+            }
             Err(error)
                 if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) =>
             {
@@ -116,20 +94,19 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     }
 }
 
-/// Classification outcome for one streamed event against the requested `--kind`.
+/// What a line of the stream comes to under a wait's `--kind`.
 #[derive(Debug, Eq, PartialEq)]
-enum Match {
-    /// The event is the one the operator was waiting for. Render + exit `0`.
-    Matched,
-    /// `--kind fire` observed the watch's own [`Diagnostic::WatchDetached`], for this reason. The
-    /// watch is gone; no fire is coming. Exit `2`.
-    DetachBeforeFire(DetachReason),
-    /// Not an event this wait decides on — keep reading: a match's own detach, a replaced watch's
-    /// under a wait for a fire, the stream's marker.
-    Skip,
+enum WaitVerdict {
+    /// The line it returns at: printed, exit `0`.
+    Returned,
+    /// Under `--kind fire`, the watch's own detach, and why: no fire is to come. Exit `2`.
+    Detached(DetachReason),
+    /// No line that ends it: a match's own detach, a replaced watch's under a wait for a fire, the
+    /// stream's marker.
+    ReadOn,
 }
 
-/// The tags of the lines a wait of `kind` returns at, which its subscription names: the stream
+/// The tags of the lines that may end a wait of `kind`, which its subscription names: the stream
 /// carries no other line about the watch.
 const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
     match kind {
@@ -138,57 +115,32 @@ const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
     }
 }
 
-/// Classify `line`, `None` for the stream's marker, against the wait kind. `target` is the name of
-/// the watch waited on: any fire on the stream is that watch's, its own or a match's, but only the
-/// target's own detach decides — on a dynamic watch's stream a match's is not the watch leaving.
-///
-/// The stream carries the lines under the kind's [`tags`], and the marker, which is skipped as any
-/// other line is.
-fn classify(kind: WaitKind, line: Option<&Line>, target: &str) -> Match {
+/// What `line`, `None` for the stream's marker, comes to in a wait of `kind` on the watch `target`.
+/// Any fire on the stream is that watch's, its own or a match's; of the detaches its own alone
+/// decides, for a match's is not the watch leaving.
+fn classify(kind: WaitKind, line: Option<&Line>, target: &str) -> WaitVerdict {
     let Some(Line { watch: Some(watch), diagnostic }) = line else {
-        return Match::Skip;
+        return WaitVerdict::ReadOn;
     };
     match (kind, diagnostic) {
-        (WaitKind::Fire, Diagnostic::WatchFired { .. }) => Match::Matched,
-        (WaitKind::Detach, Diagnostic::WatchDetached { .. }) if *watch == *target => Match::Matched,
+        (WaitKind::Fire, Diagnostic::WatchFired { .. }) => WaitVerdict::Returned,
+        (WaitKind::Detach, Diagnostic::WatchDetached { .. }) if *watch == *target => {
+            WaitVerdict::Returned
+        }
         // One replaced leaves its name to another, whose fire is waited for: a declared watch's in
         // the same step, a match's once its new dynamic watch lists it, if it does.
         (WaitKind::Fire, Diagnostic::WatchDetached { reason, .. })
             if *watch == *target && *reason != DetachReason::Replaced =>
         {
-            Match::DetachBeforeFire(*reason)
+            WaitVerdict::Detached(*reason)
         }
-        _ => Match::Skip,
+        _ => WaitVerdict::ReadOn,
     }
-}
-
-/// Render the matching event to stdout (one human line) and return `ExitCode::SUCCESS`. A stdout
-/// write failure fails the verb — the match succeeded but the operator won't see the confirmation
-/// line, which is itself a signal worth preserving in the exit code.
-///
-/// One-shot — `wait` exits after the first match — so the render buffer is allocated locally rather
-/// than threaded from `run`. The 256-byte initial capacity mirrors `tail`'s reused buffer so a
-/// long-field event (e.g. a match's [`Diagnostic::WatchDetached`], whose name holds a deep path)
-/// does not grow on the first hit.
-fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
-    let mut stdout = io::stdout().lock();
-    let mut buf = String::with_capacity(256);
-    diagnostic::render(&mut buf, line, verb.stdout_styler());
-    if let Err(error) = stdout.write_all(buf.as_bytes()).and_then(|()| stdout.flush()) {
-        // A BrokenPipe on the confirmation line still represents a matched wait — operators piping
-        // `wait` into something that closes early want the same `0` they'd get from a non-piped run.
-        // Everything else is a write failure.
-        if error.kind() == io::ErrorKind::BrokenPipe {
-            return ExitCode::SUCCESS;
-        }
-        return verb.fail(format_args!("write failed: {error}"));
-    }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Match, classify, tags};
+    use super::{WaitVerdict, classify, tags};
     use specter_config::WaitKind;
     use specter_core::testkit::line;
     use specter_core::{DetachReason, Diagnostic};
@@ -206,9 +158,17 @@ mod tests {
                 tags(WaitKind::Fire).contains(&fired.diagnostic.tag()),
                 "the stream carries it"
             );
-            assert_eq!(classify(WaitKind::Fire, Some(&fired), TARGET), Match::Matched, "{name}");
+            assert_eq!(
+                classify(WaitKind::Fire, Some(&fired), TARGET),
+                WaitVerdict::Returned,
+                "{name}"
+            );
         }
-        assert_eq!(classify(WaitKind::Fire, None, TARGET), Match::Skip, "the stream's marker");
+        assert_eq!(
+            classify(WaitKind::Fire, None, TARGET),
+            WaitVerdict::ReadOn,
+            "the stream's marker"
+        );
     }
 
     /// The watch's own detach ends a wait for one, whatever the reason, and a wait for a fire, which
@@ -221,16 +181,17 @@ mod tests {
         for reason in DetachReason::ALL {
             let before_a_fire = match reason {
                 DetachReason::Removed | DetachReason::MatchVanished => {
-                    Match::DetachBeforeFire(reason)
+                    WaitVerdict::Detached(reason)
                 }
-                DetachReason::Replaced => Match::Skip,
+                DetachReason::Replaced => WaitVerdict::ReadOn,
             };
-            for (kind, own) in [(WaitKind::Fire, before_a_fire), (WaitKind::Detach, Match::Matched)]
+            for (kind, own) in
+                [(WaitKind::Fire, before_a_fire), (WaitKind::Detach, WaitVerdict::Returned)]
             {
                 let lines = [TARGET, MATCH].map(|name| detached(name, reason));
                 assert!(tags(kind).contains(&lines[0].diagnostic.tag()), "the stream carries it");
                 let ends = lines.map(|line| classify(kind, Some(&line), TARGET));
-                assert_eq!(ends, [own, Match::Skip], "--kind {kind:?}, {reason}");
+                assert_eq!(ends, [own, WaitVerdict::ReadOn], "--kind {kind:?}, {reason}");
             }
         }
     }

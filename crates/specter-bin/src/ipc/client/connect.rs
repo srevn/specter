@@ -264,26 +264,17 @@ impl<'a> Verb<'a> {
         }
     }
 
-    /// Render `value` to stdout in the operator's chosen format — the single source of the
-    /// Human/Json + Styler-resolution + buffered-write triad every data verb (`status` / `list` /
-    /// `show`) shares.
+    /// Print `value`, what the daemon had for the verb, to stdout: as `render` writes it, painted
+    /// by [`Self::stdout_styler`]; or as JSON, an answer's as the daemon wrote it less the `kind`
+    /// that tags it.
     ///
-    /// `Human` resolves the stdout [`Styler`] once ([`Self::stdout_styler`]) and threads it into
-    /// `render` — a pure writer that appends into a fresh buffer — then writes the buffer to a locked
-    /// stdout in one pass. `Json` writes `value` as the daemon wrote it, less the `kind` that tags
-    /// a response, and never consults the Styler.
-    ///
-    /// Exits `0` once the response is delivered — *or* once a downstream consumer closes the pipe
-    /// (`head -1`, `grep -q`, …): a broken pipe is the operator's reader stopping, not a daemon
-    /// fault, so it is the same graceful success the streaming verbs (`tail` / `wait`) already grant.
-    /// Any other write failure fails the verb (`specter <verb>: write failed: …`).
-    ///
-    /// Locking stdout once and writing through [`Write::write_all`] + [`Write::flush`] is deliberate:
-    /// `print!` / `println!` panic on a broken pipe (Rust ignores `SIGPIPE`), whereas the explicit
-    /// write/flush surfaces it as an `io::Error` this maps to a clean exit.
+    /// Exits `0` once it is written, or once the reader of a pipe has closed it (`head -1`, `grep
+    /// -q`), who has what they wanted. Any other failure to write fails the verb (`specter <verb>:
+    /// write failed: …`).
     pub(crate) fn render_response<T: Serialize>(
         self, output: OutputFormat, value: &T, render: impl FnOnce(&mut String, &T, Styler),
     ) -> ExitCode {
+        // Written by hand: `print!` panics where the pipe is closed.
         let mut stdout = io::stdout().lock();
         let written = match output {
             OutputFormat::Human => {

@@ -424,10 +424,10 @@ pattern leaves a match out leaves a `wait` on that match standing: bound it
 with `--timeout`.
 
 Exit codes:
-- `0` — matched the requested kind
+- `0` — it returned: the watch fired, or, under `--kind detach`, was detached
 - `1` — connect / subscribe failure (including `unknown_watch`, and
   `disabled`: a watch that is off has nothing to wait for), or the daemon
-  closed the stream before a match
+  closed the stream before it returned
 - `2` — `--kind fire` but the watch left before it fired: disabled, its
   block taken out of the file, or, a match, gone
 - `124` — timeout elapsed (POSIX `timeout(1)` convention)

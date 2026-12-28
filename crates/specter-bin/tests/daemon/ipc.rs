@@ -683,7 +683,7 @@ fn a_subscribes_ack_precedes_the_first_diagnostic_on_the_wire() {
 // ---------- wait --kind fire happy path ------------------------------
 
 /// `wait <name> --kind fire` against an attached watch + an operator file touch exits `0` once the
-/// burst settles and `WatchFired` arrives.
+/// burst settles and `WatchFired` arrives, and prints that line and no other, as `tail` does.
 #[test]
 fn wait_kind_fire_happy_path_exits_zero() {
     let sb = Sandbox::new();
@@ -693,13 +693,16 @@ fn wait_kind_fire_happy_path_exits_zero() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
-    let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["firetarget", "--kind", "fire"]);
+    let (mut wait_child, rx) = spawn_client_stream(&sb, "wait", &["firetarget", "--kind", "fire"]);
     thread::sleep(Duration::from_millis(400));
     touch_unique(&anchor, "wait1");
 
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(8))
         .expect("wait client must exit within deadline");
     assert_eq!(exit.code(), Some(0), "wait --kind fire must exit 0 on a fire; got {exit:?}");
+    let printed: Vec<String> = rx.iter().collect();
+    let [line] = &printed[..] else { panic!("one line: {printed:?}") };
+    assert!(line.ends_with("  info   watch_fired  watch=firetarget  count=1"), "{line}");
 
     let daemon_exit = terminate(daemon);
     assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
