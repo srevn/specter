@@ -21,7 +21,7 @@
 //! # Thread name
 //!
 //! `act-tmr-{pid}`, named for the stage it times: Linux keeps 15 bytes of a thread's name, and the
-//! 8-byte prefix leaves a 7-digit pid whole. Its lines name the step and the stage.
+//! 8-byte prefix leaves a 7-digit pid whole. Its lines name the watch and the stage's program.
 
 use crate::lifecycle::Step;
 use std::io;
@@ -30,22 +30,20 @@ use std::thread;
 use std::time::Duration;
 use tracing::field::display;
 
-/// Arms the timer of stage `index` of `step`: SIGTERM at `deadline`, SIGKILL `grace` later, unless
-/// the stage ends first. An error is the timer thread's, which could not start.
+/// Arms the timer of stage `index` of `step`: SIGTERM at its exec's deadline, SIGKILL `grace` later,
+/// unless the stage ends first. An error is the timer thread's, which could not start.
 ///
-/// `deadline > Duration::ZERO` is config validation's to uphold (`IssueKind::TimeoutZero`); the
+/// That the deadline is past zero is config validation's to uphold (`IssueKind::TimeoutZero`); the
 /// `debug_assert!` catches a regression there.
-pub(crate) fn arm_timer(
-    deadline: Duration, grace: Duration, step: Arc<Step>, index: usize,
-) -> io::Result<()> {
+pub(crate) fn arm_timer(grace: Duration, step: Arc<Step>, index: usize) -> io::Result<()> {
+    let stage = &step.stages[index];
     debug_assert!(
-        deadline > Duration::ZERO,
+        stage.exec.timeout() > Duration::ZERO,
         "arm_timer requires deadline > 0; config validation must reject zero",
     );
-    let pid = step.stages[index].pid();
     thread::Builder::new()
-        .name(format!("act-tmr-{pid}"))
-        .spawn(move || run_timer(deadline, grace, &step, index))
+        .name(format!("act-tmr-{}", stage.pid()))
+        .spawn(move || run_timer(grace, &step, index))
         .map(drop)
 }
 
@@ -55,54 +53,23 @@ pub(crate) fn arm_timer(
 /// fails is a kernel error past the child's own collapse of a group already gone (an `EPERM` from a
 /// group the daemon may not signal), which an operator triaging a stage that outlived its SIGKILL
 /// needs.
-fn run_timer(deadline: Duration, grace: Duration, step: &Step, index: usize) {
+fn run_timer(grace: Duration, step: &Step, index: usize) {
     let stage = &step.stages[index];
-    let (watch, file, pid) = (&step.watch, step.file.as_ref().map(display), stage.pid());
+    let (watch, file) = (&step.watch, step.file.as_ref().map(display));
+    let (exec, pid, deadline) = (stage.exec.program(), stage.pid(), stage.exec.timeout());
     if stage.ends_within(deadline) {
         return;
     }
-    tracing::warn!(
-        %watch,
-        file,
-        step = step.index,
-        stage = index,
-        pid,
-        ?deadline,
-        "timeout elapsed; SIGTERM"
-    );
+    tracing::warn!(%watch, file, %exec, pid, ?deadline, "timeout elapsed; SIGTERM");
     if let Err(error) = stage.stop() {
-        tracing::warn!(
-            %watch,
-            file,
-            step = step.index,
-            stage = index,
-            pid,
-            ?error,
-            "timeout's SIGTERM failed"
-        );
+        tracing::warn!(%watch, file, %exec, pid, ?error, "timeout's SIGTERM failed");
     }
     if stage.ends_within(grace) {
         return;
     }
-    tracing::warn!(
-        %watch,
-        file,
-        step = step.index,
-        stage = index,
-        pid,
-        ?grace,
-        "grace elapsed; SIGKILL"
-    );
+    tracing::warn!(%watch, file, %exec, pid, ?grace, "grace elapsed; SIGKILL");
     if let Err(error) = stage.kill() {
-        tracing::warn!(
-            %watch,
-            file,
-            step = step.index,
-            stage = index,
-            pid,
-            ?error,
-            "timeout's SIGKILL failed"
-        );
+        tracing::warn!(%watch, file, %exec, pid, ?error, "timeout's SIGKILL failed");
     }
 }
 
@@ -112,11 +79,20 @@ mod tests {
     //! Each timer runs on a thread of its own and fails its test where it does not return in time.
 
     use super::run_timer;
+    use crate::lifecycle::Step;
     use crate::testkit::{MockSpawner, SignalRecord, in_time};
-    use specter_core::{EffectOutcome, Termination};
+    use specter_core::testkit::arg;
+    use specter_core::{EffectOutcome, ExecAction, Termination};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
+
+    /// A step of one stage over a process `spawner` spawned, its deadline a millisecond.
+    fn due_at_once(spawner: &MockSpawner) -> Step {
+        let mut step = spawner.step(1);
+        step.stages[0].exec = ExecAction::new([arg("/bin/true")], Duration::from_millis(1));
+        step
+    }
 
     /// A timer returns as its stage ends, its deadline and its grace as far as a `Duration` reaches:
     /// no thread outlives its stage asleep, and no deadline is added to an instant.
@@ -126,7 +102,7 @@ mod tests {
         let step = Arc::new(spawner.step(1));
         let timed = Arc::clone(&step);
         let returned = thread::spawn(move || {
-            in_time(move || run_timer(Duration::MAX, Duration::MAX, &timed, 0));
+            in_time(move || run_timer(Duration::MAX, &timed, 0));
         });
         // The stage ends once its timer waits on it, as one that ends long before its deadline does.
         thread::sleep(Duration::from_millis(20));
@@ -140,11 +116,9 @@ mod tests {
     #[test]
     fn a_stage_past_its_deadline_is_sent_sigterm_then_sigkill_a_grace_later() {
         let spawner = MockSpawner::new();
-        let step = spawner.step(1);
+        let step = due_at_once(&spawner);
         let pid = step.stages[0].pid();
-        in_time(move || {
-            run_timer(Duration::from_millis(1), Duration::from_millis(1), &step, 0);
-        });
+        in_time(move || run_timer(Duration::from_millis(1), &step, 0));
         assert_eq!(spawner.signals(), [SignalRecord::Term(pid), SignalRecord::Kill(pid)]);
     }
 
@@ -152,13 +126,13 @@ mod tests {
     #[test]
     fn a_stage_that_ends_in_its_grace_is_not_killed() {
         let spawner = MockSpawner::new();
-        let step = Arc::new(spawner.step(1));
+        let step = Arc::new(due_at_once(&spawner));
         let pid = step.stages[0].pid();
         spawner.complete_on_signal(pid, EffectOutcome::Failed(Termination::Signal { signal: 15 }));
         let waited = Arc::clone(&step);
         let wait = thread::spawn(move || waited.stages[0].wait());
         let timed = Arc::clone(&step);
-        in_time(move || run_timer(Duration::from_millis(1), Duration::MAX, &timed, 0));
+        in_time(move || run_timer(Duration::MAX, &timed, 0));
         assert_eq!(wait.join().unwrap(), EffectOutcome::Failed(Termination::Stopped));
         assert_eq!(spawner.signals(), [SignalRecord::Term(pid)]);
     }

@@ -198,7 +198,8 @@ impl SubprocessActuator {
         tracing::info!("shutdown phase 1: SIGTERM running children");
         for stage in state.running_stages() {
             if let Err(error) = stage.stop() {
-                tracing::debug!(pid = stage.pid(), ?error, "SIGTERM failed");
+                let exec = stage.exec.program();
+                tracing::debug!(%exec, pid = stage.pid(), ?error, "SIGTERM failed");
             }
         }
         // Phase 2: drain reaps for `grace`, which a hard stop asked for meanwhile cuts short. No
@@ -226,7 +227,8 @@ impl SubprocessActuator {
             tracing::info!("shutdown phase 3: SIGKILL stragglers");
             for stage in state.running_stages() {
                 if let Err(error) = stage.kill() {
-                    tracing::debug!(pid = stage.pid(), ?error, "SIGKILL failed");
+                    let exec = stage.exec.program();
+                    tracing::debug!(%exec, pid = stage.pid(), ?error, "SIGKILL failed");
                 }
             }
             let _ = hard_shutdown_done_tx.try_send(());

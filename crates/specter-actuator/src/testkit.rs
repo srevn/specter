@@ -6,7 +6,7 @@
 //! sent ([`MockSpawner::complete_on_signal`]). The pool's queue, its concurrency and its shutdown
 //! are tested against it without forking real children.
 
-use crate::spawner::{Child, Spawner, StageSpec};
+use crate::spawner::{Child, SpawnRefusal, Spawner, StageSpec};
 use crate::{EffectCompleteSender, SendError};
 use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
@@ -110,18 +110,21 @@ impl MockSpawner {
         self.on_signal.lock().unwrap().insert(pid, outcome);
     }
 
-    /// The next `spawn` is refused with `errno`, as the system refuses one, and records nothing;
-    /// those after it spawn.
+    /// The next `spawn` is refused at its first stage with `errno`, as the system refuses one, and
+    /// records nothing; those after it spawn.
     pub fn refuse_next(&self, errno: i32) {
         *self.refusal.lock().unwrap() = Some(errno);
     }
 }
 
 impl Spawner for MockSpawner {
-    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>> {
+    fn spawn(
+        &self, stages: &[StageSpec<'_>], cwd: &Path,
+    ) -> Result<Vec<Box<dyn Child>>, SpawnRefusal> {
         let refusal = self.refusal.lock().unwrap().take();
         if let Some(errno) = refusal {
-            return Err(io::Error::from_raw_os_error(errno));
+            let error = io::Error::from_raw_os_error(errno);
+            return Err(SpawnRefusal { started: Vec::new(), error });
         }
         let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
         for stage in stages {
@@ -152,6 +155,7 @@ impl Spawner for MockSpawner {
 
 /// A process the mock spawned: its wait answers what is sent on its own end, by the test or by the
 /// signal the test armed.
+#[derive(Debug)]
 struct MockChild {
     pid: u32,
     end: Sender<EffectOutcome>,
@@ -305,21 +309,22 @@ pub fn subtree_effect(
 
 #[cfg(test)]
 impl MockSpawner {
-    /// `count` stages over processes the mock spawned, each running `/bin/true` in `/`, as the pool
-    /// holds a step's.
+    /// `count` stages over processes the mock spawned, each running `/bin/true` in `/`, which no
+    /// deadline stops, as the pool holds a step's.
     pub(crate) fn stages(&self, count: usize) -> Vec<crate::lifecycle::Stage> {
         let specs: Vec<_> = (0..count).map(|_| stage(&["/bin/true"])).collect();
         let children = self.spawn(&specs, Path::new("/")).expect("the mock spawns");
-        children.into_iter().map(crate::lifecycle::Stage::new).collect()
+        children
+            .into_iter()
+            .map(|child| crate::lifecycle::Stage::new(exec(["/bin/true"]), child))
+            .collect()
     }
 
-    /// A step of `count` stages, as [`Self::stages`] makes them: the first op of a subtree Effect's
-    /// program.
+    /// A step of `count` stages, as [`Self::stages`] makes them, of a subtree Effect.
     pub(crate) fn step(&self, count: usize) -> crate::lifecycle::Step {
         crate::lifecycle::Step {
             watch: "build".into(),
             file: None,
-            index: 0,
             stages: self.stages(count).into(),
         }
     }

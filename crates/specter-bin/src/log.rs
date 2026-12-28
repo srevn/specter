@@ -247,7 +247,7 @@ mod tests {
         tracing::info!(source = "cli", "a bare str");
         tracing::info!(mask = format_args!("{:#x}", 0x100), "bare arguments");
         for file in [Some("a.rs"), None] {
-            tracing::info!(file = file.map(tracing::field::display), step = 3, "an option");
+            tracing::info!(file = file.map(tracing::field::display), pid = 3, "an option");
         }
         tracing::info!(
             "esc \x1b[31m bel \x07 bs \x08 ff \x0c del \x7f c1 \u{85}\u{9b} \
@@ -443,8 +443,8 @@ mod tests {
             ),
             ("  INFO", " a bare str source=\"cli\""),
             ("  INFO", " bare arguments mask=0x100"),
-            ("  INFO", " an option file=a.rs step=3"),
-            ("  INFO", " an option step=3"),
+            ("  INFO", " an option file=a.rs pid=3"),
+            ("  INFO", " an option pid=3"),
             (
                 "  INFO",
                 " esc \\x1b[31m bel \\x07 bs \\x08 ff \\x0c del \\x7f c1 \\u{85}\\u{9b} \

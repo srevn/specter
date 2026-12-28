@@ -3,6 +3,8 @@
 //! stage did. `pipe::tests` pins the same rule over stub stages.
 
 use super::Harness;
+use nix::errno::Errno;
+use nix::sys::wait::{WaitPidFlag, waitpid};
 use specter_actuator::testkit::{per_file_effect, pipe_program};
 use specter_core::testkit::{key, non_zero};
 use specter_core::{EffectOutcome, Termination};
@@ -67,5 +69,20 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
     harness.submit(per_file_effect(seed, 1, program, Path::new("/tmp")));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(20));
     assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 3 }));
+    harness.shutdown();
+}
+
+/// A pipe whose second stage cannot start ends as the system refused it, and the stage that started
+/// before it is killed and reaped: no child is left of the test's process, which nextest gives this
+/// test alone.
+#[test]
+fn a_pipe_refused_at_its_second_stage_leaves_no_process() {
+    let mut harness = Harness::new(non_zero(2));
+    let program = pipe_program([vec!["/bin/sleep", "30"], vec!["/no/such/program"]]);
+    harness.submit(per_file_effect(1, 1, program, Path::new("/tmp")));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(10));
+    let ended = Termination::Unstarted { errno: Some(libc::ENOENT) };
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(ended));
+    assert_eq!(waitpid(None, Some(WaitPidFlag::WNOHANG)), Err(Errno::ECHILD), "no child is left");
     harness.shutdown();
 }

@@ -2,9 +2,11 @@
 //! op's ([`super::ProgramOp`]).
 
 use crate::template::{ArgPart, ArgTemplate};
+use std::sync::Arc;
 use std::time::Duration;
 
-/// One leaf-process specification: a frozen argv, and the deadline its process is stopped at.
+/// One leaf-process specification: a frozen argv, and the deadline its process is stopped at. A clone
+/// shares the argv: each process that runs holds its own.
 ///
 /// `timeout` counts from the process's start: SIGTERM then, SIGKILL after the actuator's stop grace.
 /// A process it stops ends `Failed(Stopped)` ([`crate::Termination::Stopped`]), however it then
@@ -19,13 +21,13 @@ use std::time::Duration;
 /// ```compile_fail
 /// // must not compile: `ExecAction` fields are private
 /// let _ = specter_core::program::ExecAction {
-///     argv: Box::new([]),
+///     argv: std::sync::Arc::new([]),
 ///     timeout: std::time::Duration::ZERO,
 /// };
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecAction {
-    argv: Box<[ArgTemplate]>,
+    argv: Arc<[ArgTemplate]>,
     timeout: Duration,
 }
 
@@ -33,14 +35,19 @@ impl ExecAction {
     /// Build a leaf spec, whole: there is no setter.
     #[must_use]
     pub fn new(argv: impl IntoIterator<Item = ArgTemplate>, timeout: Duration) -> Self {
-        Self { argv: argv.into_iter().collect::<Vec<_>>().into_boxed_slice(), timeout }
+        Self { argv: argv.into_iter().collect(), timeout }
     }
 
-    /// The argv template slice. `Box<[…]>`-backed: the shape is frozen at construction, so there is
-    /// no push path.
     #[must_use]
     pub fn argv(&self) -> &[ArgTemplate] {
         &self.argv
+    }
+
+    /// Its program as the file writes it, the first of its argv: what a line names it by. Empty where
+    /// the argv is, which the config refuses.
+    #[must_use]
+    pub fn program(&self) -> &str {
+        self.argv.first().map_or("", ArgTemplate::source)
     }
 
     /// The deadline its process is stopped at, counted from its start.

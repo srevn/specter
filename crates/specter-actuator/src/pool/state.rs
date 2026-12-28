@@ -33,11 +33,11 @@
 
 use super::SubprocessActuator;
 use crate::EffectCompleteSender;
-use crate::lifecycle::{Stage, Step};
+use crate::lifecycle::{Stage, Step, kill_unwaited};
 use crate::permits::{Permit, Permits};
 use crate::pipe;
 use crate::resolve;
-use crate::spawner::Spawner;
+use crate::spawner::{Child, SpawnRefusal, Spawner};
 use crate::temp::DiffTempFile;
 use crate::timer;
 use crossbeam::channel::Sender;
@@ -305,46 +305,49 @@ impl<'a> ActuatorState<'a> {
     /// exec is one) resolves against one `now`, so a pipe's stages agree on `${specter.time}` — the
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
-    /// spawns no stage of its step.
+    /// spawns no stage of its step, and one the spawner refuses ends those that started before it.
     fn spawn_step(&self, plan: &Plan) -> Result<Arc<Step>, Termination> {
-        let (name, file, index) =
-            (&plan.effect.watch_name, plan.effect.file().map(display), plan.cursor);
+        let (name, file) = (&plan.effect.watch_name, plan.effect.file().map(display));
         let now = SystemTime::now();
         let (cwd, _) = resolve::resolve_cwd(&plan.effect);
         let diff_path = self.slots[&plan.effect.watch].diff_file.as_ref().map(DiffTempFile::path);
         let execs = plan.op().body().stages();
 
+        let env = &self.actuator.env_snapshot;
         let specs = execs
             .iter()
             .map(|exec| {
-                resolve::resolve_stage(
-                    &plan.effect,
-                    exec,
-                    now,
-                    diff_path,
-                    &self.actuator.env_snapshot,
-                )
+                resolve::resolve_stage(&plan.effect, exec, now, diff_path, env).map_err(|error| {
+                    tracing::error!(
+                        watch = %name,
+                        file,
+                        exec = %exec.program(),
+                        %error,
+                        "resolver error; aborting step"
+                    );
+                    Termination::Unstarted { errno: None }
+                })
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| {
-                tracing::error!(
-                    watch = %name,
-                    file,
-                    step = index,
-                    %error,
-                    "resolver error; aborting step"
-                );
-                Termination::Unstarted { errno: None }
-            })?;
-        let children = self.spawner.spawn(&specs, cwd).map_err(|error| {
-            tracing::error!(watch = %name, file, step = index, ?cwd, ?error, "spawn failed");
+            .collect::<Result<Vec<_>, _>>()?;
+        // Each process that started is a stage, whether or not one after it was refused.
+        let stages = |children: Vec<Box<dyn Child>>| -> Box<[Stage]> {
+            execs
+                .iter()
+                .zip(children)
+                .map(|(exec, child)| Stage::new(exec.clone(), child))
+                .collect()
+        };
+        let children = self.spawner.spawn(&specs, cwd).map_err(|refusal| {
+            let SpawnRefusal { started, error } = refusal;
+            let exec = execs[started.len()].program();
+            tracing::error!(watch = %name, file, %exec, ?cwd, ?error, "spawn failed");
+            kill_unwaited(&stages(started));
             Termination::Unstarted { errno: error.raw_os_error() }
         })?;
         let step = Arc::new(Step {
             watch: Arc::clone(name),
             file: plan.effect.file().cloned(),
-            index,
-            stages: children.into_iter().map(Stage::new).collect(),
+            stages: stages(children),
         });
 
         // A pipe goes by its last stage's pid, the one a shell's `$!` names.
@@ -353,8 +356,8 @@ impl<'a> ActuatorState<'a> {
         // lacks a thread of either kind is killed and waited on here, and the timers it has end with
         // it. A deadline is the one bound on a command, and it does not fail open for want of a
         // thread.
-        let armed = execs.iter().enumerate().try_for_each(|(stage, exec)| {
-            timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&step), stage)
+        let armed = (0..step.stages.len()).try_for_each(|index| {
+            timer::arm_timer(self.actuator.stop_grace, Arc::clone(&step), index)
         });
         let wait_thread = armed.and_then(|()| {
             let (step, watch, reap_tx) =
@@ -369,34 +372,16 @@ impl<'a> ActuatorState<'a> {
             tracing::error!(
                 watch = %name,
                 file,
-                step = index,
+                exec = %step.programs(),
                 pid,
                 ?error,
                 "step thread spawn failed; killing the step"
             );
-            for stage in &step.stages {
-                if let Err(kill_error) = stage.kill() {
-                    tracing::warn!(
-                        pid = stage.pid(),
-                        error = ?kill_error,
-                        "SIGKILL of an unwaited step failed"
-                    );
-                }
-            }
-            for stage in &step.stages {
-                stage.wait();
-            }
+            kill_unwaited(&step.stages);
             // Its commands started, and ran until they were killed here.
             return Err(Termination::Internal);
         }
-        tracing::debug!(
-            watch = %name,
-            file,
-            step = index,
-            pid,
-            stages = step.stages.len(),
-            "spawned step"
-        );
+        tracing::debug!(watch = %name, file, exec = %step.programs(), pid, "spawned step");
         Ok(step)
     }
 }
@@ -413,11 +398,12 @@ impl Drop for ActuatorState<'_> {
                 continue;
             };
             for stage in &step.stages {
+                let (exec, pid) = (stage.exec.program(), stage.pid());
                 if let Err(error) = stage.stop() {
-                    tracing::debug!(pid = stage.pid(), ?error, "drop-fallback SIGTERM failed");
+                    tracing::debug!(%exec, pid, ?error, "drop-fallback SIGTERM failed");
                 }
                 if let Err(error) = stage.kill() {
-                    tracing::debug!(pid = stage.pid(), ?error, "drop-fallback SIGKILL failed");
+                    tracing::debug!(%exec, pid, ?error, "drop-fallback SIGKILL failed");
                 }
             }
             plan.abandon();
@@ -435,7 +421,7 @@ fn wait_step(step: &Step, watch: WatchId, reap_tx: &Sender<ReapedStep>) {
     let file = step.file.as_ref().map(display);
     let outcome =
         std::panic::catch_unwind(AssertUnwindSafe(|| pipe::wait(step))).unwrap_or_else(|_| {
-            tracing::error!(watch = %step.watch, file, step = step.index, "wait panicked");
+            tracing::error!(watch = %step.watch, file, exec = %step.programs(), "wait panicked");
             EffectOutcome::Failed(Termination::Internal)
         });
     if let Err(error) = reap_tx.send(ReapedStep { watch, outcome }) {
@@ -443,7 +429,7 @@ fn wait_step(step: &Step, watch: WatchId, reap_tx: &Sender<ReapedStep>) {
         tracing::debug!(
             watch = %step.watch,
             file,
-            step = step.index,
+            exec = %step.programs(),
             ?error,
             "reap_tx send after controller exit"
         );

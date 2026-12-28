@@ -2,9 +2,10 @@
 //! `UnixStream` pairs, or through the `specter` client verbs as subprocesses.
 
 use super::{
-    DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
-    ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config,
-    poll_status_until, spawn_specter, status, terminate, wait_for_socket, watched_anchor,
+    DisabledSourceSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
+    ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config, poll_list_until,
+    poll_status_until, spawn_specter, status, terminate, wait_for_idle, wait_for_socket,
+    watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -882,38 +883,6 @@ actions = [{{ exec = ["true"] }}]
 // Each test spawns the daemon against a config carrying one or two `[[watch]]` blocks, drives the
 // operator-mutation verbs via raw IPC (`one_shot`) or as a subprocess client, and asserts the
 // observable state changes through subsequent `status` snapshots.
-
-/// Helper: poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches
-/// through its own ticks, such as a match's Seed pinning. A request that fails is sent again, so it
-/// waits for a daemon just spawned to bind its socket too.
-fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
-    socket: &Path, predicate: F, deadline: Duration,
-) -> Option<Vec<ListRowSnapshot>> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if let Ok(line) = one_shot(socket, r#"{"op":"list"}"#)
-            && let Ok(ResponseSnapshot::List(list)) =
-                serde_json::from_str::<ResponseSnapshot>(line.trim_end())
-            && predicate(&list.rows)
-        {
-            return Some(list.rows);
-        }
-        thread::sleep(POLL);
-    }
-    None
-}
-
-/// Wait until every watch reads `idle` in `list`: its Seed pinned, its anchor watched, so a write
-/// from here is a change it fires on. Called after a start or a verb's answer, which the daemon gives
-/// after its work; never after a write, since `list` can answer idle before the write is stepped.
-fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
-    poll_list_until(
-        socket,
-        |rows| rows.iter().all(|r| r.state.as_deref() == Some("idle")),
-        deadline,
-    )
-    .is_some()
-}
 
 // ---------- disable + enable cycle -----------------------------------
 

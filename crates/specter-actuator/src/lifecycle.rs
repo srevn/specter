@@ -2,7 +2,8 @@
 //! life kept once for all that stop, kill or wait on it.
 
 use crate::spawner::Child;
-use specter_core::{EffectOutcome, EntryPath, Termination};
+use specter_core::{EffectOutcome, EntryPath, ExecAction, Termination};
+use std::fmt::{self, Display};
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -13,13 +14,26 @@ use std::time::Duration;
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// A spawned step, shared by the pool, its wait and its timers: its stages, in the pipe's order,
-/// and what each line about it names — its watch, a per-file Effect's file, and its op's place in
-/// the program.
+/// and what each line about it names beside them, its watch and a per-file Effect's file.
 pub(crate) struct Step {
     pub(crate) watch: Arc<str>,
     pub(crate) file: Option<EntryPath>,
-    pub(crate) index: u32,
     pub(crate) stages: Box<[Stage]>,
+}
+
+impl Step {
+    /// Its stages' programs, as a shell writes a pipe (`tar | ssh`): what a line about the whole
+    /// step names it by.
+    pub(crate) fn programs(&self) -> impl Display + '_ {
+        fmt::from_fn(|f| {
+            let mut joiner = "";
+            for stage in &self.stages {
+                write!(f, "{joiner}{}", stage.exec.program())?;
+                joiner = " | ";
+            }
+            Ok(())
+        })
+    }
 }
 
 /// One process of a step, shared by all that stop, kill or wait on it.
@@ -33,6 +47,8 @@ pub(crate) struct Step {
 /// The lock guards the life and no call: every signal is decided under it and sent outside, so
 /// nothing panics while it is held, and a poisoned lock still holds a valid life, read through.
 pub(crate) struct Stage {
+    /// What it runs: the program a line names it by, and the deadline its timer stops it at.
+    pub(crate) exec: ExecAction,
     /// Read once from the child, so no line the stage writes calls into the child outside its wait's
     /// catch.
     pid: u32,
@@ -53,8 +69,9 @@ enum Life {
 }
 
 impl Stage {
-    pub(crate) fn new(child: Box<dyn Child>) -> Self {
-        Self { pid: child.pid(), child, life: Mutex::new(Life::Running), ended: Condvar::new() }
+    pub(crate) fn new(exec: ExecAction, child: Box<dyn Child>) -> Self {
+        let pid = child.pid();
+        Self { exec, pid, child, life: Mutex::new(Life::Running), ended: Condvar::new() }
     }
 
     pub(crate) const fn pid(&self) -> u32 {
@@ -90,9 +107,10 @@ impl Stage {
     /// second call breaches that: it asserts in a debug build, and answers `Internal` without waiting
     /// on the number again.
     pub(crate) fn wait(&self) -> EffectOutcome {
+        let (exec, pid) = (self.exec.program(), self.pid);
         if *self.life() == Life::Ended {
-            tracing::error!(pid = self.pid, "a stage was waited on after its end");
-            debug_assert!(false, "stage {} was waited on after its end", self.pid);
+            tracing::error!(%exec, pid, "a stage was waited on after its end");
+            debug_assert!(false, "stage {pid} was waited on after its end");
             return EffectOutcome::Failed(Termination::Internal);
         }
         let reaped = std::panic::catch_unwind(AssertUnwindSafe(|| self.child.wait()));
@@ -102,11 +120,11 @@ impl Stage {
             (Ok(Ok(_)), Life::Stopping) => EffectOutcome::Failed(Termination::Stopped),
             (Ok(Ok(outcome)), _) => outcome,
             (Ok(Err(error)), _) => {
-                tracing::warn!(pid = self.pid, ?error, "a stage's wait failed; it ends Internal");
+                tracing::warn!(%exec, pid, ?error, "a stage's wait failed; it ends Internal");
                 EffectOutcome::Failed(Termination::Internal)
             }
             (Err(_), _) => {
-                tracing::error!(pid = self.pid, "a stage's wait panicked; it ends Internal");
+                tracing::error!(%exec, pid, "a stage's wait panicked; it ends Internal");
                 EffectOutcome::Failed(Termination::Internal)
             }
         }
@@ -127,6 +145,23 @@ impl Stage {
     }
 }
 
+/// Kills each of `stages`, which no thread waits on, and reaps it.
+pub(crate) fn kill_unwaited(stages: &[Stage]) {
+    for stage in stages {
+        if let Err(error) = stage.kill() {
+            tracing::warn!(
+                exec = %stage.exec.program(),
+                pid = stage.pid(),
+                ?error,
+                "SIGKILL of an unwaited stage failed"
+            );
+        }
+    }
+    for stage in stages {
+        stage.wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! A stage's life over the testkit's mock, which records every signal a process is sent, so a
@@ -136,6 +171,7 @@ mod tests {
     use super::Stage;
     use crate::spawner::Child;
     use crate::testkit::{MockSpawner, SignalRecord};
+    use specter_core::testkit::exec;
     use specter_core::{EffectOutcome, Termination};
     use std::io;
     use std::panic::AssertUnwindSafe;
@@ -144,6 +180,7 @@ mod tests {
 
     /// A child whose every wait answers at once with what `answer` makes, counting its waits and
     /// the signals it is sent.
+    #[derive(Debug)]
     struct Stub {
         waits: Arc<AtomicU32>,
         signals: Arc<AtomicU32>,
@@ -172,7 +209,14 @@ mod tests {
     fn stub(answer: fn() -> io::Result<EffectOutcome>) -> (Stage, Arc<AtomicU32>, Arc<AtomicU32>) {
         let (waits, signals) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
         let child = Stub { waits: Arc::clone(&waits), signals: Arc::clone(&signals), answer };
-        (Stage::new(Box::new(child)), waits, signals)
+        (Stage::new(exec(["/bin/true"]), Box::new(child)), waits, signals)
+    }
+
+    #[test]
+    fn a_step_is_named_by_its_programs_as_a_shell_writes_a_pipe() {
+        let spawner = MockSpawner::new();
+        assert_eq!(spawner.step(1).programs().to_string(), "/bin/true");
+        assert_eq!(spawner.step(2).programs().to_string(), "/bin/true | /bin/true");
     }
 
     /// Two asks to stop send one SIGTERM, a kill is sent while the stage lives, and nothing is sent

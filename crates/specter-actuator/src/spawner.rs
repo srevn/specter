@@ -3,6 +3,7 @@
 
 use specter_core::EffectOutcome;
 use std::borrow::Cow;
+use std::fmt;
 use std::io;
 use std::path::Path;
 
@@ -36,14 +37,22 @@ pub(crate) struct EnvVar<'a> {
 /// so the trait asks for neither `Send` nor `Sync`.
 pub(crate) trait Spawner {
     /// Spawns one process per stage, each at the head of a process group of its own and each stage's
-    /// stdout the next stage's stdin, and hands each back in stage order; an exec is one stage. Where
-    /// stage K fails to spawn, implementations SIGKILL and reap every stage before K and close every
-    /// link before returning the error: no zombie, no orphan descriptor.
-    ///
-    /// The error's errno is the system's refusal, which the step's ending says
+    /// stdout the next stage's stdin, and hands each back in stage order; an exec is one stage. It
+    /// stops at the first that is refused, and holds no link's descriptor past its return.
+    fn spawn(
+        &self, stages: &[StageSpec<'_>], cwd: &Path,
+    ) -> Result<Vec<Box<dyn Child>>, SpawnRefusal>;
+}
+
+/// The refusal of a stage, the one after those that `started`, which are handed back for the pool
+/// to end.
+#[derive(Debug)]
+pub(crate) struct SpawnRefusal {
+    pub started: Vec<Box<dyn Child>>,
+    /// Its errno is the system's word, which the step's ending says
     /// ([`Termination::Unstarted`](specter_core::Termination::Unstarted)); one with none says that
     /// the system was never asked, as std's does of an argument that holds a NUL.
-    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>>;
+    pub error: io::Error,
 }
 
 /// One stage's command as the resolver rendered it: the program, its arguments, and the env it adds
@@ -58,7 +67,7 @@ pub(crate) struct StageSpec<'a> {
 /// A spawned process, as the OS lets its parent wait on it and signal it.
 ///
 /// `Send + Sync`: its stage is shared by the threads that wait on it, time it and stop it.
-pub(crate) trait Child: Send + Sync {
+pub(crate) trait Child: fmt::Debug + Send + Sync {
     /// The process's id.
     fn pid(&self) -> u32;
     /// Blocks until the process ends, and reaps it. Its number is free for reuse once this returns,

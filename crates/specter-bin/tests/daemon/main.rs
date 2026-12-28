@@ -242,6 +242,38 @@ fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(
     None
 }
 
+/// Poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches through
+/// its own ticks, such as a match's Seed pinning. A request that fails is sent again, so it waits
+/// for a daemon just spawned to bind its socket too.
+fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
+    socket: &Path, predicate: F, deadline: Duration,
+) -> Option<Vec<ListRowSnapshot>> {
+    let stop = Instant::now() + deadline;
+    while Instant::now() < stop {
+        if let Ok(line) = one_shot(socket, r#"{"op":"list"}"#)
+            && let Ok(ResponseSnapshot::List(list)) =
+                serde_json::from_str::<ResponseSnapshot>(line.trim_end())
+            && predicate(&list.rows)
+        {
+            return Some(list.rows);
+        }
+        thread::sleep(POLL);
+    }
+    None
+}
+
+/// Wait until every watch reads `idle` in `list`: its Seed pinned, its anchor watched, so a write
+/// from here is a change it fires on. Called after a start or a verb's answer, which the daemon gives
+/// after its work; never after a write, since `list` can answer idle before the write is stepped.
+fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
+    poll_list_until(
+        socket,
+        |rows| rows.iter().all(|r| r.state.as_deref() == Some("idle")),
+        deadline,
+    )
+    .is_some()
+}
+
 /// Mirror of the bin's `StatusResponse` shape — defined here as a minimal `Deserialize` so the test
 /// does not depend on the bin's `pub(crate)` types. Field order mirrors the projection's
 /// `protocol::StatusResponse`; a rename or removal on the daemon side surfaces as a deserialization

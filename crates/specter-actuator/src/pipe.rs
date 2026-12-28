@@ -41,13 +41,13 @@ pub(crate) fn wait(step: &Step) -> EffectOutcome {
         drop(reports);
         let mut pipefail = Pipefail::default();
         for (index, outcome) in &reported {
-            for upstream in pipefail.record(index, outcome) {
-                if let Err(error) = step.stages[upstream].stop() {
+            for upstream in &step.stages[pipefail.record(index, outcome)] {
+                if let Err(error) = upstream.stop() {
                     tracing::debug!(
                         watch = %step.watch,
                         file,
-                        step = step.index,
-                        stage = upstream,
+                        exec = %upstream.exec.program(),
+                        pid = upstream.pid(),
                         ?error,
                         "upstream SIGTERM failed"
                     );
@@ -99,22 +99,23 @@ impl Pipefail {
 /// start.
 fn fail_unwaited(step: &Step, unwaited: usize, error: &io::Error) -> EffectOutcome {
     let file = step.file.as_ref().map(display);
+    let stage = &step.stages[unwaited];
     tracing::error!(
         watch = %step.watch,
         file,
-        step = step.index,
-        stage = unwaited,
+        exec = %stage.exec.program(),
+        pid = stage.pid(),
         ?error,
         "pipe stage thread spawn failed; killing the pipe"
     );
-    for (index, stage) in step.stages.iter().enumerate() {
-        if let Err(kill_error) = stage.kill() {
+    for stage in &step.stages {
+        if let Err(error) = stage.kill() {
             tracing::debug!(
                 watch = %step.watch,
                 file,
-                step = step.index,
-                stage = index,
-                error = ?kill_error,
+                exec = %stage.exec.program(),
+                pid = stage.pid(),
+                ?error,
                 "SIGKILL of an unwaited pipe failed"
             );
         }

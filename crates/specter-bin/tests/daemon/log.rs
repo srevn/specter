@@ -1,8 +1,12 @@
 //! The daemon's log, read off its stderr, a pipe, and out of the file its config names.
 
-use super::{Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, terminate, wait_for_socket};
+use super::{
+    Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, terminate, wait_for_idle, wait_for_socket,
+    watched_anchor,
+};
 use std::fs;
-use std::io::Read as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
 /// What a daemon on `sb`'s config writes to its stderr, a pipe, from its start to its stop, under
@@ -77,4 +81,55 @@ fn a_rotated_log_is_opened_again_at_the_next_reload() {
     assert!(before.contains("specter starting"), "the start's line stays: {before:?}");
     assert!(!before.contains("config reload applied"), "and the reload's is not in it: {before:?}");
     assert!(after.contains("config reload applied"), "it is in the new file: {after:?}");
+}
+
+/// A command that cannot start is named by its program as the config writes it, a pipe's by the stage
+/// refused and not one beside it: one the system has no program for, or one that names a variable
+/// that is not set.
+#[test]
+fn a_command_that_cannot_start_is_named_by_its_program() {
+    let sb = Sandbox::new();
+    let anchor = watched_anchor(&sb);
+    let config = format!(
+        r#"
+[[watch]]
+name    = "misspelt"
+path    = "{path}"
+settle  = "50ms"
+actions = [{{ pipe = [
+  {{ exec = ["cat"] }}, {{ exec = ["no-such-program", "a"] }}, {{ exec = ["cat"] }},
+] }}]
+
+[[watch]]
+name    = "unset"
+path    = "{path}"
+settle  = "50ms"
+actions = [{{ pipe = [
+  {{ exec = ["cat"] }}, {{ exec = ["${{env.SPECTER_UNSET}}/tool", "a"] }}, {{ exec = ["cat"] }},
+] }}]
+"#,
+        path = anchor.display(),
+    );
+    fs::write(&sb.config, config).expect("write config");
+    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "each watch comes to rest");
+    let mut stream = UnixStream::connect(&sb.socket).expect("connect");
+    stream.set_read_timeout(Some(PATIENCE)).expect("set_read_timeout");
+    writeln!(stream, r#"{{"op":"subscribe","tags":["run_failed"]}}"#).expect("subscribe");
+    let mut lines = BufReader::new(stream).lines().map(|line| line.expect("a line"));
+    assert!(lines.next().is_some_and(|ack| ack.contains("subscribe_ack")), "subscribed");
+
+    fs::write(anchor.join("change"), "x").expect("write into the tree");
+    // One a watch, each said once its command was refused.
+    let failed: Vec<String> = lines.by_ref().take(2).collect();
+    assert_eq!(failed.len(), 2, "each run fails: {failed:?}");
+    // The log's writer has written its last line once the daemon has exited.
+    assert!(terminate(daemon).success(), "the daemon exits cleanly");
+    let log = sb.log_contents();
+    for line in [
+        "spawn failed watch=misspelt exec=no-such-program cwd=",
+        "resolver error; aborting step watch=unset exec=${env.SPECTER_UNSET}/tool error=",
+    ] {
+        assert!(log.contains(line), "`{line}` is not in the log:\n{log}");
+    }
 }

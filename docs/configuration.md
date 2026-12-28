@@ -349,7 +349,8 @@ An `exec` may set a `timeout`, a duration such as `"5m"`; one that sets
 none takes four of its watch's `max_settle`, four hours at the default. If
 its process is still running when the timeout elapses, the daemon sends
 SIGTERM to it and to every process it started, then SIGKILL if it is still
-running 5s later, and logs a warning at each. A process it starts under
+running 5s later, and logs a warning at each, naming the command by its
+program as the file writes it (`exec=cargo`). A process it starts under
 `setsid`, or under a shell's `set -m`, is not reached, and once the
 command's own process has ended nothing more is sent: a process it started
 that survives — one trapping the SIGTERM its command died of, or one left

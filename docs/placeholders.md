@@ -66,9 +66,9 @@ use a wrapper script.
 Substitutes the operator's own environment, read **once, as the daemon
 starts**: a reload does not read it again. The reference is **strict**: a
 missing variable with no default fails the run, and the log's error line
-names the watch and the variable — Specter never silently renders the empty
-string for a misconfigured TOML. Opt into lenient explicitly with a `:-`
-default.
+names the watch, the command and the variable — Specter never silently
+renders the empty string for a misconfigured TOML. Opt into lenient
+explicitly with a `:-` default.
 
 | Form                          | Behaviour                                                 |
 |-------------------------------|-----------------------------------------------------------|

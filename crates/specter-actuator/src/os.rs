@@ -1,7 +1,7 @@
 //! Production [`Spawner`] and [`Child`]: `std::process::Command` starts each process at the head of
 //! a process group of its own; the process is then waited on by its pid, and signalled as its group.
 
-use crate::spawner::{Child, Spawner, StageSpec};
+use crate::spawner::{Child, SpawnRefusal, Spawner, StageSpec};
 use nix::errno::Errno;
 use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
 use nix::sys::signal::{Signal, killpg};
@@ -28,7 +28,9 @@ pub(crate) struct OsSpawner {
 }
 
 impl Spawner for OsSpawner {
-    fn spawn(&self, stages: &[StageSpec<'_>], cwd: &Path) -> io::Result<Vec<Box<dyn Child>>> {
+    fn spawn(
+        &self, stages: &[StageSpec<'_>], cwd: &Path,
+    ) -> Result<Vec<Box<dyn Child>>, SpawnRefusal> {
         // A link is made just before the stage that writes into it, so the parent holds at most one
         // link's two ends at a time, however deep the pipe — the kqueue watcher already holds a
         // descriptor per watched directory. Each end moves into the `Command` that takes it and
@@ -36,22 +38,25 @@ impl Spawner for OsSpawner {
         // return: the parent keeps no copy of a write end, so it never holds a reader's input open.
         // Both ends are close-on-exec, as std opens every descriptor (`CommandExt::exec`): a child's
         // dup2 onto its fd 0 or 1 clears the flag there only, and the parent's end keeps it.
-        let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
+        let mut started: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
         let mut link: Option<io::PipeReader> = None;
-        for (index, stage) in stages.iter().enumerate() {
+        let spawned = stages.iter().enumerate().try_for_each(|(index, stage)| {
             let mut command = build_command(stage, cwd, self.open_file_limit);
             if let Some(read) = link.take() {
                 command.stdin(read);
             }
             if index + 1 < stages.len() {
-                let (read, write) = io::pipe().inspect_err(|_| rollback(&children))?;
+                let (read, write) = io::pipe()?;
                 command.stdout(write);
                 link = Some(read);
             }
-            let child = command.spawn().inspect_err(|_| rollback(&children))?;
-            children.push(Box::new(OsChild { pid: child.id() }));
+            started.push(Box::new(OsChild { pid: command.spawn()?.id() }));
+            Ok(())
+        });
+        match spawned {
+            Ok(()) => Ok(started),
+            Err(error) => Err(SpawnRefusal { started, error }),
         }
-        Ok(children)
     }
 }
 
@@ -109,24 +114,10 @@ fn set_open_file_limit(soft: rlim_t) -> io::Result<()> {
     setrlimit(Resource::RLIMIT_NOFILE, soft, hard).map_err(io::Error::from)
 }
 
-/// Kills and reaps every process a spawn that failed at a later stage had started, so none is left
-/// a zombie: none became a stage, and nothing else holds them. Errors are logged and swallowed —
-/// the caller is already returning an `io::Error`, and a second-order failure here doesn't change
-/// the outcome.
-fn rollback(children: &[Box<dyn Child>]) {
-    for child in children {
-        if let Err(error) = child.signal_kill() {
-            tracing::warn!(pid = child.pid(), ?error, "spawn rollback: SIGKILL failed");
-        }
-        if let Err(error) = child.wait() {
-            tracing::warn!(pid = child.pid(), ?error, "spawn rollback: wait failed");
-        }
-    }
-}
-
 /// A process the daemon spawned, by its pid alone, which is also the id of the group it leads.
 /// `std::process::Child` waits through `&mut self`, which would split the handle that waits from
 /// those that signal: it is let go at the spawn, where it has no `Drop` to kill or reap.
+#[derive(Debug)]
 struct OsChild {
     pid: u32,
 }
@@ -266,13 +257,11 @@ mod tests {
     mod pipe {
         //! Real fork+exec exercise for [`OsSpawner::spawn`] over a pipe's stages: the `pipe(2)` +
         //! CLOEXEC fd plumbing, the descriptors a spawn holds, the SIGPIPE chain across real
-        //! children, and the partial-spawn rollback that reaps stages 0..K when stage K's exec fails.
-        //! Each stage is waited on in turn; a pipe's fold is `crate::pipe`'s, tested there over the
-        //! mock.
+        //! children, and what a refusal at a later stage hands back. Each stage is waited on in turn;
+        //! a pipe's fold is `crate::pipe`'s, tested there over the mock.
 
         use super::super::*;
         use crate::testkit::stage;
-        use std::time::{Duration, Instant};
 
         /// Two real stages wired stdout→stdin: `echo hello | cat`. Both run to their end, `cat`
         /// reading to the end of its input, which comes once `echo` exits and the parent holds no
@@ -334,32 +323,20 @@ mod tests {
             }
         }
 
-        /// Partial-spawn rollback: stage 0 spawns a long-running `/bin/sleep 30`; stage 1's argv
-        /// points at a nonexistent binary, so its spawn is refused. The pipe must roll back, SIGKILL
-        /// and reap stage 0 so no zombie remains, and answer stage 1's refusal.
-        ///
-        /// **Timing assertion.** The test verifies the call returns in well under the 30-second sleep
-        /// window — the only way is if the rollback's SIGKILL took effect before returning. We don't
-        /// pin the exact duration (kernel scheduling slop) but a 5-second upper bound is a generous
-        /// proxy: a real bug would return after 30s (waiting for sleep to exit naturally).
+        /// A pipe whose second stage's program is not there is refused at it, by the system's word,
+        /// and the first is handed back as it runs: the test ends it by a SIGKILL of its own.
         #[test]
-        fn pipe_partial_spawn_failure_rolls_back_prior_stages() {
-            let spawner = OsSpawner { open_file_limit: None };
-            let sleeper = stage(&["/bin/sleep", "30"]);
-            let missing = stage(&["/no/such/binary/specter-pipe-test"]);
-            let stages = [sleeper, missing];
-            let cwd = Path::new("/tmp");
-
-            let start = Instant::now();
-            let result = spawner.spawn(&stages, cwd);
-            let elapsed = start.elapsed();
-
-            let refusal = result.err().and_then(|error| error.raw_os_error());
-            assert_eq!(refusal, Some(libc::ENOENT), "stage 1's own refusal, past the rollback");
-            assert!(
-                elapsed < Duration::from_secs(5),
-                "rollback must complete inside the call, not wait for sleep to exit naturally \
-                 (elapsed = {elapsed:?})",
+        fn a_pipe_refused_at_its_second_stage_hands_back_the_first() {
+            let stages = [stage(&["/bin/sleep", "30"]), stage(&["/no/such/program"])];
+            let refusal = OsSpawner { open_file_limit: None }
+                .spawn(&stages, Path::new("/tmp"))
+                .expect_err("no such program");
+            assert_eq!(refusal.error.raw_os_error(), Some(libc::ENOENT), "stage 1's refusal");
+            let [sleep] = &refusal.started[..] else { panic!("stage 0 alone: {refusal:?}") };
+            sleep.signal_kill().expect("SIGKILL");
+            assert_eq!(
+                sleep.wait().expect("wait"),
+                EffectOutcome::Failed(Termination::Signal { signal: 9 })
             );
         }
     }
