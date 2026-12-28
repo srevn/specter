@@ -430,15 +430,11 @@ fn for_each_multivalue(
     }
 }
 
-/// Newline-joined render of a multi-value placeholder's source list under `base`, no trailing
-/// newline. An empty list (or an absent diff) short-circuits to `Cow::Borrowed("")`, one fewer
-/// `String::new()` allocation per resolve in the common path where the program doesn't reference
-/// diff-derived placeholders (five empty multi-value categories collapse to five borrowed empty
-/// strings). Non-empty lists allocate one `String` and emit `Cow::Owned`.
+/// A multi-value placeholder's source list under `base`, joined by newlines, none after the last;
+/// empty where the list is, or where the Effect carries no diff.
 ///
-/// Returns `Cow<'static, str>` because neither arm borrows from the caller's inputs: the empty arm
-/// is `&'static str` and the non-empty arm is fully owned. The surrounding [`EnvVar<'a>`] field
-/// coerces via the standard `'static: 'a` covariance.
+/// `'static`, for neither arm borrows from what the caller lends: the empty text is a literal, and
+/// a list's is built here.
 fn env_multivalue(
     placeholder: Placeholder, effect: &Effect, base: Option<&Path>,
 ) -> Cow<'static, str> {
@@ -1304,11 +1300,9 @@ mod tests {
 
     #[test]
     fn env_diff_lists_empty_when_no_diff() {
-        // `Effect.diff = None` (the program doesn't reference any diff-derived placeholder and isn't
-        // `per-stable-file`). All five list env vars emit as empty strings — always-emit policy
-        // mirrors SPECTER_EXCLUDED and avoids `set -u` surprises in the spawned shell. The
-        // `Some(Diff::default())` variant exits the same way through `env_multivalue`'s empty-list
-        // branch (already pinned by `env_exclude_empty_is_empty_string`).
+        // A subtree run whose actions name no change list carries no diff. Each of the five is set
+        // all the same, as `SPECTER_EXCLUDED` is, so that a script under `set -u` meets no unset
+        // variable.
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
@@ -1740,11 +1734,7 @@ mod tests {
 
     #[test]
     fn env_multivalue_borrows_empty_string_when_no_entries() {
-        // `env_multivalue` short-circuits the empty case to `Cow::Borrowed("")` instead of allocating
-        // an empty `String`. The no-diff resolve emits six empty multi-value env vars; this saves
-        // six `String::new()` allocations per resolve on the common path for programs that don't
-        // reference diff placeholders. One probe per category is enough — they all route through
-        // the same helper.
+        // One probe a list is enough: they all go through `env_multivalue`.
         let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,

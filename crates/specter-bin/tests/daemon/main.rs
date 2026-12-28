@@ -330,9 +330,7 @@ enum ResponseSnapshot {
     Err { code: String, error: String },
 }
 
-/// Minimal `ListResponse` mirror — just the rows, decoded loosely. Only the fields the integration
-/// tests assert against are modelled; unknown wire fields are deserialized into `_` via `serde`'s
-/// default deny-unknown-fields-off behaviour.
+/// What the tests read of a `ListResponse`: serde passes a key that no field here names.
 #[derive(Debug, Deserialize)]
 struct ListResponseSnapshot {
     rows: Vec<ListRowSnapshot>,

@@ -147,7 +147,7 @@ fn malformed_request_returns_err() {
     let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
     match response {
         ResponseSnapshot::Err { code, error } => {
-            assert_eq!(code, "malformed", "code matches ERR_MALFORMED");
+            assert_eq!(code, "malformed", "a line that is no JSON");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
         other => panic!("expected Err, got {other:?}"),
@@ -157,9 +157,7 @@ fn malformed_request_returns_err() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// An unknown `op` value is a serde parse failure (the daemon's `WireRequest` deny-list catches
-/// typos) and surfaces as the same `malformed` error — operators get a structural signal at the
-/// boundary, not silent acceptance.
+/// An `op` that is no verb's is refused as `malformed`, as a line that is no JSON is.
 #[test]
 fn unknown_op_returns_err() {
     let sb = Sandbox::new();
@@ -333,16 +331,6 @@ fn a_data_verb_whose_reader_has_gone_exits_zero() {
 }
 
 // ---------- Tail / wait integration helpers --------------------------
-//
-// `tail` and `wait` are subscribe-arm verbs — the client subscribes, the daemon streams events
-// line-by-line over the connection's lifetime. The tests below watch the sandbox's `watched_anchor`
-// and need two streaming-specific helpers beyond the read-verb surface:
-//
-// 1. `spawn_client_stream` — spawns one client subprocess (`tail` / `wait`) with its stdout piped
-//    through a `mpsc::Receiver<String>` populated by a background reader thread. Lets the main test
-//    thread `recv_timeout` for "the next streamed line" without polling.
-// 2. Reload-driven watch removal — one trigger for `WatchDetached` in the wait-detach tests; an IPC
-//    `disable` is the other.
 
 /// Spawn a `specter <verb> [args...]` client with stdout/stderr piped. Returns the [`Child`], whose
 /// stderr is the test's to read, plus an [`mpsc::Receiver`] that yields each line of stdout (one
@@ -899,13 +887,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 
 // ---------- disable suppresses fires; enable restores them ----------
 
-/// The `disable_runtime ↔ engine` invariant end-to-end: a watched anchor touched while the watch is
-/// in `disabled_runtime` produces no `WatchFired`; the same anchor touched after `enable` re-attaches
-/// the watch with a fresh baseline that fires on the next operator-driven change.
-///
-/// Sibling to [`disable_then_enable_cycle_round_trips_through_status`]: that test pins the counter
-/// shape (`attached_count`, `watch_disabled_runtime`); this one pins the behavioural contract the
-/// counters stand for.
+/// A change made while `disable` holds a watch off runs nothing, and one made once `enable` has let
+/// it back runs it.
 #[test]
 fn disable_suppresses_fires_enable_restores_them() {
     let sb = Sandbox::new();
@@ -1058,8 +1041,8 @@ enabled   = false
 
 // ---------- reload prune drops names absent from TOML ----------------
 
-/// Operator runs `disable foo`, then edits the TOML to remove foo entirely. The next reload drops
-/// the override with the row it stood on: a foo declared again is declared anew, and on.
+/// `disable foo`, then foo's block taken out of the file: the reload lets the override go with the
+/// block, so a foo declared again is declared anew, and on.
 #[test]
 fn reload_prune_drops_the_override_when_its_name_leaves_toml() {
     let sb = Sandbox::new();
@@ -1088,7 +1071,7 @@ fn reload_prune_drops_the_override_when_its_name_leaves_toml() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- reload filter blocks re-attach of disabled sub ----------
+// ---------- a reload attaches no watch `disable` holds off -----------
 
 /// A watch `disable` holds off stays detached across a reload that edits its block: the watches the
 /// reload steps leave it out.
@@ -1128,8 +1111,8 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_watch() {
 
 // ---------- wait --kind detach happy path ----------------------------
 
-/// `wait <name> --kind detach` matches when the engine reaps the watch. Exit `0`, same matched-render
-/// semantics as `--kind fire`.
+/// `wait <name> --kind detach` returns as the watch is detached, here by a reload of a file without
+/// its block, and exits `0`.
 #[test]
 fn wait_kind_detach_happy_path_exits_zero() {
     let sb = Sandbox::new();

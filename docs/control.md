@@ -247,11 +247,10 @@ told of every watch that is on; a duration is in milliseconds (`settle_ms`,
 
 ### `disable <name>`
 
-Stop watching `<name>` until `enable`, and keep the name in the daemon's
-runtime-disable set. The set survives reload as long as the `[[watch]]`
-entry stays in TOML; if the operator removes the entry, it clears at the
-next reload. The commands the watch is running run on to their end, each
-stopped at its own timeout, as after a removal or an edit
+Stop watching `<name>` until `enable`. A reload keeps it off for as long as
+its `[[watch]]` block is in the file: a block taken out, and put back later,
+is watched again. The commands the watch is running run on to their end,
+each stopped at its own timeout, as after a removal or an edit
 ([configuration.md](configuration.md#hot-reload)).
 
 On a dynamic watch it detaches the watch and every match with it, each
@@ -404,9 +403,7 @@ Exit codes:
 
 Block until `<name>` fires (default) or detaches (`--kind detach`). A
 watch fires when its commands are handed out: `wait` returns before they
-run, and `show`'s `last run` says, once they end, how they did. The name
-is looked up with the request itself, so a watch `show` names cannot
-leave between the two.
+run, and `show`'s `last run` says, once they end, how they did.
 
 ```sh
 specter wait my-watch                          # block until next fire
