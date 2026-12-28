@@ -182,7 +182,7 @@ fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
 mod tests {
     use super::{Match, classify, tags};
     use specter_config::WaitKind;
-    use specter_core::testkit::key;
+    use specter_core::testkit::{key, watch_name};
     use specter_core::{DetachReason, Diagnostic, WatchRef};
     use std::num::NonZeroU32;
 
@@ -191,7 +191,7 @@ mod tests {
 
     /// The waited watch, as a line about it names it.
     fn target() -> WatchRef {
-        WatchRef { id: key(TARGET), name: "build".into(), minted_by: None }
+        WatchRef { id: key(TARGET), name: watch_name("build"), minted_by: None }
     }
 
     fn watch_fired() -> Diagnostic {
@@ -245,7 +245,7 @@ mod tests {
         let reaped = Diagnostic::WatchDetached {
             watch: WatchRef {
                 id: key(7),
-                name: "build@/srv/a".into(),
+                name: watch_name("build@/srv/a"),
                 minted_by: Some(key(TARGET)),
             },
             reason: DetachReason::MatchVanished,

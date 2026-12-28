@@ -6,8 +6,8 @@ use crate::value::{Refusal, Table, Value, read_text};
 use clap::ValueEnum as _;
 use specter_core::{
     Action, ArgTemplate, AttachPath, ClassSet, ConfigRefusal, EffectScope, ExecAction, GlobPattern,
-    MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest,
-    WatchSet, WatchTarget,
+    MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchName, WatchParameters,
+    WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +39,7 @@ const DEFAULT_TIMEOUT_FACTOR: u32 = 4;
 pub struct Config {
     pub log: LogConfig,
     watches: WatchSet,
-    disabled: BTreeSet<Arc<str>>,
+    disabled: BTreeSet<WatchName>,
 }
 
 /// What the file's `[log]` says of the daemon's log, a key it leaves out at its default. The command
@@ -73,7 +73,7 @@ impl Config {
 
     /// The name of each `[[watch]]` the file holds off (`enabled = false`).
     #[must_use]
-    pub const fn disabled(&self) -> &BTreeSet<Arc<str>> {
+    pub const fn disabled(&self) -> &BTreeSet<WatchName> {
         &self.disabled
     }
 
@@ -193,20 +193,16 @@ fn validate_watch<'t>(
 /// A watch's name, by one rule whatever its path's kind, and taken from then on.
 fn validate_name<'t>(
     name: Value<'t>, names: &mut BTreeMap<&'t str, Value<'t>>,
-) -> Result<Arc<str>, Refusal> {
+) -> Result<WatchName, Refusal> {
     let text = name.require_text()?;
-    if text.contains('@') {
-        return name.refuse(
-            "must not contain `@`: a dynamic watch names each of its matches `<watch>@<path>`",
-        );
-    }
+    let declared = WatchName::declared(text).or_else(|error| name.refuse(error))?;
     match names.entry(text) {
         Entry::Occupied(first) => {
             name.refuse(format_args!("is taken at line {}", first.get().line()))
         }
         Entry::Vacant(vacant) => {
             vacant.insert(name);
-            Ok(text.into())
+            Ok(declared)
         }
     }
 }

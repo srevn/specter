@@ -56,14 +56,14 @@ use crossbeam::channel::{Receiver, unbounded};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{exec, root_path, subtree_walk};
+use specter_core::testkit::{exec, root_path, subtree_walk, watch_name};
 use specter_core::{
     Action, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, ExecAction, LookOutcome, PatternSpec, ProbeCorrelation,
     ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
     ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk, Termination,
-    WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest, WatchSet,
-    WatchTarget, WatcherEvent,
+    WatchFailure, WatchId, WatchName, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest,
+    WatchSet, WatchTarget, WatcherEvent,
 };
 use specter_engine::testkit::{assert_invariants, moment};
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
@@ -226,7 +226,7 @@ struct Marks {
 /// and by the engine's, which the door finds it by.
 struct Tracked {
     name: CompactString,
-    watch_name: Arc<str>,
+    watch_name: WatchName,
     hold: Hold,
     /// Its state's label as the world last saw it, at a step's end: none before its first.
     seen: Option<StateLabel>,
@@ -543,7 +543,7 @@ impl World {
         let timeout = max_settle.saturating_mul(4);
         let exec = ExecAction { timeout, ..exec(["true", "${specter.created}"]) };
         WatchRequest {
-            name: Arc::from(watch.name.as_str()),
+            name: watch_name(&watch.name),
             target,
             scan: watch.scan.clone(),
             events,
@@ -684,7 +684,7 @@ impl World {
                     .partition_point(|tracked| place(&tracked.watch_name) <= place(&watch.name));
                 let tracked = Tracked {
                     name: self.root.shorten(&watch.name),
-                    watch_name: Arc::clone(&watch.name),
+                    watch_name: watch.name.clone(),
                     hold: Hold::Held,
                     seen: None,
                 };

@@ -6,7 +6,7 @@
 //! told; what an outer watch is refused is its own.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
-use specter_core::testkit::Disk;
+use specter_core::testkit::{Disk, watch_name};
 use specter_core::{
     ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, GlobPattern, Holder,
     ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
@@ -196,7 +196,7 @@ fn a_burst_that_owes_a_failed_run_holds_the_outer_though_nothing_asked_it_for_qu
     let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("fixture: the outer drains: {:?}", harness.watch("outer").label())
     };
-    let holders = ["child", "parent"].map(|name| Holder::Watch(name.into()));
+    let holders = ["child", "parent"].map(|name| Holder::Watch(watch_name(name)));
     assert_eq!(held_by, Sample { count: 2, first: holders.to_vec() });
 
     harness.end_run("child", EffectOutcome::Ok);
@@ -393,7 +393,7 @@ fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
 /// that may run. The nested watch still reads.
 #[test]
 fn a_watch_between_two_nested_ones_removed_releases_the_outer() {
-    let [b, p] = ["b", "p"].map(|name| Holder::Watch(name.into()));
+    let [b, p] = ["b", "p"].map(|name| Holder::Watch(watch_name(name)));
     for (events, holders) in [(NO_EVENTS, vec![p.clone()]), (ClassSet::CONTENT, vec![b, p])] {
         let mut harness = draining_through(events);
         let StateAccount::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
@@ -610,7 +610,7 @@ fn a_watch_between_two_nested_ones_replaced_at_rest_keeps_the_outer_held() {
     let StateAccount::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
         panic!("b's edit releases a: {:?}", harness.watch("a").label())
     };
-    let p = Sample { count: 1, first: vec![Holder::Watch("p".into())] };
+    let p = Sample { count: 1, first: vec![Holder::Watch(watch_name("p"))] };
     assert_eq!(held_by, p, "p holds a, through b's successor");
 }
 
@@ -635,12 +635,12 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
         StateAccount::Draining { held_by, .. } => held_by,
         other => panic!("a drains: {other:?}"),
     };
-    let watches = [Holder::Watch("b".into()), Holder::Watch("p".into())];
+    let watches = [Holder::Watch(watch_name("b")), Holder::Watch(watch_name("p"))];
     assert_eq!(held_by(&harness), Sample { count: 2, first: watches.to_vec() }, "fixture");
 
     harness.detach("b");
 
-    let removed = Sample { count: 1, first: vec![Holder::Removed("b".into())] };
+    let removed = Sample { count: 1, first: vec![Holder::Removed(watch_name("b"))] };
     assert_eq!(held_by(&harness), removed, "b's run alone holds a: p's chain went with b");
     harness.end_run("b", EffectOutcome::Ok);
     harness.advance(Duration::ZERO);
@@ -672,7 +672,7 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("the match's loss releases nothing: {:?}", harness.watch("outer").label())
     };
-    let inner = Sample { count: 1, first: vec![Holder::Watch("inner".into())] };
+    let inner = Sample { count: 1, first: vec![Holder::Watch(watch_name("inner"))] };
     assert_eq!(held_by, inner, "inner holds it through the waiting match");
 
     harness.conclude("dyn");
@@ -705,7 +705,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     else {
         panic!("the parent drains on: {:?}", harness.watch("parent").label())
     };
-    assert_eq!(held_by, Sample { count: 1, first: vec![Holder::Removed("child".into())] });
+    assert_eq!(held_by, Sample { count: 1, first: vec![Holder::Removed(watch_name("child"))] });
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 1 });
     let ended = harness.end_run("child", outcome);
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
@@ -782,7 +782,7 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
         });
         harness.conclude("outer");
 
-        let removed = Sample { count: 1, first: vec![Holder::Removed("inner".into())] };
+        let removed = Sample { count: 1, first: vec![Holder::Removed(watch_name("inner"))] };
         match (taken, harness.watch("outer").state(harness.now())) {
             (true, StateAccount::Draining { held_by, .. }) => {
                 assert_eq!(held_by, removed, "{file}");
@@ -814,7 +814,7 @@ fn a_watch_attached_under_the_name_of_a_run_still_out_waits_for_it() {
         harness.edit(|disk| disk.write("/p/w/g", 1));
         harness.conclude(name);
 
-        let removed = Sample { count: 1, first: vec![Holder::Removed("w".into())] };
+        let removed = Sample { count: 1, first: vec![Holder::Removed(watch_name("w"))] };
         match (held, harness.watch(name).state(harness.now())) {
             (true, StateAccount::Draining { held_by, .. }) => {
                 assert_eq!(held_by, removed, "{name} on {anchor}");

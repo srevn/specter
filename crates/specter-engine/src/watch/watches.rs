@@ -14,11 +14,10 @@ use crate::watch::{Watch, WatchOrigin};
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, MintEntry, ResourceId, ResourceKind, SettleSpec, StateLabel,
-    WatchId, WatchParameters, WatchRef, WatchRequest,
+    WatchId, WatchName, WatchParameters, WatchRef, WatchRequest,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::Instant;
 
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
@@ -55,11 +54,9 @@ pub(crate) enum OrphanVerdict {
 /// that are due and the watches whose burst drains, each filed as its watch is lent ([`Self::lend`]),
 /// and taken out by `remove`.
 ///
-/// - `by_name` resolves a name to its number, a match's among them: the config validator reserves
-///   the `@` byte, so a `[[watch]].name` never carries one and a match's `<template_name>@<path>`
-///   always does — the two populations are disjoint by construction, and their union is unique.
-///   Readers that tell them apart read [`WatchOrigin::minted_by`], as [`Self::requested`] and
-///   [`Self::find_requested`] do.
+/// - `by_name` resolves a name to its number, a match's among them, for none is of two kinds
+///   ([`WatchName`]). Readers that tell them apart read [`WatchOrigin::minted_by`], as
+///   [`Self::requested`] and [`Self::find_requested`] do.
 /// - `minted` holds each dynamic watch's matches, each at its slot ([`Self::minted`]): a pass is
 ///   two differences over slots, and the key says it. An entry leaves with its last member, and a
 ///   dynamic watch after its matches, so a match's dynamic watch is one the registry holds.
@@ -67,8 +64,8 @@ pub(crate) enum OrphanVerdict {
 /// A second watch under one name, or a second match of one dynamic watch at a slot, is loud in a
 /// debug build — `insert`'s asserts — and unreachable in correct operation: a set of watches holds
 /// one request a name, attached only where no watch a request made holds it, a pass's dedup reads
-/// the slot's match before it mints one ([`Self::minted_at`]), and the `@` keeps the two names apart.
-/// A release build's breach is contained by `remove`'s number-checked clears: each index is
+/// the slot's match before it mints one ([`Self::minted_at`]), and no match is named as a request
+/// is. A release build's breach is contained by `remove`'s number-checked clears: each index is
 /// last-writer-wins, so a name or a slot resolves to the later number, and the check refuses to clear
 /// that mapping when the earlier is removed. The shadowed watch is not inert: filed under its number,
 /// it runs on its verdicts until it is removed; a shadowed match is in no set, so its dynamic watch
@@ -77,7 +74,7 @@ pub(crate) enum OrphanVerdict {
 pub(crate) struct Watches {
     /// Every watch, under its number: the store the indices find a watch in.
     by_number: SlotMap<WatchId, Watch>,
-    by_name: BTreeMap<Arc<str>, WatchId>,
+    by_name: BTreeMap<WatchName, WatchId>,
     minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
     /// The bursts that are due, each at its instant ([`HeldAnchor::due`]) and then by its watch's
     /// number: the order [`crate::Engine::on_due`] takes them in.
@@ -134,7 +131,7 @@ impl Watches {
             "a duplicate name escaped its filing: {:?}",
             watch.seat.name,
         );
-        self.by_name.insert(Arc::clone(&watch.seat.name), id);
+        self.by_name.insert(watch.seat.name.clone(), id);
         if let Some(template) = watch.origin.minted_by() {
             // Both facts a match's read stands on ([`Self::parameters`]): its dynamic watch is held,
             // and is one, so a request's.
@@ -654,9 +651,8 @@ mod tests {
         assert!(watches.find_by_name("build").is_none());
     }
 
-    /// `by_name` indexes every watch whatever its origin — both an operator's name and a match's
-    /// `<template_name>@<path>` resolve through `find_by_name`. The two populations are disjoint by
-    /// the config validator's `@`-byte reservation, so their indexed union is unique.
+    /// `by_name` indexes every watch whatever its origin: a request's name and a match's both resolve
+    /// through `find_by_name`.
     #[test]
     fn by_name_indexes_declared_watches_and_matches() {
         let (mut tree, resource) = tree_with("srv");

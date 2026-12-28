@@ -482,7 +482,7 @@ mod tests {
     use crate::testkit::id;
     use compact_str::CompactString;
     use serde_json::{Value, json};
-    use specter_core::testkit::key;
+    use specter_core::testkit::{key, watch_name};
     use specter_core::{
         AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, ConfigRefusal, DiagnosticTag,
         EffectScope, Failures, Holder, LossyPath, ReloadTrigger, Sample, ScopeAccount,
@@ -1008,7 +1008,10 @@ mod tests {
                     burst: burst(None, paths(0, &[])),
                     held_by: Sample {
                         count: 1_000,
-                        first: vec![Holder::Watch("inner".into()), Holder::Removed("old".into())],
+                        first: vec![
+                            Holder::Watch(watch_name("inner")),
+                            Holder::Removed(watch_name("old")),
+                        ],
                     },
                 })),
                 block(json!({

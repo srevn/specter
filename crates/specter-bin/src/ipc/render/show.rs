@@ -472,7 +472,7 @@ mod tests {
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
-    use specter_core::testkit::{exec, key};
+    use specter_core::testkit::{exec, key, watch_name};
     use specter_core::{
         AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction,
         Failures, Holder, LossyPath, MultiStage, Sample, ScopeAccount, StateAccount, Termination,
@@ -799,9 +799,9 @@ mod tests {
                     held_by: Sample {
                         count: 1000,
                         first: vec![
-                            Holder::Watch("a".into()),
-                            Holder::Removed("old".into()),
-                            Holder::Watch("c".into()),
+                            Holder::Watch(watch_name("a")),
+                            Holder::Removed(watch_name("old")),
+                            Holder::Watch(watch_name("c")),
                         ],
                     },
                 },

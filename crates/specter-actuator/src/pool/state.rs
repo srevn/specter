@@ -332,7 +332,7 @@ impl<'a> ActuatorState<'a> {
             Termination::Unstarted { errno: error.raw_os_error() }
         })?;
         let step = Arc::new(Step {
-            watch: Arc::clone(name),
+            watch: name.clone(),
             file: effect.file().cloned(),
             stages: stages(children),
         });

@@ -5,14 +5,15 @@
 //! anchor again itself.
 
 use super::{chains, detached, path, reads_whole, request, said};
-use specter_core::testkit::{Disk, root_path};
+use specter_core::testkit::{Disk, root_path, watch_name};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
     EffectScope, GlobPattern, Holder, LossyPath, MintEntry, ProbeRead, Sample, ScanConfig,
-    StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchRef, WatchRequest,
+    StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchName, WatchRef,
+    WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
-use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
+use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +25,7 @@ fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
         .engine()
         .watches()
         .filter(|watch| watch.minted_by() == Some(template))
-        .map(WatchAccount::name)
+        .map(|watch| &**watch.name())
         .collect();
     names.sort_unstable();
     names
@@ -202,8 +203,8 @@ fn identically_driven_engines_mint_identically() {
         }
         let said: Vec<Diagnostic> =
             ["alpha", "beta"].iter().flat_map(|name| harness.read(name).diagnostics).collect();
-        let watches: Vec<(String, WatchId)> =
-            harness.engine().watches().map(|watch| (watch.name().to_owned(), watch.id())).collect();
+        let watches: Vec<(WatchName, WatchId)> =
+            harness.engine().watches().map(|watch| (watch.name().clone(), watch.id())).collect();
         (said, watches)
     };
     assert_eq!(drive(), drive());
@@ -1155,7 +1156,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     // Spelled out, not taken off the door: the door's reference is built as the line's is.
     let watch = WatchRef {
         id: x,
-        name: "disc@/data/x".into(),
+        name: watch_name("disc@/data/x"),
         minted_by: Some(harness.watch("disc").id()),
     };
     let line =
@@ -1267,7 +1268,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("the outer watch drains: {:?}", harness.watch("outer").state(harness.now()))
     };
-    let holder = Holder::Watch("disc@/srv/apps/a/log".into());
+    let holder = Holder::Watch(watch_name("disc@/srv/apps/a/log"));
     assert_eq!(held_by, Sample { count: 1, first: vec![holder] }, "held by the match's watch");
 }
 

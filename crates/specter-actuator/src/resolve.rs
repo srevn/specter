@@ -573,7 +573,7 @@ mod tests {
     use crate::env::EnvSnapshot;
     use crate::spawner::StageSpec;
     use smallvec::smallvec;
-    use specter_core::testkit::{effect, entry_path, exec_actions};
+    use specter_core::testkit::{effect, entry_path, exec_actions, watch_name};
     use specter_core::{
         Action, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryRef,
         ExecAction, FsIdentity, GlobPattern, Rename, ResourceKind,
@@ -618,7 +618,7 @@ mod tests {
     /// ⇒ per-file relative path); on the directory anchor it builds, the shape decides
     /// `SPECTER_EVENT_KIND`.
     fn make_effect(
-        watch_name: &str, scope: EffectScope, argv: &[&str], anchor_path: &Path, relative: &str,
+        name: &str, scope: EffectScope, argv: &[&str], anchor_path: &Path, relative: &str,
         forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
     ) -> Effect {
         let target = match scope {
@@ -634,7 +634,7 @@ mod tests {
         Effect {
             correlation,
             forced,
-            watch_name: Arc::from(watch_name),
+            watch_name: watch_name(name),
             actions: exec_actions([argv]),
             anchor_path: Arc::from(anchor_path),
             target,

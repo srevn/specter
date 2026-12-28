@@ -14,6 +14,7 @@ mod diff;
 mod hash;
 mod ids;
 mod inode;
+mod name;
 mod path;
 mod pattern;
 mod prober;
@@ -38,6 +39,7 @@ pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};
 pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
 pub use inode::FsIdentity;
+pub use name::{WatchName, WatchNameError};
 pub use path::{AttachPath, AttachPathError, EntryPath};
 pub use pattern::{MatchChain, PatternError, PatternSpec};
 pub use prober::{

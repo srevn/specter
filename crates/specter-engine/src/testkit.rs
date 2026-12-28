@@ -20,7 +20,7 @@ pub use harness::{Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 
 use crate::Moment;
-use specter_core::testkit::true_actions;
+use specter_core::testkit::{true_actions, watch_name};
 use specter_core::{
     AttachPath, ClassSet, EffectScope, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
     WatchFailure, WatchParameters, WatchRequest, WatchTarget,
@@ -59,7 +59,7 @@ pub const fn moment(instant: Instant) -> Moment {
 #[must_use]
 pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest {
-        name: name.into(),
+        name: watch_name(name),
         target: WatchTarget::Path(AttachPath::parse(anchor).expect("valid test path")),
         scan: SubtreeScan::builder().build(),
         events: NO_EVENTS,
@@ -79,7 +79,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
 #[must_use]
 pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
     WatchRequest {
-        name: name.into(),
+        name: watch_name(name),
         target: WatchTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),
         scan: SubtreeScan::builder().build(),
         events: NO_EVENTS,

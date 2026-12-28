@@ -6,6 +6,7 @@
 //! and its actions at a scope ([`SpawnSpec`]).
 
 use crate::action::Action;
+use crate::name::WatchName;
 use crate::path::AttachPath;
 use crate::pattern::PatternSpec;
 use crate::scan::SubtreeScan;
@@ -91,7 +92,7 @@ impl WatchTarget {
 /// that runs on a chain. A request cannot say "minted": it names no dynamic watch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchRequest {
-    pub name: Arc<str>,
+    pub name: WatchName,
     pub target: WatchTarget,
     pub scan: SubtreeScan,
     pub events: ClassSet,
@@ -159,7 +160,7 @@ mod tests {
     };
     use crate::path::AttachPath;
     use crate::scan::SubtreeScan;
-    use crate::testkit::true_actions;
+    use crate::testkit::{true_actions, watch_name};
     use crate::watcher::ClassSet;
     use std::sync::Arc;
     use std::time::Duration;
@@ -167,7 +168,7 @@ mod tests {
     /// A request of `name` at `/a`, debounced at `settle`.
     fn request(name: &str, settle: Duration) -> WatchRequest {
         WatchRequest {
-            name: name.into(),
+            name: watch_name(name),
             target: WatchTarget::Path(AttachPath::parse("/a").expect("absolute")),
             scan: SubtreeScan::builder().build(),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,

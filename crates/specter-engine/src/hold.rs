@@ -9,7 +9,6 @@
 use crate::Engine;
 use crate::watch::Watch;
 use specter_core::{Holder, ResourceId, ResourceKind, ScanConfig, ScanPath};
-use std::sync::Arc;
 
 impl Engine {
     /// Whether anything holds `ancestor`'s run back ([`Self::holders`]).
@@ -39,7 +38,7 @@ impl Engine {
                     .holds_ancestors_as()
                     .is_some_and(|kind| self.chain_reaches(ancestor, watch.seat.anchor, kind))
             })
-            .map(|(_, watch)| Holder::Watch(Arc::clone(&watch.seat.name)));
+            .map(|(_, watch)| Holder::Watch(watch.seat.name.clone()));
         let runs = self
             .watches
             .orphan_runs()
@@ -47,7 +46,7 @@ impl Engine {
                 run.watch.name == ancestor.seat.name
                     || self.chain_reaches(ancestor, run.anchor, run.kind)
             })
-            .map(|run| Holder::Removed(Arc::clone(&run.watch.name)));
+            .map(|run| Holder::Removed(run.watch.name.clone()));
         watches.chain(runs)
     }
 
@@ -267,6 +266,7 @@ mod tests {
     mod holders {
         use super::*;
         use specter_core::ClassSet;
+        use specter_core::testkit::watch_name;
 
         /// The fixtures' watch `name` on `anchor`, hearing `events`.
         fn request(name: &str, anchor: &str, events: ClassSet) -> WatchRequest {
@@ -295,7 +295,7 @@ mod tests {
 
         /// The watch `name`, as a holder.
         fn watch(name: &str) -> Holder {
-            Holder::Watch(name.into())
+            Holder::Watch(watch_name(name))
         }
 
         /// A watch holds those its chain runs through, and not each its place lies under. The three

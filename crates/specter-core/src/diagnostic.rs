@@ -4,6 +4,7 @@
 use crate::account::StateLabel;
 use crate::effect::{EffectOutcome, Failures};
 use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
+use crate::name::WatchName;
 use crate::prober::ProbeFailure;
 use crate::snapshot::{ResourceKind, UnwatchableKind};
 use crate::watcher::{FsEvent, WatchFailure};
@@ -101,10 +102,9 @@ crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
 /// of.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WatchRef {
-    /// The watch's name: a declared watch's `[[watch]].name`, a match's `<template>@<path>`. It
-    /// crosses under `watch`, the key `tail` prints it by.
+    /// It crosses under `watch`, the key `tail` prints it by.
     #[serde(rename = "watch")]
-    pub name: Arc<str>,
+    pub name: WatchName,
     pub id: WatchId,
     /// The dynamic watch that minted it; `None` for a declared watch.
     pub minted_by: Option<WatchId>,

@@ -2,11 +2,11 @@
 //! life kept once for all that stop, kill or wait on it.
 
 use crate::spawner::Child;
-use specter_core::{EffectOutcome, EntryPath, ExecAction, Termination};
+use specter_core::{EffectOutcome, EntryPath, ExecAction, Termination, WatchName};
 use std::fmt::{self, Display};
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// How long a stage told to stop is given to end before it is killed, by its timer and by shutdown
@@ -16,7 +16,7 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
 /// A spawned step, shared by the pool, its wait and its timers: its stages, in the pipe's order,
 /// and what each line about it names beside them, its watch and a per-file Effect's file.
 pub(crate) struct Step {
-    pub(crate) watch: Arc<str>,
+    pub(crate) watch: WatchName,
     pub(crate) file: Option<EntryPath>,
     pub(crate) stages: Box<[Stage]>,
 }

@@ -2,6 +2,7 @@
 
 use super::{path, reads_in_ms};
 use compact_str::CompactString;
+use specter_core::testkit::watch_name;
 use specter_core::{
     AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, EffectOutcome, Holder, ProbeFailure,
     ProbeOutcome, Sample, ScopeAccount, SettleSpec, StateAccount, UnwatchableKind,
@@ -202,18 +203,21 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
         StateAccount::Draining { held_by, .. } => held_by,
         other => panic!("expected the outer draining, got {other:?}"),
     };
-    assert_eq!(held_by(&harness), Sample { count: 1, first: vec![Holder::Watch("inner".into())] },);
+    assert_eq!(
+        held_by(&harness),
+        Sample { count: 1, first: vec![Holder::Watch(watch_name("inner"))] },
+    );
 
     harness.conclude("inner");
     assert_eq!(
         held_by(&harness),
-        Sample { count: 1, first: vec![Holder::Watch("inner".into())] },
+        Sample { count: 1, first: vec![Holder::Watch(watch_name("inner"))] },
         "a run the watch still holds names it once",
     );
     harness.detach("inner");
     assert_eq!(
         held_by(&harness),
-        Sample { count: 1, first: vec![Holder::Removed("inner".into())] },
+        Sample { count: 1, first: vec![Holder::Removed(watch_name("inner"))] },
         "its run holds the outer as it runs on",
     );
 }

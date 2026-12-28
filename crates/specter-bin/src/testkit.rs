@@ -10,7 +10,7 @@ pub(crate) use log::MockLog;
 
 use serde_json::{Value, json};
 use specter_config::Config;
-use specter_core::testkit::key;
+use specter_core::testkit::{key, watch_name};
 use specter_core::{
     AbsorbMode, ClaimKind, ClassSet, ConfigRefusal, CorrelationId, Departure, DetachReason,
     Diagnostic, EffectOutcome, Failures, FsEvent, LossyPath, MintEntry, PathWitness,
@@ -155,7 +155,7 @@ pub fn strip_ansi(styled: &str) -> String {
 pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
     let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
     let reference = |name: &str, number: u64, minted_by: Option<u64>| WatchRef {
-        name: name.into(),
+        name: watch_name(name),
         id: key(number),
         minted_by: minted_by.map(key),
     };

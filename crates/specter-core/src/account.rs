@@ -1,12 +1,12 @@
 //! What a watch says of itself when asked, in the words and the numbers the operator is told.
 
 use crate::diagnostic::{AbsorbMode, LossyPath, WindowTrigger};
+use crate::name::WatchName;
 use crate::snapshot::UnwatchableKind;
 use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// A watch's state by its word alone, as `list` says it: a [`StateAccount`] without what it waits
@@ -134,8 +134,8 @@ pub enum ScopeAccount {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Holder {
-    Watch(Arc<str>),
-    Removed(Arc<str>),
+    Watch(WatchName),
+    Removed(WatchName),
 }
 
 /// What of a watch's tree goes on unwatched: the classes of change no event announces at any of its

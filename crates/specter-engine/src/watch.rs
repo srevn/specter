@@ -30,7 +30,7 @@ pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 use path::Prefix;
 use specter_core::{
     ClassSet, Diff, MintEntry, PathWitness, ResourceId, ResourceKind, ScanConfig, WatchId,
-    WatchParameters, WatchRef, WatchRequest, WatchTarget,
+    WatchName, WatchParameters, WatchRef, WatchRequest, WatchTarget,
 };
 use state::{ActiveBurst, AnchorState, MintSpec, MintState, PendingPath, Reaction, SpawnState};
 use std::path::Path;
@@ -52,8 +52,7 @@ pub(crate) struct Watch {
 /// of any of it replaces the watch ([`Watch::sits_as`]).
 #[derive(Debug)]
 pub(crate) struct Seat {
-    /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
-    pub(crate) name: Arc<str>,
+    pub(crate) name: WatchName,
     /// The path it is on, its slot's own.
     pub(crate) path: Arc<Path>,
     /// The Tree's slot of that path, which records the watch ([`crate::tree::Tree::anchored`]).
@@ -118,7 +117,7 @@ impl Watch {
         };
         Self {
             seat: Seat {
-                name: Arc::clone(name),
+                name: name.clone(),
                 path,
                 anchor,
                 scan_config: Arc::new(scan_config),
@@ -151,10 +150,7 @@ impl Watch {
         };
         Some(Self {
             seat: Seat {
-                // `<template_name>@<path>`: config validation reserves `@`, so no request's name is
-                // a match's, and the first `@` parts the dynamic watch's name from the path — no
-                // two matches are named alike.
-                name: Arc::from(format!("{}@{}", dynamic.seat.name, path.display())),
+                name: dynamic.seat.name.match_at(&path),
                 path,
                 anchor,
                 scan_config: Arc::clone(spec.scan_config()),
@@ -226,7 +222,7 @@ impl Seat {
     /// Who a line about its watch is about, under the watch's number `id`: one a dynamic watch
     /// minted, where `origin` says so.
     fn reference(&self, id: WatchId, origin: &WatchOrigin) -> WatchRef {
-        WatchRef { name: Arc::clone(&self.name), id, minted_by: origin.minted_by() }
+        WatchRef { name: self.name.clone(), id, minted_by: origin.minted_by() }
     }
 }
 

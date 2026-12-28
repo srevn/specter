@@ -96,7 +96,7 @@ fn emit(
         watch: id,
         correlation,
         forced: forced.is_some(),
-        watch_name: Arc::clone(&watch.seat.name),
+        watch_name: watch.seat.name.clone(),
         actions: Arc::clone(&spawn.actions),
         anchor_path: Arc::clone(&watch.seat.path),
         anchor_kind,

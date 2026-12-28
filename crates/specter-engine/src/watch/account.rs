@@ -10,8 +10,8 @@ use crate::watch::state::{
 };
 use specter_core::{
     AbsorbAccount, BurstAccount, ClassSet, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount,
-    SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters, WatchRef,
-    WindowAccount, millis,
+    SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchName, WatchParameters,
+    WatchRef, WindowAccount, millis,
 };
 use std::convert::identity;
 use std::path::Path;
@@ -56,7 +56,7 @@ impl<'e> WatchAccount<'e> {
     }
 
     #[must_use]
-    pub fn name(self) -> &'e str {
+    pub const fn name(self) -> &'e WatchName {
         &self.watch.seat.name
     }
 

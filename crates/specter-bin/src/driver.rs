@@ -295,7 +295,7 @@ mod tests {
     use serde_json::{Value, json};
     use specter_actuator::RunWiring;
     use specter_config::{Config, LogArgs, LogConfig};
-    use specter_core::testkit::key;
+    use specter_core::testkit::{key, watch_name};
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
         EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
@@ -2227,7 +2227,7 @@ actions = [{{ exec = ["{exec}"] }}]
             other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
         }
 
-        let other = WatchRef { id: key(7), name: "other".into(), minted_by: None };
+        let other = WatchRef { id: key(7), name: watch_name("other"), minted_by: None };
         let mut out = StepOutput::default();
         out.diagnostics.push(Diagnostic::WatchRebound { watch: other });
         rig.driver.forward(out, now());

@@ -9,7 +9,7 @@ use path::PathRefusal;
 use specter_config::Config;
 use specter_core::{
     AttachPath, ClassSet, ConfigRefusal, EffectScope, ReloadTrigger, SettleSpec, SpawnSpec,
-    SubtreeScan, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    SubtreeScan, WatchName, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// The name the config file's own watch answers to. No `[[watch]]` takes it, the config's validator
-/// refusing `@`, and no match does: a match is `<name>@<path>` under a name that is never empty.
+/// The name the config file's own watch answers to, which no `[[watch]]` takes and no match has
+/// ([`WatchName::reserved`]).
 pub(crate) const CONFIG_WATCH: &str = "@config";
 
 /// What the config file's own watch's bursts are timed by, fixed, and not the operator's to tune.
@@ -265,7 +265,7 @@ impl ConfigWatch {
     pub(crate) fn resolve(path: &Path) -> Self {
         match path::resolve(path) {
             Ok(anchor) => Self::Wanted(Arc::new(WatchRequest {
-                name: Arc::from(CONFIG_WATCH),
+                name: WatchName::reserved(CONFIG_WATCH),
                 target: WatchTarget::Path(anchor),
                 // One level deep: a directory put at the file's name is listed, and not walked.
                 scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),

@@ -251,7 +251,7 @@ mod tests {
     use super::*;
     use mio::Poll;
     use specter_core::WatchRef;
-    use specter_core::testkit::key;
+    use specter_core::testkit::{key, watch_name};
     use std::net::Shutdown;
     use std::time::{Duration, SystemTime};
 
@@ -275,7 +275,7 @@ mod tests {
     /// A rebind's line about the watch `id`, which `minted_by` minted where it is a match: the one
     /// line that carries a watch's reference alone.
     fn rebound(id: WatchId, minted_by: Option<WatchId>) -> Diagnostic {
-        Diagnostic::WatchRebound { watch: WatchRef { id, name: "build".into(), minted_by } }
+        Diagnostic::WatchRebound { watch: WatchRef { id, name: watch_name("build"), minted_by } }
     }
 
     /// A connection whose client subscribed to the lines `filter` takes, and the client's end.

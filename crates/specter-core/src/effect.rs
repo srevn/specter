@@ -10,6 +10,7 @@
 use crate::action::Action;
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, WatchId};
+use crate::name::WatchName;
 use crate::path::EntryPath;
 use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
@@ -36,7 +37,7 @@ pub struct Effect {
     /// emitted it counts it, and reads by it the file it was handed.
     pub correlation: CorrelationId,
     pub forced: bool,
-    pub watch_name: Arc<str>,
+    pub watch_name: WatchName,
     pub actions: Arc<[Action]>,
     pub anchor_path: Arc<Path>,
     pub anchor_kind: ResourceKind,

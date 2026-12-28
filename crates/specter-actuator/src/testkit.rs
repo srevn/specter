@@ -299,7 +299,7 @@ impl MockSpawner {
     /// A step of `count` stages, as [`Self::stages`] makes them, of a subtree Effect.
     pub(crate) fn step(&self, count: usize) -> crate::lifecycle::Step {
         crate::lifecycle::Step {
-            watch: "build".into(),
+            watch: specter_core::testkit::watch_name("build"),
             file: None,
             stages: self.stages(count).into(),
         }

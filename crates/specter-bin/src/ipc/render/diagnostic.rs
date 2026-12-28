@@ -274,7 +274,7 @@ mod tests {
     use crate::ipc::render::style::{self, Styler};
     use crate::ipc::wire::{WireLevel, WireLine, WireTime};
     use crate::testkit::{stream_lines, strip_ansi};
-    use specter_core::testkit::key;
+    use specter_core::testkit::{key, watch_name};
     use specter_core::{
         Diagnostic, ProbeFailure, ResourceKind, WatchRef, WindowOrigin, WindowTrigger,
     };
@@ -290,7 +290,7 @@ mod tests {
         let fired = Diagnostic::WatchFired {
             watch: WatchRef {
                 id: key(1),
-                name: "logs@/\x1b[31m\nINFO forged".into(),
+                name: watch_name("logs@/\x1b[31m\nINFO forged"),
                 minted_by: None,
             },
             count: NonZeroU32::MIN,
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn a_line_wears_its_levels_hue_and_strips_to_plain() {
         let at = || WireTime::from(UNIX_EPOCH);
-        let watch = WatchRef { id: key(11), name: "watch".into(), minted_by: None };
+        let watch = WatchRef { id: key(11), name: watch_name("watch"), minted_by: None };
         let fired = Diagnostic::WatchFired {
             watch: watch.clone(),
             count: NonZeroU32::new(3).expect("three"),
