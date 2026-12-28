@@ -249,7 +249,7 @@ impl WatchOrigin {
             debug_assert!(false, "a rebind is handed a match, which runs its dynamic watch's");
             return false;
         };
-        // By value: a program lowered again is equal by its ops, one shared by its pointer first.
+        // By value: actions read again are equal by what they hold, and shared ones by their pointer.
         if *own == *parameters {
             return false;
         }
@@ -573,18 +573,18 @@ mod tests {
         assert_eq!((spec.events(), parameters), (request.events, &request.parameters));
     }
 
-    /// A watch a request declared holds the request's program as it is: the config's lowered `Arc`
-    /// flows through its founding without a new allocation.
+    /// A watch a request declared holds the request's actions as they are: their handle passes
+    /// through its founding without a new allocation.
     #[test]
-    fn requested_does_not_rewrap_program_arc() {
+    fn requested_shares_the_requests_actions() {
         let request = anchor_request("w", "/w");
         let watch = requested(ResourceId::default(), &request);
         let WatchOrigin::Declared(parameters) = &watch.origin else {
             panic!("a declared watch runs its own parameters");
         };
         assert!(
-            Arc::ptr_eq(parameters.spawn.program(), request.parameters.spawn.program()),
-            "Watch::requested must not allocate a new ActionProgram",
+            Arc::ptr_eq(&parameters.spawn.actions, &request.parameters.spawn.actions),
+            "Watch::requested must not allocate its actions anew",
         );
     }
 }

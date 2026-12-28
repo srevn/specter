@@ -6,11 +6,11 @@
 //! told; what an outer watch is refused is its own.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
-use specter_core::testkit::{Disk, true_program};
+use specter_core::testkit::Disk;
 use specter_core::{
     ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, GlobPattern, Holder,
-    ProbeFailure, ProbeOutcome, Sample, SpawnSpec, StateAccount, StateLabel, SubtreeScan,
-    Termination, WatchRequest, WindowAccount, WindowTrigger,
+    ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
+    WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
@@ -452,7 +452,7 @@ fn a_nested_burst_that_differs_and_starts_no_run_releases_the_outer() {
     // A bound inside the window: the deadline runs it before the closing read is due.
     let mut inner = request("inner", "/o/w", ClassSet::CONTENT);
     inner.parameters.settle.max_settle = SETTLE / 2;
-    inner.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
+    inner.parameters.spawn.scope = EffectScope::PerStableFile;
     harness.attach(inner);
     harness.read("inner");
     harness.edit(|disk| disk.write("/o/w/a", 1));

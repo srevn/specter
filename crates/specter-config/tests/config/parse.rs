@@ -2,9 +2,10 @@
 
 use super::{load, lowered, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind, LogConfig, LogLevel};
-use specter_core::program::{BranchTarget, SpawnBody};
-use specter_core::testkit::arg;
-use specter_core::{ClassSet, EffectScope, GlobPattern, SubtreeScan};
+use specter_core::testkit::exec;
+use specter_core::{
+    Action, ClassSet, EffectScope, ExecAction, GlobPattern, MultiStage, SubtreeScan,
+};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
@@ -24,7 +25,7 @@ fn full_fixture_round_trips_every_field() {
     );
     assert_eq!(config.watches().len(), 1);
     let request = config.watches().get("build").expect("the fixture enables `build`");
-    assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+    assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(500));
     assert_eq!(request.parameters.settle.max_settle, Duration::from_secs(30));
     let glob = |source| GlobPattern::compile(source).expect("fixture glob compiles");
@@ -37,13 +38,11 @@ fn full_fixture_round_trips_every_field() {
             .build()
     );
     assert_eq!(request.events, ClassSet::STRUCTURE | ClassSet::CONTENT);
-    let SpawnBody::Exec(exec) = &request.parameters.spawn.program().ops()[0].body() else {
-        panic!("expected SpawnBody::Exec");
+    let make = ExecAction {
+        timeout: Duration::from_mins(2),
+        ..exec(["make", "--input=${specter.path}", "${specter.created}"])
     };
-    assert_eq!(
-        exec.argv(),
-        [arg("make"), arg("--input=${specter.path}"), arg("${specter.created}")],
-    );
+    assert_eq!(request.parameters.spawn.actions[..], [Action::Exec(make)]);
 }
 
 /// The file `make install-config` seeds loads as it ships.
@@ -62,7 +61,7 @@ fn three_watches_are_held_in_the_names_order() {
         "{config:?}",
     );
     let request = |name: &str| config.watches().get(name).expect("the fixture enables each");
-    assert_eq!(request("fmt").parameters.spawn.scope(), EffectScope::PerStableFile);
+    assert_eq!(request("fmt").parameters.spawn.scope, EffectScope::PerStableFile);
     assert_eq!(request("build").events, ClassSet::DEFAULT_SUBTREE_ROOT);
     assert_eq!(request("lint").events, ClassSet::DEFAULT_SUBTREE_ROOT);
     assert_eq!(request("fmt").events, ClassSet::DEFAULT_PER_FILE);
@@ -106,7 +105,7 @@ fn all_defaults_fixture_applies_documented_defaults() {
     let config = load("all-defaults.toml").unwrap();
     let request = config.watches().get("minimal").expect("the fixture enables `minimal`");
     assert_eq!(request.scan, SubtreeScan::builder().build());
-    assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+    assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
     assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
     assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
@@ -123,32 +122,53 @@ fn enabled_string_value_yields_parse_error() {
     assert!(matches!(error, ConfigError::Parse { .. }), "got {error:?}");
 }
 
-/// Per-action `timeout` (a duration string at the TOML layer) round-trips through validation into
-/// [`ExecAction::timeout`], and an action that sets none takes four `max_settle`: the middle step
-/// carries four of the default's hour, the outer steps their own durations.
+/// A block's `actions` are read as the file has them: each argument in its own text; each `timeout`
+/// its `exec`'s own, a pipe's stage's and a `when`'s too, and four of the block's `max_settle` where
+/// one sets none; and no `else` as an `else` of nothing.
 #[test]
-fn exec_timeout_threads_per_action() {
-    let toml = "[[watch]]\nname = \"t\"\npath = \"/\"\n\
-                actions = [\n\
-                  { exec = [\"a\"], timeout = \"500ms\" },\n\
-                  { exec = [\"b\"] },\n\
-                  { exec = [\"c\"], timeout = \"30s\" },\n\
-                ]";
-    let timeouts: Vec<Duration> = lowered(toml)
-        .parameters
-        .spawn
-        .program()
-        .ops()
-        .iter()
-        .map(|op| match op.body() {
-            SpawnBody::Exec(e) => e.timeout(),
-            other @ SpawnBody::Pipe(_) => panic!("expected SpawnBody::Exec, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        timeouts,
-        [Duration::from_millis(500), Duration::from_hours(4), Duration::from_secs(30)],
-    );
+fn actions_are_read_as_the_file_has_them() {
+    let half = Duration::from_millis(500);
+    let due = |argv: &[&str], timeout| ExecAction { timeout, ..exec(argv) };
+    let run = |argv: &[&str]| Action::Exec(due(argv, Duration::from_secs(8)));
+    let when = |timeout, then: &[Action], otherwise: &[Action]| Action::Conditional {
+        when: due(&["p"], timeout),
+        then: then.into(),
+        otherwise: otherwise.into(),
+    };
+    let default = Duration::from_secs(8);
+    let pipe = MultiStage::new(vec![due(&["grep", "x"], half), due(&["sort"], default)]);
+    for (toml, actions) in [
+        (
+            r#"[{ exec = ["a", "$$", "${env.HOME:-/tmp}"] }, { exec = ["b"], timeout = "500ms" }]"#,
+            vec![run(&["a", "$$", "${env.HOME:-/tmp}"]), Action::Exec(due(&["b"], half))],
+        ),
+        (
+            r#"[{ pipe = [{ exec = ["grep", "x"], timeout = "500ms" }, { exec = ["sort"] }] }]"#,
+            vec![Action::Pipe(pipe.expect("two stages"))],
+        ),
+        (
+            r#"[{ when = { exec = ["p"], timeout = "500ms" }, then = [{ exec = ["t"] }] }]"#,
+            vec![when(half, &[run(&["t"])], &[])],
+        ),
+        (
+            r#"[{ when = { exec = ["p"] }, then = [{ exec = ["t"] }], else = [] }]"#,
+            vec![when(default, &[run(&["t"])], &[])],
+        ),
+        (
+            r#"[{ when = { exec = ["p"] }, then = [], else = [{ exec = ["e"] }] }]"#,
+            vec![when(default, &[], &[run(&["e"])])],
+        ),
+        (
+            r#"[{ when = { exec = ["p"] }, then = [
+                { when = { exec = ["p"] }, then = [{ exec = ["t"] }] },
+            ] }]"#,
+            vec![when(default, &[when(default, &[run(&["t"])], &[])], &[])],
+        ),
+    ] {
+        let block = format!("name = \"w\"\npath = \"/\"\nmax_settle = \"2s\"\nactions = {toml}\n");
+        let request = lowered(&format!("[[watch]]\n{block}"));
+        assert_eq!(request.parameters.spawn.actions[..], actions[..], "{toml}");
+    }
 }
 
 /// Zero-duration timeouts (`"0s"`, `"0ms"`) are a near-certain typo — the SIGTERM would fire before
@@ -160,19 +180,6 @@ fn exec_zero_timeout_is_validation_error() {
     let error = Config::from_str(toml).unwrap_err();
     let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutZero), "got {errors:?}");
-}
-
-/// An argument that names a variable reaches the program as the file writes it.
-#[test]
-fn exec_env_placeholder_lowers_into_program() {
-    let toml = "[[watch]]\nname = \"e\"\npath = \"/\"\n\
-                actions = [{ exec = [\"echo\", \"${env.HOME:-/tmp}\"] }]";
-    let request = lowered(toml);
-    let exec = match request.parameters.spawn.program().ops()[0].body() {
-        SpawnBody::Exec(e) => e,
-        other @ SpawnBody::Pipe(_) => panic!("expected SpawnBody::Exec, got {other:?}"),
-    };
-    assert_eq!(exec.argv(), [arg("echo"), arg("${env.HOME:-/tmp}")]);
 }
 
 /// Malformed env-var name (`1HOME`) surfaces as a validation issue rather than panicking. The
@@ -194,92 +201,6 @@ fn exec_env_invalid_name_yields_validation_error() {
 }
 
 // ----- Conditional actions (`when` / `then` / `else`) -----
-
-/// Conditional with `when` + `then` lowers to a two-op program: predicate op (Exec body, `on_failed =
-/// Escape` — "branch, not guard") then the then-branch's Exec op. With no `else`, the predicate's
-/// `on_failed = Escape` (the "branch, not guard" outcome elision — predicate Failed terminates the
-/// plan Ok without propagating).
-#[test]
-fn conditional_when_then_lowers_to_predicate_plus_then() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"check\"] }, then = [{ exec = [\"yes\"] }] },\n\
-                ]";
-    let request = lowered(toml);
-    let program = request.parameters.spawn.program();
-    assert_eq!(program.ops().len(), 2);
-    // Predicate op (cursor 0): Exec body; on_ok continues to then-branch (op 1); on_failed = Escape
-    // (no-else: terminate Ok without propagation).
-    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
-    match program.ops()[0].on_ok() {
-        BranchTarget::Continue(index) => assert_eq!(index.get(), 1, "predicate Ok enters then"),
-        other => panic!("expected Continue(1), got {other:?}"),
-    }
-    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Escape);
-    // Then-exec (cursor 1): on_ok = Escape (top-level natural completion); on_failed = Terminate
-    // (stop-on-failure, outcome propagates).
-    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
-}
-
-/// Conditional with `when` + `then` + `else` lowers to a three-op program whose skip past the
-/// else-branch is encoded by branch edges, with no explicit jump opcode. Layout:
-///
-/// - op 0: predicate Exec — `on_ok = Continue(1)` (enter then), `on_failed = Continue(2)` (enter
-///   else).
-/// - op 1: then-Exec — `on_ok = Escape` (skip past else), `on_failed = Terminate` (stop-on-failure).
-/// - op 2: else-Exec — `on_ok = Escape`, `on_failed = Terminate`.
-#[test]
-fn conditional_with_else_lowers_to_predicate_then_else_via_edges() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"check\"] }, \
-                    then = [{ exec = [\"yes\"] }], \
-                    else = [{ exec = [\"no\"] }] },\n\
-                ]";
-    let request = lowered(toml);
-    let program = request.parameters.spawn.program();
-    assert_eq!(program.ops().len(), 3);
-    // op 0: predicate
-    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
-    match program.ops()[0].on_ok() {
-        BranchTarget::Continue(index) => assert_eq!(index.get(), 1),
-        other => panic!("expected Continue(1), got {other:?}"),
-    }
-    match program.ops()[0].on_failed() {
-        BranchTarget::Continue(index) => assert_eq!(index.get(), 2),
-        other => panic!("expected Continue(2), got {other:?}"),
-    }
-    // op 1: then-Exec; on_ok = Escape skips past else.
-    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
-    // op 2: else-Exec
-    assert!(matches!(program.ops()[2].body(), SpawnBody::Exec(_)));
-    assert_eq!(program.ops()[2].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[2].on_failed(), BranchTarget::Terminate);
-}
-
-/// `when` carries its own per-step `timeout` inside the nested `RawExec`. Confirms the predicate's
-/// `ExecAction.timeout` is threaded from TOML, distinct from the surrounding action's top-level
-/// (forbidden) `timeout`.
-#[test]
-fn conditional_predicate_carries_per_step_timeout() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"check\"], timeout = \"2s\" }, \
-                    then = [{ exec = [\"yes\"] }] },\n\
-                ]";
-    let request = lowered(toml);
-    // The predicate op (cursor 0) carries an Exec body whose timeout round-trips from TOML through
-    // validation into ExecAction.timeout.
-    let program = request.parameters.spawn.program();
-    let SpawnBody::Exec(exec) = &program.ops()[0].body() else {
-        panic!("expected SpawnBody::Exec for predicate");
-    };
-    assert_eq!(exec.timeout(), Duration::from_secs(2));
-}
 
 /// `when` without `then` is rejected at the variant-completeness gate as
 /// [`IssueKind::ConditionalIncomplete`]. Operators get a single, clear "you wrote half a conditional"
@@ -313,36 +234,6 @@ fn conditional_empty_then_and_no_else_is_rejected() {
     let error = Config::from_str(toml).unwrap_err();
     let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::EmptyConditional), "got {errors:?}");
-}
-
-/// Empty `then` with non-empty `else` is allowed — operationally equivalent to a negated predicate
-/// (run else iff predicate failed). Lowers to a 2-op program: predicate then else-Exec. The empty
-/// then-block contributes no ops; the predicate's `on_ok` resolves to `Escape` (the empty then-tail's
-/// escape — skip past else on Ok). `on_failed` continues into the else-Exec.
-#[test]
-fn conditional_empty_then_nonempty_else_is_allowed() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"check\"] }, then = [], else = [{ exec = [\"no\"] }] },\n\
-                ]";
-    let request = lowered(toml);
-    let program = request.parameters.spawn.program();
-    assert_eq!(program.ops().len(), 2);
-    // op 0: predicate
-    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
-    // The empty then-block has no ops — predicate on_ok resolves to Escape (skip past else on the
-    // Ok path).
-    assert_eq!(program.ops()[0].on_ok(), BranchTarget::Escape);
-    match program.ops()[0].on_failed() {
-        BranchTarget::Continue(index) => {
-            assert_eq!(index.get(), 1, "predicate Failed enters else-branch");
-        }
-        other => panic!("expected Continue(1), got {other:?}"),
-    }
-    // op 1: else-Exec
-    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
 }
 
 /// Conditional with both `exec` and `when` set is ambiguous — flagged as
@@ -383,121 +274,6 @@ fn action_without_variant_is_rejected() {
     let error = Config::from_str(toml).unwrap_err();
     let kinds: Vec<_> = validation_errors(error).iter().map(|e| e.kind).collect();
     assert_eq!(kinds, [IssueKind::ActionMissingVariant]);
-}
-
-/// Nested conditional inside `then` lowers recursively — each nesting level produces its own
-/// predicate op with edges patched to the right surrounding context. Pinned to detect off-by-one
-/// drift in `action::lower_action` under nested input.
-///
-/// Shape for outer-when=outer, outer-then=[inner-when, inner-then=[y]]:
-///
-/// - op 0: outer predicate Exec — `on_ok = Continue(1)` (enter outer-then), `on_failed = Escape`
-///   (outer has no else, "branch-not-guard").
-/// - op 1: inner predicate Exec — `on_ok = Continue(2)` (enter inner-then), `on_failed = Escape`
-///   (inner has no else either).
-/// - op 2: inner-then Exec `/bin/y` — `on_ok = Escape`, `on_failed = Terminate`.
-#[test]
-fn nested_conditional_inside_then_lowers_recursively() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"outer\"] }, \
-                    then = [{ when = { exec = [\"inner\"] }, \
-                              then = [{ exec = [\"y\"] }] }] },\n\
-                ]";
-    let request = lowered(toml);
-    let program = request.parameters.spawn.program();
-    assert_eq!(program.ops().len(), 3);
-    for op in program.ops() {
-        assert!(matches!(op.body(), SpawnBody::Exec(_)));
-    }
-    // Outer predicate's on_failed is Escape (no-else "branch, not guard").
-    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Escape);
-    match program.ops()[0].on_ok() {
-        BranchTarget::Continue(index) => assert_eq!(index.get(), 1),
-        other => panic!("op 0 on_ok: expected Continue(1), got {other:?}"),
-    }
-    // Inner predicate's on_failed is also Escape (its own no-else branch).
-    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Escape);
-    match program.ops()[1].on_ok() {
-        BranchTarget::Continue(index) => assert_eq!(index.get(), 2),
-        other => panic!("op 1 on_ok: expected Continue(2), got {other:?}"),
-    }
-    // Inner-then Exec terminates the plan.
-    assert_eq!(program.ops()[2].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[2].on_failed(), BranchTarget::Terminate);
-}
-
-/// Empty `else` array (explicit `else = []`) is normalised to "no else" — the lowered shape is
-/// identical to the omitted-`else` form (predicate + then, with predicate's `on_failed = Escape`).
-#[test]
-fn conditional_explicit_empty_else_normalises_to_no_else() {
-    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
-                actions = [\n\
-                  { when = { exec = [\"check\"] }, \
-                    then = [{ exec = [\"y\"] }], else = [] },\n\
-                ]";
-    let request = lowered(toml);
-    let program = request.parameters.spawn.program();
-    assert_eq!(program.ops().len(), 2);
-    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
-    // Predicate on_failed escapes (no-else "branch, not guard").
-    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Escape);
-    match program.ops()[0].on_ok() {
-        BranchTarget::Continue(index) => assert_eq!(index.get(), 1),
-        other => panic!("expected Continue(1), got {other:?}"),
-    }
-    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
-}
-
-/// Two-stage pipe lowers to a single op with `SpawnBody::Pipe` carrying every stage. Each stage's
-/// argv is preserved verbatim.
-#[test]
-fn pipe_two_stages_lowers_to_single_op() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
-                actions = [\n\
-                  { pipe = [\n\
-                    { exec = [\"grep\", \"foo\"] },\n\
-                    { exec = [\"sort\"] },\n\
-                  ] },\n\
-                ]";
-    let request = lowered(toml);
-    let program = request.parameters.spawn.program();
-    assert_eq!(program.ops().len(), 1);
-    match &program.ops()[0].body() {
-        SpawnBody::Pipe(stages) => {
-            assert_eq!(stages.stages().len(), 2);
-            assert_eq!(stages.stages()[0].argv(), [arg("grep"), arg("foo")]);
-            assert_eq!(stages.stages()[1].argv(), [arg("sort")]);
-        }
-        other @ SpawnBody::Exec(_) => panic!("expected SpawnBody::Pipe; got {other:?}"),
-    }
-    // Top-level pipe is the only op — on_ok escapes, on_failed terminates.
-    assert_eq!(program.ops()[0].on_ok(), BranchTarget::Escape);
-    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Terminate);
-}
-
-/// Each pipe stage carries its own per-stage `timeout`. Validation threads the Duration onto the
-/// `ExecAction.timeout` field of the corresponding stage, and a stage that sets none takes four of
-/// its watch's `max_settle`.
-#[test]
-fn pipe_stage_timeouts_threaded_per_stage() {
-    let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\nmax_settle = \"2s\"\n\
-                actions = [\n\
-                  { pipe = [\n\
-                    { exec = [\"a\"], timeout = \"500ms\" },\n\
-                    { exec = [\"b\"] },\n\
-                    { exec = [\"c\"], timeout = \"2s\" },\n\
-                  ] },\n\
-                ]";
-    let request = lowered(toml);
-    let SpawnBody::Pipe(stages) = &request.parameters.spawn.program().ops()[0].body() else {
-        panic!("expected SpawnBody::Pipe");
-    };
-    assert_eq!(stages.stages()[0].timeout(), Duration::from_millis(500));
-    assert_eq!(stages.stages()[1].timeout(), Duration::from_secs(8));
-    assert_eq!(stages.stages()[2].timeout(), Duration::from_secs(2));
 }
 
 /// Empty pipe is rejected as `IssueKind::EmptyPipe`.

@@ -236,7 +236,7 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
         let watch = harness.watch(name);
         match watch.reaction() {
             ReactionAccount::Spawn { events, .. } => (events, watch.unwatched()),
-            other @ ReactionAccount::Mint { .. } => panic!("a watch runs its program: {other:?}"),
+            other @ ReactionAccount::Mint { .. } => panic!("a watch runs its actions: {other:?}"),
         }
     };
     let holds_none = |unannounced, entry| UnwatchedAccount {
@@ -287,7 +287,7 @@ fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
 
     let ReactionAccount::Spawn { history, suppressed_count, .. } = harness.watch("w").reaction()
     else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!((history.fire_count, suppressed_count), (0, 1));
 }
@@ -306,7 +306,7 @@ fn an_absorb_window_is_lent_while_it_is_live() {
     let live: Vec<AbsorbMode> = w.absorb_windows(armed).map(|window| window.mode).collect();
     assert_eq!(live, [AbsorbMode::PersistUntil], "a duration persists until its expiry");
     let ReactionAccount::Spawn { absorb_count, .. } = w.reaction() else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!(absorb_count, 0, "arming folds nothing");
     let lapsed = armed + window + Duration::from_secs(1);

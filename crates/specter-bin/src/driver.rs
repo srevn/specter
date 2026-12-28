@@ -294,12 +294,12 @@ mod tests {
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
     use specter_config::{Config, LogArgs, LogConfig};
-    use specter_core::testkit::{key, true_program};
+    use specter_core::testkit::key;
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
         EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
-        ResourceId, SettleSpec, SpawnSpec, StateLabel, Termination, WatchFailure, WatchId,
-        WatchOutcome, WatchParameters, WatchRef, WatchRequest, WatcherEvent,
+        ResourceId, SettleSpec, StateLabel, Termination, WatchFailure, WatchId, WatchOutcome,
+        WatchParameters, WatchRef, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -1272,7 +1272,7 @@ actions = [{{ exec = ["true"] }}]
         fn scope(watch: WatchAccount<'_>) -> EffectScope {
             match watch.reaction() {
                 ReactionAccount::Spawn { parameters, .. }
-                | ReactionAccount::Mint { parameters, .. } => parameters.spawn.scope(),
+                | ReactionAccount::Mint { parameters, .. } => parameters.spawn.scope,
             }
         }
 
@@ -1488,7 +1488,7 @@ actions = [{{ exec = ["true"] }}]
         }
 
         /// An edit of what a dynamic watch runs applies in place: the watch and each match it minted
-        /// keep their numbers, and each match runs the new program, which the watch stamps on it.
+        /// keep their numbers, and each match runs the new actions, which the watch stamps on it.
         #[test]
         fn an_edit_of_a_dynamic_watchs_command_rebinds_it_and_each_match() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1527,21 +1527,21 @@ actions = [{{ exec = ["{exec}"] }}]
             assert_eq!(logs.id(), template, "the template keeps its id");
             assert_eq!(matches(engine), minted, "and so does every match it minted");
             let edited = Config::from_str(&runs("echo")).expect("the edit parses");
-            let new_program = edited
+            let new_actions = &edited
                 .watches()
                 .get("logs")
                 .expect("the edit enables `logs`")
                 .parameters
                 .spawn
-                .program();
+                .actions;
             // What a match runs, and what its template stamps on each.
             let runs_new = |watch: WatchAccount<'_>| match watch.reaction() {
                 ReactionAccount::Spawn { parameters, .. }
                 | ReactionAccount::Mint { parameters, .. } => {
-                    parameters.spawn.program() == new_program
+                    parameters.spawn.actions == *new_actions
                 }
             };
-            assert!(runs_new(logs), "the template stamps the new program");
+            assert!(runs_new(logs), "the template stamps the new actions");
             assert!(
                 engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
                 "and each match runs it",
@@ -1867,15 +1867,10 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
-        let request = request("w", "/w");
-        let spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
         // Under a mask that hears listings alone no file holds a watch: the checkout's files ask
         // the watcher nothing.
-        let per_file = WatchRequest {
-            events: ClassSet::STRUCTURE,
-            parameters: WatchParameters { spawn, ..request.parameters },
-            ..request
-        };
+        let mut per_file = WatchRequest { events: ClassSet::STRUCTURE, ..request("w", "/w") };
+        per_file.parameters.spawn.scope = EffectScope::PerStableFile;
         let mut harness = Harness::new(["/w/"]);
         harness.attach(per_file);
         harness.read("w");

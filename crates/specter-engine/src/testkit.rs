@@ -19,6 +19,7 @@ pub(crate) use asks::asks;
 pub use harness::{Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 
+use specter_core::testkit::true_actions;
 use specter_core::{
     AttachPath, ClassSet, EffectScope, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
     WatchFailure, WatchParameters, WatchRequest, WatchTarget,
@@ -57,7 +58,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
         events: NO_EVENTS,
         parameters: WatchParameters {
             settle: SETTLE_SPEC,
-            spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
+            spawn: SpawnSpec { actions: true_actions(), scope: EffectScope::SubtreeRoot },
         },
     }
 }
@@ -67,7 +68,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
 /// Each match it mints reads the default (unbounded) subtree scan, heard by [`NO_EVENTS`], debounced
 /// at [`SETTLE`] and bounded at [`MAX_SETTLE`], launching `/bin/true`; its own walk reads the
 /// pattern's chain alone. A request is plain fields: a pin that needs another scope, mask, scan or
-/// program writes it over this one.
+/// actions writes them over this one.
 #[must_use]
 pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
     WatchRequest {
@@ -77,7 +78,7 @@ pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
         events: NO_EVENTS,
         parameters: WatchParameters {
             settle: SETTLE_SPEC,
-            spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
+            spawn: SpawnSpec { actions: true_actions(), scope: EffectScope::SubtreeRoot },
         },
     }
 }

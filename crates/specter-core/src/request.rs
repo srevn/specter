@@ -3,16 +3,11 @@
 //!
 //! A request ([`WatchRequest`]) is addressed to one anchor or to every match of a pattern
 //! ([`WatchTarget`]). What it runs ([`WatchParameters`]) is how its bursts are timed ([`SettleSpec`])
-//! and a program at a scope ([`SpawnSpec`]): a CFG-shaped op IR — [`ActionProgram`] holds a
-//! `Box<[ProgramOp]>` walked by a `u32` cursor at the actuator. The surface syntax (validation-side
-//! `Action` tree, lives in `specter-config`) folds into the program at validation time; the engine
-//! and actuator see only the lowered form.
-//!
-//! The surface is argv-only — no shell variant.
+//! and its actions at a scope ([`SpawnSpec`]).
 
+use crate::action::Action;
 use crate::path::AttachPath;
 use crate::pattern::PatternSpec;
-use crate::program::ActionProgram;
 use crate::scan::SubtreeScan;
 use crate::watcher::ClassSet;
 use std::sync::Arc;
@@ -29,46 +24,12 @@ pub struct SettleSpec {
     pub max_settle: Duration,
 }
 
-/// What a watch launches when its tree settles: the program and its scope.
-///
-/// Construction-sealed: [`Self::new`] derives `needs_diff` once from the scope and the program's
-/// placeholder set, and private fields make a desynced `needs_diff` unconstructable — there is no
-/// way to swap `program` or `scope` without re-deriving. One derivation per *spec*: a request's is
-/// sealed at config lowering, and every copy of it is a clone of the sealed value — an Arc bump plus
-/// `Copy` fields.
+/// What a watch launches when its tree settles: its actions, and what they run over.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpawnSpec {
-    program: Arc<ActionProgram>,
-    scope: EffectScope,
-    needs_diff: bool,
-}
-
-impl SpawnSpec {
-    #[must_use]
-    pub fn new(program: Arc<ActionProgram>, scope: EffectScope) -> Self {
-        let needs_diff = scope == EffectScope::PerStableFile || program.references_diff_derived();
-        Self { program, scope, needs_diff }
-    }
-
-    /// The lowered bytecode IR. Borrowed as the `Arc`, so each [`crate::Effect`] takes a refcount
-    /// bump — one allocation per validated watch, never re-wrapped.
-    #[must_use]
-    pub const fn program(&self) -> &Arc<ActionProgram> {
-        &self.program
-    }
-
-    #[must_use]
-    pub const fn scope(&self) -> EffectScope {
-        self.scope
-    }
-
-    /// Whether emitted Effects need the tree [`crate::Diff`]: true iff `scope` is `PerStableFile`
-    /// or the program references a diff-derived placeholder. Derived once at [`Self::new`]; never
-    /// re-evaluated.
-    #[must_use]
-    pub const fn needs_diff(&self) -> bool {
-        self.needs_diff
-    }
+    /// Shared with each [`crate::Effect`] of its runs.
+    pub actions: Arc<[Action]>,
+    pub scope: EffectScope,
 }
 
 /// What a watch runs: how its bursts are timed and what it launches — the unit an edit of its
@@ -197,17 +158,11 @@ mod tests {
         EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
     };
     use crate::path::AttachPath;
-    use crate::program::ActionProgram;
     use crate::scan::SubtreeScan;
-    use crate::testkit::{exec, single_exec_program};
+    use crate::testkit::true_actions;
     use crate::watcher::ClassSet;
     use std::sync::Arc;
     use std::time::Duration;
-
-    /// A program whose one argument is `source`.
-    fn program_with(source: &str) -> Arc<ActionProgram> {
-        single_exec_program(exec([source]))
-    }
 
     /// A request of `name` at `/a`, debounced at `settle`.
     fn request(name: &str, settle: Duration) -> WatchRequest {
@@ -218,27 +173,9 @@ mod tests {
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
             parameters: WatchParameters {
                 settle: SettleSpec { settle, max_settle: Duration::from_hours(1) },
-                spawn: SpawnSpec::new(program_with("${specter.path}"), EffectScope::SubtreeRoot),
+                spawn: SpawnSpec { actions: true_actions(), scope: EffectScope::SubtreeRoot },
             },
         }
-    }
-
-    #[test]
-    fn needs_diff_set_for_per_stable_file_scope() {
-        let spec = SpawnSpec::new(program_with("${specter.path}"), EffectScope::PerStableFile);
-        assert!(spec.needs_diff());
-    }
-
-    #[test]
-    fn needs_diff_set_for_diff_placeholder_in_subtree_scope() {
-        let spec = SpawnSpec::new(program_with("${specter.created}"), EffectScope::SubtreeRoot);
-        assert!(spec.needs_diff());
-    }
-
-    #[test]
-    fn needs_diff_false_for_anchor_subtree_combo() {
-        let spec = SpawnSpec::new(program_with("${specter.path}"), EffectScope::SubtreeRoot);
-        assert!(!spec.needs_diff());
     }
 
     /// A set holds one request a name, in the names' order: of two of one name, the later.

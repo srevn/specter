@@ -6,9 +6,9 @@
 #![forbid(unsafe_code)]
 
 pub mod effect;
-pub mod program;
 
 mod account;
+mod action;
 mod diagnostic;
 mod diff;
 mod hash;
@@ -29,6 +29,7 @@ pub use account::{
     BurstAccount, Holder, Sample, ScopeAccount, StateAccount, StateLabel, UnwatchedAccount,
     WindowAccount, millis,
 };
+pub use action::{Action, ExecAction, MultiStage};
 pub use diagnostic::{
     AbsorbMode, ClaimKind, DetachReason, Diagnostic, DiagnosticTag, LossyPath, MintEntry,
     PathWitness, WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
@@ -43,7 +44,6 @@ pub use prober::{
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse,
     ProofAuthority, ProofObligation, SubtreeWalk,
 };
-pub use program::{ActionProgram, ExecAction};
 pub use request::{
     EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };

@@ -40,7 +40,7 @@ pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader)
 }
 
 /// The row of a watch the engine holds. A dynamic watch runs nothing, so its fire columns stay
-/// `None`, its `reaction` saying why; a watch that runs a program fills them from its runs.
+/// `None`, its `reaction` saying why; a watch that runs actions fills them from its runs.
 fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow {
     let row = ListRow {
         name: watch.name().to_string(),

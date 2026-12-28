@@ -5,12 +5,12 @@
 //! anchor again itself.
 
 use super::{chains, detached, path, reads_whole, request, said};
-use specter_core::testkit::{Disk, root_path, true_program};
+use specter_core::testkit::{Disk, root_path};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
     EffectScope, GlobPattern, Holder, LossyPath, MintEntry, ProbeRead, ResourceKind, Sample,
-    ScanConfig, SpawnSpec, StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId,
-    WatchRef, WatchRequest,
+    ScanConfig, StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchRef,
+    WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -169,7 +169,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     assert_eq!(attached.count(), 2, "each match's attach line names its dynamic watch");
     for name in matches {
         let watch = harness.watch(name);
-        assert!(matches!(watch.reaction(), ReactionAccount::Spawn { .. }), "{name} runs a program");
+        assert!(matches!(watch.reaction(), ReactionAccount::Spawn { .. }), "{name} runs actions");
         assert!(watch.is_probing(), "{name}'s Seed reads in the pass's step");
     }
     for name in matches {
@@ -1196,7 +1196,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let mut harness = Harness::new(["/data/x/"]);
     let mut per_file =
         WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
-    per_file.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
+    per_file.parameters.spawn.scope = EffectScope::PerStableFile;
     harness.attach(per_file);
     harness.read("disc");
     harness.read("disc@/data/x");

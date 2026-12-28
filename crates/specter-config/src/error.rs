@@ -92,14 +92,6 @@ pub enum IssueKind {
     /// sensible operator workflows (real configs rarely exceed five levels). Independent of the
     /// underlying TOML parser's own recursion limit (a separate, parser-version-dependent concern).
     ConditionalNestedTooDeep,
-    /// Internal lowering invariant violation — an unpatched edge, a backward branch, or an
-    /// out-of-bounds target leaked from the lowering pass. Unreachable from a correct lowering,
-    /// surfaced as a validation issue (rather than a panic) so the operator gets a loadable error
-    /// message instead of a crashed process.
-    ///
-    /// The "program too large" case (> `u32::MAX` ops) is not representable: the builder panics on
-    /// emit as a precondition failure (~128 GiB of in-memory state, physically impossible).
-    LoweringInternal,
 }
 
 impl ConfigError {
@@ -205,25 +197,5 @@ const fn kind_label(kind: IssueKind) -> &'static str {
         IssueKind::EmptyPipe => "empty-pipe",
         IssueKind::SingleStagePipe => "single-stage-pipe",
         IssueKind::ConditionalNestedTooDeep => "conditional-nested-too-deep",
-        IssueKind::LoweringInternal => "lowering-internal",
-    }
-}
-
-impl ValidationIssue {
-    /// Map a [`specter_core::program::ProgramError`] into the validation-issue surface. Every variant
-    /// collapses to [`IssueKind::LoweringInternal`] — none are reachable from a correct lowering
-    /// pass, but the validator captures them as issues rather than panicking. The "program too large"
-    /// case is not representable on the source error (the builder panics on emit as a precondition
-    /// failure — physically impossible to load).
-    pub(crate) fn from_program_error(
-        error: &specter_core::program::ProgramError, watch_index: Option<usize>,
-        field: &'static str,
-    ) -> Self {
-        Self::new(
-            watch_index,
-            field,
-            IssueKind::LoweringInternal,
-            format!("lowering invariant violated: {error}"),
-        )
     }
 }

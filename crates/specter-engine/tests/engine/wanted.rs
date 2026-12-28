@@ -6,11 +6,11 @@
 use super::detached;
 use proptest::prelude::*;
 use proptest::sample::select;
-use specter_core::testkit::{exec, single_exec_program};
+use specter_core::testkit::exec_actions;
 use specter_core::{
-    ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EffectScope, Failures,
-    MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec, StateAccount, StateLabel,
-    SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
+    ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, MintEntry,
+    PatternSpec, ScanConfig, SettleSpec, StateAccount, StateLabel, SubtreeScan, Termination,
+    WatchParameters, WatchRequest, WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -240,7 +240,7 @@ fn a_removed_dynamic_watch_cascades() {
 
 /// An edit of a dynamic watch's parameters rebinds it and each watch it minted in place: one line,
 /// no watch asked for again or let go, each match keeping its number, and a match's next run runs
-/// the new program. What it has read stands: a match made after the edit is an appearance.
+/// the new actions. What it has read stands: a match made after the edit is an appearance.
 #[test]
 fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let mut harness = Harness::new(["/data/a/", "/data/b/"]);
@@ -256,9 +256,9 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let disc = harness.watch("disc").reference();
     let minted = matches.map(|name| harness.watch(name).id());
     let asked = harness.watcher().asks().len();
-    let program = single_exec_program(exec(["/bin/new"]));
+    let actions = exec_actions([["/bin/new"]]);
     let mut edit = watch;
-    edit.parameters.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
+    edit.parameters.spawn.actions = Arc::clone(&actions);
 
     let out = harness.step(watches([edit]));
 
@@ -269,8 +269,8 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     harness.edit(|disk| disk.create("/data/a/f"));
     let fired = harness.conclude("disc@/data/a");
     assert!(
-        matches!(&fired.effects[..], [effect] if Arc::ptr_eq(&effect.program, &program)),
-        "the match's next run runs the new program: {:?}",
+        matches!(&fired.effects[..], [effect] if Arc::ptr_eq(&effect.actions, &actions)),
+        "the match's next run runs the new actions: {:?}",
         fired.effects,
     );
 

@@ -409,7 +409,7 @@ fn a_stale_departure_of_a_held_anchor_costs_a_look_and_an_ask() {
     assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/f"].map(Path::new));
     assert_eq!(harness.watcher().asks()[asked..], ["/w/f"]);
     let ReactionAccount::Spawn { suppressed_count, .. } = harness.watch("w").reaction() else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!(suppressed_count, 0);
 }

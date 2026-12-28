@@ -202,7 +202,7 @@ impl ConfigWatch {
                 parameters: WatchParameters {
                     settle: CONFIG_SETTLE,
                     // No command: the driver performs the run, a reload (`EngineDriver::forward`).
-                    spawn: SpawnSpec::new(Arc::default(), EffectScope::SubtreeRoot),
+                    spawn: SpawnSpec { actions: Arc::default(), scope: EffectScope::SubtreeRoot },
                 },
             })),
             Err(PathRefusal { at, source, .. }) => {

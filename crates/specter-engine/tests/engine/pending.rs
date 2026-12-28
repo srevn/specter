@@ -82,7 +82,7 @@ fn an_attach_over_a_path_that_is_there_pins_and_says_no_line() {
     let seeded = harness.read("there");
     assert!(seeded.effects.is_empty(), "the cold Seed pins");
     let ReactionAccount::Spawn { history, .. } = harness.watch("there").reaction() else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!(history.fire_count, 0);
 }

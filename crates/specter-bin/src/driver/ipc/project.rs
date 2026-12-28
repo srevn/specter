@@ -1,7 +1,7 @@
 //! Free-function projections of engine + driver state into
 //! [`ResponsePayload`](crate::ipc::protocol::ResponsePayload)-bound carriers: what an operator's
 //! watch says of itself ([`watch`], [`watches`]), with what the engine cannot say — an instant on
-//! the wall clock, and a program as the config spells it.
+//! the wall clock, and what it runs in the config's keys.
 //!
 //! Pure functions: each carrier owns what it holds, written to a client after the borrow ends. No
 //! I/O, no `Arc<Mutex>`, no engine mutation.
@@ -13,7 +13,6 @@
 //! vocabulary at [`crate::ipc`] stays a true leaf with no `crate::driver` import.
 
 mod list;
-mod program;
 mod show;
 mod status;
 

@@ -121,7 +121,7 @@ impl Placeholder {
 
     /// True for the multi-value placeholders the burst's `Diff` fills. `Excluded` is multi-value
     /// but reads the Effect's `exclude`, NOT a `Diff`: it is kept out of this predicate so
-    /// [`crate::SpawnSpec::needs_diff`] does not ratchet on it.
+    /// [`crate::Action::names_diff`] does not ratchet on it.
     ///
     /// Invariant: `is_diff_derived ⇒ is_multivalue`. The converse does not hold (`Excluded` breaks
     /// it).
@@ -917,7 +917,7 @@ mod tests {
     // === What a part stands for ===
 
     /// `ArgPart::EnvVar` never flips `is_diff_derived` — the resolver reads the actuator's captured
-    /// snapshot, not the burst's diff — so an env-only argv needs no diff (`SpawnSpec::needs_diff`).
+    /// snapshot, not the burst's diff — so an env-only argv names no diff.
     #[test]
     fn env_var_arg_part_is_not_diff_derived() {
         let part = ArgPart::EnvVar { name: "HOME".into(), default: None };
@@ -952,7 +952,7 @@ mod tests {
     }
 
     /// `Placeholder::is_diff_derived` covers only the five a `Diff` fills: `Excluded`, multi-value,
-    /// reads the Effect's `exclude`, so a program that names it alone needs no diff.
+    /// reads the Effect's `exclude`.
     #[test]
     fn placeholder_is_diff_derived_excludes_excluded() {
         for placeholder in [

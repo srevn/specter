@@ -38,7 +38,7 @@ use tracing::field::display;
 pub(crate) fn arm_timer(grace: Duration, step: Arc<Step>, index: usize) -> io::Result<()> {
     let stage = &step.stages[index];
     debug_assert!(
-        stage.exec.timeout() > Duration::ZERO,
+        stage.exec.timeout > Duration::ZERO,
         "arm_timer requires deadline > 0; config validation must reject zero",
     );
     thread::Builder::new()
@@ -56,7 +56,7 @@ pub(crate) fn arm_timer(grace: Duration, step: Arc<Step>, index: usize) -> io::R
 fn run_timer(grace: Duration, step: &Step, index: usize) {
     let stage = &step.stages[index];
     let (watch, file) = (&step.watch, step.file.as_ref().map(display));
-    let (exec, pid, deadline) = (stage.exec.program(), stage.pid(), stage.exec.timeout());
+    let (exec, pid, deadline) = (stage.exec.program(), stage.pid(), stage.exec.timeout);
     if stage.ends_within(deadline) {
         return;
     }
@@ -81,8 +81,7 @@ mod tests {
     use super::run_timer;
     use crate::lifecycle::Step;
     use crate::testkit::{MockSpawner, SignalRecord, in_time};
-    use specter_core::testkit::arg;
-    use specter_core::{EffectOutcome, ExecAction, Termination};
+    use specter_core::{EffectOutcome, Termination};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
@@ -90,7 +89,7 @@ mod tests {
     /// A step of one stage over a process `spawner` spawned, its deadline a millisecond.
     fn due_at_once(spawner: &MockSpawner) -> Step {
         let mut step = spawner.step(1);
-        step.stages[0].exec = ExecAction::new([arg("/bin/true")], Duration::from_millis(1));
+        step.stages[0].exec.timeout = Duration::from_millis(1);
         step
     }
 

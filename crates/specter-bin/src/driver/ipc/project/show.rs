@@ -14,9 +14,10 @@ use crate::driver::DriverState;
 use crate::ipc::protocol::{
     DisabledSource, ShowResponse, WatchDetails, WireAbsorbWindow, WireMintedAbsorbing, WireReaction,
 };
+use crate::ipc::render::show::action_lines;
 use crate::loader::Loader;
 
-use super::{program, project_last_run, project_wall, watch};
+use super::{project_last_run, project_wall, watch};
 
 /// Resolve `name` into the matching [`ShowResponse`] arm: the operator's watch by it ([`watch`]: a
 /// declared watch, a dynamic one, or a match one minted), or why it holds none — held off by
@@ -40,14 +41,14 @@ pub(crate) fn show(
 }
 
 /// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — an
-/// instant on the wall clock, and a program as the config spells it.
+/// instant on the wall clock, and what it runs in the config's keys.
 fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) -> WatchDetails {
     let reaction = match watch.reaction() {
         ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
             WireReaction::Spawn {
-                scope: parameters.spawn.scope(),
+                scope: parameters.spawn.scope,
                 events,
-                program: program::render(parameters.spawn.program()),
+                program: action_lines(&parameters.spawn.actions),
                 last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
                 last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
                 fire_count: history.fire_count,
@@ -62,9 +63,9 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
         ReactionAccount::Mint { parameters, events, minted_count } => WireReaction::Mint {
             minted_settle_ms: millis(parameters.settle.settle),
             minted_max_settle_ms: millis(parameters.settle.max_settle),
-            minted_scope: parameters.spawn.scope(),
+            minted_scope: parameters.spawn.scope,
             minted_events: events,
-            minted_program: program::render(parameters.spawn.program()),
+            minted_program: action_lines(&parameters.spawn.actions),
             minted_live: minted_count,
             minted_absorbing: minted_absorbing(watch, driver_state, now),
         },
@@ -136,7 +137,7 @@ mod tests {
                     WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
                         assert_eq!(fire_count, 0, "never fired");
                         assert!(last_fired_at.is_none(), "never fired ⇒ None");
-                        assert!(!program.is_empty(), "program renders ≥1 line");
+                        assert_eq!(program, ["exec [\"true\"] (timeout 4h)"], "what it runs");
                     }
                     other @ WireReaction::Mint { .. } => {
                         panic!("static watch projects Spawn, got {other:?}")
@@ -371,9 +372,10 @@ mod tests {
                             (3_600_000, ClassSet::DEFAULT_SUBTREE_ROOT),
                             "what each match takes, not the template's own walk's",
                         );
-                        assert!(
-                            !minted_program.is_empty(),
-                            "template's minted program renders ≥1 line",
+                        assert_eq!(
+                            minted_program,
+                            ["exec [\"true\"] (timeout 4h)"],
+                            "what each match runs"
                         );
                     }
                     other @ WireReaction::Spawn { .. } => {

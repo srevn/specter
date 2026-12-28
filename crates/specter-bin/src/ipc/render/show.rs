@@ -12,12 +12,14 @@
 //! arm is [`style::ERROR`].
 
 use specter_core::{
-    AbsorbMode, BurstAccount, ClassSet, EffectScope, Holder, LossyPath, Sample, ScopeAccount,
-    StateAccount, UnwatchedAccount, WindowTrigger,
+    AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Holder, LossyPath, Sample,
+    ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
+use std::iter;
 use std::time::Duration;
 
+use serde_json::Value;
 use specter_config::DisplayDuration;
 use specter_core::{Failures, Termination};
 
@@ -71,9 +73,10 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// absorbing           until 2026-05-23T11:50:00Z (persist)
 /// id                  1234
 ///
-/// program (2 ops):
-///   [0] exec /bin/build (timeout 4h)  ok→#1 fail→terminate
-///   [1] exec /bin/notify (timeout 4h)  ok→escape fail→terminate
+/// program:
+///   exec ["/bin/build", "all"] (timeout 10m)
+///   when exec ["test", "-s", "${specter.anchor}/err"] (timeout 4h)
+///   then exec ["/bin/notify", "failed"] (timeout 4h)
 /// ```
 ///
 /// The `state` line says the one wait that governs the state ([`state_lines`]). A `mint` reaction
@@ -99,8 +102,8 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// absorbing           2 of 3 matches, until 2026-05-23T11:50:00Z (persist)
 /// id                  1234
 ///
-/// minted program (1 op):
-///   [0] exec /bin/rotate (timeout 4h)  ok→escape fail→terminate
+/// minted program:
+///   exec ["/bin/rotate"] (timeout 4h)
 /// ```
 fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
     out.reserve(512);
@@ -223,15 +226,8 @@ fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
     let _ = writeln!(out, "{}{}", label_cell(styler, "id"), details.id);
     out.push('\n');
     // The program header is a section label, painted `LABEL` like the others; the lines below it
-    // stay plain — the daemon pre-renders each as an opaque string the renderer does not re-tokenize.
-    let _ = writeln!(
-        out,
-        "{}",
-        styler.paint(
-            style::LABEL,
-            format_args!("{program_header} ({}):", counted(program.len(), "op", "ops"))
-        ),
-    );
+    // stay plain — the daemon renders each ([`action_lines`]), an opaque string here.
+    let _ = writeln!(out, "{}", styler.paint(style::LABEL, format_args!("{program_header}:")));
     for line in program {
         let _ = writeln!(out, "  {line}");
     }
@@ -448,23 +444,57 @@ const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
     }
 }
 
+/// `actions` in the config's keys, a line a process, as the `program` keys of an answer hold them.
+/// A branch that runs nothing has no line.
+pub(crate) fn action_lines(actions: &[Action]) -> Vec<String> {
+    actions
+        .iter()
+        .flat_map(|action| match action {
+            Action::Exec(exec) => vec![exec_line(exec)],
+            Action::Pipe(pipe) => keyed("pipe", pipe.stages().iter().map(exec_line)),
+            Action::Conditional { when, then, otherwise } => {
+                let when = keyed("when", [exec_line(when)]);
+                let then = keyed("then", action_lines(then));
+                let otherwise = keyed("else", action_lines(otherwise));
+                [when, then, otherwise].into_iter().flatten().collect()
+            }
+        })
+        .collect()
+}
+
+/// `lines` behind `key`, which the first alone says. The keys are four letters wide, so what each
+/// holds stands in one column.
+fn keyed(key: &str, lines: impl IntoIterator<Item = String>) -> Vec<String> {
+    let keys = iter::once(key).chain(iter::repeat(""));
+    keys.zip(lines).map(|(key, line)| format!("{key:4} {line}")).collect()
+}
+
+/// `exec` as the config writes one, each argument a string of its own, so that where one ends is
+/// told whatever it holds; then its deadline, a default one as one the config writes.
+fn exec_line(exec: &ExecAction) -> String {
+    // A JSON string reads as a TOML one, but for a DEL, which TOML wants escaped.
+    let argv: Vec<String> =
+        exec.argv.iter().map(|arg| Value::from(arg.source()).to_string()).collect();
+    format!("exec [{}] (timeout {})", argv.join(", "), DisplayDuration(exec.timeout))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::render;
+    use super::{action_lines, render};
     use crate::ipc::protocol::{
         DisabledSource, ShowResponse, WatchDetails, WireAbsorbWindow, WireLastRun,
         WireMintedAbsorbing, WireReaction,
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
-    use specter_core::testkit::key;
+    use specter_core::testkit::{exec, key};
     use specter_core::{
-        AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,
-        ScopeAccount, StateAccount, Termination, UnwatchableKind, UnwatchedAccount, WindowAccount,
-        WindowTrigger,
+        AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Failures, Holder,
+        LossyPath, MultiStage, Sample, ScopeAccount, StateAccount, Termination, UnwatchableKind,
+        UnwatchedAccount, WindowAccount, WindowTrigger,
     };
     use std::num::NonZeroU32;
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn details(name: &str, program: Vec<String>) -> WatchDetails {
         details_full(name, program, None, 0)
@@ -530,27 +560,56 @@ mod tests {
         }
     }
 
-    /// The program block renders as `program (N ops):` followed by each pre-rendered line indented
-    /// by two spaces.
+    /// Actions are written in the config's keys, a line a process: what a key holds stands in one
+    /// column behind it, a key inside another a column on, and a branch that runs nothing has no
+    /// line. An argument is quoted, and is the config's own text.
     #[test]
-    fn show_human_active_renders_program_lines_indented() {
-        let details = details(
-            "foo",
-            vec![
-                "[0] exec /bin/build  ok→#1 fail→terminate".to_string(),
-                "[1] exec /bin/notify  ok→escape fail→terminate".to_string(),
+    fn actions_are_written_in_the_configs_keys() {
+        let due = |argv: &[&str]| ExecAction { timeout: Duration::from_hours(4), ..exec(argv) };
+        let run = |argv: &[&str]| Action::Exec(due(argv));
+        let when = |program, then: &[Action], otherwise: &[Action]| Action::Conditional {
+            when: due(&[program]),
+            then: then.into(),
+            otherwise: otherwise.into(),
+        };
+        let make = ExecAction { timeout: Duration::from_mins(10), ..exec(["make", "a b"]) };
+        let pipe = MultiStage::new(vec![due(&["tar"]), due(&["ssh", "it's \"x\"\n"])]);
+        let pipe = Action::Pipe(pipe.expect("two stages"));
+        let actions = [
+            Action::Exec(make),
+            when("p", &[pipe, when("q", &[run(&["t"])], &[])], &[run(&["e"]), run(&["f"])]),
+            when("n", &[], &[run(&["rm", "$$x ${specter.path}"])]),
+        ];
+        assert_eq!(
+            action_lines(&actions),
+            [
+                r#"exec ["make", "a b"] (timeout 10m)"#,
+                r#"when exec ["p"] (timeout 4h)"#,
+                r#"then pipe exec ["tar"] (timeout 4h)"#,
+                r#"          exec ["ssh", "it's \"x\"\n"] (timeout 4h)"#,
+                r#"     when exec ["q"] (timeout 4h)"#,
+                r#"     then exec ["t"] (timeout 4h)"#,
+                r#"else exec ["e"] (timeout 4h)"#,
+                r#"     exec ["f"] (timeout 4h)"#,
+                r#"when exec ["n"] (timeout 4h)"#,
+                r#"else exec ["rm", "$$x ${specter.path}"] (timeout 4h)"#,
             ],
         );
+    }
+
+    /// The program block renders as `program:` followed by each line of the answer indented by two
+    /// spaces.
+    #[test]
+    fn show_human_active_renders_program_lines_indented() {
+        let program = ["pipe exec [\"a\"] (timeout 4h)", "     exec [\"b\"] (timeout 4h)"];
+        let details = details("foo", program.map(str::to_owned).into());
         let mut out = String::new();
         render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
-        assert!(out.contains("program (2 ops):"), "program header missing: {out}");
         assert!(
-            out.contains("\n  [0] exec /bin/build"),
-            "first program line not two-space indented: {out}",
-        );
-        assert!(
-            out.contains("\n  [1] exec /bin/notify"),
-            "second program line not two-space indented: {out}",
+            out.ends_with(
+                "\nprogram:\n  pipe exec [\"a\"] (timeout 4h)\n       exec [\"b\"] (timeout 4h)\n"
+            ),
+            "the program closes the block, two spaces in: {out}",
         );
         assert!(
             out.lines().any(|l| l.starts_with("reaction") && l.ends_with("spawn")),
@@ -563,10 +622,8 @@ mod tests {
     /// fires an Effect.
     #[test]
     fn show_human_mint_renders_template_block_without_fire_lines() {
-        let details = mint_details(
-            "disc",
-            vec!["[0] exec /bin/rotate  ok→escape fail→terminate".to_string()],
-        );
+        let details =
+            mint_details("disc", vec![r#"exec ["/bin/rotate"] (timeout 4h)"#.to_string()]);
         let mut out = String::new();
         render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         assert!(
@@ -586,7 +643,7 @@ mod tests {
             "minted scope renders hyphenated like the spawn arm's: {out}",
         );
         assert!(
-            out.contains("minted program (1 op):"),
+            out.contains("\nminted program:\n  exec "),
             "program header attributes the minted program: {out}",
         );
         assert!(
@@ -1045,11 +1102,11 @@ mod tests {
 
         let active_arm = ShowResponse::Active(Box::new(details(
             "foo",
-            vec!["[0] exec /bin/build  ok→#1 fail→terminate".to_string()],
+            vec![r#"exec ["/bin/build"] (timeout 4h)"#.to_string()],
         )));
         let mint_arm = ShowResponse::Active(Box::new(mint_details(
             "disc",
-            vec!["[0] exec /bin/rotate  ok→escape fail→terminate".to_string()],
+            vec![r#"exec ["/bin/rotate"] (timeout 4h)"#.to_string()],
         )));
         let disabled_arm =
             ShowResponse::Disabled { name: "paused".into(), source: DisabledSource::Runtime };

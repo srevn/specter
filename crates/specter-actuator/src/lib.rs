@@ -22,6 +22,7 @@
 #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
 compile_error!("specter-actuator requires macOS, FreeBSD or Linux");
 
+mod cursor;
 mod env;
 mod lifecycle;
 mod os;

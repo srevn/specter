@@ -15,15 +15,15 @@
 //! command, and a watch's commands run one at a time in the order the step emitted them, as the
 //! actuator runs a watch's plans. Permits are not modelled: watches run beside each other, as the
 //! actuator's do while it has a permit free. A command's completion is stepped when the scenario
-//! says it ends, or, where it would run past the deadline its watch's program sets, as it dies of
-//! its stop there ([`Command`]). A watch fires only once its last command has ended: a fire that
-//! meets its watch's command still running panics. An overflow is the scenario's
-//! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
-//! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
-//! The watcher's pace is not modelled: a note is stepped in the instant it was raised, or, raised
-//! after its drain, in the next. A walk emitted at t is read by the walker at t + 1 and answered at
-//! t + 2; one cancelled or displaced before its read is never read, and one read before its cancel
-//! is answered, for the engine's response gate to drop.
+//! says it ends, or, where it would run past the deadline its watch's exec sets, as it dies of its
+//! stop there ([`Command`]). A watch fires only once its last command has ended: a fire that meets
+//! its watch's command still running panics. An overflow is the scenario's ([`Scenario::overflow`]),
+//! and the notes it loses have passed through the watcher first: what the watcher takes from a note
+//! for itself, an inotify descriptor's release, is never lost with it. The watcher's pace is not
+//! modelled: a note is stepped in the instant it was raised, or, raised after its drain, in the next.
+//! A walk emitted at t is read by the walker at t + 1 and answered at t + 2; one cancelled or
+//! displaced before its read is never read, and one read before its cancel is answered, for the
+//! engine's response gate to drop.
 //!
 //! # The clock
 //!
@@ -56,9 +56,9 @@ use crossbeam::channel::{Receiver, unbounded};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{arg, root_path, single_exec_program, subtree_walk};
+use specter_core::testkit::{exec, root_path, subtree_walk};
 use specter_core::{
-    AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
+    Action, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, ExecAction, LookOutcome, PatternSpec, ProbeCorrelation,
     ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
     ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk, Termination,
@@ -538,13 +538,10 @@ impl World {
             EffectScope::PerStableFile => ClassSet::DEFAULT_PER_FILE,
         });
         let max_settle = Duration::from_millis(watch.max_settle);
-        // A program that names what the change created is handed the diff, which the answer shows.
-        // Its exec sets no `timeout`, so it is stopped four `max_settle` after it starts, as a config
-        // lowers it.
-        let program = single_exec_program(ExecAction::new(
-            [arg("true"), arg("${specter.created}")],
-            max_settle.saturating_mul(4),
-        ));
+        // An exec that names what the change created is handed the diff, which the answer shows. It
+        // is stopped four `max_settle` after it starts, as one that sets no `timeout` is.
+        let timeout = max_settle.saturating_mul(4);
+        let exec = ExecAction { timeout, ..exec(["true", "${specter.created}"]) };
         WatchRequest {
             name: Arc::from(watch.name.as_str()),
             target,
@@ -552,7 +549,7 @@ impl World {
             events,
             parameters: WatchParameters {
                 settle: SettleSpec { settle: Duration::from_millis(watch.settle), max_settle },
-                spawn: SpawnSpec::new(program, watch.scope),
+                spawn: SpawnSpec { actions: [Action::Exec(exec)].into(), scope: watch.scope },
             },
         }
     }
@@ -665,10 +662,9 @@ impl World {
             !self.completions.iter().any(|completion| completion.effect.watch == lead.watch),
             "{name} fires while its last command runs",
         );
-        // The world's program is one exec, whose deadline counts from each command's own start.
-        let deadline =
-            u64::try_from(lead.program.ops()[0].body().stages()[0].timeout().as_millis())
-                .expect("a deadline fits the world's clock");
+        // The world's watches run one exec, whose deadline counts from each command's own start.
+        let deadline = u64::try_from(lead.actions[0].stages()[0].timeout.as_millis())
+            .expect("a deadline fits the world's clock");
         let mut at = self.clock.now;
         for effect in run {
             let Exit { after, outcome } = command.exit(&effect, deadline);

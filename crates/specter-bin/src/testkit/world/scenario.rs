@@ -495,8 +495,8 @@ impl Op {
 /// How a run's commands run, one an Effect: none is spawned.
 ///
 /// Each runs `lasts` ms from its own start and exits `Ok`, or `Failed` where the scenario fails it;
-/// one that would run past the deadline its watch's program sets, a hung one always, is stopped
-/// there, as the daemon stops it, and ends `Failed` `dies` ms later.
+/// one that would run past the deadline its watch's exec sets, a hung one always, is stopped there,
+/// as the daemon stops it, and ends `Failed` `dies` ms later.
 #[derive(Debug, Clone, Copy)]
 pub struct Command {
     lasts: u64,

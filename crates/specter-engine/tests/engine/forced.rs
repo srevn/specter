@@ -5,10 +5,10 @@
 //! next change.
 
 use super::{chains, reads_whole, request, said, unreadable};
-use specter_core::testkit::{root_path, true_program};
+use specter_core::testkit::root_path;
 use specter_core::{
     ClassSet, Diagnostic, DiagnosticTag, EffectOutcome, EffectScope, EntryPath, LossyPath,
-    SpawnSpec, StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin, WindowTrigger,
+    StateAccount, StateLabel, Termination, WatchRequest, WindowOrigin, WindowTrigger,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, SETTLE};
@@ -16,11 +16,11 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The fixtures' watch `test` on `/src`, hearing `events`, its bound two settles on, running its
-/// program once for each file a change holds.
+/// actions once for each file a change holds.
 fn bounded(events: ClassSet) -> WatchRequest {
     let mut watch = request("test", "/src", events);
     watch.parameters.settle.max_settle = SETTLE * 2;
-    watch.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
+    watch.parameters.spawn.scope = EffectScope::PerStableFile;
     watch
 }
 

@@ -1,6 +1,6 @@
 //! Operator duration grammar — the one vocabulary for every duration Specter reads (TOML `settle` /
 //! `max_settle` / `timeout`, CLI `--for` / `--timeout`) and every duration it renders back
-//! (validation messages, the IPC program projection).
+//! (validation messages, what `show` prints).
 //!
 //! The grammar is jiff's "friendly" format over absolute units: `500ms`, `30s`, `1m30s`, `1m 30s`,
 //! `1.5s`, `2h`, `2 hours 30 minutes`. Calendar units (`d`, `w`, `mo`, `y`) are rejected: every

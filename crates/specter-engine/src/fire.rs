@@ -7,8 +7,8 @@ use crate::step::Step;
 use crate::watch::{Run, StableReason, Watch, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
-    CorrelationId, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath,
-    ResourceKind, SpawnSpec, WatchId,
+    Action, CorrelationId, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind,
+    EntryPath, ResourceKind, SpawnSpec, WatchId,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
@@ -71,11 +71,11 @@ impl Engine {
 
 /// Hand `watch`, numbered `id`, its view's difference from its baseline ([`WatchState::net_diff`]),
 /// by the scope of `spawn`, what it runs: a subtree's one Effect at the anchor, an object of
-/// `anchor_kind`, carrying the diff where its program reads one; a per-file run's one Effect for
-/// each file [`stable_files`] gives, each taking the next of `correlations` in their order. The diff
-/// is built where an Effect first reads it and shared through one `Arc`. Where the deadline forced
-/// the conclusion ([`StableReason::forced`]), every Effect is told so, and its line says what last
-/// opened the window the deadline cut short.
+/// `anchor_kind`, carrying the diff where an action names it; a per-file run's one Effect for each
+/// file [`stable_files`] gives, each taking the next of `correlations` in their order. The diff is
+/// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced the
+/// conclusion ([`StableReason::forced`]), every Effect is told so, and its line says what last opened
+/// the window the deadline cut short.
 ///
 /// Returns the [`Run`] of the Effects the step then runs, said in one line
 /// ([`Diagnostic::WatchFired`], counting a per-file run's files), or `None` where a per-file run
@@ -97,17 +97,18 @@ fn emit(
         correlation,
         forced: forced.is_some(),
         watch_name: Arc::clone(&watch.seat.name),
-        program: Arc::clone(spawn.program()),
+        actions: Arc::clone(&spawn.actions),
         anchor_path: Arc::clone(&watch.seat.path),
         anchor_kind,
         exclude: Arc::clone(&exclude),
         target,
     };
-    let run = match spawn.scope() {
+    let run = match spawn.scope {
         EffectScope::SubtreeRoot => {
+            let named = spawn.actions.iter().any(Action::names_diff);
             step.push_effect(effect(
                 correlations.next(),
-                EffectTarget::Subtree { diff: spawn.needs_diff().then(|| Arc::clone(&*diff)) },
+                EffectTarget::Subtree { diff: named.then(|| Arc::clone(&*diff)) },
             ));
             Run::new(first)
         }

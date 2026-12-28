@@ -1,17 +1,16 @@
 //! `Effect`, [`EffectCompletion`], and friends.
 //!
 //! No baseline/current snapshot on `Effect`: the engine reads what a run left once it is over rather
-//! than trust a snapshot taken at emission time. A diff is carried only when the watch's program
-//! references diff-derived placeholders (Subtree, optional) or the fire is per-stable-file
-//! (mandatory).
+//! than trust a snapshot taken at emission time. A diff is carried only when the watch's actions
+//! name one of its lists (Subtree, optional) or the fire is per-stable-file (mandatory).
 //!
 //! [`EffectCompletion`] is the engine-facing envelope for one effect completion, built by the
 //! actuator from the Effect it completes.
 
+use crate::action::Action;
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, WatchId};
 use crate::path::EntryPath;
-use crate::program::ActionProgram;
 use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
 use serde::{Deserialize, Serialize};
@@ -38,7 +37,7 @@ pub struct Effect {
     pub correlation: CorrelationId,
     pub forced: bool,
     pub watch_name: Arc<str>,
-    pub program: Arc<ActionProgram>,
+    pub actions: Arc<[Action]>,
     pub anchor_path: Arc<Path>,
     pub anchor_kind: ResourceKind,
     /// The globs its watch's scan excludes: `${specter.excluded}` lists their sources.
@@ -53,11 +52,11 @@ pub struct Effect {
 /// shape; shared identity/payload stays flat on [`Effect`].
 #[derive(Clone, Debug)]
 pub enum EffectTarget {
-    /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff the program reads a
-    /// diff-derived placeholder ([`crate::SpawnSpec::needs_diff`]).
+    /// Whole-subtree fire. `target_path == anchor_path`. `diff` is `Some` iff an action names one
+    /// of its lists ([`Action::names_diff`]).
     Subtree { diff: Option<Arc<Diff>> },
     /// Per-stable-file fire, on the file at `relative` under the anchor: `target_path` is its path
-    /// there. `diff` is mandatory: the type guarantees the `PerStableFile ⇒ needs_diff` invariant.
+    /// there. `diff` is mandatory: the file is an entry of it.
     PerFile { relative: EntryPath, diff: Arc<Diff> },
 }
 

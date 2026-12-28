@@ -1,8 +1,8 @@
 //! Integration: env vars + argv substitution + tmp diff file.
 
 use super::Harness;
-use specter_actuator::testkit::{file_effect, per_file_effect, steps_program, subtree_effect};
-use specter_core::testkit::{entry_path, non_zero};
+use specter_actuator::testkit::{file_effect, per_file_effect, subtree_effect};
+use specter_core::testkit::{entry_path, exec_actions, non_zero};
 use specter_core::{CorrelationId, Effect, EffectOutcome, EffectTarget, ResourceKind};
 use std::path::Path;
 use std::time::Duration;
@@ -39,7 +39,7 @@ fn assert_env_var_received(
         format!("printf '%s' \"${{{name}}}\" > {out}", name = name, out = out_path.display());
     let mut harness = Harness::new(non_zero(2));
     let mut effect =
-        per_file_effect(1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
+        per_file_effect(1, 1, exec_actions([["/bin/sh", "-c", script.as_str()]]), dir.path());
     setup(&mut effect);
     let expected = expected_for(dir.path());
     harness.submit(effect);
@@ -113,7 +113,7 @@ fn child_receives_specter_created_newline_separated() {
         "a.rs",
         &[("a.rs", 1), ("src/b.rs", 2)],
         1,
-        steps_program([["/bin/sh", "-c", script.as_str()]]),
+        exec_actions([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
@@ -141,7 +141,7 @@ fn child_receives_specter_diff_path_when_diff_present() {
         "a.rs",
         &[("a.rs", 7)],
         1,
-        steps_program([["/bin/sh", "-c", script.as_str()]]),
+        exec_actions([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
@@ -161,9 +161,9 @@ fn child_of_a_watched_file_reads_its_own_entry_by_its_name() {
     let (file, out_path) = (dir.path().join("f"), dir.path().join("out"));
     std::fs::write(&file, "f").expect("write the watched file");
     let script = format!("cat \"$SPECTER_DIFF_PATH\" > {out}", out = out_path.display());
-    let program = steps_program([["/bin/sh", "-c", script.as_str()]]);
+    let actions = exec_actions([["/bin/sh", "-c", script.as_str()]]);
     // A fire that created the file itself, its diff handed to a subtree Effect on the file.
-    let created = file_effect("", &[("", 7)], 1, program, &file);
+    let created = file_effect("", &[("", 7)], 1, actions, &file);
     let mut harness = Harness::new(non_zero(2));
     harness.submit(Effect {
         anchor_kind: ResourceKind::File,
@@ -188,7 +188,7 @@ fn child_does_not_receive_specter_diff_path_without_diff() {
     // Subtree is the only shape that can carry no diff: a PerFile effect's diff is mandatory, so
     // "no diff" is exercised here via a diff-less Subtree fire.
     let effect =
-        subtree_effect(1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
+        subtree_effect(1, 1, exec_actions([["/bin/sh", "-c", script.as_str()]]), dir.path());
     harness.submit(effect);
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     assert_eq!(completions[0].outcome, EffectOutcome::Ok);
@@ -208,7 +208,7 @@ fn temp_diff_file_cleaned_up_after_completion() {
         "a",
         &[("a", 1)],
         1,
-        steps_program([["/bin/sh", "-c", script.as_str()]]),
+        exec_actions([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     ));
     harness.wait_for_effect_completes(1, Duration::from_secs(5));

@@ -8,7 +8,6 @@
 // the strictest level (cannot be locally overridden by `#[allow]`), as in `core` and `engine`.
 #![forbid(unsafe_code)]
 
-mod action;
 mod cli;
 mod config;
 mod duration;

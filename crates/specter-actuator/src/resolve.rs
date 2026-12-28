@@ -11,7 +11,7 @@
 //! # The `(Effect, ExecAction)` split
 //!
 //! Per-Effect-stable values live on [`Effect`]; the per-stage argv template lives on [`ExecAction`].
-//! The caller resolves each stage of the op at `effect.program.ops()[cursor]` in turn.
+//! The caller resolves each stage of the action its plan stands at, in turn.
 //!
 //! # The paths a command is told
 //!
@@ -282,10 +282,9 @@ const SUBSTITUTE_SCRATCH_CAPACITY: usize = 64;
 fn substitute_argv(
     exec: &ExecAction, effect: &Effect, derived: &DerivedValues<'_>, env_snapshot: &EnvSnapshot,
 ) -> Result<Vec<String>, ResolveError> {
-    let template = exec.argv();
-    let mut argv = Vec::with_capacity(template.len());
+    let mut argv = Vec::with_capacity(exec.argv.len());
     let mut scratch = String::with_capacity(SUBSTITUTE_SCRATCH_CAPACITY);
-    for arg in template {
+    for arg in &*exec.argv {
         substitute_one(arg, effect, derived, env_snapshot, &mut argv, &mut scratch)?;
     }
     Ok(argv)
@@ -574,11 +573,10 @@ mod tests {
     use crate::env::EnvSnapshot;
     use crate::spawner::StageSpec;
     use smallvec::smallvec;
-    use specter_core::program::SpawnBody;
-    use specter_core::testkit::{effect, entry_path, exec, single_exec_program};
+    use specter_core::testkit::{effect, entry_path, exec_actions};
     use specter_core::{
-        CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryRef, ExecAction,
-        FsIdentity, GlobPattern, Rename, ResourceKind,
+        Action, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryRef,
+        ExecAction, FsIdentity, GlobPattern, Rename, ResourceKind,
     };
     use std::borrow::Cow;
     use std::path::Path;
@@ -605,13 +603,12 @@ mod tests {
         std::iter::once(&spec.program).chain(&spec.args).cloned().collect()
     }
 
-    /// Borrow the single [`ExecAction`] inside an [`Effect`]'s program. Tests build effects with
-    /// exactly one `SpawnBody::Exec` op; this is a fixture-side accessor, not a production API.
+    /// The one process `effect` runs, as each test's fixture has it.
     fn exec_of(effect: &Effect) -> &ExecAction {
-        match &effect.program.ops()[0].body() {
-            SpawnBody::Exec(exec) => exec,
-            SpawnBody::Pipe(_) => panic!("test fixtures use only Exec body"),
-        }
+        let [Action::Exec(exec)] = &effect.actions[..] else {
+            panic!("one exec: {:?}", effect.actions)
+        };
+        exec
     }
 
     /// The resolver derives `target_path` from the anchor and, for a per-file Effect, its file at
@@ -638,7 +635,7 @@ mod tests {
             correlation,
             forced,
             watch_name: Arc::from(watch_name),
-            program: single_exec_program(exec(argv)),
+            actions: exec_actions([argv]),
             anchor_path: Arc::from(anchor_path),
             target,
             ..effect()

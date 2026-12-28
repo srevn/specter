@@ -342,7 +342,7 @@ impl Watches {
     /// line; `None` where they are its own already, and for a number the registry lacks.
     ///
     /// Nothing else of it moves: neither its seat, so each match a dynamic watch holds reads its
-    /// tree as it did, nor its state, so what its runs left stands through a swap of its program,
+    /// tree as it did, nor its state, so what its runs left stands through a swap of its actions,
     /// and so does what a dynamic watch has read: a match that appears after the edit is still an
     /// appearance.
     #[must_use]
@@ -825,8 +825,8 @@ mod tests {
         });
     }
 
-    /// A rebind replaces the parameters and keeps what the watch's runs left: a program swap changes
-    /// *what runs*, not what ran.
+    /// A rebind replaces the parameters and keeps what the watch's runs left: a swap of actions
+    /// changes *what runs*, not what ran.
     #[test]
     fn rebind_replaces_the_parameters_and_preserves_the_run_history() {
         let mut tree = Tree::default();
@@ -836,9 +836,9 @@ mod tests {
         let fired_at = Instant::now();
         record_fired(&mut watches, watch, NonZeroU32::new(7).expect("seven"), fired_at);
 
-        let program = anchor_request("w", "/w").parameters.spawn.program().clone();
+        let actions = anchor_request("w", "/w").parameters.spawn.actions;
         let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
-        let spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::PerStableFile);
+        let spawn = SpawnSpec { actions: Arc::clone(&actions), scope: EffectScope::PerStableFile };
         let rebound = watches
             .rebind(watch, &WatchParameters { settle, spawn })
             .expect("the parameters moved");
@@ -850,26 +850,22 @@ mod tests {
             panic!("the rebound watch runs its own parameters");
         };
         let spec = &parameters.spawn;
-        assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
+        assert_eq!(spec.scope, EffectScope::PerStableFile, "scope replaced");
         assert_eq!(parameters.settle, settle, "settle and max_settle replaced");
-        assert!(Arc::ptr_eq(spec.program(), &program), "program Arc replaced (no rewrap)");
-        assert!(
-            spec.needs_diff(),
-            "needs_diff travels with the sealed spec — PerStableFile alone sets it true",
-        );
+        assert!(Arc::ptr_eq(&spec.actions, &actions), "actions replaced, by their handle");
     }
 
-    /// A rebind to the parameters a watch runs moves nothing, its program lowered again equal by
-    /// its ops.
+    /// A rebind to the parameters a watch runs moves nothing, its actions read again equal by what
+    /// they hold.
     #[test]
     fn rebind_of_the_parameters_it_runs_moves_nothing() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let mut watches = Watches::default();
         let watch = watches.insert(&mut tree, declared("w", resource));
-        // A request's program is lowered anew each time, its `Arc` another.
-        let lowered_again = anchor_request("w", "/w").parameters;
-        assert!(watches.rebind(watch, &lowered_again).is_none(), "the parameters it runs");
+        // A request's actions are made anew each time, their `Arc` another.
+        let read_again = anchor_request("w", "/w").parameters;
+        assert!(watches.rebind(watch, &read_again).is_none(), "the parameters it runs");
     }
 
     /// A dynamic watch's rebind writes the parameters each of its matches runs, through it, and moves
@@ -898,18 +894,18 @@ mod tests {
         };
         assert_eq!(makes_its_line(&mut watches), Some(true));
 
-        let program = anchor_request("w", "/w").parameters.spawn.program().clone();
+        let actions = anchor_request("w", "/w").parameters.spawn.actions;
         let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
-        let spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
+        let spawn = SpawnSpec { actions: Arc::clone(&actions), scope: EffectScope::SubtreeRoot };
         let rebound = watches.rebind(disc, &WatchParameters { settle, spawn });
 
         assert!(rebound.is_some(), "the dynamic watch is rebound");
         // Read as the engine reads it: a match's, through its dynamic watch.
         let runs = |watch| {
             let filed = watches.get(watch).expect("filed");
-            Arc::ptr_eq(watches.parameters(filed).spawn.program(), &program)
+            Arc::ptr_eq(&watches.parameters(filed).spawn.actions, &actions)
         };
-        assert!(runs(a) && runs(b), "each match runs the new program");
+        assert!(runs(a) && runs(b), "each match runs the new actions");
         assert_eq!(
             [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle_spec(filed))),
             [Some(settle); 2],

@@ -311,7 +311,7 @@ pub(crate) struct ListRow {
     /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle_spec`]). `None` for
     /// non-attached rows.
     pub(crate) settle_ms: Option<u64>,
-    /// Which reaction kind this row's watch carries — `spawn` (fires a program) or `mint` (a
+    /// Which reaction kind this row's watch carries — `spawn` (runs its actions) or `mint` (a
     /// discovery template; its row's fire-stat `None`s are structural, not "never fired"). `None`
     /// for non-attached rows.
     pub(crate) reaction: Option<WireReactionKind>,
@@ -391,7 +391,7 @@ pub(crate) struct WatchDetails {
 }
 
 /// Per-reaction `show` payload — the wire projection of what a watch does
-/// ([`specter_engine::ReactionAccount`]), honest per variant: a `spawn` row reports its own program,
+/// ([`specter_engine::ReactionAccount`]), honest per variant: a `spawn` row reports its own actions,
 /// fire history and absorb window; a `mint` row (a dynamic watch) reports the knobs its matches
 /// inherit, how many it holds and the absorb windows across them, and carries no fire or fold stats
 /// of its own — a template fires attachments, never Effects, and its own watch, which reconciles,
@@ -411,8 +411,8 @@ pub(crate) enum WireReaction {
         scope: EffectScope,
         /// The watch's mask: the classes of change that wake the watch.
         events: ClassSet,
-        /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
-        /// (`crate::driver::ipc::project::program`); this field pins only the shape.
+        /// What it runs, its `actions` in the config's keys: a line a process
+        /// ([`action_lines`](crate::ipc::render::show::action_lines)).
         program: Vec<String>,
         /// Wall-clock projection of the last Effect emission. `None` until the first fire.
         last_fired_at: Option<WireTime>,
@@ -438,7 +438,7 @@ pub(crate) enum WireReaction {
         minted_scope: EffectScope,
         /// The matches' mask, which each hears its tree by.
         minted_events: ClassSet,
-        /// The matches' program, rendered like the `spawn` payload's `program`.
+        /// What each match runs, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,
         /// How many matches it holds ([`specter_engine::ReactionAccount::Mint`]'s `minted_count`).
         minted_live: usize,
@@ -744,7 +744,7 @@ mod tests {
         let (_, mut block) = answers()
             .into_iter()
             .find(|(_, json)| json["reaction"] == "spawn")
-            .expect("a row shows a watch that runs a program");
+            .expect("a row shows a watch that runs actions");
         block["minted_live"] = Value::from(3);
         let bytes = serde_json::to_vec(&block).expect("JSON");
         let error = parse_strict::<ResponsePayload>(&bytes)
@@ -762,10 +762,10 @@ mod tests {
     /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
     /// the order its type declares its variants in. A `status` row is a daemon's that never reloaded
     /// and watches its config file, but for what the row sets: a reload; each other state of that
-    /// watch. A block's rows are one watch's, which runs a program and never fired, but for what
-    /// each row sets, in the order the block declares its fields: each state; what holds no kernel
-    /// watch; a match; a run; a dynamic watch. Every path ends in a byte that is not UTF-8, which
-    /// the answer says as U+FFFD.
+    /// watch. A block's rows are one watch's, which runs actions and never fired, but for what each
+    /// row sets, in the order the block declares its fields: each state; what holds no kernel watch;
+    /// a match; a run; a dynamic watch. Every path ends in a byte that is not UTF-8, which the answer
+    /// says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -1114,7 +1114,7 @@ mod tests {
                     reaction: WireReaction::Spawn {
                         scope: EffectScope::SubtreeRoot,
                         events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                        program: vec!["[0] exec /bin/true".to_string()],
+                        program: vec!["exec [\"true\"] (timeout 4h)".to_string()],
                         last_fired_at: Some(at(60)),
                         last_run: Some(WireLastRun {
                             at: at(65),
@@ -1136,7 +1136,8 @@ mod tests {
                 }),
                 block(json!({
                     "state": "idle", "left_unread": null,
-                    "program": ["[0] exec /bin/true"], "last_fired_at": "1970-01-01T00:01:00Z",
+                    "program": ["exec [\"true\"] (timeout 4h)"],
+                    "last_fired_at": "1970-01-01T00:01:00Z",
                     "last_run": {
                         "at": "1970-01-01T00:01:05Z", "commands": 4,
                         "failed": 1, "last": {"kind": "exit", "code": 1},
@@ -1155,7 +1156,7 @@ mod tests {
                         minted_max_settle_ms: 7_200_000,
                         minted_scope: EffectScope::PerStableFile,
                         minted_events: ClassSet::DEFAULT_PER_FILE,
-                        minted_program: vec!["[0] exec /bin/true".to_string()],
+                        minted_program: vec!["exec [\"true\"] (timeout 4h)".to_string()],
                         minted_live: 3,
                         minted_absorbing: None,
                     },
@@ -1170,7 +1171,7 @@ mod tests {
                     "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
                     "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
-                    "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
+                    "minted_program": ["exec [\"true\"] (timeout 4h)"], "minted_live": 3,
                     "minted_absorbing": null,
                 }),
             ),
@@ -1183,7 +1184,7 @@ mod tests {
                         minted_max_settle_ms: 7_200_000,
                         minted_scope: EffectScope::PerStableFile,
                         minted_events: ClassSet::DEFAULT_PER_FILE,
-                        minted_program: vec!["[0] exec /bin/true".to_string()],
+                        minted_program: vec!["exec [\"true\"] (timeout 4h)".to_string()],
                         minted_live: 3,
                         minted_absorbing: Some(WireMintedAbsorbing {
                             armed: 2,
@@ -1204,7 +1205,7 @@ mod tests {
                     "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
                     "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
-                    "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
+                    "minted_program": ["exec [\"true\"] (timeout 4h)"], "minted_live": 3,
                     "minted_absorbing": {
                         "armed": 2, "expiry": "1970-01-01T01:00:00Z", "mode": "consume_on_first",
                     },
@@ -1257,7 +1258,7 @@ mod tests {
         answer
     }
 
-    /// `show`'s block of the watch `foo`, which runs a program and never fired, with `keys`, its
+    /// `show`'s block of the watch `foo`, which runs actions and never fired, with `keys`, its
     /// state's among them, set over it.
     fn block(keys: Value) -> Value {
         let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };

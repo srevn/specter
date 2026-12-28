@@ -11,15 +11,11 @@
 //! Effect becomes a plan as its turn comes, and every plan is answered ([`UnansweredEffect`]). An
 //! Effect that still waits as the daemon stops goes with the state, unanswered.
 //!
-//! # Programs, cursors, and accounting
+//! # Actions, cursors, and accounting
 //!
-//! An [`Effect`] carries an [`specter_core::ActionProgram`]: a flat `Box<[ProgramOp]>` walked by a
-//! `u32` cursor. Each op carries a [`SpawnBody`](specter_core::program::SpawnBody) (the stages it
-//! spawns, one for an exec) plus explicit `on_ok` / `on_failed` branch targets — dispatch after a
-//! reap is a single [`ProgramOp::target`] lookup on the outcome. The actuator walks the program with
-//! stop-on-failure semantics encoded by the lowering pass (Exec/Pipe `on_failed = Terminate`;
-//! predicate `on_failed` ≠ Terminate so the predicate outcome doesn't propagate). A step that never
-//! started was not reaped and takes no edge: its plan ends there ([`ActuatorState::spawn`]).
+//! A plan goes through its [`Effect`]'s actions a step each: its cursor stands at one, and a reap
+//! takes it on from there by how the step ended ([`ActionCursor::advance`]). A step that never
+//! started was not reaped, and takes it nowhere: the plan ends there ([`ActuatorState::spawn`]).
 //!
 //! - **Per run**: the diff file, in its watch's [`Slot`], from the start of the first of the run's
 //!   plans to the end of the last.
@@ -33,6 +29,7 @@
 
 use super::SubprocessActuator;
 use crate::EffectCompleteSender;
+use crate::cursor::ActionCursor;
 use crate::lifecycle::{Stage, Step, kill_unwaited};
 use crate::permits::{Permit, Permits};
 use crate::pipe;
@@ -41,9 +38,11 @@ use crate::spawner::{Child, SpawnRefusal, Spawner};
 use crate::temp::DiffTempFile;
 use crate::timer;
 use crossbeam::channel::Sender;
-use specter_core::program::{BranchTarget, ProgramOp};
-use specter_core::{CorrelationId, Effect, EffectCompletion, EffectOutcome, Termination, WatchId};
+use specter_core::{
+    CorrelationId, Effect, EffectCompletion, EffectOutcome, ExecAction, Termination, WatchId,
+};
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::thread;
@@ -57,23 +56,15 @@ pub(super) struct ReapedStep {
     outcome: EffectOutcome,
 }
 
-/// One Effect's program on its way through the pool: the Effect, the step its walk stands at, the
-/// permit its steps run on, and the completion it owes. Moved, never shared, and ended once, by
-/// [`ActuatorState::finish`].
+/// One Effect on its way through the pool, from its start to its end: the permit its steps run on,
+/// and the completion it owes. Moved, never shared, and ended once, by [`ActuatorState::finish`].
 struct Plan {
     effect: Effect,
-    cursor: u32,
     permit: Permit,
     unanswered: UnansweredEffect,
 }
 
 impl Plan {
-    /// The op its cursor stands at. A plan whose program holds no op never asks: it ends where it
-    /// starts ([`ActuatorState::start_plan`]).
-    fn op(&self) -> &ProgramOp {
-        &self.effect.program.ops()[self.cursor as usize]
-    }
-
     /// Drops the plan with nothing sent: the state ends, and its engine sink with it.
     fn abandon(self) {
         self.unanswered.disarm();
@@ -106,10 +97,12 @@ impl Drop for UnansweredEffect {
     }
 }
 
-/// A plan whose step is running, and the step.
+/// A plan whose step is running: where it stands in its actions, and the step of the one it stands
+/// at.
 struct RunningPlan {
-    step: Arc<Step>,
     plan: Plan,
+    cursor: ActionCursor,
+    step: Arc<Step>,
 }
 
 /// A watch's slot: the plan whose step runs, if any, behind it the Effects that wait, oldest first,
@@ -182,27 +175,25 @@ impl<'a> ActuatorState<'a> {
         self.pump();
     }
 
-    /// Reap handler: the reaped step's plan takes the edge its outcome selects, on to its next step
-    /// on the permit it holds, or to its end; then the pump runs, for a plan that ended gave its
-    /// permit back.
+    /// Reap handler: the reaped step's plan goes on as its cursor does, to its next step on the
+    /// permit it holds, or to its end; then the pump runs, for a plan that ended gave its permit
+    /// back.
     pub(super) fn on_reap(&mut self, reaped: ReapedStep) {
-        if let Some((plan, outcome)) = self.take_running(reaped) {
-            match plan.op().target(outcome) {
-                BranchTarget::Continue(step) => self.spawn(Plan { cursor: step.get(), ..plan }),
-                BranchTarget::Terminate => self.finish(plan, outcome),
-                // "Branch, not guard": a predicate's own outcome never reaches the plan's end.
-                BranchTarget::Escape => self.finish(plan, EffectOutcome::Ok),
+        if let Some((RunningPlan { plan, cursor, .. }, outcome)) = self.take_running(reaped) {
+            match cursor.advance(outcome) {
+                ControlFlow::Continue(cursor) => self.spawn(plan, cursor),
+                ControlFlow::Break(ended) => self.finish(plan, ended),
             }
         }
         self.pump();
     }
 
     /// [`Self::on_reap`] once the daemon stops: nothing more starts, neither the plan's next step
-    /// nor an Effect that waits, so the plan ends as its step did, whatever the step's edge. A
-    /// predicate with no `else` that the stop ended has one that would end the plan well.
+    /// nor an Effect that waits, so the plan ends as its step did, and its cursor is not asked: it
+    /// would end a plan well whose last step, a predicate with no `else`, the stop ended.
     pub(super) fn on_shutdown_reap(&mut self, reaped: ReapedStep) {
         tracing::trace!(id = %reaped.watch, outcome = ?reaped.outcome, "shutdown reap");
-        if let Some((plan, outcome)) = self.take_running(reaped) {
+        if let Some((RunningPlan { plan, .. }, outcome)) = self.take_running(reaped) {
             self.finish(plan, outcome);
         }
     }
@@ -212,25 +203,25 @@ impl<'a> ActuatorState<'a> {
     /// delivered twice, a controller breach, logged and dropped.
     fn take_running(
         &mut self, ReapedStep { watch, outcome }: ReapedStep,
-    ) -> Option<(Plan, EffectOutcome)> {
+    ) -> Option<(RunningPlan, EffectOutcome)> {
         let Some(running) = self.slots.get_mut(&watch).and_then(|slot| slot.running.take()) else {
             tracing::error!(id = %watch, ?outcome, "a reap names no running plan; dropped");
             return None;
         };
-        Some((running.plan, outcome))
+        Some((running, outcome))
     }
 
-    /// Spawns `plan`'s step at its cursor. One that never started, or got no thread to wait on it
-    /// or to time it, ends the plan there, whatever edge its failure has: a predicate that gave no
-    /// answer has said neither yes nor no.
-    fn spawn(&mut self, plan: Plan) {
-        match self.spawn_step(&plan) {
+    /// Spawns `plan`'s step, of the action `cursor` stands at. One that never started, or got no
+    /// thread to wait on it or to time it, ends the plan there: a predicate that gave no answer has
+    /// said neither yes nor no.
+    fn spawn(&mut self, plan: Plan, cursor: ActionCursor) {
+        match self.spawn_step(&plan.effect, cursor.stages()) {
             Ok(step) => {
                 let slot = self
                     .slots
                     .get_mut(&plan.effect.watch)
                     .expect("a plan's slot outlives the plan");
-                slot.running = Some(RunningPlan { step, plan });
+                slot.running = Some(RunningPlan { plan, cursor, step });
             }
             Err(ended) => self.finish(plan, EffectOutcome::Failed(ended)),
         }
@@ -239,7 +230,7 @@ impl<'a> ActuatorState<'a> {
     /// Ends `plan` with `outcome`, the one place a plan ends: its slot goes, or, where Effects wait
     /// there, its watch rejoins the queue's back; its completion is sent, and its permit given back.
     fn finish(&mut self, plan: Plan, outcome: EffectOutcome) {
-        let Plan { effect, permit, unanswered, .. } = plan;
+        let Plan { effect, permit, unanswered } = plan;
         // Before the completion is sent, for the run's diff file goes with the slot: on a watch that
         // holds the temp dir, its unlink is then an event of the run, not one after it.
         if self.slots[&effect.watch].pending.is_empty() {
@@ -264,17 +255,16 @@ impl<'a> ActuatorState<'a> {
     }
 
     /// Starts the plan of the oldest Effect waiting in `watch`'s slot, on `permit`, which it holds
-    /// to its end; the run's diff file is written where none of the run's plans has. A program of
-    /// no command has no first step: its plan ends there, well, and the permit goes back.
+    /// to its end; the run's diff file is written where none of the run's plans has. An Effect of
+    /// no action has no first step: its plan ends there, well, and the permit goes back.
     fn start_plan(&mut self, watch: WatchId, permit: Permit) {
         let slot = self.slots.get_mut(&watch).expect("a queued watch has a slot");
         let effect = slot.pending.pop_front().expect("a queued watch has an Effect waiting");
-        let plan =
-            Plan { unanswered: UnansweredEffect(effect.correlation), effect, cursor: 0, permit };
-        // Before the diff file is written: such a plan has no step to read it.
-        if plan.effect.program.ops().is_empty() {
+        let plan = Plan { unanswered: UnansweredEffect(effect.correlation), effect, permit };
+        // Before the diff file is written: a plan of no action has no step to read it.
+        let Some(cursor) = ActionCursor::new(&plan.effect.actions) else {
             return self.finish(plan, EffectOutcome::Ok);
-        }
+        };
         if slot.diff_file.is_none()
             && let Some(diff) = plan.effect.diff()
         {
@@ -293,31 +283,28 @@ impl<'a> ActuatorState<'a> {
                     })
                     .ok();
         }
-        self.spawn(plan);
+        self.spawn(plan, cursor);
     }
 
-    /// Spawns `plan`'s step at its cursor, arms its timers and starts the wait thread that reports
-    /// its end. The caller installs the plan as its slot's running one before the controller next
-    /// reads its reap receiver, so the thread's `ReapedStep` cannot arrive first. An error leaves
-    /// nothing running, and is how the step ended.
+    /// Spawns a step of `effect`'s plan, a stage each of `execs`, arms its timers and starts the
+    /// wait thread that reports its end. The caller installs the plan as its slot's running one
+    /// before the controller next reads its reap receiver, so the thread's `ReapedStep` cannot arrive
+    /// first. An error leaves nothing running, and is how the step ended.
     ///
-    /// Every stage of the op ([`SpawnBody::stages`](specter_core::program::SpawnBody::stages); an
-    /// exec is one) resolves against one `now`, so a pipe's stages agree on `${specter.time}` — the
+    /// Every stage resolves against one `now`, so a pipe's agree on `${specter.time}` — the
     /// documented contract pins "the wall-clock instant immediately before the kernel runs the user's
     /// command", which for a pipe is the instant all stages start. A stage the resolver refuses
     /// spawns no stage of its step, and one the spawner refuses ends those that started before it.
-    fn spawn_step(&self, plan: &Plan) -> Result<Arc<Step>, Termination> {
-        let (name, file) = (&plan.effect.watch_name, plan.effect.file().map(display));
+    fn spawn_step(&self, effect: &Effect, execs: &[ExecAction]) -> Result<Arc<Step>, Termination> {
+        let (name, file) = (&effect.watch_name, effect.file().map(display));
         let now = SystemTime::now();
-        let (cwd, _) = resolve::resolve_cwd(&plan.effect);
-        let diff_path = self.slots[&plan.effect.watch].diff_file.as_ref().map(DiffTempFile::path);
-        let execs = plan.op().body().stages();
-
+        let (cwd, _) = resolve::resolve_cwd(effect);
+        let diff_path = self.slots[&effect.watch].diff_file.as_ref().map(DiffTempFile::path);
         let env = &self.actuator.env_snapshot;
         let specs = execs
             .iter()
             .map(|exec| {
-                resolve::resolve_stage(&plan.effect, exec, now, diff_path, env).map_err(|error| {
+                resolve::resolve_stage(effect, exec, now, diff_path, env).map_err(|error| {
                     tracing::error!(
                         watch = %name,
                         file,
@@ -346,7 +333,7 @@ impl<'a> ActuatorState<'a> {
         })?;
         let step = Arc::new(Step {
             watch: Arc::clone(name),
-            file: plan.effect.file().cloned(),
+            file: effect.file().cloned(),
             stages: stages(children),
         });
 
@@ -360,8 +347,7 @@ impl<'a> ActuatorState<'a> {
             timer::arm_timer(self.actuator.stop_grace, Arc::clone(&step), index)
         });
         let wait_thread = armed.and_then(|()| {
-            let (step, watch, reap_tx) =
-                (Arc::clone(&step), plan.effect.watch, self.reap_tx.clone());
+            let (step, watch, reap_tx) = (Arc::clone(&step), effect.watch, self.reap_tx.clone());
             thread::Builder::new()
                 // Linux keeps 15 bytes of a thread's name: an 8-byte prefix leaves a 7-digit pid
                 // whole.
@@ -394,7 +380,7 @@ impl Drop for ActuatorState<'_> {
     /// abandoned: its engine sink ends with the state.
     fn drop(&mut self) {
         for slot in self.slots.values_mut() {
-            let Some(RunningPlan { step, plan }) = slot.running.take() else {
+            let Some(RunningPlan { plan, step, .. }) = slot.running.take() else {
                 continue;
             };
             for stage in &step.stages {
@@ -443,11 +429,12 @@ mod tests {
     use super::super::SubprocessActuator;
     use super::{ActuatorState, ReapedStep};
     use crate::testkit::{
-        EngineIn, MockSpawner, SignalRecord, actuator, file_effect, per_file_effect, steps_program,
+        EngineIn, MockSpawner, SignalRecord, actuator, conditional_actions, file_effect,
+        per_file_effect,
     };
     use crate::{EffectCompleteSender, SendError};
     use crossbeam::channel::{Receiver, bounded, unbounded};
-    use specter_core::testkit::{key, non_zero, predicate_then_program, true_program};
+    use specter_core::testkit::{exec, exec_actions, key, non_zero, true_actions};
     use specter_core::{EffectCompletion, EffectOutcome, Termination, WatchId};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -521,8 +508,8 @@ mod tests {
     fn a_reap_naming_no_running_plan_changes_nothing() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let live = per_file_effect(20, 1, true_program(), Path::new("/"));
-        let queued = per_file_effect(21, 2, true_program(), Path::new("/"));
+        let live = per_file_effect(20, 1, true_actions(), Path::new("/"));
+        let queued = per_file_effect(21, 2, true_actions(), Path::new("/"));
         let (live_watch, queued_watch) = (live.watch, queued.watch);
         state.on_submit(live);
         state.on_submit(queued); // its turn waits for the one permit
@@ -541,7 +528,7 @@ mod tests {
     fn a_failed_step_ends_its_plan_with_its_outcome() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let effect = per_file_effect(11, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
+        let effect = per_file_effect(11, 1, exec_actions([["/bin/true"]; 3]), Path::new("/"));
         let (watch, correlation) = (effect.watch, effect.correlation);
         state.on_submit(effect);
 
@@ -556,23 +543,22 @@ mod tests {
         assert!(rig.spawner.signals().is_empty(), "the job ended; nothing signals it");
     }
 
-    /// A step reaped Ok short of the last spawns the next one, in the same slot: the cursor moves,
-    /// and nothing is sent mid-plan.
+    /// A step reaped Ok short of the last spawns the next one, in the same slot, and nothing is sent
+    /// mid-plan.
     #[test]
     fn a_step_ok_short_of_the_last_spawns_the_next() {
         let rig = Rig::new(2);
         let (mut state, reaped) = rig.state();
-        let effect = per_file_effect(10, 1, steps_program([["/bin/true"]; 3]), Path::new("/"));
+        let actions = exec_actions([["/bin/a"], ["/bin/b"], ["/bin/c"]]);
+        let effect = per_file_effect(10, 1, actions, Path::new("/"));
         let watch = effect.watch;
         state.on_submit(effect);
 
         state.on_reap(rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok));
 
-        assert_eq!(rig.spawner.spawns().len(), 2, "step 1 spawned");
-        let Some(running) = &state.slots[&watch].running else {
-            panic!("step 1 runs in the plan's slot");
-        };
-        assert_eq!(running.plan.cursor, 1);
+        let spawned: Vec<_> = rig.spawner.spawns().into_iter().map(|spawn| spawn.argv).collect();
+        assert_eq!(spawned, [["/bin/a"], ["/bin/b"]], "step 1 spawned");
+        assert!(state.slots[&watch].running.is_some(), "it runs in the plan's slot");
         assert!(rig.completions.try_recv().is_err(), "no completion mid-plan");
     }
 
@@ -583,12 +569,12 @@ mod tests {
     fn a_plan_keeps_its_permit_between_its_steps() {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
-        let two_steps = steps_program([["/bin/true"]; 2]);
+        let two_steps = exec_actions([["/bin/true"]; 2]);
         state.on_submit(per_file_effect(1, 1, two_steps, Path::new("/")));
-        state.on_submit(per_file_effect(2, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(2, 2, true_actions(), Path::new("/")));
         let step0 = rig.reap(&reaped, rig.pid(0), EffectOutcome::Ok);
 
-        state.on_submit(per_file_effect(3, 3, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(3, 3, true_actions(), Path::new("/")));
         assert_eq!(rig.started(), [1], "the submit starts nothing");
         state.on_reap(step0);
         for index in 1..3 {
@@ -598,22 +584,21 @@ mod tests {
         assert_eq!(rig.started(), [1, 1, 2, 3]);
     }
 
-    /// Once the daemon stops, a reap ends its plan as its step ended, whatever the step's edge: short
-    /// of the last step, and at a predicate the stop ended, with no `else`, whose edge would end
-    /// the plan well. Nothing starts after it, neither a later step nor the Effect that waits, with
-    /// which the run's diff file goes.
+    /// Once the daemon stops, a reap ends its plan as its step ended, whatever is left of its
+    /// actions: short of the last step, and at a predicate the stop ended, with no `else`, past which
+    /// the plan would end well. Nothing starts after it, neither a later step nor the Effect that
+    /// waits, with which the run's diff file goes.
     #[test]
     fn a_reap_at_shutdown_ends_its_plan_as_its_step_ended_and_starts_nothing() {
-        let predicate = true_program().ops()[0].body().stages()[0].clone();
-        let conditional = predicate_then_program(predicate.clone(), predicate);
+        let conditional = conditional_actions(exec(["/bin/check"]), Arc::default());
         let stopped = EffectOutcome::Failed(Termination::Stopped);
-        for (program, ended) in
-            [(steps_program([["/bin/true"]; 3]), EffectOutcome::Ok), (conditional, stopped)]
+        for (actions, ended) in
+            [(exec_actions([["/bin/true"]; 3]), EffectOutcome::Ok), (conditional, stopped)]
         {
             let rig = Rig::new(2);
             let (mut state, reaped) = rig.state();
-            state.on_submit(per_file_effect(15, 1, program, Path::new("/")));
-            state.on_submit(per_file_effect(15, 2, true_program(), Path::new("/")));
+            state.on_submit(per_file_effect(15, 1, actions, Path::new("/")));
+            state.on_submit(per_file_effect(15, 2, true_actions(), Path::new("/")));
 
             state.on_shutdown_reap(rig.reap(&reaped, rig.pid(0), ended));
 
@@ -650,7 +635,7 @@ mod tests {
         let probe = TempDirProbe { dir: dir.path().to_path_buf(), held_a_file: Mutex::default() };
         let (reap_tx, reaped) = bounded(1);
         let mut state = ActuatorState::new(&actuator, &spawner, &probe, reap_tx);
-        let effect = |correlation| per_file_effect(50, correlation, true_program(), Path::new("/"));
+        let effect = |correlation| per_file_effect(50, correlation, true_actions(), Path::new("/"));
         state.on_submit(effect(1));
         state.on_submit(effect(2));
         for index in 0..2 {
@@ -670,17 +655,17 @@ mod tests {
         assert_eq!(*probe.held_a_file.lock().unwrap(), [true, false]);
     }
 
-    /// A program of no command ends its plan well where it starts: nothing spawns, its slot goes,
+    /// An Effect of no action ends its plan well where it starts: nothing spawns, its slot goes,
     /// and the Effect after it starts on the one permit it gave back.
     #[test]
-    fn a_program_of_no_command_ends_its_plan_as_it_starts() {
+    fn an_effect_of_no_action_ends_its_plan_as_it_starts() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
         let effect = per_file_effect(40, 1, Arc::default(), Path::new("/"));
         let (watch, correlation) = (effect.watch, effect.correlation);
 
         state.on_submit(effect);
-        state.on_submit(per_file_effect(41, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(41, 2, true_actions(), Path::new("/")));
 
         let completion = rig.completion();
         assert_eq!((completion.watch, completion.correlation), (watch, correlation));
@@ -697,7 +682,7 @@ mod tests {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
         for (file, correlation) in [("b", 1), ("c", 2), ("a", 3)] {
-            state.on_submit(file_effect(file, &[], correlation, true_program(), Path::new("/")));
+            state.on_submit(file_effect(file, &[], correlation, true_actions(), Path::new("/")));
         }
         for index in 0..2 {
             state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
@@ -713,9 +698,9 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
         for correlation in 1..=3 {
-            state.on_submit(per_file_effect(1, correlation, true_program(), Path::new("/")));
+            state.on_submit(per_file_effect(1, correlation, true_actions(), Path::new("/")));
         }
-        state.on_submit(per_file_effect(2, 9, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(2, 9, true_actions(), Path::new("/")));
         for index in 0..3 {
             state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
@@ -729,9 +714,9 @@ mod tests {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
         // Its plan holds the one permit.
-        state.on_submit(per_file_effect(2, 99, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(2, 99, true_actions(), Path::new("/")));
         for correlation in 1..=30_000 {
-            let effect = per_file_effect(1, correlation, true_program(), Path::new("/"));
+            let effect = per_file_effect(1, correlation, true_actions(), Path::new("/"));
             state.on_submit(effect);
         }
 
@@ -747,10 +732,10 @@ mod tests {
     fn effects_of_one_file_wait_their_turns_and_each_is_answered() {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
-        let two_steps = steps_program([["/bin/true"]; 2]);
+        let two_steps = exec_actions([["/bin/true"]; 2]);
         state.on_submit(per_file_effect(1, 1, two_steps, Path::new("/")));
-        state.on_submit(per_file_effect(1, 2, true_program(), Path::new("/")));
-        state.on_submit(per_file_effect(1, 3, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(1, 2, true_actions(), Path::new("/")));
+        state.on_submit(per_file_effect(1, 3, true_actions(), Path::new("/")));
         for index in 0..4 {
             state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
@@ -770,7 +755,7 @@ mod tests {
     fn a_plan_dropped_outside_finish_is_loud() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let effect = per_file_effect(30, 1, true_program(), Path::new("/"));
+        let effect = per_file_effect(30, 1, true_actions(), Path::new("/"));
         let watch = effect.watch;
         state.on_submit(effect);
 
@@ -784,9 +769,9 @@ mod tests {
     fn a_state_dropped_with_a_plan_running_signals_and_abandons_it() {
         let rig = Rig::new(1);
         let (mut state, _reaped) = rig.state();
-        let two_steps = steps_program([["/bin/true"]; 2]);
+        let two_steps = exec_actions([["/bin/true"]; 2]);
         state.on_submit(per_file_effect(31, 1, two_steps, Path::new("/")));
-        state.on_submit(per_file_effect(32, 2, true_program(), Path::new("/")));
+        state.on_submit(per_file_effect(32, 2, true_actions(), Path::new("/")));
 
         drop(state);
 

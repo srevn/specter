@@ -9,11 +9,10 @@
 use crate::spawner::{Child, SpawnRefusal, Spawner, StageSpec};
 use crate::{EffectCompleteSender, SendError};
 use crossbeam::channel::{Receiver, Sender, bounded};
-use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
 use specter_core::testkit::{effect, entry_path, exec, key};
 use specter_core::{
-    ActionProgram, Diff, Effect, EffectCompletion, EffectOutcome, EffectTarget, EntryKind,
-    EntryRef, FsIdentity,
+    Action, Diff, Effect, EffectCompletion, EffectOutcome, EffectTarget, EntryKind, EntryRef,
+    FsIdentity, MultiStage,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -207,57 +206,37 @@ impl EffectCompleteSender for EngineIn {
     }
 }
 
-/// `steps` run in turn, each an [`exec`] of its argv: a step's success goes on to the next, the
-/// last's escapes, and any step's failure ends the plan with its outcome.
+/// A pipe of `argvs`, a stage each, as [`exec`] makes one.
 #[must_use]
-pub fn steps_program<S, A>(steps: S) -> Arc<ActionProgram>
+pub fn pipe_actions<S, A>(argvs: S) -> Arc<[Action]>
 where
     S: IntoIterator<Item = A>,
     A: IntoIterator,
     A::Item: AsRef<str>,
 {
-    let mut builder = ProgramBuilder::new();
-    let mut steps = steps.into_iter().peekable();
-    while let Some(argv) = steps.next() {
-        let step = builder.emit(SpawnBody::Exec(exec(argv)));
-        let on_ok =
-            if steps.peek().is_some() { builder.continue_to_next() } else { BranchTarget::Escape };
-        builder.patch_on_ok(step, on_ok).expect("the next slot and an escape are both accepted");
-        builder.patch_on_failed(step, BranchTarget::Terminate).expect("a terminate is accepted");
-    }
-    Arc::new(builder.build().expect("each step's edges patched, its next step emitted"))
+    let stages = argvs.into_iter().map(exec).collect();
+    [Action::Pipe(MultiStage::new(stages).expect("two stages at least"))].into()
 }
 
-/// One op piping `stages`, each an [`exec`] of its argv: its success escapes and its failure ends
-/// the plan.
-#[must_use]
-pub fn pipe_program<S, A>(stages: S) -> Arc<ActionProgram>
-where
-    S: IntoIterator<Item = A>,
-    A: IntoIterator,
-    A::Item: AsRef<str>,
-{
-    let stages = MultiStage::new(stages.into_iter().map(exec).collect())
-        .expect("a pipe of two stages or more");
-    let mut builder = ProgramBuilder::new();
-    let pipe = builder.emit(SpawnBody::Pipe(stages));
-    builder.patch_on_ok(pipe, BranchTarget::Escape).expect("an escape is accepted");
-    builder.patch_on_failed(pipe, BranchTarget::Terminate).expect("a terminate is accepted");
-    Arc::new(builder.build().expect("one op, both edges patched"))
+/// A conditional of `when`, whose `then` runs `/bin/then` and whose `else` is `otherwise`.
+#[cfg(test)]
+pub(crate) fn conditional_actions(
+    when: specter_core::ExecAction, otherwise: Arc<[Action]>,
+) -> Arc<[Action]> {
+    let then = specter_core::testkit::exec_actions([["/bin/then"]]);
+    [Action::Conditional { when, then, otherwise }].into()
 }
 
 /// The per-file Effect of the watch `watch` for the file `f` under its anchor, correlated
-/// `correlation`: `program` run in `cwd`.
+/// `correlation`: `actions` run in `cwd`.
 ///
 /// Its watch is the [`key`] of the slot its argument names, and its diff is empty.
 #[must_use]
-pub fn per_file_effect(
-    watch: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
-) -> Effect {
+pub fn per_file_effect(watch: u64, correlation: u64, actions: Arc<[Action]>, cwd: &Path) -> Effect {
     Effect {
         watch: key(watch),
         correlation: correlation.into(),
-        program,
+        actions,
         anchor_path: Arc::from(cwd),
         target: EffectTarget::PerFile { relative: entry_path("f"), diff: Arc::default() },
         ..effect()
@@ -265,13 +244,12 @@ pub fn per_file_effect(
 }
 
 /// The per-file Effect for the file at `relative`, of a fire that created `created`, each a file at
-/// its path under the anchor and its inode: `program` run in `cwd`, correlated `correlation`.
+/// its path under the anchor and its inode: `actions` run in `cwd`, correlated `correlation`.
 ///
 /// Its watch is the null key.
 #[must_use]
 pub fn file_effect(
-    relative: &str, created: &[(&str, u64)], correlation: u64, program: Arc<ActionProgram>,
-    cwd: &Path,
+    relative: &str, created: &[(&str, u64)], correlation: u64, actions: Arc<[Action]>, cwd: &Path,
 ) -> Effect {
     let entries = created.iter().map(|&(path, inode)| EntryRef {
         relative: entry_path(path),
@@ -280,7 +258,7 @@ pub fn file_effect(
     });
     Effect {
         correlation: correlation.into(),
-        program,
+        actions,
         anchor_path: Arc::from(cwd),
         target: EffectTarget::PerFile {
             relative: entry_path(relative),
@@ -290,18 +268,16 @@ pub fn file_effect(
     }
 }
 
-/// The subtree Effect of the watch `watch`, correlated `correlation` and carrying no diff: `program`
+/// The subtree Effect of the watch `watch`, correlated `correlation` and carrying no diff: `actions`
 /// run in `cwd`.
 ///
 /// Its watch is the [`key`] of the slot its argument names.
 #[must_use]
-pub fn subtree_effect(
-    watch: u64, correlation: u64, program: Arc<ActionProgram>, cwd: &Path,
-) -> Effect {
+pub fn subtree_effect(watch: u64, correlation: u64, actions: Arc<[Action]>, cwd: &Path) -> Effect {
     Effect {
         watch: key(watch),
         correlation: correlation.into(),
-        program,
+        actions,
         anchor_path: Arc::from(cwd),
         ..effect()
     }

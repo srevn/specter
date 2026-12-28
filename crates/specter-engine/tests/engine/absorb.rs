@@ -83,7 +83,7 @@ fn folded(harness: &Harness, out: &StepOutput) -> bool {
 fn counts(harness: &Harness, name: &str) -> (u64, u64) {
     match harness.watch(name).reaction() {
         ReactionAccount::Spawn { history, absorb_count, .. } => (history.fire_count, absorb_count),
-        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its program: {other:?}"),
+        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its actions: {other:?}"),
     }
 }
 

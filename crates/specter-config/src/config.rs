@@ -2,15 +2,14 @@
 //! refusal in a file gathered into one error, and each watch lowered to the request the engine
 //! attaches.
 
-use crate::action::{Action, lower_to_program};
 use crate::duration::DisplayDuration;
 use crate::error::{ConfigError, IssueKind, ValidationIssue};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use clap::ValueEnum as _;
 use specter_core::{
-    self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
-    ExecAction, GlobPattern, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters,
-    WatchRequest, WatchSet, WatchTarget,
+    self as core, Action, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
+    ExecAction, GlobPattern, MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
+    WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -232,20 +231,17 @@ fn validate_name(watch_index: usize, raw_name: &str) -> Result<(), ValidationIss
     Ok(())
 }
 
-/// Validate the `actions` array and lower the resulting AST into the engine's bytecode IR. The
-/// [`Result`] shape ties the validated program to the absence of errors at the type level — callers
-/// cannot reach for the `Arc` without first resolving the failure case.
+/// Validate the `actions` array into what the watch runs, all of it or none.
 ///
-/// The empty-input case (`actions = []`) is rejected as [`IssueKind::EmptyActions`]: a program may
-/// hold no command, and a `[[watch]]` names what it runs. Partial programs are never handed back (a
-/// half-built program in the engine would be observably worse than none at all).
+/// The empty-input case (`actions = []`) is rejected as [`IssueKind::EmptyActions`]: a watch may
+/// run no command, and a `[[watch]]` names what it runs.
 ///
 /// The returned Arc is the same allocation the request's [`SpawnSpec`] and every emitted
-/// `Effect.program` reference — one bytecode IR a block. A cosmetic edit of the TOML — whitespace,
-/// a comment, key order — lowers to an equal program.
+/// `Effect.actions` reference. A cosmetic edit of the TOML — whitespace, a comment, key order — reads
+/// into equal actions.
 fn validate_actions(
     watch_index: usize, raw_actions: &[RawAction], default_timeout: Duration,
-) -> Result<Arc<ActionProgram>, Vec<ValidationIssue>> {
+) -> Result<Arc<[Action]>, Vec<ValidationIssue>> {
     if raw_actions.is_empty() {
         return Err(vec![ValidationIssue::new(
             Some(watch_index),
@@ -255,9 +251,7 @@ fn validate_actions(
         )]);
     }
 
-    let tree = validate_action_list(watch_index, "actions", raw_actions, 0, default_timeout)?;
-    lower_to_program(&tree)
-        .map_err(|e| vec![ValidationIssue::from_program_error(&e, Some(watch_index), "actions")])
+    validate_action_list(watch_index, "actions", raw_actions, 0, default_timeout).map(Arc::from)
 }
 
 /// Recursive validation of a `[RawAction]` slice. `path` is the breadcrumb-style label of the slice
@@ -267,20 +261,18 @@ fn validate_actions(
 ///
 /// Empty input is the *caller's* responsibility to reject (only the top-level `actions = []` carries
 /// [`IssueKind::EmptyActions`]; nested empty arrays are rejected via [`IssueKind::EmptyConditional`]
-/// against the enclosing conditional). This function is silent on emptiness — it returns
-/// `Ok(Vec::new())` in that case so the caller can fold the empty branch into the AST as `None` (no
-/// else) or apply the conditional-level check.
+/// against the enclosing conditional). This function is silent on emptiness: a branch that holds
+/// nothing, or that nobody wrote, is an empty list, and nests nowhere.
 ///
 /// `depth` is the conditional nesting level of *this* slice: `0` at the [`validate_actions`] entry,
 /// incremented by `1` each time [`validate_conditional`] recurses into a `then` / `else` body. When
 /// `depth` exceeds [`MAX_CONDITIONAL_DEPTH`] the function short-circuits with
 /// [`IssueKind::ConditionalNestedTooDeep`] *before* iterating — adversarial inputs cannot drive the
-/// validator past the bound, and the lowering pass downstream can rely on the guarantee without a
-/// mirror check.
+/// validator past the bound.
 fn validate_action_list(
     watch_index: usize, path: &str, raw_actions: &[RawAction], depth: u8, default_timeout: Duration,
 ) -> Result<Vec<Action>, Vec<ValidationIssue>> {
-    if depth > MAX_CONDITIONAL_DEPTH {
+    if depth > MAX_CONDITIONAL_DEPTH && !raw_actions.is_empty() {
         return Err(vec![ValidationIssue::new(
             Some(watch_index),
             "actions",
@@ -290,16 +282,16 @@ fn validate_action_list(
             ),
         )]);
     }
-    let mut tree: Vec<Action> = Vec::with_capacity(raw_actions.len());
+    let mut actions: Vec<Action> = Vec::with_capacity(raw_actions.len());
     let mut errors: Vec<ValidationIssue> = Vec::new();
     for (index, raw) in raw_actions.iter().enumerate() {
         let child_path = format!("{path}[{index}]");
         match validate_one_action(watch_index, &child_path, raw, depth, default_timeout) {
-            Ok(action) => tree.push(action),
+            Ok(action) => actions.push(action),
             Err(mut issues) => errors.append(&mut issues),
         }
     }
-    if errors.is_empty() { Ok(tree) } else { Err(errors) }
+    if errors.is_empty() { Ok(actions) } else { Err(errors) }
 }
 
 /// Validate a single action entry, which sets exactly one variant: `exec`, `pipe`, or the
@@ -355,38 +347,15 @@ fn validate_one_action(
 /// Validate the `pipe = [{ exec = [...], timeout = "..." }, ...]` variant of a [`RawAction`].
 ///
 /// Structural rules:
-/// - `pipe = []` ⇒ [`IssueKind::EmptyPipe`] (no stages to wire).
-/// - `pipe = [solo]` ⇒ [`IssueKind::SingleStagePipe`] (degenerate; use top-level `exec` directly).
 /// - Each stage's argv goes through [`validate_exec_argv`] under the path label
 ///   `"<path>.pipe[i].exec"` so per-stage errors are unambiguous; stage-local errors don't
 ///   short-circuit later stages.
-///
-/// Stages are stored as `Arc<[ExecAction]>` so lowering can `Arc::clone` them into
-/// [`specter_core::program::MultiStage::new`], which reifies the validated `>= 2` guarantee into
-/// [`specter_core::program::SpawnBody::Pipe`] without re-allocating (the newtype is zero-cost over
-/// the shared `Arc`).
+/// - Too few stages for a pipe ([`MultiStage::new`]) are refused once each is valid: `pipe = []` ⇒
+///   [`IssueKind::EmptyPipe`] (no stages to wire), `pipe = [solo]` ⇒ [`IssueKind::SingleStagePipe`]
+///   (degenerate; use top-level `exec` directly).
 fn validate_pipe(
     watch_index: usize, path: &str, stages: &[RawExec], default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
-    if stages.is_empty() {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::EmptyPipe,
-            format!("{path}.pipe must have at least two stages (got 0)"),
-        )]);
-    }
-    if stages.len() < 2 {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::SingleStagePipe,
-            format!(
-                "{path}.pipe must have at least two stages \
-                 (single stages should use top-level `exec` directly)",
-            ),
-        )]);
-    }
     let mut validated: Vec<ExecAction> = Vec::with_capacity(stages.len());
     let mut errors: Vec<ValidationIssue> = Vec::new();
     for (index, stage) in stages.iter().enumerate() {
@@ -396,7 +365,21 @@ fn validate_pipe(
             Err(mut issues) => errors.append(&mut issues),
         }
     }
-    if errors.is_empty() { Ok(Action::Pipe { stages: Arc::from(validated) }) } else { Err(errors) }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    MultiStage::new(validated).map(Action::Pipe).ok_or_else(|| {
+        let (kind, detail) = if stages.is_empty() {
+            (IssueKind::EmptyPipe, format!("{path}.pipe must have at least two stages (got 0)"))
+        } else {
+            let detail = format!(
+                "{path}.pipe must have at least two stages \
+                 (single stages should use top-level `exec` directly)",
+            );
+            (IssueKind::SingleStagePipe, detail)
+        };
+        vec![ValidationIssue::new(Some(watch_index), "actions", kind, detail)]
+    })
 }
 
 /// Validate the `when` / `then` / `else` triple on a [`RawAction`].
@@ -430,14 +413,11 @@ fn validate_conditional(
             ),
         )]);
     };
-    // `Some(empty)` normalises to `None` so the AST shape matches the lowering precondition
-    // (`Some(_)` ⇒ non-empty body). Lowering also handles empty defensively, but normalising here
-    // keeps the AST the canonical form.
-    let otherwise_raw = raw.otherwise.as_deref().filter(|body| !body.is_empty());
+    let otherwise_raw = raw.otherwise.as_deref().unwrap_or_default();
 
     // Empty-conditional check fires *before* per-branch validation so operators see one structural
     // error rather than a flood of per-empty-branch issues (which is exactly nothing in that case).
-    if then_raw.is_empty() && otherwise_raw.is_none() {
+    if then_raw.is_empty() && otherwise_raw.is_empty() {
         return Err(vec![ValidationIssue::new(
             Some(watch_index),
             "actions",
@@ -456,21 +436,14 @@ fn validate_conditional(
     let then_result =
         validate_action_list(watch_index, &then_path, then_raw, depth + 1, default_timeout);
 
-    let otherwise_result = match otherwise_raw {
-        Some(body) => {
-            let else_path = format!("{path}.else");
-            validate_action_list(watch_index, &else_path, body, depth + 1, default_timeout)
-                .map(Some)
-        }
-        None => Ok(None),
-    };
+    let else_path = format!("{path}.else");
+    let otherwise_result =
+        validate_action_list(watch_index, &else_path, otherwise_raw, depth + 1, default_timeout);
 
     match (when_result, then_result, otherwise_result) {
-        (Ok(when), Ok(then), Ok(otherwise)) => Ok(Action::Conditional {
-            when,
-            then: then.into_boxed_slice(),
-            otherwise: otherwise.map(Vec::into_boxed_slice),
-        }),
+        (Ok(when), Ok(then), Ok(otherwise)) => {
+            Ok(Action::Conditional { when, then: then.into(), otherwise: otherwise.into() })
+        }
         (when_result, then_result, otherwise_result) => {
             let mut errors: Vec<ValidationIssue> = Vec::new();
             errors.extend(when_result.err().unwrap_or_default());
@@ -552,7 +525,7 @@ fn validate_exec_argv(
         ));
     }
     if errors.is_empty() {
-        Ok(ExecAction::new(argv, timeout.unwrap_or(default_timeout)))
+        Ok(ExecAction { argv: argv.into(), timeout: timeout.unwrap_or(default_timeout) })
     } else {
         Err(errors)
     }
@@ -769,15 +742,15 @@ fn validate_watch(
 ) -> Result<WatchRequest, Vec<ValidationIssue>> {
     let settle_result = validate_settle(watch_index, raw.settle, raw.max_settle);
     // Four of the `max_settle` the watch resolves to, an omitted one's floor with it. A watch whose
-    // settle check fails is refused whole, so its program, lowered over the default for its own
-    // refusals, never leaves.
+    // settle check fails is refused whole, so its actions, checked over the default for their own
+    // refusals, never leave.
     let default_timeout = settle_result
         .as_ref()
         .map_or(DEFAULT_MAX_SETTLE, |settle| settle.max_settle)
         .saturating_mul(DEFAULT_TIMEOUT_FACTOR);
     let target_result = validate_target(watch_index, &raw.path);
     let name_result = validate_name(watch_index, &raw.name);
-    let program_result = validate_actions(watch_index, &raw.actions, default_timeout);
+    let actions_result = validate_actions(watch_index, &raw.actions, default_timeout);
     let scope_result = validate_scope(watch_index, raw.scope.as_deref());
     let scan_result = validate_scan(watch_index, raw);
     let events_result = parse_events_field(
@@ -789,25 +762,25 @@ fn validate_watch(
     match (
         target_result,
         name_result,
-        program_result,
+        actions_result,
         scope_result,
         settle_result,
         scan_result,
         events_result,
     ) {
-        (Ok(target), Ok(()), Ok(program), Ok(scope), Ok(settle), Ok(scan), Ok(events)) => {
+        (Ok(target), Ok(()), Ok(actions), Ok(scope), Ok(settle), Ok(scan), Ok(events)) => {
             Ok(WatchRequest {
                 name: Arc::from(raw.name.as_str()),
                 target,
                 scan,
                 events,
-                parameters: WatchParameters { settle, spawn: SpawnSpec::new(program, scope) },
+                parameters: WatchParameters { settle, spawn: SpawnSpec { actions, scope } },
             })
         }
         (
             target_result,
             name_result,
-            program_result,
+            actions_result,
             scope_result,
             settle_result,
             scan_result,
@@ -816,7 +789,7 @@ fn validate_watch(
             let mut errors: Vec<ValidationIssue> = Vec::new();
             errors.extend(target_result.err());
             errors.extend(name_result.err());
-            errors.extend(program_result.err().unwrap_or_default());
+            errors.extend(actions_result.err().unwrap_or_default());
             errors.extend(scope_result.err());
             errors.extend(settle_result.err().unwrap_or_default());
             errors.extend(scan_result.err().unwrap_or_default());
@@ -897,10 +870,10 @@ fn parse_events_field(
 mod tests {
     use super::{Config, LogConfig, LogLevel, WatchTarget};
     use crate::error::{ConfigError, IssueKind};
-    use specter_core::program::SpawnBody;
-    use specter_core::testkit::arg;
+    use specter_core::testkit::exec;
     use specter_core::{
-        AttachPath, ClassSet, EffectScope, GlobPattern, PatternSpec, SubtreeScan, WatchRequest,
+        Action, AttachPath, ClassSet, EffectScope, ExecAction, GlobPattern, PatternSpec,
+        SubtreeScan, WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::str::FromStr;
@@ -965,14 +938,12 @@ mod tests {
     fn minimal_valid_watch_round_trips_with_defaults() {
         let request = lowered(&minimal_toml(""));
         assert_eq!(&*request.name, "build");
-        assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+        assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.scan, SubtreeScan::builder().build());
-        let SpawnBody::Exec(exec) = request.parameters.spawn.program().ops()[0].body() else {
-            panic!("expected SpawnBody::Exec");
-        };
-        assert_eq!(exec.argv().len(), 1);
+        let echo = ExecAction { timeout: Duration::from_hours(4), ..exec(["echo"]) };
+        assert_eq!(request.parameters.spawn.actions[..], [Action::Exec(echo)]);
     }
 
     /// A file's blocks part by `enabled`, static and dynamic alike, whatever the order they are
@@ -1158,10 +1129,8 @@ mod tests {
         // Past a quarter of the hour the floor raises it, and an exec that sets no timeout follows.
         let request = lowered(&minimal_toml("settle = \"2h\"\n"));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(8));
-        let SpawnBody::Exec(exec) = request.parameters.spawn.program().ops()[0].body() else {
-            panic!("minimal_toml's one action is an exec");
-        };
-        assert_eq!(exec.timeout(), Duration::from_hours(32));
+        let echo = ExecAction { timeout: Duration::from_hours(32), ..exec(["echo"]) };
+        assert_eq!(request.parameters.spawn.actions[..], [Action::Exec(echo)]);
     }
 
     #[test]
@@ -1273,22 +1242,6 @@ mod tests {
     }
 
     #[test]
-    fn command_template_carries_lexed_argv() {
-        let toml = format!(
-            "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\n\
-             actions = [{{ exec = [\"fmt\", \"--input=${{specter.path}}\", \"${{specter.created}}\"] }}]"
-        );
-        let request = lowered(&toml);
-        let SpawnBody::Exec(exec) = request.parameters.spawn.program().ops()[0].body() else {
-            panic!("expected SpawnBody::Exec");
-        };
-        assert_eq!(
-            exec.argv(),
-            [arg("fmt"), arg("--input=${specter.path}"), arg("${specter.created}")],
-        );
-    }
-
-    #[test]
     fn multiple_errors_in_one_watch_collected() {
         let toml = "[[watch]]\nname = \"\"\npath = \"src\"\nactions = [{ exec = [] }]\nsettle = \"0ms\"\nmax_depth = 0";
         let error = Config::from_str(toml).unwrap_err();
@@ -1322,7 +1275,7 @@ mod tests {
     #[test]
     fn events_default_for_subtree_root_when_scope_omitted() {
         let request = lowered(&minimal_toml(""));
-        assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+        assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
     }
 
@@ -1466,7 +1419,7 @@ mod tests {
     #[test]
     fn explicit_events_does_not_alter_other_defaults() {
         let request = lowered(&minimal_toml("events = [\"structure\"]\n"));
-        assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+        assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.scan, SubtreeScan::builder().build());
@@ -1645,7 +1598,7 @@ mod tests {
         let request = lowered(toml);
         assert_eq!(&*request.name, "logs");
         assert!(matches!(request.target, WatchTarget::Pattern(_)));
-        assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+        assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
@@ -1669,7 +1622,7 @@ mod tests {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(*pattern, PatternSpec::parse("/srv/log/*").expect("a pattern"));
-        assert_eq!(request.parameters.spawn.scope(), EffectScope::PerStableFile);
+        assert_eq!(request.parameters.spawn.scope, EffectScope::PerStableFile);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(300));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_millis(1200));
         assert_eq!(request.events, ClassSet::CONTENT);

@@ -1,15 +1,14 @@
 //! A watch's run, over a stated disk: the burst that concludes on a view that differs from its
-//! baseline runs the watch's program, waits for each command to end, and reads after the run what
+//! baseline runs the watch's actions, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
 use super::{chains, detached, path, reads_whole, said, unreadable};
-use specter_core::testkit::{exec, single_exec_program, true_program};
+use specter_core::testkit::exec_actions;
 use specter_core::{
     ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, EntryPath, Failures, FsEvent, GlobPattern, LookOutcome,
-    ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec,
-    StateAccount, StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest,
-    WindowAccount, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount,
+    StateAccount, StateLabel, SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -25,11 +24,11 @@ fn request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 
-/// The fixtures' watch `name` on `anchor`, running its program once for each file a change holds.
+/// The fixtures' watch `name` on `anchor`, running its actions once for each file a change holds.
 fn per_file_request(name: &str, anchor: &str) -> WatchRequest {
-    let request = request(name, anchor);
-    let spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
-    WatchRequest { parameters: WatchParameters { spawn, ..request.parameters }, ..request }
+    let mut request = request(name, anchor);
+    request.parameters.spawn.scope = EffectScope::PerStableFile;
+    request
 }
 
 /// `test` on `/src`, its burst concluded on `a.rs`, made under it, and its run in flight.
@@ -55,7 +54,7 @@ fn rebasing() -> Harness {
 fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
     match harness.watch(name).reaction() {
         ReactionAccount::Spawn { history, .. } => history.last_run,
-        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its program: {other:?}"),
+        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its actions: {other:?}"),
     }
 }
 
@@ -88,11 +87,11 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     assert_eq!(harness.watch("test").label(), StateLabel::Idle);
 }
 
-/// A burst that concludes on a view that differs from its baseline runs its watch's program once
-/// over its subtree, unforced: the Effect names the watch, its program and the anchor it runs in, a
-/// directory, and carries what its scan leaves out, and no diff its program does not name.
+/// A burst that concludes on a view that differs from its baseline runs its watch's actions once
+/// over its subtree, unforced: the Effect names the watch, its actions and the anchor it runs in, a
+/// directory, and carries what its scan leaves out, and no diff its actions do not name.
 #[test]
-fn a_run_carries_its_watch_its_program_and_its_anchor() {
+fn a_run_carries_its_watch_its_actions_and_its_anchor() {
     let mut harness = Harness::new(["/src/"]);
     let left_out = GlobPattern::compile("*.o").expect("a glob");
     let scan = SubtreeScan::builder().exclude(left_out.clone()).build();
@@ -104,36 +103,32 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
 
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     let ReactionAccount::Spawn { parameters, .. } = harness.watch("test").reaction() else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!(&*effect.watch_name, "test");
-    assert!(Arc::ptr_eq(&effect.program, parameters.spawn.program()), "the watch's program");
+    assert!(Arc::ptr_eq(&effect.actions, &parameters.spawn.actions), "the watch's actions");
     assert!(!effect.forced, "its window closed short of its deadline");
     assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);
     assert_eq!((&*effect.anchor_path, effect.anchor_kind), (Path::new("/src"), ResourceKind::Dir));
     assert_eq!(effect.exclude[..], [left_out], "what its scan leaves out");
-    assert!(effect.diff().is_none(), "its program names no diff");
+    assert!(effect.diff().is_none(), "its actions name no diff");
 }
 
-/// A run whose program names the diff is handed it: what its view holds that its baseline does not,
+/// A run whose actions name the diff is handed it: what its view holds that its baseline does not,
 /// each entry by its place under the anchor.
 #[test]
-fn a_run_whose_program_names_the_diff_is_handed_it() {
+fn a_run_whose_actions_name_the_diff_is_handed_it() {
     let mut harness = Harness::new(["/src/"]);
-    let request = request("fmt", "/src");
-    let program = single_exec_program(exec(["fmt", "${specter.created}"]));
-    let spawn = SpawnSpec::new(program, EffectScope::SubtreeRoot);
-    harness.attach(WatchRequest {
-        parameters: WatchParameters { spawn, ..request.parameters },
-        ..request
-    });
+    let mut request = request("fmt", "/src");
+    request.parameters.spawn.actions = exec_actions([["fmt", "${specter.created}"]]);
+    harness.attach(request);
     harness.read("fmt");
     harness.edit(|disk| disk.create("/src/new.rs"));
 
     let fired = harness.conclude("fmt");
 
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
-    let diff = effect.diff().expect("its program names the diff");
+    let diff = effect.diff().expect("its actions name the diff");
     let created: Vec<&str> = diff.created.iter().map(|entry| entry.relative.as_str()).collect();
     assert_eq!(created, ["new.rs"]);
 }
@@ -761,7 +756,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
         StateAccount::Idle { left_unread: None }
     );
     let ReactionAccount::Spawn { history, .. } = harness.watch("test").reaction() else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!(history.fire_count, 0);
 }
@@ -790,7 +785,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     });
     assert_eq!(counted, Some(2), "the run's line counts both files");
     let ReactionAccount::Spawn { history, .. } = harness.watch("fmt").reaction() else {
-        panic!("a watch runs its program")
+        panic!("a watch runs its actions")
     };
     assert_eq!(history.fire_count, 2, "and so does the watch");
     let commands = NonZeroU32::new(2).expect("two files");
@@ -1012,7 +1007,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let mut harness = running();
     let suppressed = |harness: &Harness| match harness.watch("test").reaction() {
         ReactionAccount::Spawn { suppressed_count, .. } => suppressed_count,
-        other @ ReactionAccount::Mint { .. } => panic!("a watch runs its program: {other:?}"),
+        other @ ReactionAccount::Mint { .. } => panic!("a watch runs its actions: {other:?}"),
     };
     assert_eq!(suppressed(&harness), 0, "the first read's pin: nothing asked it for quiet");
 

@@ -149,15 +149,17 @@ One watch in detail. Three outcomes:
   watch wakes for and which entries were refused a kernel watch (below),
   last-fired, fire / suppress / absorb counters, how the last run ended
   (`last run <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4
-  commands`), any live `absorb` window, and the actions as it runs them.
-  For a dynamic watch the block says what its walk for matches is timed by
-  (`settle`, `max_settle`), which directories it looks in for matches were
-  refused a kernel watch (`unwatched`), what each match runs (`minted
-  settle`, `minted max_settle`, `minted scope`, `minted events`, `minted
-  program`), how many matches it holds (`minted live`), and while any of
-  them is absorbing, how many and until when (`absorbing 2 of 3 matches,
-  until <T> (persist)`). A match's own name shows the match, as any
-  watch, with the dynamic watch's number beside it (`minted_by`).
+  commands`), any live `absorb` window, and what it runs (`program`): its
+  `actions` in the file's keys, a line a command, each argument quoted and
+  each `timeout` said, a default one too. For a dynamic watch the block
+  says what its walk for matches is timed by (`settle`, `max_settle`),
+  which directories it looks in for matches were refused a kernel watch
+  (`unwatched`), what each match runs (`minted settle`, `minted
+  max_settle`, `minted scope`, `minted events`, `minted program`), how many
+  matches it holds (`minted live`), and while any of them is absorbing, how
+  many and until when (`absorbing 2 of 3 matches, until <T> (persist)`). A
+  match's own name shows the match, as any watch, with the dynamic watch's
+  number beside it (`minted_by`).
 - `disabled` — the watch is operator-declared but not attached; the
   response carries the `source` (`runtime` / `toml`) so the operator
   knows what to do next.
