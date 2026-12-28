@@ -141,7 +141,7 @@ impl InotifyWatcher {
             .map_err(|e| bind::failed(&e))?;
         self.watches.note_add(wd, mask);
         tracing::debug!(
-            r = %resource,
+            %resource,
             ?path,
             ?kind,
             ?events,
@@ -167,7 +167,7 @@ impl InotifyWatcher {
     /// slot hears by it.
     fn let_go(&mut self, resource: ResourceId) {
         if let Some(wd) = self.watches.remove(resource) {
-            tracing::debug!(r = %resource, wd, "inotify unwatch");
+            tracing::debug!(%resource, wd, "inotify unwatch");
             self.release_unheard(wd);
         }
     }

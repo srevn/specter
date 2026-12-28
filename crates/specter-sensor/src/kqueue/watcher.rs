@@ -126,7 +126,7 @@ impl KqueueWatcher {
         register(&self.kqueue, file.as_fd(), resource, fflags)?;
         let (stat, metadata) = bind::placed(path, opened.fs_id())?;
         tracing::debug!(
-            r = %resource,
+            %resource,
             ?path,
             ?kind,
             ?events,
@@ -186,7 +186,7 @@ impl Watcher for KqueueWatcher {
         // Dropping the entry closes its descriptor, and the kernel removes the vnode registration
         // as it closes. Idempotent on stale ids.
         let removed = self.by_resource.remove(resource).is_some();
-        tracing::debug!(r = %resource, removed, "kqueue unwatch");
+        tracing::debug!(%resource, removed, "kqueue unwatch");
     }
 
     fn look(&mut self, path: &Path) -> LookOutcome {
