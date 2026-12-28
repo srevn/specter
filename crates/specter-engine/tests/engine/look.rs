@@ -48,7 +48,7 @@ fn a_path_swapped_unheard_is_found_at_each_look() {
 
         assert_eq!(harness.watcher().asks()[asked..], ["/a/b", "/a/b/w"], "{left}");
         let fired = harness.conclude("w");
-        assert_eq!(fired.effects.len(), 1, "{left}: {:?}", fired.diagnostics);
+        assert_eq!(fired.effects.len(), 1, "{left}: {:?}", fired.lines);
         harness.end_run("w", EffectOutcome::Ok);
         assert_eq!(harness.watch("w").label(), StateLabel::Idle, "{left}");
     }
@@ -87,7 +87,7 @@ fn a_directory_waited_in_and_swapped_unheard_is_asked_for_before_the_look() {
         assert_eq!(harness.watcher().asks()[asked], "/a/b");
         if !there {
             assert_eq!(harness.watcher().asks()[asked..], ["/a/b"]);
-            assert!(looked.diagnostics.is_empty(), "{:?}", looked.diagnostics);
+            assert!(looked.lines.is_empty(), "{:?}", looked.lines);
             assert_eq!(harness.watch("w").state(harness.now()), waiting);
             harness.edit(|disk| {
                 for path in &made[2..] {
@@ -96,7 +96,7 @@ fn a_directory_waited_in_and_swapped_unheard_is_asked_for_before_the_look() {
             });
         }
         let fired = harness.conclude("w");
-        assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
+        assert_eq!(fired.effects.len(), 1, "{:?}", fired.lines);
     }
 }
 
@@ -126,7 +126,7 @@ fn a_path_the_disk_will_not_look_up_leaves_its_watch_as_it_is() {
     let wanting = harness.step(Input::LookAgain);
 
     for out in [closed, wanting] {
-        assert!(out.diagnostics.is_empty() && out.probe_ops.is_empty(), "{out:?}");
+        assert!(out.lines.is_empty() && out.probe_ops.is_empty(), "{out:?}");
     }
     assert_eq!(harness.watcher().asks()[asked..], [""; 0]);
     assert_eq!(states(&harness), before);
@@ -164,7 +164,7 @@ fn a_watch_parked_by_a_closed_directory_is_found_once_it_opens() {
         harness.step(Input::LookAgain);
 
         let concluded = harness.conclude("w");
-        assert_eq!(concluded.effects.len(), runs, "{:?}", concluded.diagnostics);
+        assert_eq!(concluded.effects.len(), runs, "{:?}", concluded.lines);
     }
 }
 
@@ -187,7 +187,7 @@ fn a_look_where_nothing_moved_asks_once_and_says_nothing() {
 
     let looked = harness.step(Input::LookAgain);
 
-    assert!(looked.diagnostics.is_empty() && looked.probe_ops.is_empty(), "{looked:?}");
+    assert!(looked.lines.is_empty() && looked.probe_ops.is_empty(), "{looked:?}");
     let asks = ["/p", "/p/rests", "/p/shut", "/p/reads"];
     assert_eq!(harness.watcher().asks()[asked..], asks);
     assert_eq!(states(&harness), before);
@@ -282,7 +282,7 @@ fn a_path_found_under_a_run_is_left_to_the_read_after_it() {
         harness.read("w");
         if saves > 1 {
             let owed = harness.conclude("w");
-            assert_eq!(owed.effects.len(), 1, "{:?}", owed.diagnostics);
+            assert_eq!(owed.effects.len(), 1, "{:?}", owed.lines);
             harness.end_run("w", EffectOutcome::Ok);
         }
         let rested = harness.watch("w");

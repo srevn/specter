@@ -42,10 +42,7 @@ impl HeldAnchor {
         };
         if self.debt().unread().is_empty() || self.reads_last() {
             for dir in self.debt().unread().iter() {
-                turn.say(Diagnostic::DiscoveryDenied {
-                    watch: turn.reference(),
-                    path: Arc::clone(dir).into(),
-                });
+                turn.say(Diagnostic::DiscoveryDenied { path: Arc::clone(dir).into() });
             }
             self.discharge_burst(&reason, turn.now(), turn.spec());
         } else {
@@ -94,7 +91,6 @@ impl WatchState {
             && state.narrate_once(MintNarration::UnsupportedAnchorKind)
         {
             turn.say(Diagnostic::DiscoveryUnsupportedAnchorKind {
-                watch: turn.reference(),
                 path: LossyPath::from(&*relative.under(&turn.seat().path)),
                 kind,
             });
@@ -103,10 +99,7 @@ impl WatchState {
         if minted_count > FANOUT_WARNING_THRESHOLD
             && state.narrate_once(MintNarration::FanoutThreshold)
         {
-            turn.say(Diagnostic::DiscoveryFanoutThreshold {
-                watch: turn.reference(),
-                count: minted_count,
-            });
+            turn.say(Diagnostic::DiscoveryFanoutThreshold { count: minted_count });
         }
     }
 }

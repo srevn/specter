@@ -40,7 +40,7 @@ fn an_entry_made_beside_the_anchor_moves_nothing() {
 
     let made = harness.edit(|disk| disk.create("/p/other/"));
 
-    assert!(made.diagnostics.is_empty(), "{:?}", made.diagnostics);
+    assert!(made.lines.is_empty(), "{:?}", made.lines);
     assert_eq!(harness.watcher().looks().len(), looked, "no look down its path");
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 }
@@ -185,7 +185,7 @@ fn a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path() {
     let beside = harness.edit(|disk| disk.create("/g/other/"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/g/p/w"].map(Path::new));
-    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert_eq!(said(&beside), [""; 0], "{:?}", beside.lines);
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 
     harness.edit(|disk| disk.rename("/g/p", "/g/q"));
@@ -329,7 +329,7 @@ fn a_look_wanting_memory_under_a_held_watch_asks_its_anchors_watch_again() {
     let beside = harness.edit(|disk| disk.create("/g/other/"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/g/p/w"].map(Path::new));
-    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert_eq!(said(&beside), [""; 0], "{:?}", beside.lines);
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 }
 

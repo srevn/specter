@@ -30,7 +30,7 @@ use crate::tree::{ClaimKey, Resource};
 use crate::watch::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, Departure, Diagnostic, EntryStat, FsEvent, ResourceId, WatchFailure, WatchId,
+    ClassSet, Departure, Diagnostic, EntryStat, FsEvent, Line, ResourceId, WatchFailure, WatchId,
     WatchOutcome, Watcher,
 };
 use std::collections::BTreeMap;
@@ -248,7 +248,10 @@ impl Engine {
                 if self.tree.refuse(resource, failure)
                     && let Some(path) = self.tree.path_of(resource)
                 {
-                    step.say(Diagnostic::KernelWatchRefused { path: path.into(), failure });
+                    step.say(Line {
+                        watch: None,
+                        diagnostic: Diagnostic::KernelWatchRefused { path: path.into(), failure },
+                    });
                 }
                 SlotNews::Refused(failure)
             }

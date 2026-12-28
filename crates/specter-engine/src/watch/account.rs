@@ -11,7 +11,7 @@ use crate::watch::state::{
 use specter_core::{
     AbsorbAccount, BurstAccount, ClassSet, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount,
     SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchName, WatchParameters,
-    WatchRef, WindowAccount, millis,
+    WindowAccount, millis,
 };
 use std::convert::identity;
 use std::path::Path;
@@ -216,16 +216,10 @@ impl<'e> WatchAccount<'e> {
         self.watch.origin.minted_by()
     }
 
-    /// Its number, which a verb's input, an answer and a line carry.
+    /// Its number, which a verb's input and an answer carry.
     #[must_use]
     pub const fn id(self) -> WatchId {
         self.id
-    }
-
-    /// Who a line about it names: what a reader sets a step's lines against.
-    #[must_use]
-    pub fn reference(self) -> WatchRef {
-        self.watch.reference(self.id)
     }
 
     /// Its tree as last read, where the engine holds one.

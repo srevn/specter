@@ -42,11 +42,10 @@ impl Engine {
         let runs = self
             .watches
             .orphan_runs()
-            .filter(move |run| {
-                run.watch.name == ancestor.seat.name
-                    || self.chain_reaches(ancestor, run.anchor, run.kind)
+            .filter(move |(_, run)| {
+                run.name == ancestor.seat.name || self.chain_reaches(ancestor, run.anchor, run.kind)
             })
-            .map(|run| Holder::Removed(run.watch.name.clone()));
+            .map(|(_, run)| Holder::Removed(run.name.clone()));
         watches.chain(runs)
     }
 

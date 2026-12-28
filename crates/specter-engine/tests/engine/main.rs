@@ -27,7 +27,7 @@ mod wanted;
 
 use specter_core::{
     ClassSet, DetachReason, Diagnostic, LossyPath, PathWitness, ProbeRead, ProofObligation,
-    StateAccount, StateLabel, SubtreeWalk, WatchRef, WatchRequest,
+    StateAccount, StateLabel, SubtreeWalk, WatchRequest,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
@@ -81,11 +81,11 @@ fn read_ms(harness: &Harness, name: &str) -> u64 {
 /// The lines `out` says of a watch without its anchor and of a watch the kernel refused, by tag, in
 /// the order it says them.
 fn said(out: &StepOutput) -> Vec<&'static str> {
-    out.diagnostics
+    out.lines
         .iter()
         .filter(|line| {
             matches!(
-                line,
+                line.diagnostic,
                 Diagnostic::PendingPathAwaitingSegment { .. }
                     | Diagnostic::PendingPathUnwatchable { .. }
                     | Diagnostic::PendingPathLookFailed { .. }
@@ -95,26 +95,26 @@ fn said(out: &StepOutput) -> Vec<&'static str> {
                     | Diagnostic::KernelWatchRefused { .. }
             )
         })
-        .map(|line| line.tag().as_str())
+        .map(|line| line.diagnostic.tag().as_str())
         .collect()
 }
 
 /// The word and the witness `out` says a wait lifted with; `None` where it says no such line.
 fn lifted(out: &StepOutput) -> Option<(StateLabel, PathWitness)> {
-    out.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::PendingPathMaterialized { prior, witness, .. } => Some((*prior, *witness)),
+    out.lines.iter().find_map(|line| match &line.diagnostic {
+        Diagnostic::PendingPathMaterialized { prior, witness } => Some((*prior, *witness)),
         _ => None,
     })
 }
 
-/// Each watch `out` says it detached, with why and how many of its commands its removal left running,
-/// in the order it says them.
-fn detached(out: &StepOutput) -> Vec<(WatchRef, DetachReason, Option<NonZeroU32>)> {
-    out.diagnostics
+/// Each watch `out` says it detached, by its name, with why and how many of its commands its removal
+/// left running, in the order it says them.
+fn detached(out: &StepOutput) -> Vec<(&str, DetachReason, Option<NonZeroU32>)> {
+    out.lines
         .iter()
-        .filter_map(|line| match line {
-            Diagnostic::WatchDetached { watch, reason, running } => {
-                Some((watch.clone(), *reason, *running))
+        .filter_map(|line| match line.diagnostic {
+            Diagnostic::WatchDetached { reason, running } => {
+                Some((line.watch.as_deref()?, reason, running))
             }
             _ => None,
         })
@@ -123,10 +123,10 @@ fn detached(out: &StepOutput) -> Vec<(WatchRef, DetachReason, Option<NonZeroU32>
 
 /// Each directory `out` says a read could not read, in the order it says them.
 fn unreadable(out: &StepOutput) -> Vec<LossyPath> {
-    out.diagnostics
+    out.lines
         .iter()
-        .filter_map(|line| match line {
-            Diagnostic::QuiescenceUnreadable { unread, .. } => Some(unread.clone()),
+        .filter_map(|line| match &line.diagnostic {
+            Diagnostic::QuiescenceUnreadable { unread } => Some(unread.clone()),
             _ => None,
         })
         .collect()

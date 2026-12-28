@@ -1,5 +1,5 @@
 //! The run a concluded burst owes: held back, its watch draining until nothing holds it, or started,
-//! its Effects handed the view's difference from the baseline and its line said.
+//! its Effects handed the view's difference from the baseline.
 
 use crate::Engine;
 use crate::counter::MonotonicCounter;
@@ -7,8 +7,8 @@ use crate::step::Step;
 use crate::watch::{Run, StableReason, Watch, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
-    Action, CorrelationId, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind,
-    EntryPath, ResourceKind, SpawnSpec, WatchId,
+    Action, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath,
+    ResourceKind, SpawnSpec, WatchId,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
@@ -20,8 +20,8 @@ impl Engine {
     /// - before its deadline, where anything holds the run back ([`Self::holds_back`]), the burst
     ///   drains, all it read owed still, until nothing does, and rests then for the closing read
     ///   that concludes it again ([`Self::sweep_draining`]);
-    /// - otherwise the run is handed the difference ([`emit`]), and awaited; where that holds no
-    ///   file to hand, the burst pins.
+    /// - otherwise the run is handed the difference ([`emit`]), said and awaited
+    ///   ([`WatchState::fire_burst`]); where that holds no file to hand, the burst pins.
     ///
     /// The Effects are out before the watch is told of them, so nothing past them could refuse a
     /// burst that had not concluded: `reason` says that it did ([`StableReason`]).
@@ -74,18 +74,15 @@ impl Engine {
 /// `anchor_kind`, carrying the diff where an action names it; a per-file run's one Effect for each
 /// file [`stable_files`] gives, each taking the next of `correlations` in their order. The diff is
 /// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced the
-/// conclusion ([`StableReason::forced`]), every Effect is told so, and its line says what last opened
-/// the window the deadline cut short.
+/// conclusion ([`StableReason::forced`]), every Effect is told so.
 ///
-/// Returns the [`Run`] of the Effects the step then runs, said in one line
-/// ([`Diagnostic::WatchFired`], counting a per-file run's files), or `None` where a per-file run
-/// has no file to hand.
+/// Returns the [`Run`] of the Effects the step then runs, or `None` where a per-file run has no file
+/// to hand.
 #[must_use = "a fire that emitted Effects owes the wait for their run"]
 fn emit(
     id: WatchId, watch: &Watch, anchor_kind: ResourceKind, spawn: &SpawnSpec,
     reason: &StableReason, correlations: &mut MonotonicCounter<CorrelationId>, step: &mut Step,
 ) -> Option<Run> {
-    let forced = reason.forced().cloned();
     // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
     let exclude =
         watch.seat.scan_config.subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
@@ -95,7 +92,7 @@ fn emit(
     let effect = |correlation, target| Effect {
         watch: id,
         correlation,
-        forced: forced.is_some(),
+        forced: reason.forced().is_some(),
         watch_name: watch.seat.name.clone(),
         actions: Arc::clone(&spawn.actions),
         anchor_path: Arc::clone(&watch.seat.path),
@@ -103,14 +100,14 @@ fn emit(
         exclude: Arc::clone(&exclude),
         target,
     };
-    let run = match spawn.scope {
+    match spawn.scope {
         EffectScope::SubtreeRoot => {
             let named = spawn.actions.iter().any(Action::names_diff);
             step.push_effect(effect(
                 correlations.next(),
                 EffectTarget::Subtree { diff: named.then(|| Arc::clone(&*diff)) },
             ));
-            Run::new(first)
+            Some(Run::new(first))
         }
         EffectScope::PerStableFile => {
             let run = Run::with_files(first, stable_files(&diff))?;
@@ -120,11 +117,9 @@ fn emit(
                     EffectTarget::PerFile { relative: relative.clone(), diff: Arc::clone(&*diff) },
                 ));
             }
-            run
+            Some(run)
         }
-    };
-    step.say(Diagnostic::WatchFired { watch: watch.reference(id), count: run.len(), forced });
-    Some(run)
+    }
 }
 
 /// The files a per-file run is handed, in their paths' order: each file or symlink `diff` created,

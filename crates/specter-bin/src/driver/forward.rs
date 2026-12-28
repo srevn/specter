@@ -1,10 +1,10 @@
 //! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`], and where every line is
-//! said, a step's or the driver's own: each diagnostic logged as `tail` prints it after its time
-//! and level, and sent to operator-IPC subscribers.
+//! said, a step's or the driver's own: logged as `tail` prints it after its time and level, and sent
+//! to operator-IPC subscribers.
 //!
 //! [`EngineDriver::step`] steps the engine lent the owned watcher ([`specter_engine::Engine::step`]),
-//! and [`EngineDriver::forward`] ships what the step hands on: `diagnostics` → [`log`], each at its
-//! level, and, where an IPC subscriber stands, a [`WireLine`] each, which
+//! and [`EngineDriver::forward`] ships what the step hands on: `lines` → [`log`], each at its level,
+//! and, where an IPC subscriber stands, a [`WireLine`] each, which
 //! [`crate::driver::Hub::dispatch_to_subscribers`] sends; `probe_ops` → `prober.submit` / `cancel`;
 //! `effects` → `actuator_io.effects_tx`, the config file's own watch's to the driver's reload.
 
@@ -12,7 +12,7 @@ use super::EngineDriver;
 use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use crate::loader::CONFIG_WATCH;
-use specter_core::{Diagnostic, EffectCompletion, EffectOutcome, ReloadTrigger, Termination};
+use specter_core::{EffectCompletion, EffectOutcome, Line, ReloadTrigger, Termination};
 use specter_engine::{Input, Moment, ProbeOp, StepOutput};
 use specter_sensor::{FsWatcher, Prober};
 use std::time::SystemTime;
@@ -45,9 +45,9 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops: it fails
     /// only once the actuator's run is over.
     pub(super) fn forward(&mut self, out: StepOutput, now: Moment) {
-        let StepOutput { probe_ops, effects, diagnostics } = out;
+        let StepOutput { probe_ops, effects, lines } = out;
 
-        self.forward_diagnostics(&diagnostics, now.wall);
+        self.forward_lines(&lines, now.wall);
 
         for op in probe_ops.into_values() {
             match op {
@@ -79,45 +79,45 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
     }
 
-    /// Say `diagnostics`, a step's or a reload's ([`Self::reload`]): log each as `tail` prints it
-    /// after its time and level, and send its line to live IPC subscribers through
+    /// Say `lines`, a step's or a reload's ([`Self::reload`]): log each as `tail` prints it after
+    /// its time and level, and send it to live IPC subscribers through
     /// [`crate::driver::Hub::dispatch_to_subscribers`].
     ///
-    /// **Nothing is built for the log.** The log formats a diagnostic only where it takes its level;
-    /// the stream lends each to one line, serialized once for the subscribers that take it.
+    /// **Nothing is built for the log.** The log formats a line only where it takes its level; the
+    /// stream lends each to one [`WireLine`], serialized once for the subscribers that take it.
     ///
     /// **One time a step, or a reload**: `at`, by which what the step's runs leave and what the
     /// reload came to is kept, so `tail`, `list`, `show` and `status` tell each by one time. It is
     /// rendered once: every line carries a clone of one `Arc<str>`, whatever each subscriber's
     /// delivery cadence.
     ///
-    /// **Empty-slice short-circuit.** Most ticks emit zero diagnostics; the early return keeps the
-    /// conn-map walk and the time's rendering off the common path.
+    /// **Empty-slice short-circuit.** Most ticks say no line; the early return keeps the conn-map
+    /// walk and the time's rendering off the common path.
     ///
     /// **Subscriber-empty short-circuit.** When no operator is subscribed
-    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), no time is rendered, and no line is
-    /// built nor dispatched. For a `StepOutput` carrying N diagnostics on a quiet daemon this
-    /// collapses to N tracing emits plus one conn-map walk, rather than N walks of the dispatch.
-    pub(super) fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic], at: SystemTime) {
-        if diagnostics.is_empty() {
+    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), no time is rendered, and no
+    /// [`WireLine`] is built nor dispatched. For a `StepOutput` carrying N lines on a quiet daemon
+    /// this collapses to N tracing emits plus one conn-map walk, rather than N walks of the dispatch.
+    pub(super) fn forward_lines(&mut self, lines: &[Line], at: SystemTime) {
+        if lines.is_empty() {
             return;
         }
         let at = self.ipc.has_any_subscriber().then(|| WireTime::from(at));
-        for diagnostic in diagnostics {
-            log(diagnostic);
+        for line in lines {
+            log(line);
             if let Some(at) = &at {
-                self.ipc.dispatch_to_subscribers(&WireLine::new(at.clone(), diagnostic));
+                self.ipc.dispatch_to_subscribers(&WireLine::new(at.clone(), line));
             }
         }
     }
 }
 
-/// Log `diagnostic` as `tail` prints its line after its time and level, at the level it is judged
+/// Log `line` as `tail` prints it after its time and level, at the level it is judged
 /// ([`wire::level`]). `tracing` fixes a callsite's level at compile time, so each level is an arm;
 /// the message is formatted where the log takes it, and never else.
-fn log(diagnostic: &Diagnostic) {
-    let message = message(diagnostic);
-    match wire::level(diagnostic) {
+fn log(line: &Line) {
+    let message = message(line);
+    match wire::level(&line.diagnostic) {
         WireLevel::Error => tracing::error!("{message}"),
         WireLevel::Warn => tracing::warn!("{message}"),
         WireLevel::Info => tracing::info!("{message}"),
@@ -138,8 +138,8 @@ mod tests {
         let log = MockLog::default();
         let lines = diagnostic_lines();
         tracing::subscriber::with_default(log.clone(), || {
-            for (diagnostic, _, _) in &lines {
-                super::log(diagnostic);
+            for (line, _, _) in &lines {
+                super::log(line);
             }
         });
         let expected: Vec<(Level, String)> = lines

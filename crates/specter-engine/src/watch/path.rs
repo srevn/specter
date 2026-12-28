@@ -126,7 +126,7 @@ impl WatchState {
     /// word for it and no look ([`Self::on_look`]): it claims its anchor, and holds it at the claim's
     /// answer. Any other looks down its path in the step's round ([`crate::Engine::descend`]).
     pub(crate) fn arrive(&mut self, entry: Option<MintEntry>, turn: &mut Turn<'_>) {
-        turn.say(Diagnostic::WatchAttached { watch: turn.reference(), entry });
+        turn.say(Diagnostic::WatchAttached { entry });
         match entry {
             Some(_) => self.on_look(None, turn),
             None => turn.look_for_anchor(),
@@ -269,7 +269,6 @@ impl WatchState {
                     && !held.awaits_run()
                 {
                     turn.say(Diagnostic::WatchClaimPurged {
-                        watch: turn.reference(),
                         claim: ClaimKind::Anchor,
                         path: Arc::clone(&turn.seat().path).into(),
                         failure,
@@ -323,7 +322,6 @@ impl WatchState {
                     && let Some(path) = turn.path_of(dir)
                 {
                     turn.say(Diagnostic::WatchClaimPurged {
-                        watch: turn.reference(),
                         claim: ClaimKind::Prefix,
                         path: path.into(),
                         failure,
@@ -380,7 +378,6 @@ impl WatchState {
                 }
                 if pending.finding().is_some() {
                     turn.say(Diagnostic::PendingPathMaterialized {
-                        watch: turn.reference(),
                         prior: pending.label(),
                         witness: pending.witness(),
                     });
@@ -433,7 +430,6 @@ impl WatchState {
     /// its anchor, on its prefix.
     pub(crate) fn leave(&self, reason: DetachReason, turn: &mut Turn<'_>) {
         turn.say(Diagnostic::WatchDetached {
-            watch: turn.reference(),
             reason,
             running: self.held().and_then(HeldAnchor::outstanding),
         });
@@ -501,30 +497,20 @@ impl PendingPath {
         match (finding, prefix, turn.tree().name(finding.resource())) {
             (PathFinding::Absent(_), Some(prefix), Some(segment)) => {
                 turn.say(Diagnostic::PendingPathAwaitingSegment {
-                    watch: turn.reference(),
                     prefix,
                     segment: segment.into(),
                 });
             }
             (PathFinding::Unwatchable(_, kind), Some(prefix), Some(segment)) => {
                 turn.say(Diagnostic::PendingPathUnwatchable {
-                    watch: turn.reference(),
                     prefix,
                     segment: segment.into(),
                     kind,
                 });
             }
             (PathFinding::Failed(_, failure), Some(prefix), Some(_)) => {
-                turn.say(Diagnostic::PendingPathLookFailed {
-                    watch: turn.reference(),
-                    prefix: prefix.clone(),
-                    failure,
-                });
-                turn.say(Diagnostic::WatchParked {
-                    watch: turn.reference(),
-                    prefix: Some(prefix),
-                    refusal: None,
-                });
+                turn.say(Diagnostic::PendingPathLookFailed { prefix: prefix.clone(), failure });
+                turn.say(Diagnostic::WatchParked { prefix: Some(prefix), refusal: None });
             }
             // The slot's own line may be long past, so the park says the refusal, as the Tree holds
             // it: a copy in the watch's rest would go stale at another watch's ask.
@@ -538,15 +524,11 @@ impl PendingPath {
                     "wait: {slot:?} refused nothing (watch = {:?})",
                     turn.id(),
                 );
-                turn.say(Diagnostic::WatchParked { watch: turn.reference(), prefix, refusal });
+                turn.say(Diagnostic::WatchParked { prefix, refusal });
             }
             // The line before said the denial.
             (PathFinding::Denied(_), prefix, _) => {
-                turn.say(Diagnostic::WatchParked {
-                    watch: turn.reference(),
-                    prefix,
-                    refusal: None,
-                });
+                turn.say(Diagnostic::WatchParked { prefix, refusal: None });
             }
             (_, _, None) => {
                 debug_assert!(false, "wait: its finding's slot is gone (watch = {:?})", turn.id());

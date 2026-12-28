@@ -2,9 +2,9 @@
 //!
 //! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
 //! daemon looks the name up as the connection subscribes, and an unknown name fails the Subscribe
-//! at once with `WireErrorCode::UnknownWatch`. It then reads streamed lines until one's diagnostic
-//! matches the requested `--kind` (or the deadline fires, or the stream ends without a match). The
-//! stream goes by the name, so a wait goes on across an edit that replaces the watch.
+//! at once with `WireErrorCode::UnknownWatch`. It then reads streamed lines until one matches the
+//! requested `--kind` (or the deadline fires, or the stream ends without a match). The stream goes
+//! by the name, so a wait goes on across an edit that replaces the watch.
 //!
 //! # Exit codes
 //!
@@ -46,7 +46,7 @@
 
 use compact_str::CompactString;
 use specter_config::{WaitArgs, WaitKind};
-use specter_core::{DetachReason, Diagnostic, DiagnosticTag};
+use specter_core::{DetachReason, Diagnostic, DiagnosticTag, Line};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -92,7 +92,7 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         }
 
         match subscription.read_next() {
-            Ok(Some(line)) => match classify(args.kind, line.body().diagnostic(), &args.name) {
+            Ok(Some(line)) => match classify(args.kind, line.body().line(), &args.name) {
                 Match::Matched => return emit_matched(verb, &line),
                 Match::DetachBeforeFire(reason) => {
                     let name = &args.name;
@@ -137,24 +137,23 @@ const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
     }
 }
 
-/// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the name of
+/// Classify `line`, `None` for the stream's marker, against the wait kind. `target` is the name of
 /// the watch waited on: any fire on the stream is that watch's, its own or a match's, but only the
 /// target's own detach decides — on a dynamic watch's stream a match's reap is not the watch leaving.
 ///
 /// The stream carries the lines under the kind's [`tags`], and the marker, which is skipped as any
 /// other line is.
-fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: &str) -> Match {
+fn classify(kind: WaitKind, line: Option<&Line>, target: &str) -> Match {
+    let Some(Line { watch: Some(watch), diagnostic }) = line else {
+        return Match::Skip;
+    };
     match (kind, diagnostic) {
-        (WaitKind::Fire, Some(Diagnostic::WatchFired { .. })) => Match::Matched,
-        (WaitKind::Detach, Some(Diagnostic::WatchDetached { watch, .. }))
-            if watch.name == *target =>
-        {
-            Match::Matched
-        }
+        (WaitKind::Fire, Diagnostic::WatchFired { .. }) => Match::Matched,
+        (WaitKind::Detach, Diagnostic::WatchDetached { .. }) if *watch == *target => Match::Matched,
         // One replaced leaves its name to another, whose fire is waited for: a declared watch's in
         // the same step, a match's once its new dynamic watch lists it, if it does.
-        (WaitKind::Fire, Some(Diagnostic::WatchDetached { watch, reason, .. }))
-            if watch.name == *target && *reason != DetachReason::Replaced =>
+        (WaitKind::Fire, Diagnostic::WatchDetached { reason, .. })
+            if *watch == *target && *reason != DetachReason::Replaced =>
         {
             Match::DetachBeforeFire(*reason)
         }
@@ -190,25 +189,22 @@ fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
 mod tests {
     use super::{Match, classify, tags};
     use specter_config::WaitKind;
-    use specter_core::testkit::{key, watch_name};
-    use specter_core::{DetachReason, Diagnostic, WatchRef};
+    use specter_core::testkit::line;
+    use specter_core::{DetachReason, Diagnostic};
     use std::num::NonZeroU32;
 
     /// The watch waited on, a dynamic one, and a match of it, whose lines its stream carries too.
     const TARGET: &str = "logs";
     const MATCH: &str = "logs@/srv/a";
 
-    /// The watch `name`, as a line about it says it.
-    fn about(name: &str) -> WatchRef {
-        WatchRef { id: key(1), name: watch_name(name), minted_by: None }
-    }
-
     #[test]
     fn a_wait_for_a_fire_ends_at_one_of_the_watch_or_of_a_match_of_it() {
         for name in [TARGET, MATCH] {
-            let fired =
-                Diagnostic::WatchFired { watch: about(name), count: NonZeroU32::MIN, forced: None };
-            assert!(tags(WaitKind::Fire).contains(&fired.tag()), "the stream carries it");
+            let fired = line(name, Diagnostic::WatchFired { count: NonZeroU32::MIN, forced: None });
+            assert!(
+                tags(WaitKind::Fire).contains(&fired.diagnostic.tag()),
+                "the stream carries it"
+            );
             assert_eq!(classify(WaitKind::Fire, Some(&fired), TARGET), Match::Matched, "{name}");
         }
         assert_eq!(classify(WaitKind::Fire, None, TARGET), Match::Skip, "the stream's marker");
@@ -220,7 +216,7 @@ mod tests {
     #[test]
     fn the_watchs_own_detach_ends_a_wait_but_as_replaced_under_a_wait_for_a_fire() {
         let detached =
-            |name, reason| Diagnostic::WatchDetached { watch: about(name), reason, running: None };
+            |name, reason| line(name, Diagnostic::WatchDetached { reason, running: None });
         for reason in DetachReason::ALL {
             let before_a_fire = match reason {
                 DetachReason::Removed | DetachReason::MatchVanished => {
@@ -231,7 +227,7 @@ mod tests {
             for (kind, own) in [(WaitKind::Fire, before_a_fire), (WaitKind::Detach, Match::Matched)]
             {
                 let lines = [TARGET, MATCH].map(|name| detached(name, reason));
-                assert!(tags(kind).contains(&lines[0].tag()), "the stream carries it");
+                assert!(tags(kind).contains(&lines[0].diagnostic.tag()), "the stream carries it");
                 let ends = lines.map(|line| classify(kind, Some(&line), TARGET));
                 assert_eq!(ends, [own, Match::Skip], "--kind {kind:?}, {reason}");
             }

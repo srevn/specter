@@ -3,7 +3,7 @@
 //! go with the last claim on it — at a detach, a loss or a read.
 
 use super::{chains, detached, path, request};
-use specter_core::testkit::{Disk, proven};
+use specter_core::testkit::{Disk, line, proven};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirMetadata, DirSnapshot,
     EffectOutcome, FsEvent, FsIdentity, ProbeFailure, ProbeOutcome, StateAccount, StateLabel,
@@ -287,15 +287,14 @@ fn a_watch_says_absorbed_what_it_hears_of_an_event_and_no_more() {
     }
     harness.edit(|disk| disk.write("/x/f", 1));
     harness.conclude("outer");
-    let outer = harness.watch("outer").reference();
 
-    let mut said = |edit: fn(&mut Disk)| harness.edit(edit).diagnostics.to_vec();
+    let mut said = |edit: fn(&mut Disk)| harness.edit(edit).lines.to_vec();
     let both = said(|disk| {
         disk.write("/x/f", 2);
         disk.chmod("/x/f");
     });
     let event = FsEvent::Changed(ClassSet::CONTENT);
-    assert_eq!(both, [Diagnostic::EventAbsorbedByRun { watch: outer, path: path("/x/f"), event }]);
+    assert_eq!(both, [line("outer", Diagnostic::EventAbsorbedByRun { path: path("/x/f"), event })]);
     assert_eq!(said(|disk| disk.chmod("/x/f")), []);
     assert_eq!(said(|disk| disk.create("/x/sub/made")), []);
 }
@@ -328,10 +327,9 @@ fn seed_vanished_then_detach_lets_every_watch_go() {
         StateAccount::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/p"]);
-    let watch = harness.watch("watch").reference();
     let detach = harness.detach("watch");
 
-    assert_eq!(detached(&detach), [(watch, DetachReason::Removed, None)]);
+    assert_eq!(detached(&detach), [("watch", DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -357,11 +355,10 @@ fn idle_detach_reaps_and_lets_every_watch_go() {
     harness.attach(request("build", "/src", DEFAULT_EVENTS));
     harness.read("build");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a.rs", "/src/subdir"]);
-    let build = harness.watch("build").reference();
 
     let detach = harness.detach("build");
 
-    assert_eq!(detached(&detach), [(build, DetachReason::Removed, None)]);
+    assert_eq!(detached(&detach), [("build", DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -399,12 +396,11 @@ fn one_watchs_reap_leaves_the_other_its_watches() {
     }
     harness.edit(|disk| disk.write("/src/a", 1));
     harness.advance_to_read("P");
-    let p = harness.watch("P").reference();
     let asked = harness.watcher().asks().len();
 
     let removal = harness.detach("P");
 
-    assert_eq!(detached(&removal), [(p, DetachReason::Removed, None)]);
+    assert_eq!(detached(&removal), [("P", DetachReason::Removed, None)]);
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a", "/src/subdir"], "Q's, each");
     assert_eq!(harness.watcher().asks().len(), asked, "and asked for nothing again");
 
@@ -428,7 +424,6 @@ fn a_shared_file_removed_unheard_is_let_go_claim_by_claim() {
         harness.attach(request(name, "/src", events));
         harness.read(name);
     }
-    let metadata = harness.watch("metadata").id();
     harness.edit(|disk| disk.write("/src/a", 1));
     harness.advance_to_read("content");
     harness.disk_mut().remove("/src/gone");
@@ -437,13 +432,11 @@ fn a_shared_file_removed_unheard_is_let_go_claim_by_claim() {
     let released = harness.read("content");
 
     assert_eq!(harness.watcher().asks()[asked..], ["/src/gone"], "the narrowed union's ask");
+    let found = Diagnostic::BoundNotAsRead { path: path("/src/gone") };
     assert!(
-        released.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::BoundNotAsRead { watch, .. } if watch.id == metadata,
-        )),
+        released.lines.contains(&line("metadata", found)),
         "the bind that finds nothing tells the metadata watch: {:?}",
-        released.diagnostics,
+        released.lines,
     );
     assert_ne!(harness.watch("metadata").label(), StateLabel::Idle, "whose burst opens on it");
     harness.advance_to_read("metadata");
@@ -484,7 +477,7 @@ fn an_event_at_an_entry_is_all_its_watch_is_told() {
     let changed = harness.edit(|disk| disk.create("/w/d/x"));
     let gone = harness.edit(|disk| disk.remove("/w/d"));
 
-    for said in [changed.diagnostics, gone.diagnostics] {
+    for said in [changed.lines, gone.lines] {
         assert!(said.is_empty(), "{said:?}");
     }
     assert_eq!(harness.watcher().looks().len(), looked, "no look down its path");

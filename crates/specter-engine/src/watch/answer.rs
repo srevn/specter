@@ -37,10 +37,9 @@ enum WalkAnswer {
 /// What a walk's answer comes to for the watch it is told to.
 #[derive(Debug)]
 pub(crate) enum AnswerVerdict {
-    /// It echoes no walk the watch waits for, and moves nothing.
-    Stale,
-    /// It is taken in: the burst reads on, or is over.
-    Taken,
+    /// It is done with, and nothing is left to the engine: taken in, and the burst reads on, or is
+    /// over; or it echoes no walk the watch waits for, and moves nothing.
+    Done,
     /// It is taken in, into the view of a dynamic watch over a tree that moves still. These, of the
     /// matches that lists, are those that stood there as the watch attached: the engine's to mint
     /// ([`crate::Engine::mint_matches`]), and in this step, for the baseline holds the directory of
@@ -60,30 +59,28 @@ impl WatchState {
     /// The prober answered `outcome` to the walk sent under `correlation`. Where the watch waits
     /// for that walk ([`HeldAnchor::walk`]), what the answer says ([`HeldAnchor::certify_answer`])
     /// is taken in on the side of the fire its burst is on, which moves the burst on
-    /// ([`HeldAnchor::on_read_answer`], [`HeldAnchor::on_rebase_answer`]).
+    /// ([`HeldAnchor::on_read_answer`], [`HeldAnchor::on_rebase_answer`]). One that echoes no walk
+    /// in flight, its own cancelled or sent again since, is said
+    /// ([`Diagnostic::StaleProbeResponse`]), whatever the watch is and does.
     #[must_use]
     pub(crate) fn on_answer(
         &mut self, correlation: ProbeCorrelation, outcome: ProbeOutcome, turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
-        let Self { anchor: AnchorState::Held(held), baseline, reaction, .. } = self else {
-            return AnswerVerdict::Stale;
-        };
-        let Some(walk) = held.walk().filter(|walk| walk.correlation == correlation) else {
-            return AnswerVerdict::Stale;
-        };
-        match held.certify_answer(&walk.root, outcome, turn) {
-            // The watch rests on the denial and takes no look: an anchor still there would be found,
-            // read and denied again, a walk's round trip at a time, for as long as it is denied.
-            Err(denial) => {
-                self.lose_anchor(denial, turn);
-                AnswerVerdict::Taken
+        if let Self { anchor: AnchorState::Held(held), baseline, reaction, .. } = self
+            && let Some(walk) = held.walk().filter(|walk| walk.correlation == correlation)
+        {
+            match held.certify_answer(&walk.root, outcome, turn) {
+                // The watch rests on the denial and takes no look: an anchor still there would be
+                // found, read and denied again, a walk's round trip at a time, for as long as it is
+                // denied.
+                Err(denial) => self.lose_anchor(denial, turn),
+                Ok(answer) if held.is_past_fire() => held.on_rebase_answer(answer, baseline, turn),
+                Ok(answer) => return held.on_read_answer(answer, baseline, reaction, turn),
             }
-            Ok(answer) if held.is_past_fire() => {
-                held.on_rebase_answer(answer, baseline, turn);
-                AnswerVerdict::Taken
-            }
-            Ok(answer) => held.on_read_answer(answer, baseline, reaction, turn),
+        } else {
+            turn.say(Diagnostic::StaleProbeResponse { correlation });
         }
+        AnswerVerdict::Done
     }
 }
 
@@ -105,7 +102,7 @@ impl HeldAnchor {
                 (TreeSnapshot::Dir(snapshot), authority)
             }
             ProbeOutcome::Vanished if root.is_base() => {
-                turn.say(Diagnostic::ProbeVanished { watch: turn.reference() });
+                turn.say(Diagnostic::ProbeVanished);
                 turn.doubt_path();
                 return Ok(WalkAnswer::Vanished);
             }
@@ -127,7 +124,7 @@ impl HeldAnchor {
                 (TreeSnapshot::Dir(Arc::clone(listing)), ProofAuthority::certify(denied))
             }
             ProbeOutcome::Failed(failure) => {
-                turn.say(Diagnostic::ProbeFailed { watch: turn.reference(), failure });
+                turn.say(Diagnostic::ProbeFailed { failure });
                 return match failure {
                     ProbeFailure::Denied { .. } => Err(PathFinding::Denied(turn.seat().anchor)),
                     ProbeFailure::Pressure { .. } => Ok(WalkAnswer::Unread(None)),
@@ -144,11 +141,7 @@ impl HeldAnchor {
                  for kind {prior_kind:?} (watch = {:?})",
                 turn.id(),
             );
-            turn.say(Diagnostic::AnchorKindMismatch {
-                watch: turn.reference(),
-                prior_kind,
-                response_kind,
-            });
+            turn.say(Diagnostic::AnchorKindMismatch { prior_kind, response_kind });
             return self.certify_answer(root, ProbeOutcome::Vanished, turn);
         }
         // The anchor is a name, and its view and its kernel watch are of an object: the read finds
@@ -201,7 +194,7 @@ impl HeldAnchor {
                         turn.id(),
                     );
                     self.abandon_burst(turn.now(), turn.spec());
-                    return AnswerVerdict::Taken;
+                    return AnswerVerdict::Done;
                 };
                 let state = match reaction {
                     Reaction::Spawn(state) => state,
@@ -222,12 +215,11 @@ impl HeldAnchor {
                 if self.reads_last() {
                     if let Some(unread) = unread {
                         turn.say(Diagnostic::QuiescenceCeilingUnreadable {
-                            watch: turn.reference(),
                             first_unread: Arc::clone(unread.first()).into(),
                         });
                     }
                     self.abandon_burst(turn.now(), turn.spec());
-                    return AnswerVerdict::Taken;
+                    return AnswerVerdict::Done;
                 }
                 self.note_walk_unread(turn.now(), turn.spec());
             }
@@ -239,7 +231,7 @@ impl HeldAnchor {
             WalkAnswer::Vanished => self.note_walk_unread(turn.now(), turn.spec()),
         }
         self.read_on(turn);
-        AnswerVerdict::Taken
+        AnswerVerdict::Done
     }
 
     /// [`Self::on_read_answer`]'s twin past the fire: the read after the run answered `answer`, and
@@ -293,10 +285,7 @@ impl HeldAnchor {
     fn name_unread(&mut self, unread: Option<&NonEmptyPathSet>, turn: &mut Turn<'_>) {
         for dir in unread.into_iter().flat_map(NonEmptyPathSet::iter) {
             if self.note_unread(dir) {
-                turn.say(Diagnostic::QuiescenceUnreadable {
-                    watch: turn.reference(),
-                    unread: Arc::clone(dir).into(),
-                });
+                turn.say(Diagnostic::QuiescenceUnreadable { unread: Arc::clone(dir).into() });
             }
         }
     }

@@ -19,12 +19,12 @@ specter wait <name>         # block until the named watch fires (or detaches)
 
 A dynamic watch — a `path` holding a glob, see
 [configuration.md](configuration.md#dynamic-watches) — holds one watch per
-match, each listed as `<name>@<path>`. The verbs take the dynamic watch's own
-name and reach every match it holds when they are asked. A match's own name
-is refused by `disable` and `absorb`, and taken by `show` and `wait`.
-On the wire a dynamic watch is its matches' *template*, and each match is
-*minted* by it: a match's `watch_attached` carries its template's number in
-`minted_by`, as each of its lines does under `-o json`.
+match, each listed as `<name>@<path>`: what stands before a match's first
+`@` is its dynamic watch's name, on every screen and line. The verbs take
+the dynamic watch's own name and reach every match it holds when they are
+asked. A match's own name is refused by `disable` and `absorb`, and taken by
+`show` and `wait`. On the wire a dynamic watch is its matches' *template*,
+and each match is *minted* by it.
 
 ## The socket
 
@@ -315,7 +315,8 @@ time and level. [Lines](#lines) says what each tag means.
 ```
 
 `-o json` writes each line as one JSON object, its time and level
-first: `{"at":"2026-12-03T14:47:21Z","level":"info","diag":"watch_fired",…}`.
+first, then the watch it is about:
+`{"at":"2026-12-03T14:47:21Z","level":"info","watch":"build","diag":"watch_fired",…}`.
 A value's control characters are written as their escapes (`\x1b`,
 `\x0a`, `\u{9b}`), here and where the log prints the line, so a name read
 off a watched tree starts no line of its own; `-o json` carries the name
@@ -453,10 +454,8 @@ matching event with the human renderer.
 ## Lines
 
 What each line `tail` streams and the daemon logs means, by tag. A line
-about a watch names it (`watch`), and a place is its path. Under
-`-o json` the line carries the watch's number too (`id`), the one
-`list --wide` shows and its `watch_attached` prints; numbers hold until
-the daemon stops.
+about a watch names it (`watch`), a match as `<name>@<path>`, and a place
+is its path.
 
 `@config` is the daemon's own watch on its config file: no `[[watch]]`
 declares it, `list` does not show it and no verb takes its name. Its
@@ -475,8 +474,7 @@ its `run_failed` says the daemon refused the file, for what the
 | `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
 | `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
 | `discovery_unsupported_anchor_kind` | warn | A dynamic watch's match at `path` is what no watch is put on (`kind`), and holds none. Said once a dynamic watch. |
-| `effect_complete_for_unknown_watch` | warn | A command's end (`outcome`) that no run awaits, for a watch the daemon no longer holds: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
-| `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
+| `effect_complete_unawaited` | warn | A command's end (`outcome`) that no run of its watch awaits: a daemon fault, ignored. Report it. There is no `watch` where that one has left. `correlation` is the number the command was handed as `SPECTER_CORRELATION`. |
 | `event_absorbed_by_run` | trace | A change while the watch's command runs: it may be the command's own, so the run takes it in rather than running on it. A run `max_settle` forced takes nothing in, and says none. |
 | `event_on_unwatched_resource` | warn | A change at an entry the daemon had let go of: a daemon fault, ignored. Report it. `resource` is a number no screen shows. |
 | `kernel_watch_refused` | debug, warn, error | The kernel refused a watch at `path` (`failure`): for want of descriptors or watches (`pressure`, debug: the log warns once), on what no watch is put on or the daemon cannot read (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and nothing is said while the refusal is the same; each watch that parks on it says it on its own `watch_parked`. |
@@ -491,13 +489,13 @@ its `run_failed` says the daemon refused the file, for what the
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change, or, where the watch settles again at once, each `settle` as before one. |
 | `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), `unstarted(errno=N)` (the system refused to start it: 2 where its program, or the directory it runs in, is not there, 13 where it may not be run; the log says which command), `unstarted` (its argv could not be filled in: the log says why), or `internal` (the daemon could not wait on it, or hold it to its `timeout`; for `@config`, it refused the file). The watch runs what they were handed again at its next change. |
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
-| `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
-| `watch_attached` | info, debug for a match | A watch was attached: its name and its number (`id`). A dynamic watch's match also carries the dynamic watch's number (`minted_by`), and `entry` says how it came: one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |
+| `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. There is no `watch` where that one has left. |
+| `watch_attached` | info, debug for a match | A watch was attached. A dynamic watch's match says how it came (`entry`): one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |
 | `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`anchor`), said once its commands have ended where they run, or the directory above it, where it hears its path come and go (`prefix`). |
 | `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone). A dynamic watch's matches leave with it, for its reason. Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
 | `watch_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It waits in `prefix`: [`parked`](#states) says what resumes it. |
-| `watch_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. |
+| `watch_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. Where one of them failed, its `run_failed` is the line right before this one. |
 | `watch_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 
 ## Error codes

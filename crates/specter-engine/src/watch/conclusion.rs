@@ -33,13 +33,13 @@ impl HeldAnchor {
                 state.note_suppressed();
             }
         } else if self.folds(state) {
-            turn.say(Diagnostic::QuiescenceAbsorbed { watch: turn.reference() });
+            turn.say(Diagnostic::QuiescenceAbsorbed);
             state.note_absorb_fold();
         } else {
             return AnswerVerdict::OwesRun(reason);
         }
         self.pin_burst(&reason, baseline, turn.now(), turn.spec());
-        AnswerVerdict::Taken
+        AnswerVerdict::Done
     }
 
     /// The run the watch awaited is over, and ended as `end`: the watch keeps how, in `state`, and
@@ -51,11 +51,7 @@ impl HeldAnchor {
         turn: &mut Turn<'_>,
     ) {
         if let Some(failures) = end.failures {
-            turn.say(Diagnostic::RunFailed {
-                watch: turn.reference(),
-                commands: end.commands,
-                failures,
-            });
+            turn.say(Diagnostic::RunFailed { commands: end.commands, failures });
         }
         state.record_ended(end, turn.wall());
         // An awaited run commits nothing, so the view is still the tree the fire was decided on,
@@ -78,13 +74,16 @@ impl WatchState {
     }
 
     /// Its burst, concluded by `reason`, crosses its fire and awaits `run`
-    /// ([`HeldAnchor::fire_burst`]), counted, for its Effects are out.
-    pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason, turn: &Turn<'_>) {
+    /// ([`HeldAnchor::fire_burst`]), whose Effects are out: said in one line
+    /// ([`Diagnostic::WatchFired`]), with what last opened the window its deadline cut short, where
+    /// that forced it ([`StableReason::forced`]), and counted.
+    pub(crate) fn fire_burst(&mut self, run: Run, reason: &StableReason, turn: &mut Turn<'_>) {
         let Self { anchor: AnchorState::Held(held), reaction: Reaction::Spawn(state), .. } = self
         else {
             debug_assert!(false, "fire_burst: a watch that runs nothing (watch = {:?})", turn.id());
             return;
         };
+        turn.say(Diagnostic::WatchFired { count: run.len(), forced: reason.forced().cloned() });
         state.record_fired(run.len(), turn.wall());
         held.fire_burst(run, reason);
     }
@@ -119,11 +118,7 @@ impl WatchState {
             }
         }
         // A fault, as one delivered twice is: a run is awaited until its last completion.
-        turn.say(Diagnostic::EffectCompleteUnawaited {
-            watch: turn.reference(),
-            correlation,
-            outcome,
-        });
+        turn.say(Diagnostic::EffectCompleteUnawaited { correlation, outcome });
     }
 
     /// An operator arms the watch's `absorb` window, or arms it again: the last writer wins, over
@@ -150,7 +145,7 @@ impl WatchState {
             None => (turn.spec().settle, AbsorbMode::ConsumeOnFirst),
         };
         state.arm_absorb(turn.now() + width, mode);
-        turn.say(Diagnostic::AbsorbArmed { watch: turn.reference(), mode });
+        turn.say(Diagnostic::AbsorbArmed { mode });
         // Read before it folds, as at every release: what no watch speaks for may have moved since
         // it drained, and left out of the fold would be run on later.
         if let Some(held) = self.held_mut().filter(|held| held.is_draining()) {

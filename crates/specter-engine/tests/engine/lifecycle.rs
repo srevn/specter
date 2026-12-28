@@ -2,7 +2,7 @@
 //! and what a read's answer commits before it is judged and names where it could not read.
 
 use super::{chains, path, request, unreadable};
-use specter_core::testkit::{dir_snapshot, proven, root_path};
+use specter_core::testkit::{dir_snapshot, line, proven, root_path};
 use specter_core::{
     ClassSet, Diagnostic, ProbeFailure, ProbeOutcome, ProbeRead, StateAccount, StateLabel,
     SubtreeWalk,
@@ -23,11 +23,8 @@ fn vanished_during_seed_diagnoses() {
     harness.disk_mut().remove("/log.txt");
     let vanished = harness.read("fmt");
 
-    assert!(
-        vanished.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
-        "{:?}",
-        vanished.diagnostics,
-    );
+    let said = line("fmt", Diagnostic::ProbeVanished);
+    assert!(vanished.lines.contains(&said), "{:?}", vanished.lines);
     assert_eq!(harness.watch("fmt").baseline(), &Baseline::Unset);
 }
 
@@ -59,8 +56,8 @@ fn failed_during_seed_diagnoses() {
 
     let failed = harness.answer("fmt", ProbeOutcome::Failed(denied));
 
-    let line = Diagnostic::ProbeFailed { watch: harness.watch("fmt").reference(), failure: denied };
-    assert!(failed.diagnostics.contains(&line), "{:?}", failed.diagnostics);
+    let said = line("fmt", Diagnostic::ProbeFailed { failure: denied });
+    assert!(failed.lines.contains(&said), "{:?}", failed.lines);
 }
 
 /// A listing that answers a file anchor's stat is the walker's breach, loud in a debug build: a stat
@@ -152,7 +149,7 @@ fn a_file_carried_across_a_directory_swap_keeps_its_watch() {
 
     assert_eq!(harness.watcher().asks()[asked..], ["/w/d"]);
     assert_eq!(harness.watcher().watched("/w/d/f"), Some(ClassSet::CONTENT));
-    assert_eq!(fired.effects.len(), 1, "another directory runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "another directory runs: {:?}", fired.lines);
 }
 
 /// A read names each directory it could not read at the first answer that meets it, and those that

@@ -4,6 +4,7 @@
 //! wakes the next burst is the first change the run leaves it, whenever that burst starts.
 
 use super::request;
+use specter_core::testkit::line;
 use specter_core::{AbsorbAccount, AbsorbMode, Diagnostic, EffectOutcome, StateLabel, millis};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput};
@@ -74,9 +75,8 @@ fn rebasing() -> Harness {
 }
 
 /// Whether `out` says `w`'s burst folded.
-fn folded(harness: &Harness, out: &StepOutput) -> bool {
-    let watch = harness.watch("w").reference();
-    out.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { watch })
+fn folded(out: &StepOutput) -> bool {
+    out.lines.contains(&line("w", Diagnostic::QuiescenceAbsorbed))
 }
 
 /// How many commands the watch `name` ran, and how many bursts of its tree folded.
@@ -106,7 +106,7 @@ fn a_burst_born_under_a_live_window_folds_where_it_would_run() {
     let concluded = drift(&mut harness, "echo.rs");
 
     assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
-    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert!(folded(&concluded), "{:?}", concluded.lines);
     let w = harness.watch("w");
     assert_eq!(w.label(), StateLabel::Idle);
     let view = w.view().expect("read");
@@ -125,7 +125,7 @@ fn a_burst_that_reads_whole_under_a_live_window_folds_what_an_overflow_lost() {
 
     let concluded = harness.conclude("w");
 
-    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert!(folded(&concluded), "{:?}", concluded.lines);
     assert_eq!(counts(&harness, "w"), (0, 1), "folded, not run");
 }
 
@@ -142,7 +142,7 @@ fn a_window_armed_on_one_of_two_watches_of_one_mask() {
     let concluded = drift(&mut harness, "echo.rs");
 
     assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
-    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert!(folded(&concluded), "{:?}", concluded.lines);
     let ran = harness.conclude("v");
     assert_eq!(ran.effects.len(), 1, "{:?}", ran.effects);
     assert_eq!(counts(&harness, "w"), (0, 1), "w: folded, not run");
@@ -164,7 +164,7 @@ fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
     let first = harness.conclude("w");
 
     assert!(first.effects.is_empty(), "{:?}", first.effects);
-    assert!(folded(&harness, &first), "{:?}", first.diagnostics);
+    assert!(folded(&first), "{:?}", first.lines);
     assert_eq!(windows(&harness), [], "spent");
     let next = drift(&mut harness, "b.rs");
     assert_eq!(next.effects.len(), 1, "the next burst runs");
@@ -207,7 +207,7 @@ fn a_window_for_a_duration_folds_each_burst_born_inside_it() {
 
     for name in ["a.rs", "b.rs"] {
         let concluded = drift(&mut harness, name);
-        assert!(folded(&harness, &concluded), "{name}: {:?}", concluded.diagnostics);
+        assert!(folded(&concluded), "{name}: {:?}", concluded.lines);
     }
     assert_eq!(counts(&harness, "w"), (0, 2));
     harness.advance(SETTLE * 5);
@@ -246,10 +246,10 @@ fn a_burst_that_would_run_nothing_leaves_the_window_standing() {
     let reseeded = harness.read("w");
 
     assert!(reseeded.effects.is_empty(), "{:?}", reseeded.effects);
-    assert!(!folded(&harness, &reseeded), "it pins, silently: {:?}", reseeded.diagnostics);
+    assert!(!folded(&reseeded), "it pins, silently: {:?}", reseeded.lines);
     assert_eq!(windows(&harness).len(), 1, "the window stands");
     let concluded = drift(&mut harness, "echo.rs");
-    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert!(folded(&concluded), "{:?}", concluded.lines);
     assert_eq!(counts(&harness, "w"), (0, 1));
 }
 
@@ -266,7 +266,7 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
     let concluded = harness.conclude("w");
 
     assert!(concluded.effects.is_empty(), "{:?}", concluded.effects);
-    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert!(folded(&concluded), "{:?}", concluded.lines);
     assert_eq!(counts(&harness, "w"), (1, 1), "the run before it ran, the restart folded");
 }
 
@@ -363,16 +363,15 @@ fn a_window_a_runs_command_alone_wrote_in_lapses() {
 #[test]
 fn an_absorb_arms_a_window_of_a_settle_or_of_its_duration() {
     let mut harness = watching();
-    let watch = harness.watch("w").reference();
 
     let once = absorb(&mut harness, None);
 
     let mode = AbsorbMode::ConsumeOnFirst;
     assert_eq!(windows(&harness), [AbsorbAccount { left_ms: millis(SETTLE), mode }]);
-    assert!(once.diagnostics.contains(&Diagnostic::AbsorbArmed { watch: watch.clone(), mode }));
+    assert!(once.lines.contains(&line("w", Diagnostic::AbsorbArmed { mode })));
     let duration = Duration::from_secs(30);
     let lasting = absorb(&mut harness, Some(duration));
     let mode = AbsorbMode::PersistUntil;
     assert_eq!(windows(&harness), [AbsorbAccount { left_ms: millis(duration), mode }]);
-    assert!(lasting.diagnostics.contains(&Diagnostic::AbsorbArmed { watch, mode }));
+    assert!(lasting.lines.contains(&line("w", Diagnostic::AbsorbArmed { mode })));
 }

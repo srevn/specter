@@ -5,10 +5,10 @@
 
 use super::{detached, lifted, path, reads_in_ms, request, said};
 use compact_str::CompactString;
-use specter_core::testkit::Disk;
+use specter_core::testkit::{Disk, line};
 use specter_core::{
-    ClaimKind, ClassSet, DetachReason, Diagnostic, LossyPath, PathWitness, ProbeFailure,
-    ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchRefusal,
+    ClaimKind, ClassSet, DetachReason, Diagnostic, Line, LossyPath, PathWitness, ProbeFailure,
+    ProbeOutcome, StateAccount, StateLabel, WatchFailure, WatchOutcome, WatchRefusal,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, SETTLE, anchor_request, watches,
@@ -16,20 +16,22 @@ use specter_engine::testkit::{
 use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;
 
-/// The watches whose `claim` the refusal of `refused` purges, as `out` says them after it, each at
-/// the path it says the refusal at.
-fn purges(out: &StepOutput, claim: ClaimKind, refused: &str) -> Vec<WatchId> {
+/// The watches whose `claim` the refusal of `refused` purges, by name, as `out` says them after it,
+/// each at the path it says the refusal at.
+fn purges<'o>(out: &'o StepOutput, claim: ClaimKind, refused: &str) -> Vec<&'o str> {
     let refused = path(refused);
-    out.diagnostics
+    let is_refusal = |line: &Line| match &line.diagnostic {
+        Diagnostic::KernelWatchRefused { path, .. } => *path == refused,
+        _ => false,
+    };
+    out.lines
         .iter()
-        .skip_while(
-            |line| !matches!(line, Diagnostic::KernelWatchRefused { path, .. } if *path == refused),
-        )
-        .filter_map(|line| match line {
-            Diagnostic::WatchClaimPurged { watch, claim: kind, path, .. }
+        .skip_while(|line| !is_refusal(line))
+        .filter_map(|line| match &line.diagnostic {
+            Diagnostic::WatchClaimPurged { claim: kind, path, .. }
                 if *kind == claim && *path == refused =>
             {
-                Some(watch.id)
+                line.watch.as_deref()
             }
             _ => None,
         })
@@ -38,9 +40,9 @@ fn purges(out: &StepOutput, claim: ClaimKind, refused: &str) -> Vec<WatchId> {
 
 /// Each path `out` says the kernel refused a watch at, in the order it says them.
 fn refusals(out: &StepOutput) -> Vec<LossyPath> {
-    out.diagnostics
+    out.lines
         .iter()
-        .filter_map(|line| match line {
+        .filter_map(|line| match &line.diagnostic {
             Diagnostic::KernelWatchRefused { path, .. } => Some(path.clone()),
             _ => None,
         })
@@ -55,7 +57,6 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let mut harness = Harness::new(["/src/b"]);
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
-    let build = harness.watch("build").reference();
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/b"]);
 
     // An overflow reseeds the watch, and its anchor's watch, asked for again, is refused.
@@ -63,12 +64,12 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let overflow = harness.overflow();
 
     assert_eq!(said(&overflow), ["kernel_watch_refused", "watch_claim_purged", "watch_parked"]);
-    assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), [build.id]);
+    assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), ["build"]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("build").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"], "the anchor's watch let go, and its view's");
     let detach = harness.detach("build");
-    assert_eq!(detached(&detach), [(build, DetachReason::Removed, None)]);
+    assert_eq!(detached(&detach), [("build", DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -115,10 +116,10 @@ fn a_watch_back_from_a_refusal_waits_for_quiet_over_an_emptied_directory_too() {
 
         let first = harness.read("d");
 
-        assert!(first.effects.is_empty(), "{:?}", first.diagnostics);
+        assert!(first.effects.is_empty(), "{:?}", first.lines);
         assert_eq!(reads_in_ms(&harness, "d"), rest);
         let fired = harness.conclude("d");
-        assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
+        assert_eq!(fired.effects.len(), 1, "{:?}", fired.lines);
     }
 }
 
@@ -152,11 +153,10 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
         harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
-    let (p, q) = (harness.watch("P").reference(), harness.watch("Q").reference());
 
     harness.refuse_next("/src", PRESSURE);
     let overflow = harness.overflow();
-    assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), [p.id, q.id], "one purge a watch");
+    assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), ["P", "Q"], "one purge a watch");
     assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
 
     harness.edit(|disk| disk.remove("/src"));
@@ -170,7 +170,7 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
     }
 
     let detach = harness.detach("P");
-    assert_eq!(detached(&detach), [(p, DetachReason::Removed, None)]);
+    assert_eq!(detached(&detach), [("P", DetachReason::Removed, None)]);
     assert_eq!(harness.watch("Q").state(harness.now()), waiting, "Q waits on");
 }
 
@@ -193,12 +193,9 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     let lost = harness.edit(|disk| disk.remove("/var/log"));
 
     assert_eq!(said(&lost), ["watch_parked"]);
-    let line = Diagnostic::WatchParked {
-        watch: harness.watch("watch").reference(),
-        prefix: Some(path("/")),
-        refusal: Some(WatchRefusal { path: path("/var"), failure: PRESSURE }),
-    };
-    assert!(lost.diagnostics.contains(&line), "{:?}", lost.diagnostics);
+    let refusal = Some(WatchRefusal { path: path("/var"), failure: PRESSURE });
+    let parks = Diagnostic::WatchParked { prefix: Some(path("/")), refusal };
+    assert!(lost.lines.contains(&line("watch", parks)), "{:?}", lost.lines);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"]);
@@ -219,7 +216,7 @@ fn a_held_file_saved_under_a_refusing_directory_does_not_meet_the_refusal_again(
     let saved = harness.edit(|disk| disk.replace("/var/log/app.log"));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/var/log/app.log"], "asked for");
-    assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
+    assert_eq!(said(&saved), [""; 0], "{:?}", saved.lines);
     assert_eq!(harness.watch("app").label(), StateLabel::Verifying, "the new file held, and read");
 }
 
@@ -232,14 +229,13 @@ fn a_held_file_saved_under_a_refusing_directory_does_not_meet_the_refusal_again(
 fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() {
     let mut harness = Harness::new(["/foo/"]);
     harness.attach(request("watch", "/foo/bar", ClassSet::CONTENT));
-    let watch = harness.watch("watch").id();
     assert_eq!(harness.watcher().held(), ["/foo"]);
 
     harness.watcher_mut().refuse("/foo", PRESSURE);
     let overflow = harness.overflow();
 
     assert_eq!(said(&overflow), ["kernel_watch_refused", "watch_claim_purged", "watch_parked"]);
-    assert_eq!(purges(&overflow, ClaimKind::Prefix, "/foo"), [watch]);
+    assert_eq!(purges(&overflow, ClaimKind::Prefix, "/foo"), ["watch"]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"]);
@@ -291,12 +287,9 @@ fn a_watch_that_comes_to_rest_on_a_refusal_already_said_parks_with_its_reason() 
     let attached = harness.attach(anchor_request("b", "/p/d/b"));
 
     assert_eq!(said(&attached), ["watch_parked"]);
-    let line = Diagnostic::WatchParked {
-        watch: harness.watch("b").reference(),
-        prefix: Some(path("/p")),
-        refusal: Some(WatchRefusal { path: path("/p/d"), failure: PRESSURE }),
-    };
-    assert!(attached.diagnostics.contains(&line), "{:?}", attached.diagnostics);
+    let refusal = Some(WatchRefusal { path: path("/p/d"), failure: PRESSURE });
+    let parks = Diagnostic::WatchParked { prefix: Some(path("/p")), refusal };
+    assert!(attached.lines.contains(&line("b", parks)), "{:?}", attached.lines);
     assert_eq!(harness.watch("b").state(harness.now()), parked, "b rests beside a");
 }
 
@@ -360,7 +353,7 @@ fn a_watch_waiting_under_two_directories_that_refuse_is_told_each_once() {
     let made = harness.edit(|disk| disk.create("/home/other"));
 
     assert_eq!(harness.watcher().asks()[asked..], both, "asked for again");
-    assert_eq!(said(&made), [""; 0], "{:?}", made.diagnostics);
+    assert_eq!(said(&made), [""; 0], "{:?}", made.lines);
     assert_eq!(harness.watch("notes").state(harness.now()), parked, "it rests as it was");
 }
 
@@ -385,7 +378,7 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
         let asked = harness.watcher().asks().len();
         let beside = harness.edit(|disk| disk.create(&format!("/p/f{made}")));
         assert_eq!(harness.watcher().asks()[asked..], ["/p/d"], "asked for once");
-        assert_eq!(said(&beside), [""; 0], "the same refusal: {:?}", beside.diagnostics);
+        assert_eq!(said(&beside), [""; 0], "the same refusal: {:?}", beside.lines);
     }
 }
 
@@ -405,8 +398,9 @@ fn a_refusal_of_another_failure_where_a_watch_rests_is_said() {
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/d"], "asked for again");
     assert_eq!(said(&beside), ["kernel_watch_refused"]);
-    let line = Diagnostic::KernelWatchRefused { path: path("/p/d"), failure: PRESSURE };
-    assert!(beside.diagnostics.contains(&line), "{:?}", beside.diagnostics);
+    let refused = Diagnostic::KernelWatchRefused { path: path("/p/d"), failure: PRESSURE };
+    let said = Line { watch: None, diagnostic: refused };
+    assert!(beside.lines.contains(&said), "{:?}", beside.lines);
     assert_eq!(harness.watch("d").state(harness.now()), parked, "it rests as it was");
 }
 
@@ -447,7 +441,7 @@ fn a_path_seen_missing_and_refused_as_it_appears_runs_once_it_is_held() {
     harness.edit(|disk| disk.create("/p/beside"));
 
     let fired = harness.conclude("f");
-    assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "{:?}", fired.lines);
 }
 
 /// A refusal of a name a look found empty since, for the failure the slot was last refused with, is
@@ -476,14 +470,13 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     harness.attach(request("inner", "/p/w", ClassSet::CONTENT));
     harness.read("inner");
     harness.attach(request("outer", "/p", ClassSet::STRUCTURE));
-    let inner = harness.watch("inner").id();
 
     // The outer watch's first read claims `w`, widening its watch: the kernel refuses the widening.
     harness.refuse_next("/p/w", PRESSURE);
     let asked = harness.watcher().asks().len();
     let read = harness.read("outer");
 
-    assert_eq!(purges(&read, ClaimKind::Anchor, "/p/w"), [inner], "the anchor's purge");
+    assert_eq!(purges(&read, ClaimKind::Anchor, "/p/w"), ["inner"], "the anchor's purge");
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "from rest");
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the refused ask, and no narrowing");
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
@@ -509,7 +502,7 @@ fn a_views_claim_on_a_slot_refused_before_it_is_told_nothing() {
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p/f", "/p/f"], "asked for by each");
     for out in [read, made] {
-        assert_eq!(said(&out), [""; 0], "{:?}", out.diagnostics);
+        assert_eq!(said(&out), [""; 0], "{:?}", out.lines);
     }
 }
 
@@ -535,11 +528,8 @@ fn a_view_a_refused_widening_strands_is_compared_where_another_claim_binds_its_s
 
     let attached = harness.attach(request("B", "/watch/src", ClassSet::CONTENT));
 
-    let line = Diagnostic::BoundNotAsRead {
-        watch: harness.watch("outer").reference(),
-        path: path("/watch/src"),
-    };
-    assert!(attached.diagnostics.contains(&line), "{:?}", attached.diagnostics);
+    let found = line("outer", Diagnostic::BoundNotAsRead { path: path("/watch/src") });
+    assert!(attached.lines.contains(&found), "{:?}", attached.lines);
     assert!(!shows_x(&harness), "outer's view of src, read before x");
     harness.conclude("outer");
     assert!(shows_x(&harness), "its next read shows x");
@@ -612,11 +602,8 @@ fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w", "/p/w/f"]);
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
     assert_eq!(harness.watcher().watched("/p/w/f"), Some(ClassSet::METADATA));
-    let line = Diagnostic::BoundNotAsRead {
-        watch: harness.watch("outer").reference(),
-        path: path("/p/w/f"),
-    };
-    assert!(answered.diagnostics.contains(&line), "{:?}", answered.diagnostics);
+    let found = line("outer", Diagnostic::BoundNotAsRead { path: path("/p/w/f") });
+    assert!(answered.lines.contains(&found), "{:?}", answered.lines);
 }
 
 /// Where a kernel holds fewer watches than a first read asks for, the files go without: each

@@ -5,7 +5,7 @@
 //! loses nothing.
 
 use super::{chains, lifted, path, reads_in_ms, reads_whole, request, said, unreadable};
-use specter_core::testkit::root_path;
+use specter_core::testkit::{line, root_path};
 use specter_core::{
     ClassSet, Diagnostic, EffectOutcome, EntryStat, LossyPath, PathWitness, ProbeFailure,
     ProbeOutcome, ProbeRead, Sample, ScopeAccount, Stamp, StateAccount, StateLabel, WatchOutcome,
@@ -105,11 +105,11 @@ fn replace_of_anchor_runs_where_the_replacement_differs_from_the_baseline() {
     let saved = harness.edit(|disk| disk.replace("/watch/app.log"));
     let returned = harness.watch("static");
     assert_eq!(returned.label(), StateLabel::Verifying, "found in the step of the departure");
-    assert_eq!(said(&saved), [""; 0], "{:?}", saved.diagnostics);
+    assert_eq!(said(&saved), [""; 0], "{:?}", saved.lines);
     assert_eq!(returned.baseline(), &found, "the baseline stands");
 
     let fired = harness.conclude("static");
-    assert_eq!(fired.effects.len(), 1, "the replacement runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "the replacement runs: {:?}", fired.lines);
     let (Some(TreeSnapshot::File(replacement)), Baseline::Snapshot(TreeSnapshot::File(original))) =
         (harness.watch("static").view(), &found)
     else {
@@ -261,11 +261,8 @@ fn a_save_while_the_last_one_is_read_is_read_in_its_place() {
     assert_ne!(read, superseded.correlation, "the new file's read is its own");
 
     let stale = harness.step(probe_response(&superseded, harness.disk().probe(&superseded)));
-    let line = Diagnostic::StaleProbeResponse {
-        owner: superseded.owner,
-        correlation: superseded.correlation,
-    };
-    assert_eq!(stale.diagnostics[..], [line], "said once, by the one gate an answer passes");
+    let said = Diagnostic::StaleProbeResponse { correlation: superseded.correlation };
+    assert_eq!(stale.lines[..], [line("mid-verify", said)], "said once, by the one gate");
     assert_eq!(harness.request("mid-verify").correlation, read, "the read in flight stands");
 
     let fired = harness.conclude("mid-verify");
@@ -288,7 +285,7 @@ fn a_file_placed_anew_under_an_unread_anchor_is_held_as_one_that_appeared() {
 
     assert_ne!(harness.request("first").correlation, unread, "its read is sent again");
     let fired = harness.conclude("first");
-    assert_eq!(fired.effects.len(), 1, "it runs once: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "it runs once: {:?}", fired.lines);
 }
 
 /// A held anchor's watch placed anew, here as a second watch asks for it, is compared with the
@@ -318,11 +315,11 @@ fn a_held_anchor_placed_anew_is_compared_with_its_own_read() {
         assert_eq!((first.label(), first.view().is_some()), after, "{stamp:?}");
         assert!(
             !placed
-                .diagnostics
+                .lines
                 .iter()
-                .any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. })),
+                .any(|line| matches!(line.diagnostic, Diagnostic::BoundNotAsRead { .. })),
             "{:?}",
-            placed.diagnostics,
+            placed.lines,
         );
     }
 }
@@ -422,17 +419,16 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     let mut harness = Harness::new(["/watch/app.log"]);
     harness.attach(request("del-then-write", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("del-then-write");
-    let watch = harness.watch("del-then-write").id();
 
     let lost = harness.edit(|disk| disk.remove("/watch/app.log"));
+    let waits = Diagnostic::PendingPathAwaitingSegment {
+        prefix: path("/watch"),
+        segment: "app.log".into(),
+    };
     assert!(
-        lost.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::PendingPathAwaitingSegment { watch: reference, prefix, segment }
-                if reference.id == watch && *prefix == path("/watch") && segment == "app.log",
-        )),
+        lost.lines.contains(&line("del-then-write", waits)),
         "a loss's look that finds nothing says it waits: {:?}",
-        lost.diagnostics,
+        lost.lines,
     );
     let waiting = StateAccount::Pending {
         awaits: "app.log".into(),
@@ -442,7 +438,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     assert_eq!(harness.watch("del-then-write").state(harness.now()), waiting);
 
     let found = harness.edit(|disk| disk.create("/watch/app.log"));
-    assert_eq!(said(&found), ["pending_path_materialized"], "{:?}", found.diagnostics);
+    assert_eq!(said(&found), ["pending_path_materialized"], "{:?}", found.lines);
     assert_eq!(lifted(&found), Some((StateLabel::Pending, PathWitness::Appeared)));
     assert!(harness.watch("del-then-write").is_probing(), "the return's Seed reads at its birth");
     let fired = harness.conclude("del-then-write");
@@ -465,8 +461,8 @@ fn a_read_that_finds_nothing_at_an_anchor_that_is_there_loses_nothing() {
     let find_nothing = |harness: &mut Harness| {
         let asked = harness.watcher().asks().len();
         let missed = harness.answer("w", ProbeOutcome::Vanished);
-        let vanished = Diagnostic::ProbeVanished { watch: harness.watch("w").reference() };
-        assert_eq!(missed.diagnostics[..], [vanished]);
+        let vanished = line("w", Diagnostic::ProbeVanished);
+        assert_eq!(missed.lines[..], [vanished]);
         assert_eq!(harness.watcher().asks()[asked..], ["/w", "/w/f"]);
     };
 
@@ -562,9 +558,9 @@ fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
     for listing in ["/w/d", "/w"] {
         let gone = harness.read("w");
         assert!(
-            !gone.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
+            !gone.lines.iter().any(|line| matches!(line.diagnostic, Diagnostic::ProbeVanished)),
             "a root below the anchor says nothing: {:?}",
-            gone.diagnostics,
+            gone.lines,
         );
         assert_eq!(harness.watcher().held(), held, "nothing let go");
         assert_eq!(reads_in_ms(&harness, "w"), 0, "at {listing}");
@@ -644,9 +640,9 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
         "named as a directory it could not read"
     );
     assert!(
-        !first.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeFailed { .. })),
+        !first.lines.iter().any(|line| matches!(line.diagnostic, Diagnostic::ProbeFailed { .. })),
         "it says nothing of the anchor: {:?}",
-        first.diagnostics,
+        first.lines,
     );
     harness.advance_to_read("w");
     assert_eq!(root_path(harness.request("w")), Path::new("/w/d/e"), "the same root, again");
@@ -658,11 +654,8 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
         last = harness.answer("w", denied());
     }
 
-    let ceiling = Diagnostic::QuiescenceCeilingUnreadable {
-        watch: harness.watch("w").reference(),
-        first_unread: root,
-    };
-    assert!(last.diagnostics.contains(&ceiling), "{:?}", last.diagnostics);
+    let ceiling = line("w", Diagnostic::QuiescenceCeilingUnreadable { first_unread: root });
+    assert!(last.lines.contains(&ceiling), "{:?}", last.lines);
     assert_eq!(harness.watcher().held(), held, "given up, not parked: nothing let go");
 }
 
@@ -721,9 +714,9 @@ fn a_rebase_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it()
         let gone = harness.read("w");
 
         assert!(
-            !gone.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
+            !gone.lines.iter().any(|line| matches!(line.diagnostic, Diagnostic::ProbeVanished)),
             "a root below the anchor gone is no loss: {:?}",
-            gone.diagnostics,
+            gone.lines,
         );
         assert_eq!(harness.watch("w").label(), StateLabel::Rebasing, "told {told}");
         assert_eq!(root_path(harness.request("w")), Path::new("/w"), "the listing that held it");
@@ -780,9 +773,9 @@ fn a_rebase_denied_its_root_below_the_anchor_leaves_what_its_run_absorbed() {
 
     assert_eq!(unreadable(&denied), [path("/w/d")], "named once");
     assert!(
-        !denied.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeFailed { .. })),
+        !denied.lines.iter().any(|line| matches!(line.diagnostic, Diagnostic::ProbeFailed { .. })),
         "it says nothing of the anchor: {:?}",
-        denied.diagnostics,
+        denied.lines,
     );
     let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w/d/f")] });
     assert_eq!(

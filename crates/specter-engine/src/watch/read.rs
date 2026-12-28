@@ -44,11 +44,7 @@ impl WatchState {
             return;
         };
         if held.absorbs() {
-            turn.say(Diagnostic::EventAbsorbedByRun {
-                watch: turn.reference(),
-                path: Arc::clone(&path).into(),
-                event,
-            });
+            turn.say(Diagnostic::EventAbsorbedByRun { path: Arc::clone(&path).into(), event });
         }
         held.note(&EntryNote::new(path, event), NoteOrigin::Event, turn);
     }
@@ -80,7 +76,7 @@ impl WatchState {
             (SlotNews::Kept(_) | SlotNews::Refused(_), _) => return,
         };
         if let Some(note) = note {
-            turn.say(Diagnostic::BoundNotAsRead { watch: turn.reference(), path: path.into() });
+            turn.say(Diagnostic::BoundNotAsRead { path: path.into() });
             held.note(&note, origin, turn);
         }
     }

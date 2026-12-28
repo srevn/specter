@@ -10,7 +10,7 @@ use super::request;
 use proptest::prelude::*;
 use proptest::sample::select;
 use specter_core::{
-    ClassSet, Diagnostic, EffectOutcome, EntryKind, EntryStat, LookOutcome, ProbeRead, ResourceId,
+    ClassSet, EffectOutcome, EntryKind, EntryStat, Line, LookOutcome, ProbeRead, ResourceId,
     StateLabel, Watcher, WatcherEvent,
 };
 use specter_engine::testkit::Harness;
@@ -217,11 +217,9 @@ fn heard(side: &mut Harness) -> (BTreeMap<PathBuf, WatcherEvent>, BTreeMap<PathB
 /// `events` stepped in one drain, in their paths' order, which both sides share where the slots'
 /// numbers are each one's own: of a drain's events a window opens at the last. Hands back the lines
 /// the step says of `w`.
-fn tell(side: &mut Harness, events: BTreeMap<PathBuf, WatcherEvent>) -> Vec<Diagnostic> {
-    let w = side.watch("w").id();
+fn tell(side: &mut Harness, events: BTreeMap<PathBuf, WatcherEvent>) -> Vec<Line> {
     let told = side.step(Input::WatcherEvents(events.into_values().collect()));
-    let lines = told.diagnostics.into_iter();
-    lines.filter(|line| line.watch().is_some_and(|watch| watch.id == w)).collect()
+    told.lines.into_iter().filter(|line| line.watch.as_deref() == Some("w")).collect()
 }
 
 /// How `w` stands: what the door says of it, its view and what that is measured against, and where

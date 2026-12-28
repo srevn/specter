@@ -1,9 +1,9 @@
-//! Diagnostics: the lines the daemon says of its watches and of its config file, each about the
-//! subject its fields name.
+//! The lines the daemon says of its watches and of its config file, each a diagnostic beside the
+//! name of the watch it is about.
 
 use crate::account::StateLabel;
 use crate::effect::{EffectOutcome, Failures};
-use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
+use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId};
 use crate::name::WatchName;
 use crate::prober::ProbeFailure;
 use crate::snapshot::{ResourceKind, UnwatchableKind};
@@ -96,19 +96,6 @@ pub enum MintEntry {
 }
 
 crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
-
-/// Who a line about a watch the engine holds is about, as the step that made the line held it: a
-/// reader after the step cannot ask the registry, which the same step may have taken the watch out
-/// of.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct WatchRef {
-    /// It crosses under `watch`, the key `tail` prints it by.
-    #[serde(rename = "watch")]
-    pub name: WatchName,
-    pub id: WatchId,
-    /// The dynamic watch that minted it; `None` for a declared watch.
-    pub minted_by: Option<WatchId>,
-}
 
 /// What last asked a burst for quiet.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -223,55 +210,49 @@ impl<'de> Deserialize<'de> for LossyPath {
     }
 }
 
-/// A line the daemon says. Equality is structural so tests can pin the exact variant + fields said.
+/// What the daemon says once: a diagnostic, and the watch it is about.
 ///
-/// A line names what the engine holds: a watch by its [`WatchRef`], its first field
-/// ([`Self::watch`]), and a place by its path, read off the slot where the step holds it. A line
-/// about what the engine no longer holds carries the number its input came under: a stale answer's,
-/// completion's or event's, a key that matched nothing.
+/// It crosses as one object: `watch`, where it names one, then its diagnostic's tag and fields, flat
+/// beside it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    /// The name of the watch it is about. `None` for a line about a slot, the daemon or its config
+    /// file, and about a watch the engine holds nothing of any more, no run it started either.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchName>,
+    #[serde(flatten)]
+    pub diagnostic: Diagnostic,
+}
+
+/// What a [`Line`] says. Equality is structural so tests can pin the exact variant + fields said.
+///
+/// No field says whose line it is: *the watch* below is the one its line names. A place is said by
+/// its path, read off the slot where the step holds it, and a slot no claim leans on by the number
+/// its event came under.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
-/// a [`WatchRef`]'s, a [`WatchRefusal`]'s, a [`ConfigRefusal`]'s and a [`Failures`]' flat beside
-/// the line's own.
+/// a [`WatchRefusal`]'s, a [`ConfigRefusal`]'s and a [`Failures`]' flat beside its own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
-    /// A `ProbeResponse` whose `(owner, correlation)` is not the read `owner` has in flight: an
-    /// answer that arrives after its read was cancelled or its watch detached, or out of order.
-    StaleProbeResponse { owner: WatchId, correlation: ProbeCorrelation },
+    /// A `ProbeResponse` that answers no read the watch has in flight: one that arrives after its
+    /// read was cancelled, or out of order. After its watch was detached, the line names none.
+    StaleProbeResponse { correlation: ProbeCorrelation },
     /// An `EffectComplete` no run awaits, and how its command ended: the watch awaits no run, or
-    /// the run it awaits did not emit the Effect `correlation` names. A run is awaited until its
-    /// last command ends, so an emission signals a fault, as one command's end delivered twice is.
-    /// The engine counts it for nothing, so this line is the one place its `outcome` is said.
-    EffectCompleteUnawaited {
-        #[serde(flatten)]
-        watch: WatchRef,
-        correlation: CorrelationId,
-        outcome: EffectOutcome,
-    },
-    /// [`Self::EffectCompleteUnawaited`] for a watch the registry no longer holds: a run is kept
-    /// past its watch until its last command ends.
-    EffectCompleteForUnknownWatch {
-        id: WatchId,
-        correlation: CorrelationId,
-        outcome: EffectOutcome,
-    },
+    /// the run it awaits did not emit the Effect `correlation` names; or the watch is gone, with no
+    /// run kept past it, and the line names none. A run is awaited until its last command ends, so
+    /// an emission signals a fault, as one command's end delivered twice is. The engine counts it
+    /// for nothing, so this line is the one place its `outcome` is said.
+    EffectCompleteUnawaited { correlation: CorrelationId, outcome: EffectOutcome },
     /// A burst's walk found nothing at the watch's anchor: the watch looks down its path for what
     /// the name holds now, to hold it, or to wait for it. A walk rooted below the anchor that finds
     /// its root gone narrates nothing: the read goes on at the listing that held it, past a fire as
     /// before one.
-    ProbeVanished {
-        #[serde(flatten)]
-        watch: WatchRef,
-    },
+    ProbeVanished,
     /// A read failed at the watch's anchor, or for want of a resource; `failure` says which. A walk
     /// denied its root below the anchor is an unread directory instead
     /// ([`Self::QuiescenceUnreadable`], [`Self::DiscoveryDenied`]).
-    ProbeFailed {
-        #[serde(flatten)]
-        watch: WatchRef,
-        failure: ProbeFailure,
-    },
+    ProbeFailed { failure: ProbeFailure },
     /// An event at a slot no claim leans on, which the engine cannot route anywhere: a breach, for
     /// a watch let go tells nothing after ([`crate::Watcher::unwatch`]).
     EventOnUnwatchedResource { resource: ResourceId },
@@ -283,52 +264,25 @@ pub enum Diagnostic {
     /// The kernel watch bound at `path` found the entry not as the watch's view holds it — moved
     /// since its read, another object under its name, or nothing there — and names it for the watch's
     /// next read: a bind's finding, not an event.
-    BoundNotAsRead {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-    },
+    BoundNotAsRead { path: LossyPath },
     /// A watch without its anchor could not look at the next name of its path below `prefix`, as
     /// `failure` says, and rests there: the [`Self::WatchParked`] after it says what resumes it.
-    PendingPathLookFailed {
-        #[serde(flatten)]
-        watch: WatchRef,
-        prefix: LossyPath,
-        failure: ProbeFailure,
-    },
+    PendingPathLookFailed { prefix: LossyPath, failure: ProbeFailure },
     /// A watch without its anchor came to rest at `prefix`: `segment`, the next name of its path,
     /// is not there, or holds what the path cannot run through.
-    PendingPathAwaitingSegment {
-        #[serde(flatten)]
-        watch: WatchRef,
-        prefix: LossyPath,
-        segment: CompactString,
-    },
+    PendingPathAwaitingSegment { prefix: LossyPath, segment: CompactString },
     /// A watch without its anchor came to rest at `prefix`: its anchor's own name, `segment`, holds
     /// what no watch is put on, which `kind` names. A regular file or a directory that takes the
     /// name is the anchor's appearance.
-    PendingPathUnwatchable {
-        #[serde(flatten)]
-        watch: WatchRef,
-        prefix: LossyPath,
-        segment: CompactString,
-        kind: UnwatchableKind,
-    },
+    PendingPathUnwatchable { prefix: LossyPath, segment: CompactString, kind: UnwatchableKind },
     /// A watch that waited holds its anchor: `prior` is the word it read while it waited, `pending`
     /// or `parked`, and `witness` what it had seen of its path. A watch that found its anchor before
     /// it came to rest says nothing: its [`Self::WatchAttached`] or [`Self::WatchFired`] is its line.
-    PendingPathMaterialized {
-        #[serde(flatten)]
-        watch: WatchRef,
-        prior: StateLabel,
-        witness: PathWitness,
-    },
+    PendingPathMaterialized { prior: StateLabel, witness: PathWitness },
     /// The commands a removed watch left running, as its [`Self::WatchDetached`] said, have ended:
-    /// nothing of it is left.
-    WatchReaped {
-        #[serde(flatten)]
-        watch: WatchRef,
-    },
+    /// nothing of it is left. Another watch may have its name by now, so where one of them failed
+    /// their [`Self::RunFailed`] is the line right before this one.
+    WatchReaped,
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `prefix` is the directory
     /// it stands on, where a change resumes it; with none, an overflow or its anchor bound anew for
@@ -337,8 +291,6 @@ pub enum Diagnostic {
     /// ([`Self::KernelWatchRefused`]) may have been said long before; a failed lookup and a denied
     /// read are each said by the line before this one.
     WatchParked {
-        #[serde(flatten)]
-        watch: WatchRef,
         prefix: Option<LossyPath>,
         #[serde(flatten)]
         refusal: Option<WatchRefusal>,
@@ -347,43 +299,23 @@ pub enum Diagnostic {
     /// watch, as `failure` says. Said of a claim its watch stood on, as it goes: a held anchor's,
     /// which the watch then waits for, and the directory it stood on, which it then stands above. A
     /// watch whose commands run keeps its anchor to their end.
-    WatchClaimPurged {
-        #[serde(flatten)]
-        watch: WatchRef,
-        claim: ClaimKind,
-        path: LossyPath,
-        failure: WatchFailure,
-    },
+    WatchClaimPurged { claim: ClaimKind, path: LossyPath, failure: WatchFailure },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
     /// { .. }`) disagrees with the kind the watch holds of its anchor. Structurally unreachable (the
     /// engine types each probe request to the watch's kind and the walker's outcome matches by
     /// construction), so an emission signals a walker regression. The engine takes the answer as
     /// one that found nothing at the anchor ([`Self::ProbeVanished`]), and re-derives from disk.
-    AnchorKindMismatch {
-        #[serde(flatten)]
-        watch: WatchRef,
-        prior_kind: ResourceKind,
-        response_kind: ResourceKind,
-    },
+    AnchorKindMismatch { prior_kind: ResourceKind, response_kind: ResourceKind },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
     /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
     /// `event` is what of it the watch asked to hear. Not said under a run the deadline forced, which
     /// absorbs nothing, nor of the anchor's own departure, which has the watch look down its path.
-    EventAbsorbedByRun {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-        event: FsEvent,
-    },
+    EventAbsorbedByRun { path: LossyPath, event: FsEvent },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
     /// region must never become the dedup / Seed baseline — and the next burst re-proves what it
     /// held.
-    QuiescenceCeilingUnreadable {
-        #[serde(flatten)]
-        watch: WatchRef,
-        first_unread: LossyPath,
-    },
+    QuiescenceCeilingUnreadable { first_unread: LossyPath },
     /// A walk of a watch that runs could not read `unread`, a directory it had cause to read, named
     /// once a burst: a dynamic watch goes on without one ([`Self::DiscoveryDenied`]). Before a fire
     /// it is named at the first answer that meets it, and again where it joins anew after a read
@@ -391,11 +323,7 @@ pub enum Diagnostic {
     /// [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is not
     /// read again: it commits nothing, and what its run absorbed, or a forced run left owed, is the
     /// next burst's to read, whose reads name it again.
-    QuiescenceUnreadable {
-        #[serde(flatten)]
-        watch: WatchRef,
-        unread: LossyPath,
-    },
+    QuiescenceUnreadable { unread: LossyPath },
     /// The kernel's event queue dropped records, so the engine reads again what each watch stands
     /// on. Said once an overflow, it is the engine's only "we missed events" signal: more came
     /// between two drains than the queue holds, which the kernel's `max_queued_events` says.
@@ -404,29 +332,18 @@ pub enum Diagnostic {
     /// is how a match entered its dynamic watch's set, `None` for a declared watch: an enumeration
     /// pins cold and an appearance owes its first fire, so the line answers why a match did or did
     /// not run as it came.
-    WatchAttached {
-        #[serde(flatten)]
-        watch: WatchRef,
-        entry: Option<MintEntry>,
-    },
+    WatchAttached { entry: Option<MintEntry> },
     /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` one — the diagnostic
     /// aggregates the pass so a one-watch-many-files burst is one wire event, not N. `forced` is
     /// what last opened the window the burst's deadline cut short, where it forced the run; a forced
     /// conclusion that runs nothing — a view its baseline holds, a fold — says nothing of its
     /// deadline.
-    WatchFired {
-        #[serde(flatten)]
-        watch: WatchRef,
-        count: NonZeroU32,
-        forced: Option<WindowOrigin>,
-    },
+    WatchFired { count: NonZeroU32, forced: Option<WindowOrigin> },
     /// A watch's run ended with `failures.count` of its `commands` failed, the last of them as
     /// `failures.last` says. Said once a run, at its last completion, which need not be a failure's;
     /// a run whose commands all exited Ok says nothing.
     RunFailed {
-        #[serde(flatten)]
-        watch: WatchRef,
         commands: NonZeroU32,
         #[serde(flatten)]
         failures: Failures,
@@ -438,19 +355,12 @@ pub enum Diagnostic {
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
     /// replication is the whole point. Bumps the watch's `absorb_count`.
-    QuiescenceAbsorbed {
-        #[serde(flatten)]
-        watch: WatchRef,
-    },
+    QuiescenceAbsorbed,
     /// An operator `absorb` armed a window on a watch: one line per watch it reached, so a `tail`
     /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes
     /// a one-shot consume-on-first window from a time-boxed persist window. How long the window goes
     /// on is `show`'s to say, as it is asked ([`crate::AbsorbAccount`]).
-    AbsorbArmed {
-        #[serde(flatten)]
-        watch: WatchRef,
-        mode: AbsorbMode,
-    },
+    AbsorbArmed { mode: AbsorbMode },
     /// A watch was removed from the engine; `reason` demuxes the origin. Emitted once per removal —
     /// the operator-facing lifecycle signal that complements [`Self::WatchAttached`] /
     /// [`Self::WatchRebound`].
@@ -459,8 +369,6 @@ pub enum Diagnostic {
     /// and it says no `WatchDetached`. A replace is a detach and an attach, its `WatchDetached`
     /// saying [`DetachReason::Replaced`].
     WatchDetached {
-        #[serde(flatten)]
-        watch: WatchRef,
         reason: DetachReason,
         /// How many of its commands are still out, where its removal keeps their run:
         /// [`Self::WatchReaped`] says their end. `None` where nothing of it is kept.
@@ -472,37 +380,21 @@ pub enum Diagnostic {
     /// A dynamic watch's rebind reaches each of its matches at once and makes one line, naming the
     /// dynamic watch: a count of the matches it reached would repeat its set's size at that instant,
     /// and a line a match would be noise at fan-out.
-    WatchRebound {
-        #[serde(flatten)]
-        watch: WatchRef,
-    },
+    WatchRebound,
     /// A pass of the dynamic watch matched a terminus no watch is put on, which `kind` names, and
     /// minted nothing there. Once a dynamic watch's lifetime: later unsupported matches under it
     /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
     /// or a directory that takes the name mints.
-    DiscoveryUnsupportedAnchorKind {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-        kind: UnwatchableKind,
-    },
+    DiscoveryUnsupportedAnchorKind { path: LossyPath, kind: UnwatchableKind },
     /// The dynamic watch's matches grew past the warning threshold to `count`: the pattern is
     /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
     /// Once a dynamic watch's lifetime.
-    DiscoveryFanoutThreshold {
-        #[serde(flatten)]
-        watch: WatchRef,
-        count: usize,
-    },
+    DiscoveryFanoutThreshold { count: usize },
     /// A burst of the dynamic watch ended without the directory at `path`, which its walks had cause
     /// to read and could not, though it asked until its ceiling: its matches there are unknown until
     /// the directory can be read, and those it minted beneath it stand as they are. One a burst and
     /// directory.
-    DiscoveryDenied {
-        #[serde(flatten)]
-        watch: WatchRef,
-        path: LossyPath,
-    },
+    DiscoveryDenied { path: LossyPath },
     /// A reload refused the config file, and this is one of its mistakes: each is a line, in the
     /// file's order. The daemon runs on the config it holds.
     ConfigRefused(ConfigRefusal),
@@ -510,52 +402,10 @@ pub enum Diagnostic {
     ConfigTaken { via: ReloadTrigger },
 }
 
-impl Diagnostic {
-    /// The watch it is about: `None` for a line about a slot, the daemon or its config file, and
-    /// for one keyed by what the engine no longer holds.
-    #[must_use]
-    pub const fn watch(&self) -> Option<&WatchRef> {
-        match self {
-            Self::EffectCompleteUnawaited { watch, .. }
-            | Self::ProbeVanished { watch }
-            | Self::ProbeFailed { watch, .. }
-            | Self::BoundNotAsRead { watch, .. }
-            | Self::PendingPathLookFailed { watch, .. }
-            | Self::PendingPathAwaitingSegment { watch, .. }
-            | Self::PendingPathUnwatchable { watch, .. }
-            | Self::PendingPathMaterialized { watch, .. }
-            | Self::WatchReaped { watch }
-            | Self::WatchParked { watch, .. }
-            | Self::WatchClaimPurged { watch, .. }
-            | Self::AnchorKindMismatch { watch, .. }
-            | Self::EventAbsorbedByRun { watch, .. }
-            | Self::QuiescenceCeilingUnreadable { watch, .. }
-            | Self::QuiescenceUnreadable { watch, .. }
-            | Self::WatchAttached { watch, .. }
-            | Self::WatchFired { watch, .. }
-            | Self::RunFailed { watch, .. }
-            | Self::QuiescenceAbsorbed { watch }
-            | Self::AbsorbArmed { watch, .. }
-            | Self::WatchDetached { watch, .. }
-            | Self::WatchRebound { watch }
-            | Self::DiscoveryUnsupportedAnchorKind { watch, .. }
-            | Self::DiscoveryFanoutThreshold { watch, .. }
-            | Self::DiscoveryDenied { watch, .. } => Some(watch),
-            Self::StaleProbeResponse { .. }
-            | Self::EffectCompleteForUnknownWatch { .. }
-            | Self::EventOnUnwatchedResource { .. }
-            | Self::KernelWatchRefused { .. }
-            | Self::SensorOverflow
-            | Self::ConfigRefused(_)
-            | Self::ConfigTaken { .. } => None,
-        }
-    }
-}
-
 /// Gives `$name` its tags, a row a variant.
 ///
 /// Writes `$tag`, the tags' enum, a variant a row, with its words by [`crate::words!`]; and `tag`,
-/// a line's own. A variant with no row does not compile.
+/// a diagnostic's own. A variant with no row does not compile.
 macro_rules! tags {
     ($(#[$meta:meta])* $name:ident => $tag:ident { $($variant:ident: $word:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -585,7 +435,6 @@ tags!(
     Diagnostic => DiagnosticTag {
         StaleProbeResponse: "stale_probe_response",
         EffectCompleteUnawaited: "effect_complete_unawaited",
-        EffectCompleteForUnknownWatch: "effect_complete_for_unknown_watch",
         ProbeVanished: "probe_vanished",
         ProbeFailed: "probe_failed",
         EventOnUnwatchedResource: "event_on_unwatched_resource",

@@ -30,7 +30,7 @@ pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 use path::Prefix;
 use specter_core::{
     ClassSet, Diff, MintEntry, PathWitness, ResourceId, ResourceKind, ScanConfig, WatchId,
-    WatchName, WatchParameters, WatchRef, WatchRequest, WatchTarget,
+    WatchName, WatchParameters, WatchRequest, WatchTarget,
 };
 use state::{ActiveBurst, AnchorState, MintSpec, MintState, PendingPath, Reaction, SpawnState};
 use std::path::Path;
@@ -196,33 +196,15 @@ impl Watch {
         }
     }
 
-    /// Who a line about this watch is about, under its number `id`.
-    #[must_use]
-    pub(crate) fn reference(&self, id: WatchId) -> WatchRef {
-        self.seat.reference(id, &self.origin)
-    }
-
-    /// What is kept of the watch as it leaves under its number `id`: the run it awaits
-    /// ([`HeldAnchor::into_run`]), at its anchor and as the kind it holds of it, said as the watch
-    /// was. Nothing where it awaits none.
-    fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
-        let Self { seat: Seat { name, anchor, .. }, origin, state } = self;
+    /// What is kept of the watch as it leaves: the run it awaits ([`HeldAnchor::into_run`]), under
+    /// its name, at its anchor and as the kind it holds of it. Nothing where it awaits none.
+    fn into_orphan_run(self) -> Option<OrphanRun> {
+        let Self { seat: Seat { name, anchor, .. }, state, .. } = self;
         let AnchorState::Held(held) = state.anchor else {
             return None;
         };
         let kind = held.kind();
-        let run = held.into_run()?;
-        // Its name moved, where a line's reference clones it ([`Seat::reference`]).
-        let watch = WatchRef { name, id, minted_by: origin.minted_by() };
-        Some(OrphanRun { watch, anchor, kind, run })
-    }
-}
-
-impl Seat {
-    /// Who a line about its watch is about, under the watch's number `id`: one a dynamic watch
-    /// minted, where `origin` says so.
-    fn reference(&self, id: WatchId, origin: &WatchOrigin) -> WatchRef {
-        WatchRef { name: self.name.clone(), id, minted_by: origin.minted_by() }
+        Some(OrphanRun { name, anchor, kind, run: held.into_run()? })
     }
 }
 

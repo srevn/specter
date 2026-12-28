@@ -5,10 +5,10 @@
 use crate::Engine;
 use crate::step::{Moment, Step};
 use crate::tree::Resource;
-use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, WatchState};
+use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, RunEnd, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
-    Diagnostic, EffectCompletion, FsEvent, ProbeResponse, ResourceId, WatchId, WatchSet,
+    Diagnostic, EffectCompletion, FsEvent, Line, ProbeResponse, ResourceId, WatchId, WatchSet,
     WatcherEvent,
 };
 use std::time::Duration;
@@ -91,7 +91,10 @@ impl Engine {
     /// are told, and a slot whose own departure leaves it unclaimed is named no more in its drain.
     fn on_fs_event(&mut self, resource: ResourceId, event: FsEvent, step: &mut Step) {
         if !self.tree.get(resource).is_some_and(Resource::is_claimed) {
-            step.say(Diagnostic::EventOnUnwatchedResource { resource });
+            step.say(Line {
+                watch: None,
+                diagnostic: Diagnostic::EventOnUnwatchedResource { resource },
+            });
             return;
         }
         match event {
@@ -102,21 +105,21 @@ impl Engine {
 
     /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]),
     /// and do what of it bears on another watch: a dynamic watch's matches ([`Self::mint_matches`],
-    /// [`Self::reconcile_matches`]), or a run ([`Self::fire`]). One that echoes no walk in flight —
-    /// its owner gone, its walk cancelled or sent again — changes nothing and says
-    /// [`Diagnostic::StaleProbeResponse`].
+    /// [`Self::reconcile_matches`]), or a run ([`Self::fire`]). One whose watch is gone changes
+    /// nothing, and is said of none ([`Diagnostic::StaleProbeResponse`]).
     fn on_probe_response(&mut self, response: ProbeResponse, step: &mut Step) {
         let ProbeResponse { owner: id, correlation, outcome } = response;
         match self.lend(id, step, |state, turn| state.on_answer(correlation, outcome, turn)) {
-            Some(AnswerVerdict::Taken) => {}
+            Some(AnswerVerdict::Done) => {}
             Some(AnswerVerdict::OwesMints(matches)) => {
                 self.mint_matches(id, &matches, step);
             }
             Some(AnswerVerdict::OwesPass(matches)) => self.reconcile_matches(id, matches, step),
             Some(AnswerVerdict::OwesRun(reason)) => self.fire(id, &reason, step),
-            Some(AnswerVerdict::Stale) | None => {
-                step.say(Diagnostic::StaleProbeResponse { owner: id, correlation });
-            }
+            None => step.say(Line {
+                watch: None,
+                diagnostic: Diagnostic::StaleProbeResponse { correlation },
+            }),
         }
     }
 
@@ -141,10 +144,10 @@ impl Engine {
     /// watch, where one is ([`crate::watch::Watches::note_orphan_completion`]).
     ///
     /// A run kept past its watch has no baseline, so what a failed command was handed joins nothing.
-    /// Its last completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and
-    /// that nothing of the watch is left ([`Diagnostic::WatchReaped`]), and drops what it held. A
-    /// completion neither a watch nor a kept run awaits is said by its number alone
-    /// ([`Diagnostic::EffectCompleteForUnknownWatch`]).
+    /// Its last completion says, under its watch's name, a failure ([`Diagnostic::RunFailed`]) and
+    /// then that nothing of the watch is left ([`Diagnostic::WatchReaped`]), and drops what it held.
+    /// A completion neither a watch nor a kept run awaits is said of none
+    /// ([`Diagnostic::EffectCompleteUnawaited`]).
     fn on_effect_complete(&mut self, completion: EffectCompletion, step: &mut Step) {
         let EffectCompletion { watch: id, correlation, outcome } = completion;
         if self
@@ -155,20 +158,20 @@ impl Engine {
         }
         match self.watches.note_orphan_completion(&mut self.tree, id, correlation, outcome) {
             OrphanVerdict::Decremented => {}
-            OrphanVerdict::Ended(watch, end) => {
-                if let Some(failures) = end.failures {
-                    step.say(Diagnostic::RunFailed {
-                        watch: watch.clone(),
-                        commands: end.commands,
-                        failures,
+            OrphanVerdict::Ended(name, RunEnd { commands, failures }) => {
+                if let Some(failures) = failures {
+                    step.say(Line {
+                        watch: Some(name.clone()),
+                        diagnostic: Diagnostic::RunFailed { commands, failures },
                     });
                 }
-                step.say(Diagnostic::WatchReaped { watch });
+                step.say(Line { watch: Some(name), diagnostic: Diagnostic::WatchReaped });
                 step.hold_dropped = true;
             }
-            OrphanVerdict::Unawaited => {
-                step.say(Diagnostic::EffectCompleteForUnknownWatch { id, correlation, outcome });
-            }
+            OrphanVerdict::Unawaited => step.say(Line {
+                watch: None,
+                diagnostic: Diagnostic::EffectCompleteUnawaited { correlation, outcome },
+            }),
         }
     }
 
@@ -198,7 +201,7 @@ impl Engine {
             self.lend(watch, step, WatchState::on_overflow);
         }
 
-        step.say(Diagnostic::SensorOverflow);
+        step.say(Line { watch: None, diagnostic: Diagnostic::SensorOverflow });
     }
 
     /// Dispatch a [`Input::ArmAbsorb`]: each watch `watch` runs on, in the order of
@@ -232,7 +235,7 @@ mod tests {
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-        FsEvent, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
+        FsEvent, Line, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
         ResourceId, StateLabel, WatchId, WatchRequest, WatcherEvent,
     };
     use std::time::{Duration, Instant};
@@ -254,7 +257,8 @@ mod tests {
             let out =
                 harness.step(Input::WatcherEvents(vec![WatcherEvent::Fs { resource, event }]));
 
-            assert_eq!(out.diagnostics[..], [Diagnostic::EventOnUnwatchedResource { resource }]);
+            let diagnostic = Diagnostic::EventOnUnwatchedResource { resource };
+            assert_eq!(out.lines[..], [Line { watch: None, diagnostic }]);
             assert_eq!(harness.watch("w").label(), StateLabel::Parked, "and moves nothing");
         }
     }

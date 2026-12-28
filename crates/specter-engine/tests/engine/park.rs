@@ -8,6 +8,7 @@ use specter_core::{
     ClassSet, Diagnostic, EffectOutcome, PathWitness, ProbeFailure, ProbeOutcome, StateAccount,
     StateLabel, WatchFailure, WatchRefusal, WatchRequest,
 };
+use specter_core::{Line, testkit::line};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 
 /// The fixtures' watch `name` on `anchor`, hearing its files' content.
@@ -49,11 +50,14 @@ fn a_read_denied_at_its_anchor_rests_the_watch_on_the_denial() {
         assert!(denied.probe_ops.is_empty(), "{:?}", denied.probe_ops);
         assert!(
             matches!(
-                denied.diagnostics[..],
-                [Diagnostic::ProbeFailed { .. }, Diagnostic::WatchParked { refusal: None, .. }]
+                denied.lines[..],
+                [
+                    Line { diagnostic: Diagnostic::ProbeFailed { .. }, .. },
+                    Line { diagnostic: Diagnostic::WatchParked { refusal: None, .. }, .. },
+                ]
             ),
             "{:?}",
-            denied.diagnostics
+            denied.lines
         );
     }
 }
@@ -80,7 +84,7 @@ fn a_parked_watch_resumes_where_it_stands_and_not_at_its_own_anchor() {
     assert_eq!(watched, Some(ClassSet::STRUCTURE), "narrowed to R's claim above its anchor");
 
     let within = harness.edit(|disk| disk.create("/var/log/new"));
-    assert!(within.diagnostics.is_empty(), "{:?}", within.diagnostics);
+    assert!(within.lines.is_empty(), "{:?}", within.lines);
     assert_eq!(harness.watch("P").state(harness.now()), parked);
 
     let found = harness.edit(|disk| disk.create("/var/beside"));
@@ -158,7 +162,7 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
     let overflowed = harness.overflow();
 
     assert_eq!(harness.watcher().asks()[asked..], ["/", "/watch"]);
-    assert_eq!(said(&overflowed), [""; 0], "{:?}", overflowed.diagnostics);
+    assert_eq!(said(&overflowed), [""; 0], "{:?}", overflowed.lines);
     assert_eq!(harness.watch("A").state(harness.now()), parked);
 }
 
@@ -169,16 +173,15 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
 fn a_kernel_watch_refused_after_a_denied_read_is_said() {
     let mut harness = Harness::new(["/var/log/"]);
     harness.attach(request("P", "/var/log"));
-    let (watch, prefix) = (harness.watch("P").reference(), Some(path("/var")));
-    let denial = ProbeFailure::Denied { errno: 13 };
+    let (prefix, denial) = (Some(path("/var")), ProbeFailure::Denied { errno: 13 });
 
     let denied = harness.answer("P", ProbeOutcome::Failed(denial));
 
     let lines = [
-        Diagnostic::ProbeFailed { watch: watch.clone(), failure: denial },
-        Diagnostic::WatchParked { watch: watch.clone(), prefix: prefix.clone(), refusal: None },
+        line("P", Diagnostic::ProbeFailed { failure: denial }),
+        line("P", Diagnostic::WatchParked { prefix: prefix.clone(), refusal: None }),
     ];
-    assert_eq!(denied.diagnostics[..], lines);
+    assert_eq!(denied.lines[..], lines);
     let failure = WatchFailure::Unwatchable { errno: 13 };
     harness.watcher_mut().refuse("/var/log", failure);
     let asked = harness.watcher().asks().len();
@@ -188,10 +191,13 @@ fn a_kernel_watch_refused_after_a_denied_read_is_said() {
     assert_eq!(harness.watcher().asks()[asked..], ["/var/log"], "asked for, and refused");
     let refusal = WatchRefusal { path: path("/var/log"), failure };
     let lines = [
-        Diagnostic::KernelWatchRefused { path: path("/var/log"), failure },
-        Diagnostic::WatchParked { watch, prefix, refusal: Some(refusal) },
+        Line {
+            watch: None,
+            diagnostic: Diagnostic::KernelWatchRefused { path: path("/var/log"), failure },
+        },
+        line("P", Diagnostic::WatchParked { prefix, refusal: Some(refusal) }),
     ];
-    assert_eq!(beside.diagnostics[..], lines);
+    assert_eq!(beside.lines[..], lines);
     let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked, "it stands where it stood");
 }
@@ -236,8 +242,8 @@ fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let retry = harness.answer("P", pressure.clone());
 
     let failure = ProbeFailure::Pressure { errno: 24 };
-    let failed = Diagnostic::ProbeFailed { watch: harness.watch("P").reference(), failure };
-    assert!(retry.diagnostics.contains(&failed), "{:?}", retry.diagnostics);
+    let failed = line("P", Diagnostic::ProbeFailed { failure });
+    assert!(retry.lines.contains(&failed), "{:?}", retry.lines);
     assert_eq!(harness.watch("P").label(), StateLabel::Batching, "another window");
     while harness.watch("P").label() != StateLabel::Idle {
         harness.advance_to_read("P");

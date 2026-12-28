@@ -585,10 +585,6 @@ fn tail_json_output_round_trips_via_serde() {
         "WatchFired line names its watch: {line}",
     );
     assert!(
-        value.get("id").and_then(serde_json::Value::as_u64).is_some(),
-        "WatchFired line carries a numeric id: {line}",
-    );
-    assert!(
         value.get("count").and_then(serde_json::Value::as_u64).is_some(),
         "WatchFired line carries a numeric count: {line}",
     );

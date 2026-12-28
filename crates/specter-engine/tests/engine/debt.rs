@@ -3,6 +3,7 @@
 //! burst's read, never a poll: giving up is to stop reading.
 
 use super::{chains, path, reads_whole, request, unreadable};
+use specter_core::testkit::line;
 use specter_core::{
     Diagnostic, LossyPath, ProbeFailure, ProbeOutcome, ScopeAccount, StateAccount, StateLabel,
     WindowAccount, WindowTrigger,
@@ -41,17 +42,9 @@ fn abandoned() -> (Harness, StepOutput) {
 #[test]
 fn what_an_abandoned_burst_left_owed_rides_the_next_bursts_read_and_runs() {
     let (mut harness, abandon) = abandoned();
-    let watch = harness.watch("test").id();
     let locked = LossyPath::from(Path::new("/src/locked"));
-    assert!(
-        abandon.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::QuiescenceCeilingUnreadable { watch: reference, first_unread }
-                if reference.id == watch && *first_unread == locked
-        )),
-        "the abandon names the directory: {:?}",
-        abandon.diagnostics,
-    );
+    let named = line("test", Diagnostic::QuiescenceCeilingUnreadable { first_unread: locked });
+    assert!(abandon.lines.contains(&named), "the abandon names the directory: {:?}", abandon.lines);
     let test = harness.watch("test");
     assert_eq!(test.label(), StateLabel::Idle, "the abandon finishes the burst");
     let Some(TreeSnapshot::Dir(view)) = test.view() else { panic!("a listing: {:?}", test.view()) };
@@ -115,11 +108,9 @@ fn a_burst_that_gives_up_names_the_first_unread_directory_in_path_order() {
 
         let last = harness.read("test");
 
-        let line = Diagnostic::QuiescenceCeilingUnreadable {
-            watch: harness.watch("test").reference(),
-            first_unread: LossyPath::from(Path::new("/src/x")),
-        };
-        assert!(last.diagnostics.contains(&line), "written {written}: {:?}", last.diagnostics);
+        let first_unread = LossyPath::from(Path::new("/src/x"));
+        let named = line("test", Diagnostic::QuiescenceCeilingUnreadable { first_unread });
+        assert!(last.lines.contains(&named), "written {written}: {:?}", last.lines);
     }
 }
 

@@ -47,7 +47,7 @@ fn bursts_due_at_one_instant_are_taken_by_one_step() {
 
     harness.delay(Duration::from_millis(rest - 1));
     let early = harness.step(Input::Due);
-    assert!(early.probe_ops.is_empty() && early.diagnostics.is_empty(), "{early:?}");
+    assert!(early.probe_ops.is_empty() && early.lines.is_empty(), "{early:?}");
     harness.delay(Duration::from_millis(1));
     harness.step(Input::Due);
 

@@ -6,11 +6,11 @@ use crate::step::{ProbeOp, Step};
 use crate::tree::{ClaimKey, Resource, Tree};
 use crate::watch::read::walk;
 use crate::watch::state::{HeldAnchor, PathScope, Walk};
-use crate::watch::{Seat, Watch, WatchOrigin, WatchState};
+use crate::watch::{Seat, Watch, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, Diagnostic, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId, ResourceKind,
-    SettleSpec, SubtreeWalk, WatchId, WatchRef, listing_at,
+    ClassSet, Diagnostic, Line, ProbeCorrelation, ProbeRead, ProbeRequest, ResourceId,
+    ResourceKind, SettleSpec, SubtreeWalk, WatchId, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -19,14 +19,14 @@ use std::time::{Instant, SystemTime};
 /// What a step lends the watch whose turn it is, beside its state: what of the watch no turn moves,
 /// and what the watch may read and ask of the step.
 ///
-/// Its parts are this file's own, and each verb that claims, reads or says speaks under the turn's
-/// own number: an act names no claim, no read and no line but its own watch's. A slot is no watch's
-/// own: one is made for a claim to stand on, and goes where nothing holds it.
+/// Its parts are this file's own, and each verb that claims, reads or says speaks for the turn's
+/// own watch, by its number, and to the operator by its name: an act names no claim, no read and no
+/// line but its own watch's. A slot is no watch's own: one is made for a claim to stand on, and goes
+/// where nothing holds it.
 #[derive(Debug)]
 pub(crate) struct Turn<'s> {
     id: WatchId,
     seat: &'s Seat,
-    origin: &'s WatchOrigin,
     /// What the watch's bursts are timed by ([`crate::watch::Watches::settle_spec`]).
     spec: SettleSpec,
     tree: &'s mut Tree,
@@ -47,10 +47,9 @@ impl Engine {
         write: impl FnOnce(&mut WatchState, &mut Turn<'_>) -> R,
     ) -> Option<R> {
         let Self { tree, watches, correlations, .. } = self;
-        watches.lend(id, |Watch { seat, origin, state }, spec| {
+        watches.lend(id, |Watch { seat, state, .. }, spec| {
             let held = state.holds_ancestors_as();
-            let written =
-                write(state, &mut Turn { id, seat, origin, spec, tree, correlations, step });
+            let written = write(state, &mut Turn { id, seat, spec, tree, correlations, step });
             step.hold_dropped |= held.is_some() && state.holds_ancestors_as() != held;
             written
         })
@@ -88,15 +87,9 @@ impl<'s> Turn<'s> {
         self.spec
     }
 
-    /// Who a line about the watch is about.
-    #[must_use]
-    pub(super) fn reference(&self) -> WatchRef {
-        self.seat.reference(self.id, self.origin)
-    }
-
-    /// The step says `line`, after those it has said.
-    pub(super) fn say(&mut self, line: Diagnostic) {
-        self.step.say(line);
+    /// The step says `diagnostic` of the watch, after the lines it has said.
+    pub(super) fn say(&mut self, diagnostic: Diagnostic) {
+        self.step.say(Line { watch: Some(self.seat.name.clone()), diagnostic });
     }
 
     /// The slots, to be read: a claim of the watch is moved, and a slot made and reaped with it, by

@@ -4,7 +4,7 @@
 use crate::Engine;
 use crate::step::Step;
 use smallvec::SmallVec;
-use specter_core::{DetachReason, Diagnostic, WatchId, WatchSet};
+use specter_core::{DetachReason, Diagnostic, Line, WatchId, WatchSet};
 
 impl Engine {
     /// Bring the watches requests made to `wanted`: what is held and is not wanted as it sits leaves,
@@ -35,8 +35,11 @@ impl Engine {
                 // only a dynamic watch's matches: what still holds the name sits as asked, and runs
                 // what the request says.
                 Some(id) => {
-                    if let Some(watch) = self.watches.rebind(id, &request.parameters) {
-                        step.say(Diagnostic::WatchRebound { watch: watch.reference(id) });
+                    if self.watches.rebind(id, &request.parameters) {
+                        step.say(Line {
+                            watch: Some(request.name.clone()),
+                            diagnostic: Diagnostic::WatchRebound,
+                        });
                     }
                 }
                 None => self.attach(request, step),

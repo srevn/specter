@@ -5,7 +5,7 @@
 
 use super::EngineDriver;
 use crate::loader::{Loader, RefusedFile};
-use specter_core::{Diagnostic, ReloadTrigger};
+use specter_core::{Diagnostic, Line, ReloadTrigger};
 use specter_engine::{Input, Moment};
 use specter_sensor::{FsWatcher, Prober};
 
@@ -39,9 +39,15 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         let new_config = match Loader::read(self.loader.path()) {
             Ok(config) => config,
             Err(file) => {
-                let lines: Vec<_> =
-                    file.refusals.iter().cloned().map(Diagnostic::ConfigRefused).collect();
-                self.forward_diagnostics(&lines, now.wall);
+                let lines: Vec<_> = file
+                    .refusals
+                    .iter()
+                    .map(|refusal| Line {
+                        watch: None,
+                        diagnostic: Diagnostic::ConfigRefused(refusal.clone()),
+                    })
+                    .collect();
+                self.forward_lines(&lines, now.wall);
                 return Err(ReloadRefusal::Config(self.loader.refuse(file, now.wall)));
             }
         };
@@ -50,7 +56,10 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         self.log_handle.take(&new_config.log);
         self.loader.take(new_config, trigger, now.wall);
         // Before the watches are stepped: it stands over the lines of what the file moves.
-        self.forward_diagnostics(&[Diagnostic::ConfigTaken { via: trigger }], now.wall);
+        self.forward_lines(
+            &[Line { watch: None, diagnostic: Diagnostic::ConfigTaken { via: trigger } }],
+            now.wall,
+        );
 
         self.step_watches(now);
         match trigger {

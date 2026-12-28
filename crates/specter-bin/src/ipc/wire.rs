@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use specter_core::{Diagnostic, WatchFailure};
+use specter_core::{Diagnostic, Line, WatchFailure};
 use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -42,11 +42,11 @@ use super::framing::InfallibleSerialize;
 ///
 /// # Shared allocation
 ///
-/// The inner storage is `Arc<str>`. The fan-out path
-/// ([`crate::driver::EngineDriver::forward_diagnostics`]) builds a single `WireTime` per
-/// `StepOutput`, and every [`WireLine`] it makes holds a clone: a refcount bump instead of a
-/// re-format. The `Display` consumer (status / list / show / tail human renderers) writes the inner
-/// `&str` verbatim, so the only consumer outside the JSON wire path is also zero-alloc.
+/// The inner storage is `Arc<str>`. The fan-out path ([`crate::driver::EngineDriver::forward_lines`])
+/// builds a single `WireTime` per `StepOutput`, and every [`WireLine`] it makes holds a clone: a
+/// refcount bump instead of a re-format. The `Display` consumer (status / list / show / tail human
+/// renderers) writes the inner `&str` verbatim, so the only consumer outside the JSON wire path is
+/// also zero-alloc.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WireTime(Arc<str>);
 
@@ -121,7 +121,8 @@ const MISSED: &str = "_missed";
 ///
 /// The daemon makes one with [`Self::new`], at the level [`level`] judges its diagnostic, or with
 /// [`Self::missed`]; a line read back keeps the level it was written at. It is written `at`, then
-/// `level`, then its body flat beside them: the human line's columns, time, level, tag and fields.
+/// `level`, then its body flat beside them: `watch`, where the line names one, then `diag`, its tag,
+/// and the tag's fields.
 #[derive(Debug, Serialize)]
 pub(crate) struct WireLine<'a> {
     /// The time of its step, or of its reload, by the wall clock: every line of one shares it.
@@ -132,9 +133,9 @@ pub(crate) struct WireLine<'a> {
 }
 
 impl<'a> WireLine<'a> {
-    /// The line `diagnostic` makes at `at`, at the level it is judged.
-    pub(crate) const fn new(at: WireTime, diagnostic: &'a Diagnostic) -> Self {
-        Self { at, level: level(diagnostic), body: LineBody::Diagnostic(Cow::Borrowed(diagnostic)) }
+    /// `line`, said at `at`, at the level it is judged.
+    pub(crate) const fn new(at: WireTime, line: &'a Line) -> Self {
+        Self { at, level: level(&line.diagnostic), body: LineBody::Said(Cow::Borrowed(line)) }
     }
 
     /// The marker for the `count` lines a slow reader lost since `since`, the first one's time: a
@@ -171,7 +172,7 @@ impl FromStr for WireLine<'static> {
 
         /// A line whose body reads as a `B`, flat beside its time and its level, as it is written.
         #[derive(Deserialize)]
-        struct Line<B> {
+        struct Envelope<B> {
             at: WireTime,
             level: WireLevel,
             #[serde(flatten)]
@@ -189,11 +190,11 @@ impl FromStr for WireLine<'static> {
         // struct, would say no place for its error.
         let Tag { tag } = serde_json::from_str(text)?;
         if tag == MISSED {
-            let Line { at, level, body: Missed { count } } = serde_json::from_str(text)?;
+            let Envelope { at, level, body: Missed { count } } = serde_json::from_str(text)?;
             Ok(Self { at, level, body: LineBody::Missed { count } })
         } else {
-            let Line { at, level, body } = serde_json::from_str(text)?;
-            Ok(Self { at, level, body: LineBody::Diagnostic(Cow::Owned(body)) })
+            let Envelope { at, level, body } = serde_json::from_str(text)?;
+            Ok(Self { at, level, body: LineBody::Said(Cow::Owned(body)) })
         }
     }
 }
@@ -203,21 +204,21 @@ impl FromStr for WireLine<'static> {
 /// a `collect_str` of a `Display` that fails only where its writer does (`serde_json` panics where
 /// a `Display` fails and its writer did not); every variant written under a tag is a struct, a
 /// newtype of one or a unit, the payloads a tag goes beside. Every shape a line takes is a pinned
-/// row, which `a_diagnostic_crosses_the_wire_as_its_line` and
-/// `the_marker_crosses_the_wire_as_its_line` write through [`crate::ipc::framing::encode_line`].
+/// row, which `a_line_crosses_the_wire_as_its_row` and `the_marker_crosses_the_wire_as_its_row` write
+/// through [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireLine<'_> {}
 
-/// What a line says: the stream's count of the lines a slow reader lost, or a diagnostic, lent by
-/// the daemon that says it and owned by a client that read it.
+/// What stands beside a line's time and level: the stream's count of the lines a slow reader lost,
+/// or what the daemon said, lent by the daemon that says it and owned by a client that read it.
 #[derive(Debug, Serialize)]
 #[serde(tag = "diag")]
 pub(crate) enum LineBody<'a> {
     // `MISSED`, spelled again: serde takes a literal alone.
     #[serde(rename = "_missed")]
     Missed { count: u32 },
-    // Its own derive writes its tag under `diag`.
+    // Its diagnostic's own derive writes its tag under `diag`.
     #[serde(untagged)]
-    Diagnostic(Cow<'a, Diagnostic>),
+    Said(Cow<'a, Line>),
 }
 
 impl LineBody<'_> {
@@ -225,15 +226,15 @@ impl LineBody<'_> {
     pub(crate) fn tag(&self) -> &'static str {
         match self {
             Self::Missed { .. } => MISSED,
-            Self::Diagnostic(diagnostic) => diagnostic.tag().as_str(),
+            Self::Said(line) => line.diagnostic.tag().as_str(),
         }
     }
 
-    /// The diagnostic it says, if it says one.
-    pub(crate) fn diagnostic(&self) -> Option<&Diagnostic> {
+    /// The line the daemon said; `None` for the marker.
+    pub(crate) fn line(&self) -> Option<&Line> {
         match self {
             Self::Missed { .. } => None,
-            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            Self::Said(line) => Some(line),
         }
     }
 }
@@ -272,8 +273,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         // in which a command failed, an overflow, a race the daemon recovered from, a completion or
         // an event that fits nothing the engine holds.
         Diagnostic::EffectCompleteUnawaited { .. }
-        | Diagnostic::EffectCompleteForUnknownWatch { .. }
-        | Diagnostic::ProbeVanished { .. }
+        | Diagnostic::ProbeVanished
         | Diagnostic::ProbeFailed { .. }
         | Diagnostic::EventOnUnwatchedResource { .. }
         | Diagnostic::KernelWatchRefused { failure: WatchFailure::Unwatchable { .. }, .. }
@@ -293,13 +293,13 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted;
         // and a config file taken.
         Diagnostic::PendingPathMaterialized { .. }
-        | Diagnostic::WatchReaped { .. }
-        | Diagnostic::WatchAttached { entry: None, .. }
+        | Diagnostic::WatchReaped
+        | Diagnostic::WatchAttached { entry: None }
         | Diagnostic::WatchFired { .. }
-        | Diagnostic::QuiescenceAbsorbed { .. }
+        | Diagnostic::QuiescenceAbsorbed
         | Diagnostic::AbsorbArmed { .. }
         | Diagnostic::WatchDetached { .. }
-        | Diagnostic::WatchRebound { .. }
+        | Diagnostic::WatchRebound
         | Diagnostic::ConfigTaken { .. } => WireLevel::Info,
 
         // What a reader of the daemon's own steps wants: a stale probe answer is a supersede the
@@ -309,7 +309,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::KernelWatchRefused { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
-        | Diagnostic::WatchAttached { entry: Some(_), .. } => WireLevel::Debug,
+        | Diagnostic::WatchAttached { entry: Some(_) } => WireLevel::Debug,
 
         // One an event that a running command's run absorbs.
         Diagnostic::EventAbsorbedByRun { .. } => WireLevel::Trace,
@@ -383,57 +383,58 @@ mod tests {
         assert_eq!(again, bytes, "round-trip preserves wire bytes");
     }
 
-    /// Each diagnostic crosses the wire as the line the table spells for it, each field under its
-    /// own key, in the bytes the fan-out frames: no shape a line takes fails to serialize.
+    /// Each line crosses the wire as its row spells it, each field under its own key, in the bytes
+    /// the fan-out frames: no shape a line takes fails to serialize.
     #[test]
-    fn a_diagnostic_crosses_the_wire_as_its_line() {
+    fn a_line_crosses_the_wire_as_its_row() {
         let at = WireTime::from(UNIX_EPOCH);
-        for (diagnostic, line, _) in diagnostic_lines() {
-            let bytes = encode_line(&WireLine::new(at.clone(), &diagnostic));
+        for (line, row, _) in diagnostic_lines() {
+            let bytes = encode_line(&WireLine::new(at.clone(), &line));
             let written: Value = serde_json::from_slice(&bytes).expect("a line is JSON");
-            assert_eq!(written, line, "{diagnostic:?}");
+            assert_eq!(written, row, "{line:?}");
         }
     }
 
-    /// A line names a watch, under `watch`, exactly where its diagnostic is about one
-    /// ([`specter_core::Diagnostic::watch`]), and that watch's name: no variant that carries a watch
-    /// answers that it is about none.
+    /// The stream's marker crosses the wire as the row [`missed_line`] spells for it, its level among
+    /// its fields, written from its count in the bytes the fan-out frames.
     #[test]
-    fn a_line_names_the_watch_its_diagnostic_is_about() {
-        for (diagnostic, line, _) in diagnostic_lines() {
-            assert_eq!(
-                line.get("watch").and_then(Value::as_str),
-                diagnostic.watch().map(|watch| &*watch.name),
-                "{diagnostic:?}",
-            );
-        }
-    }
-
-    /// The stream's marker crosses the wire as the line [`missed_line`] spells for it, its level
-    /// among its fields, written from its count in the bytes the fan-out frames.
-    #[test]
-    fn the_marker_crosses_the_wire_as_its_line() {
-        let (count, line, _) = missed_line();
+    fn the_marker_crosses_the_wire_as_its_row() {
+        let (count, row, _) = missed_line();
         let bytes = encode_line(&WireLine::missed(WireTime::from(UNIX_EPOCH), count));
         let written: Value = serde_json::from_slice(&bytes).expect("a line is JSON");
-        assert_eq!(written, line);
+        assert_eq!(written, row);
     }
 
     /// Every line of the stream parses as a [`WireLine`] that writes it back, no key missing or
-    /// added, its envelope leading, and the bytes it writes parse back to themselves. The bytes are
-    /// parsed, not a [`Value`]: a `Value` keeps one of a key written twice, which the typed parse
-    /// refuses.
+    /// added, and the bytes it writes parse back to themselves. A reader of the bytes meets when,
+    /// how loud, whose and what first, in that order: `at`, `level`, `watch` where the line names
+    /// one, and `diag`. The bytes are parsed, not a [`Value`]: a `Value` keeps one of a key written
+    /// twice, which the typed parse refuses.
     #[test]
     fn a_line_round_trips_via_serde() {
-        for (line, _) in stream_lines() {
-            let wire: WireLine = line.to_string().parse().expect("the line parses");
+        for (row, _) in stream_lines() {
+            let wire: WireLine = row.to_string().parse().expect("the line parses");
             let bytes = serde_json::to_string(&wire).expect("serialize");
             let written: Value = serde_json::from_str(&bytes).expect("the wire writes JSON");
-            assert_eq!(written, line, "{bytes}");
-            assert!(bytes.starts_with(r#"{"at":"#) && bytes.contains(r#","level":"#), "{bytes}");
+            assert_eq!(written, row, "{bytes}");
+            let lead: Vec<String> = ["at", "level", "watch", "diag"]
+                .into_iter()
+                .filter_map(|key| Some(format!("\"{key}\":{}", row.get(key)?)))
+                .collect();
+            assert!(bytes.starts_with(&format!("{{{}", lead.join(","))), "{bytes}");
             let back: WireLine = bytes.parse().expect("the bytes parse back");
             assert_eq!(serde_json::to_string(&back).expect("re-serialize"), bytes);
         }
+    }
+
+    /// A line whose `watch` is no name is refused, and not read as one about no watch, which a stream
+    /// that names a watch would pass by in silence.
+    #[test]
+    fn a_line_whose_watch_is_no_name_is_refused() {
+        let line =
+            r#"{"at":"1970-01-01T00:00:00Z","level":"info","watch":7,"diag":"watch_rebound"}"#;
+        let refusal = line.parse::<WireLine>().expect_err("a number names no watch").to_string();
+        assert!(refusal.contains("invalid type: integer `7`"), "{refusal}");
     }
 
     /// A mask crosses the wire as the list of its classes' words, in one order whatever order the

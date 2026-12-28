@@ -133,7 +133,7 @@ pub fn assert_invariants(engine: &Engine) {
         .chain(tree.unbound())
         .filter(|&id| tree.get(id).is_some_and(Resource::is_claimed))
         .chain(watches.iter().map(|(_, watch)| watch.seat.anchor))
-        .chain(watches.orphan_runs().map(|run| run.anchor))
+        .chain(watches.orphan_runs().map(|(_, run)| run.anchor))
         .filter(|&id| tree.get(id).is_some())
         .flat_map(|id| iter::once(id).chain(tree.ancestors(id)))
         .collect();

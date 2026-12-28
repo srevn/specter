@@ -15,7 +15,7 @@ use crate::ipc::protocol::ResponsePayload;
 use crate::ipc::wire::{WireLine, WireTime};
 use mio::net::UnixStream;
 use mio::{Interest, Registry, Token};
-use specter_core::{Diagnostic, DiagnosticTag, WatchName};
+use specter_core::{DiagnosticTag, Line, WatchName};
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -37,13 +37,11 @@ pub(super) struct StreamFilter {
 }
 
 impl StreamFilter {
-    /// Whether the stream takes `diagnostic`'s line.
-    fn accepts(&self, diagnostic: &Diagnostic) -> bool {
-        (self.tags.is_empty() || self.tags.contains(&diagnostic.tag()))
+    /// Whether the stream takes `line`.
+    fn accepts(&self, line: &Line) -> bool {
+        (self.tags.is_empty() || self.tags.contains(&line.diagnostic.tag()))
             && self.watch.as_ref().is_none_or(|asked| {
-                diagnostic
-                    .watch()
-                    .is_some_and(|about| about.name == *asked || *asked == *about.name.block())
+                line.watch.as_ref().is_some_and(|about| about == asked || *asked == *about.block())
             })
     }
 }
@@ -229,7 +227,7 @@ impl Conn {
             return;
         };
         // A marker is no line of the fan-out's: each connection writes its own, from its window.
-        if !line.body().diagnostic().is_some_and(|diagnostic| filter.accepts(diagnostic)) {
+        if !line.body().line().is_some_and(|line| filter.accepts(line)) {
             return;
         }
         let bytes = bytes.get_or_init(|| encode_line(line));
@@ -253,8 +251,8 @@ impl Conn {
 mod tests {
     use super::*;
     use mio::Poll;
-    use specter_core::WatchRef;
-    use specter_core::testkit::{key, watch_name};
+    use specter_core::Diagnostic;
+    use specter_core::testkit::{line, watch_name};
     use std::net::Shutdown;
     use std::time::{Duration, SystemTime};
 
@@ -275,11 +273,8 @@ mod tests {
         (conn, client, poll)
     }
 
-    /// A rebind's line about the watch `name`: the one line that carries a watch's reference alone.
-    fn rebound(name: &str) -> Diagnostic {
-        let watch = WatchRef { id: key(1), name: watch_name(name), minted_by: None };
-        Diagnostic::WatchRebound { watch }
-    }
+    /// A line about no watch.
+    const OVERFLOW: Line = Line { watch: None, diagnostic: Diagnostic::SensorOverflow };
 
     /// A connection whose client subscribed to the lines `filter` takes, and the client's end.
     fn subscribed(filter: StreamFilter) -> (Conn, UnixStream) {
@@ -396,13 +391,13 @@ mod tests {
     fn a_second_subscribe_leaves_the_first_as_it_stands() {
         let (mut conn, _client) = subscribed(EVERY_LINE);
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER));
-        conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(100), &OVERFLOW), &OnceCell::new());
 
         let second = StreamFilter { watch: Some(watch_name("build")), tags: Vec::new() };
         let refused = conn.subscribe(second).expect_err("a connection subscribes once");
 
         assert_eq!(refused.watch, Some(watch_name("build")), "handed back");
-        conn.push_line(&WireLine::new(at(200), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(200), &OVERFLOW), &OnceCell::new());
         assert_eq!(*window(&conn), MissedWindow::Open { count: 2, since: at(100) });
     }
 
@@ -410,7 +405,7 @@ mod tests {
     #[test]
     fn push_line_skips_without_a_subscription() {
         let (mut conn, _client, _poll) = fresh_conn();
-        conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(0), &OVERFLOW), &OnceCell::new());
         assert!(conn.write_queue.is_empty());
     }
 
@@ -419,23 +414,24 @@ mod tests {
     /// them. A line it skips is no drop, and one no connection takes is never encoded.
     #[test]
     fn push_line_takes_what_is_about_the_name_asked_for_or_a_match_of_it() {
+        let about = |name| line(name, Diagnostic::WatchRebound);
         let [logs, a, other, config] =
-            ["logs", "logs@/srv/a", "logs2@/srv/a", "@config"].map(rebound);
-        let lines = [logs, a, other, config, Diagnostic::SensorOverflow];
+            ["logs", "logs@/srv/a", "logs2@/srv/a", "@config"].map(about);
+        let lines = [logs, a, other, config, OVERFLOW];
         for (asked, takes) in [
             (None, [true, true, true, true, true]),
             (Some("logs"), [true, true, false, false, false]),
             (Some("logs@/srv/a"), [false, true, false, false, false]),
             (Some("logs2"), [false, false, true, false, false]),
         ] {
-            for (diagnostic, taken) in lines.iter().zip(takes) {
+            for (said, taken) in lines.iter().zip(takes) {
                 let filter = StreamFilter { watch: asked.map(watch_name), tags: Vec::new() };
                 let (mut conn, _client) = subscribed(filter);
-                let (line, bytes) = (WireLine::new(at(0), diagnostic), OnceCell::new());
+                let (line, bytes) = (WireLine::new(at(0), said), OnceCell::new());
                 conn.push_line(&line, &bytes);
                 let sent = if taken { encode_line(&line) } else { Vec::new() };
-                assert_eq!(queued(&conn), sent, "{asked:?}: {diagnostic:?}");
-                assert_eq!(bytes.get().is_some(), taken, "{asked:?}: {diagnostic:?}");
+                assert_eq!(queued(&conn), sent, "{asked:?}: {said:?}");
+                assert_eq!(bytes.get().is_some(), taken, "{asked:?}: {said:?}");
                 assert_eq!(*window(&conn), MissedWindow::Closed, "a skip is no drop");
             }
         }
@@ -446,10 +442,10 @@ mod tests {
     fn push_line_filtered_on_a_tag_takes_its_lines_alone() {
         let (mut conn, _client) =
             subscribed(StreamFilter { watch: None, tags: vec![DiagnosticTag::WatchRebound] });
-        let rebound = rebound("build");
+        let rebound = line("build", Diagnostic::WatchRebound);
         let line = WireLine::new(at(0), &rebound);
         conn.push_line(&line, &OnceCell::new());
-        conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(0), &OVERFLOW), &OnceCell::new());
         assert_eq!(queued(&conn), encode_line(&line), "the line under the tag alone is queued");
     }
 
@@ -458,7 +454,7 @@ mod tests {
     #[test]
     fn push_line_pushes_on_an_unfiltered_subscription() {
         let (mut conn, _client) = subscribed(EVERY_LINE);
-        let line = WireLine::new(at(0), &Diagnostic::SensorOverflow);
+        let line = WireLine::new(at(0), &OVERFLOW);
         conn.push_line(&line, &OnceCell::new());
         assert_eq!(queued(&conn), encode_line(&line));
     }
@@ -472,7 +468,7 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - 10));
         let queue_len_before = conn.write_queue.len();
 
-        conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(0), &OVERFLOW), &OnceCell::new());
         assert_eq!(conn.write_queue.len(), queue_len_before, "queue untouched");
         assert_eq!(*window(&conn), MissedWindow::Open { count: 1, since: at(0) });
     }
@@ -486,7 +482,7 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - 5));
 
         for secs in [100, 200, 301] {
-            conn.push_line(&WireLine::new(at(secs), &Diagnostic::SensorOverflow), &OnceCell::new());
+            conn.push_line(&WireLine::new(at(secs), &OVERFLOW), &OnceCell::new());
         }
         assert_eq!(
             *window(&conn),
@@ -503,13 +499,13 @@ mod tests {
         let (mut conn, _client) = subscribed(EVERY_LINE);
         // Drive one drop to open a missed window.
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - 5));
-        conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(100), &OVERFLOW), &OnceCell::new());
 
         // Drain to simulate the wire making room.
         conn.write_queue.clear();
 
         // Push a line that fits — AND the marker must precede it.
-        conn.push_line(&WireLine::new(at(200), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(200), &OVERFLOW), &OnceCell::new());
         let queued = queued(&conn);
         let lines: Vec<&[u8]> = queued.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 2, "marker then line");
@@ -528,11 +524,11 @@ mod tests {
     fn push_line_marker_carries_since_not_the_flush_time() {
         let (mut conn, _client) = subscribed(EVERY_LINE);
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - 5));
-        conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(100), &OVERFLOW), &OnceCell::new());
 
         conn.write_queue.clear();
 
-        conn.push_line(&WireLine::new(at(500), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(500), &OVERFLOW), &OnceCell::new());
 
         let queued = queued(&conn);
         let marker_line: &[u8] =
@@ -554,10 +550,10 @@ mod tests {
         let (mut conn, _client) = subscribed(EVERY_LINE);
         // Drive one drop to open the marker window.
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - 5));
-        conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(100), &OVERFLOW), &OnceCell::new());
 
         // Room for the marker or for the line, and not for both.
-        let line = WireLine::new(at(200), &Diagnostic::SensorOverflow);
+        let line = WireLine::new(at(200), &OVERFLOW);
         let room = encode_line(&WireLine::missed(at(100), 1)).len() + encode_line(&line).len() - 1;
         conn.write_queue.clear();
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - room));
@@ -580,11 +576,11 @@ mod tests {
     fn push_line_closes_the_window_on_flush() {
         let (mut conn, _client) = subscribed(EVERY_LINE);
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER - 5));
-        conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(100), &OVERFLOW), &OnceCell::new());
 
         conn.write_queue.clear();
 
-        conn.push_line(&WireLine::new(at(200), &Diagnostic::SensorOverflow), &OnceCell::new());
+        conn.push_line(&WireLine::new(at(200), &OVERFLOW), &OnceCell::new());
         assert_eq!(
             *window(&conn),
             MissedWindow::Closed,

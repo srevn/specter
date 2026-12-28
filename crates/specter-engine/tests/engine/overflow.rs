@@ -6,7 +6,7 @@
 
 use super::{chains, path, reads_whole, unreadable};
 use specter_core::{
-    ClassSet, Diagnostic, EffectOutcome, Sample, StateAccount, StateLabel, WatchFailure,
+    ClassSet, Diagnostic, EffectOutcome, Line, Sample, StateAccount, StateLabel, WatchFailure,
     WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::StepOutput;
@@ -35,11 +35,8 @@ fn an_overflow_reseeds_a_watch_at_rest() {
 
     let overflow = harness.overflow();
 
-    assert!(
-        overflow.diagnostics.contains(&Diagnostic::SensorOverflow),
-        "{:?}",
-        overflow.diagnostics
-    );
+    let said = Line { watch: None, diagnostic: Diagnostic::SensorOverflow };
+    assert!(overflow.lines.contains(&said), "{:?}", overflow.lines);
     let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("a Seed reads at its birth: {:?}", harness.watch("w").state(harness.now()))
     };
@@ -87,7 +84,7 @@ fn a_file_an_overflow_finds_changed_waits_for_its_quiet() {
     };
     assert_eq!(burst.opened, Some(opened));
     let fired = harness.conclude("f");
-    assert_eq!(fired.effects.len(), 1, "it runs once quiet: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "it runs once quiet: {:?}", fired.lines);
 }
 
 /// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and its
@@ -215,7 +212,7 @@ fn another_object_found_at_the_anchor_by_an_overflow_is_held_as_an_appearance() 
     assert!(burst.opened.is_some(), "no reseed in place: the object under its name appeared");
     assert!(harness.watch("w").view().is_none(), "the view of the object that left went with it");
     let fired = harness.conclude("w");
-    assert_eq!(fired.effects.len(), 1, "the appearance runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "the appearance runs: {:?}", fired.lines);
 }
 
 /// At an overflow the anchor's watch is asked for again and finds nothing at its name, its departure
@@ -240,11 +237,11 @@ fn an_anchor_gone_at_an_overflow_is_lost_and_waits_for_its_name() {
 fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
     let mut harness = watching(["/w/d/"]);
     let named = |out: &StepOutput| {
-        out.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }))
+        out.lines.iter().any(|line| matches!(line.diagnostic, Diagnostic::BoundNotAsRead { .. }))
     };
     harness.overflow();
     let as_read = harness.read("w");
-    assert!(!named(&as_read), "{:?}", as_read.diagnostics);
+    assert!(!named(&as_read), "{:?}", as_read.lines);
     assert_eq!(harness.watch("w").label(), StateLabel::Idle);
 
     harness.overflow();
@@ -252,7 +249,7 @@ fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
     harness.disk_mut().create("/w/d/e");
     let moved = harness.answer("w", read);
 
-    assert!(named(&moved), "{:?}", moved.diagnostics);
+    assert!(named(&moved), "{:?}", moved.lines);
     assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst opens from rest");
     harness.advance_to_read("w");
     assert_eq!(chains(&harness, "w"), [Path::new("/w/d")], "the moved directory, read itself");
@@ -271,9 +268,11 @@ fn a_kept_watch_compares_no_view_whose_claim_did_not_ask() {
     let overflowed = harness.overflow();
 
     assert!(harness.watcher().asks()[asked..].contains(&Path::new("/w/d")), "`d` asked again");
-    let named =
-        overflowed.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }));
-    assert!(!named, "{:?}", overflowed.diagnostics);
+    let named = overflowed
+        .lines
+        .iter()
+        .any(|line| matches!(line.diagnostic, Diagnostic::BoundNotAsRead { .. }));
+    assert!(!named, "{:?}", overflowed.lines);
 }
 
 /// A departure said past an overflow is told, though the overflow left the slot's own word in doubt
@@ -295,5 +294,5 @@ fn a_departure_past_an_overflow_under_a_run_is_run_on() {
     harness.read("w");
 
     let fired = harness.conclude("w");
-    assert_eq!(fired.effects.len(), 1, "{:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "{:?}", fired.lines);
 }

@@ -35,8 +35,8 @@ fn each_event_of_a_removed_tree_is_told_before_the_tree_is_let_go() {
             StateAccount::Pending { awaits: "d".into(), under: path("/w"), unwatchable: None };
         assert_eq!(harness.watch("inner").state(harness.now()), waiting, "{order:?}");
         assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/d"], "{order:?}: once each");
-        let said: Vec<_> = out.diagnostics.iter().map(|line| line.tag().as_str()).collect();
-        assert_eq!(said, ["pending_path_awaiting_segment"], "{order:?}: {:?}", out.diagnostics);
+        let said: Vec<_> = out.lines.iter().map(|line| line.diagnostic.tag().as_str()).collect();
+        assert_eq!(said, ["pending_path_awaiting_segment"], "{order:?}: {:?}", out.lines);
     }
 }
 
@@ -114,5 +114,5 @@ fn an_anchor_replaced_in_the_drain_of_an_overflow_appeared() {
     };
     assert!(burst.opened.is_some(), "its appearance asks for quiet, as a reseed does not");
     let fired = harness.conclude("w");
-    assert_eq!(fired.effects.len(), 1, "it runs: {:?}", fired.diagnostics);
+    assert_eq!(fired.effects.len(), 1, "it runs: {:?}", fired.lines);
 }

@@ -4,9 +4,8 @@
 //! Three siblings own the runtime split; one sub-tree holds the pure projections:
 //!
 //! - [`hub`] — owner of the operator-IPC kernel surface (listener, per-conn map, per-conn Token
-//!   allocator) plus the fan-out path that ships diagnostics to live subscribers. Registers against
-//!   the same Poll selector as [`super::reactor::Reactor`] via a [`mio::Registry::try_clone()`]
-//!   handle.
+//!   allocator) plus the fan-out path that ships lines to live subscribers. Registers against the
+//!   same Poll selector as [`super::reactor::Reactor`] via a [`mio::Registry::try_clone()`] handle.
 //! - [`conns`] — one client's connection: what it has sent, what is queued for it, what it waits for.
 //! - [`dispatch`] — serves the clients for a tick: the next request of each parsed and answered.
 //! - [`project`] — pure free-function projections of [`specter_engine::Engine`] and

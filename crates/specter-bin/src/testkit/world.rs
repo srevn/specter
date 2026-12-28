@@ -59,7 +59,7 @@ use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{exec, root_path, subtree_walk, watch_name};
 use specter_core::{
     Action, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, ExecAction, LookOutcome, PatternSpec, ProbeCorrelation,
+    EffectScope, EffectTarget, ExecAction, Line, LookOutcome, PatternSpec, ProbeCorrelation,
     ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
     ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk, Termination,
     WatchFailure, WatchId, WatchName, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest,
@@ -69,10 +69,10 @@ use specter_engine::testkit::{assert_invariants, moment};
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WorkerProber};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -239,7 +239,7 @@ impl Tracked {
             Hold::Held => Some(
                 engine.watch(&self.watch_name).expect("a held watch is found by its name").label(),
             ),
-            Hold::Leaving(_) | Hold::Gone => None,
+            Hold::Leaving { .. } | Hold::Gone => None,
         }
     }
 }
@@ -248,8 +248,11 @@ impl Tracked {
 #[derive(PartialEq, Eq)]
 enum Hold {
     Held,
-    /// Detached, and gone at the line that leaves nothing of it ([`World::observe`]).
-    Leaving(WatchId),
+    /// Detached, `running` commands of its run still out as its line said: gone at once where it
+    /// says none, and else at the line that says their end ([`World::observe`]).
+    Leaving {
+        running: Option<NonZeroU32>,
+    },
     Gone,
 }
 
@@ -579,8 +582,7 @@ impl World {
         let now = moment(self.clock.at(self.clock.now));
         let mut asks =
             Asks { watcher: &mut self.watcher, paths: &mut self.paths, looks: Vec::new() };
-        let StepOutput { probe_ops, effects, diagnostics } =
-            self.engine.step(input, now, &mut asks);
+        let StepOutput { probe_ops, effects, lines } = self.engine.step(input, now, &mut asks);
         assert_invariants(&self.engine);
         let mut notes = Vec::new();
         // A name above the root is no part of the scenario, and its depth none of the trace's.
@@ -606,10 +608,10 @@ impl World {
         for run in runs {
             self.fire(run, &mut notes);
         }
-        for diagnostic in &diagnostics {
-            self.diagnostic(diagnostic, &mut notes);
+        for line in &lines {
+            self.line(line, &mut notes);
         }
-        let mut said = self.observe(&diagnostics);
+        let mut said = self.observe(&lines);
         if !notes.is_empty() {
             said.push(format!("[{}]", notes.join("; ")));
         }
@@ -673,30 +675,33 @@ impl World {
         }
     }
 
-    fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
+    fn line(&mut self, Line { watch, diagnostic }: &Line, notes: &mut Vec<String>) {
+        let about = || watch.as_ref().expect("a line about a watch names it");
         match diagnostic {
-            Diagnostic::WatchAttached { watch, .. } => {
+            Diagnostic::WatchAttached { .. } => {
+                let watch_name = about();
                 let place = |name: &str| {
                     self.names.iter().position(|named| named == name).unwrap_or(self.names.len())
                 };
                 let at = self
                     .tracked
-                    .partition_point(|tracked| place(&tracked.watch_name) <= place(&watch.name));
+                    .partition_point(|tracked| place(&tracked.watch_name) <= place(watch_name));
                 let tracked = Tracked {
-                    name: self.root.shorten(&watch.name),
-                    watch_name: watch.name.clone(),
+                    name: self.root.shorten(watch_name),
+                    watch_name: watch_name.clone(),
                     hold: Hold::Held,
                     seen: None,
                 };
                 self.tracked.insert(at, tracked);
             }
-            Diagnostic::WatchDetached { watch, .. } => {
+            Diagnostic::WatchDetached { running, .. } => {
+                let watch_name = about();
                 let tracked = self
                     .tracked
                     .iter_mut()
-                    .find(|tracked| tracked.hold == Hold::Held && tracked.watch_name == watch.name)
+                    .find(|tracked| tracked.hold == Hold::Held && tracked.watch_name == *watch_name)
                     .expect("the daemon lets go of a watch it holds");
-                tracked.hold = Hold::Leaving(watch.id);
+                tracked.hold = Hold::Leaving { running: *running };
                 notes.push(variant(diagnostic));
             }
             Diagnostic::KernelWatchRefused { path, failure } => {
@@ -722,22 +727,27 @@ impl World {
     }
 
     /// Each tracked watch's move since the world last saw it, and each arrival at rest; a leaving
-    /// watch is gone at the step's line that leaves nothing of it: its detach where nothing runs
-    /// on, or the end of the run that does.
-    fn observe(&mut self, lines: &[Diagnostic]) -> Vec<String> {
+    /// watch is gone where nothing of it runs on, or at the step's line that says the end of the
+    /// run that does. That line names the watch and no more, so two that leave a run under one name
+    /// panic: which of them ended, nothing says.
+    fn observe(&mut self, lines: &[Line]) -> Vec<String> {
         let now = self.clock.now;
-        let mut moves = Vec::new();
+        let (mut moves, mut leaving) = (Vec::new(), BTreeSet::new());
         for tracked in &mut self.tracked {
-            if let Hold::Leaving(id) = tracked.hold
-                && lines.iter().any(|line| match line {
-                    Diagnostic::WatchDetached { watch, running: None, .. }
-                    | Diagnostic::WatchReaped { watch } => watch.id == id,
-                    _ => false,
-                })
-            {
-                tracked.hold = Hold::Gone;
-                moves.push(format!("{} gone", tracked.name));
-                self.events.push((now, Event::Gone { name: tracked.name.clone() }));
+            if let Hold::Leaving { running } = tracked.hold {
+                let watch = Some(tracked.watch_name.clone());
+                let reaped = Line { watch, diagnostic: Diagnostic::WatchReaped };
+                if running.is_none() || lines.contains(&reaped) {
+                    tracked.hold = Hold::Gone;
+                    moves.push(format!("{} gone", tracked.name));
+                    self.events.push((now, Event::Gone { name: tracked.name.clone() }));
+                } else {
+                    assert!(
+                        leaving.insert(tracked.watch_name.clone()),
+                        "two runs of {} outlive their watches",
+                        tracked.name,
+                    );
+                }
             }
             let Some(label) = tracked.label(&self.engine) else { continue };
             let prior = tracked.seen.replace(label);
@@ -760,7 +770,7 @@ impl World {
             .iter()
             .filter_map(|tracked| match tracked.hold {
                 Hold::Held => Some(Self::end(&self.engine, &mut self.walker, tracked)),
-                Hold::Leaving(_) => panic!(
+                Hold::Leaving { .. } => panic!(
                     "{} ends leaving: a run it started is still out, which the answer \
                      has no word for",
                     tracked.name,

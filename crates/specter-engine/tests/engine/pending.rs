@@ -5,6 +5,7 @@
 //! a look saw its path incomplete first, and pins where every look found its name at once.
 
 use super::{lifted, path, request, said};
+use specter_core::testkit::line;
 use specter_core::{
     ClassSet, Diagnostic, DiagnosticTag, EffectOutcome, EntryKind, LookOutcome, PathWitness,
     ProbeFailure, ProbeOutcome, StateAccount, StateLabel, UnwatchableKind, WatchOutcome,
@@ -59,7 +60,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
         panic!("its answer is the burst's last: {:?}", out.effects)
     };
     assert!(effect.forced, "the deadline cut the appearance's window short");
-    let fired = out.diagnostics.iter().find_map(|line| match line {
+    let fired = out.lines.iter().find_map(|line| match &line.diagnostic {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
@@ -76,7 +77,7 @@ fn an_attach_over_a_path_that_is_there_pins_and_says_no_line() {
 
     let attached = harness.attach(request("there", "/watch/a/b", DEFAULT_EVENTS));
 
-    assert_eq!(said(&attached), [""; 0], "{:?}", attached.diagnostics);
+    assert_eq!(said(&attached), [""; 0], "{:?}", attached.lines);
     assert_eq!(harness.watcher().looks(), ["/watch", "/watch/a", "/watch/a/b"]);
     assert_eq!(harness.watcher().asks(), ["/watch/a/b", "/watch/a"]);
     let seeded = harness.read("there");
@@ -127,22 +128,19 @@ fn a_refused_lookup_parks_and_is_said_once() {
 
     let attached = harness.attach(request("watch", "/var/private/x", NO_EVENTS));
 
-    let (watch, prefix) = (harness.watch("watch").reference(), path("/var/private"));
+    let prefix = path("/var/private");
     let lines = [
-        Diagnostic::PendingPathLookFailed {
-            watch: watch.clone(),
-            prefix: prefix.clone(),
-            failure: denied,
-        },
-        Diagnostic::WatchParked { watch, prefix: Some(prefix), refusal: None },
-    ];
-    assert!(attached.diagnostics.ends_with(&lines), "{:?}", attached.diagnostics);
+        Diagnostic::PendingPathLookFailed { prefix: prefix.clone(), failure: denied },
+        Diagnostic::WatchParked { prefix: Some(prefix), refusal: None },
+    ]
+    .map(|said| line("watch", said));
+    assert!(attached.lines.ends_with(&lines), "{:?}", attached.lines);
     let parked = StateAccount::Parked { resumes_at: Some(path("/var/private")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
 
     for made in 0..10 {
         let beside = harness.edit(|disk| disk.create(&format!("/var/private/f{made}")));
-        assert_eq!(said(&beside), [""; 0], "the same refusal: {:?}", beside.diagnostics);
+        assert_eq!(said(&beside), [""; 0], "the same refusal: {:?}", beside.lines);
     }
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
 }
@@ -163,7 +161,7 @@ fn a_wait_is_said_once_and_a_change_at_its_prefix_looks_again() {
     let beside = harness.edit(|disk| disk.create("/var/other"));
 
     assert_eq!(harness.watcher().looks()[looked..], ["/var", "/var/missing"], "from `/`");
-    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert_eq!(said(&beside), [""; 0], "{:?}", beside.lines);
 }
 
 /// Watches that wait in one directory share its watch, and a change there sends each of them down
@@ -259,12 +257,13 @@ fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
         let found = harness.attach(request("guard", "/foo/bar", NO_EVENTS));
 
         let [Diagnostic::PendingPathUnwatchable { segment, kind: named, .. }] = found
-            .diagnostics
+            .lines
             .iter()
-            .filter(|line| line.tag() != DiagnosticTag::WatchAttached)
+            .map(|line| &line.diagnostic)
+            .filter(|diagnostic| diagnostic.tag() != DiagnosticTag::WatchAttached)
             .collect::<Vec<_>>()[..]
         else {
-            panic!("{kind:?}: its line alone: {:?}", found.diagnostics)
+            panic!("{kind:?}: its line alone: {:?}", found.lines)
         };
         assert_eq!((segment.as_str(), *named), ("bar", kind));
         let held = StateAccount::Pending {
@@ -276,7 +275,7 @@ fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
         assert_eq!(harness.watcher().watched("/foo/bar"), None, "{kind:?}: no watch at the name");
         for made in 0..10 {
             let beside = harness.edit(|disk| disk.create(&format!("/foo/f{made}")));
-            assert_eq!(said(&beside), [""; 0], "{kind:?}: {:?}", beside.diagnostics);
+            assert_eq!(said(&beside), [""; 0], "{kind:?}: {:?}", beside.lines);
         }
 
         let emptied = harness.edit(|disk| disk.remove("/foo/bar"));
@@ -316,7 +315,7 @@ fn an_attach_at_or_through_a_symlink_waits_in_its_directory_and_asks_no_watch() 
 
         assert_eq!(harness.watcher().asks().len(), asked, "{anchor}: no watch asked");
         assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/l"], "{anchor}: one descent");
-        let kind = attached.diagnostics.iter().find_map(|line| match line {
+        let kind = attached.lines.iter().find_map(|line| match &line.diagnostic {
             Diagnostic::PendingPathUnwatchable { kind, .. } => Some(*kind),
             _ => None,
         });
@@ -445,7 +444,7 @@ fn a_name_made_as_a_directory_is_bound_is_found_by_the_look_after() {
 
     let attached = harness.step(watches(wanted));
 
-    assert_eq!(said(&attached), [""; 0], "neither came to rest: {:?}", attached.diagnostics);
+    assert_eq!(said(&attached), [""; 0], "neither came to rest: {:?}", attached.lines);
     let asks = harness.watcher().asks();
     assert_eq!(asks.iter().filter(|asked| asked.as_os_str() == "/w").count(), 1, "{asks:?}");
     for name in ["a", "b"] {
@@ -667,7 +666,7 @@ fn a_watch_that_comes_back_to_its_rest_says_nothing() {
         disk.create("/a/");
     });
 
-    assert_eq!(said(&replaced), [""; 0], "{:?}", replaced.diagnostics);
+    assert_eq!(said(&replaced), [""; 0], "{:?}", replaced.lines);
     assert_eq!(harness.watcher().asks()[asked..], ["/a"], "the new directory, bound");
     let waiting =
         StateAccount::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };

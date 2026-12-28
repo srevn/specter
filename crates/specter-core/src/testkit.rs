@@ -7,6 +7,7 @@ pub mod action;
 pub mod builders;
 pub mod disk;
 pub mod effect;
+pub mod line;
 pub mod name;
 pub mod prober;
 
@@ -17,5 +18,6 @@ pub use builders::{
 };
 pub use disk::{Disk, DiskWatcher};
 pub use effect::effect;
+pub use line::line;
 pub use name::watch_name;
 pub use prober::{anchor_file_request, root_path, subtree_walk};

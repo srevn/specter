@@ -186,7 +186,7 @@ impl Harness {
             watches
                 .iter()
                 .filter_map(|(id, watch)| watch.state.held()?.awaits_run().then_some(id))
-                .chain(watches.orphan_runs().map(|run| run.watch.id))
+                .chain(watches.orphan_runs().map(|(id, _)| id))
                 .collect::<BTreeSet<_>>(),
             self.effects.iter().map(|effect| effect.watch).collect(),
             "the runs the engine awaits are not those in flight",

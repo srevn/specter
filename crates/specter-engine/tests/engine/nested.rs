@@ -6,10 +6,10 @@
 //! told; what an outer watch is refused is its own.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
-use specter_core::testkit::{Disk, watch_name};
+use specter_core::testkit::{Disk, line, watch_name};
 use specter_core::{
     ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, GlobPattern, Holder,
-    ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
+    Line, ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
     WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
@@ -223,8 +223,8 @@ fn a_burst_an_absorb_takes_in_folds_while_a_nested_command_runs() {
     let concluded = harness.read("parent");
 
     let parent = harness.watch("parent");
-    let folded = Diagnostic::QuiescenceAbsorbed { watch: parent.reference() };
-    assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
+    let folded = line("parent", Diagnostic::QuiescenceAbsorbed);
+    assert!(concluded.lines.contains(&folded), "{:?}", concluded.lines);
     assert_eq!(parent.label(), StateLabel::Idle);
 }
 
@@ -246,8 +246,8 @@ fn a_draining_burst_met_by_an_absorb_folds_while_the_nested_command_runs() {
         assert_eq!(read_ms(&harness, "parent"), 0, "the arm has it read");
         let concluded = harness.read("parent");
         let parent = harness.watch("parent");
-        let folded = Diagnostic::QuiescenceAbsorbed { watch: parent.reference() };
-        assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
+        let folded = line("parent", Diagnostic::QuiescenceAbsorbed);
+        assert!(concluded.lines.contains(&folded), "{:?}", concluded.lines);
         assert_eq!(parent.label(), StateLabel::Idle);
         assert_eq!(harness.watch("child").label(), StateLabel::Awaiting, "the child runs still");
     }
@@ -313,7 +313,7 @@ fn a_draining_watch_whose_anchor_leaves_waits_for_its_path() {
 
     let departed = harness.edit(|disk| disk.remove("/src"));
 
-    let tags: Vec<_> = departed.diagnostics.iter().map(|line| line.tag().as_str()).collect();
+    let tags: Vec<_> = departed.lines.iter().map(|line| line.diagnostic.tag().as_str()).collect();
     let waits = "pending_path_awaiting_segment";
     assert_eq!(tags, [waits; 2], "each waits, and no more is said of it");
     for name in ["parent", "child"] {
@@ -691,16 +691,16 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
 fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let mut harness = draining();
     harness.conclude("child");
-    let child = harness.watch("child").reference();
     let removal = harness.detach("child");
-    assert_eq!(detached(&removal), [(child.clone(), DetachReason::Removed, Some(NonZeroU32::MIN))]);
+    assert_eq!(detached(&removal), [("child", DetachReason::Removed, Some(NonZeroU32::MIN))]);
     // The refusal lasts, so no ask need take it: an answer set for the next ask trips the watcher
     // where none comes.
     harness.watcher_mut().refuse("/src/mid/foo", PRESSURE);
 
     let overflowed = harness.overflow();
 
-    assert_eq!(overflowed.diagnostics[..], [Diagnostic::SensorOverflow], "its line alone");
+    let overflow = Line { watch: None, diagnostic: Diagnostic::SensorOverflow };
+    assert_eq!(overflowed.lines[..], [overflow], "its line alone");
     let StateAccount::Draining { held_by, .. } = harness.watch("parent").state(harness.now())
     else {
         panic!("the parent drains on: {:?}", harness.watch("parent").label())
@@ -710,9 +710,9 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let ended = harness.end_run("child", outcome);
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
-    let failed = Diagnostic::RunFailed { watch: child.clone(), commands, failures };
-    let reaped = Diagnostic::WatchReaped { watch: child };
-    assert_eq!(ended.diagnostics[..], [failed, reaped]);
+    let failed = line("child", Diagnostic::RunFailed { commands, failures });
+    let reaped = line("child", Diagnostic::WatchReaped);
+    assert_eq!(ended.lines[..], [failed, reaped]);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching, "released at the run's end");
 }
 

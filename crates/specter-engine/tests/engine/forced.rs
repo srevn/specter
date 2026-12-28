@@ -76,7 +76,7 @@ fn force_fire_emits_effect_with_forced_true() {
 
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
     assert!(effect.forced, "a forced run's Effect says so");
-    let cut_short = fired.diagnostics.iter().find_map(|line| match line {
+    let cut_short = fired.lines.iter().find_map(|line| match &line.diagnostic {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
@@ -110,7 +110,7 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
 
     let fired = harness.read("build");
 
-    let cut_short = fired.diagnostics.iter().find_map(|line| match line {
+    let cut_short = fired.lines.iter().find_map(|line| match &line.diagnostic {
         Diagnostic::WatchFired { forced, .. } => Some(forced),
         _ => None,
     });
@@ -134,7 +134,7 @@ fn what_is_said_under_a_forced_run_is_run_on_next() {
         disk.write("/src/a", 1);
         disk.create("/src/b");
     });
-    assert_eq!(made.diagnostics[..], [], "not said absorbed");
+    assert_eq!(made.lines[..], [], "not said absorbed");
 
     harness.end_run("test", EffectOutcome::Ok);
     let read = [Path::new("/src"), Path::new("/src/a")];
@@ -175,7 +175,7 @@ fn a_forced_run_that_left_nothing_rests_and_is_not_retried() {
 
     let ended = harness.end_run("test", EffectOutcome::Failed(Termination::Exit { code: 1 }));
 
-    let tags: Vec<_> = ended.diagnostics.iter().map(Diagnostic::tag).collect();
+    let tags: Vec<_> = ended.lines.iter().map(|line| line.diagnostic.tag()).collect();
     assert_eq!(tags, [DiagnosticTag::RunFailed]);
     let at_rest = StateAccount::Idle { left_unread: None };
     assert_eq!(harness.watch("test").state(harness.now()), at_rest);

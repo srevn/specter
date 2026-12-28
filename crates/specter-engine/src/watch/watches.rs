@@ -14,7 +14,7 @@ use crate::watch::{Watch, WatchOrigin};
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, MintEntry, ResourceId, ResourceKind, SettleSpec, StateLabel,
-    WatchId, WatchName, WatchParameters, WatchRef, WatchRequest,
+    WatchId, WatchName, WatchParameters, WatchRequest,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,9 +26,8 @@ use std::time::Instant;
 /// of its name ([`crate::Engine::holders`]).
 #[derive(Debug)]
 pub(crate) struct OrphanRun {
-    /// The watch as a line says it: `run_failed` and `watch_reaped` at the run's end, and `held by
-    /// … (removed; its commands still run)`.
-    pub(crate) watch: WatchRef,
+    /// Its watch's name, which the run's end is said under, and the wait of a watch it holds back.
+    pub(crate) name: WatchName,
     /// Where the watch stood: the slot that lists the run's number until it ends, and the place the
     /// hold climbs from.
     pub(crate) anchor: ResourceId,
@@ -42,8 +41,8 @@ pub(crate) struct OrphanRun {
 pub(crate) enum OrphanVerdict {
     /// Counted; the run has more in flight.
     Decremented,
-    /// Its last completion: the watch it was, and how its commands ended. The run is gone.
-    Ended(WatchRef, RunEnd),
+    /// Its last completion: its watch's name, and how its commands ended. The run is gone.
+    Ended(WatchName, RunEnd),
     /// No run is kept under the number, or the one kept did not mint the Effect.
     Unawaited,
 }
@@ -187,7 +186,7 @@ impl Watches {
             }
         }
         let anchor = watch.seat.anchor;
-        match watch.into_orphan_run(id) {
+        match watch.into_orphan_run() {
             Some(run) => {
                 self.orphan_runs.insert(id, run);
             }
@@ -333,17 +332,16 @@ impl Watches {
     }
 
     /// An edit has `id`, a watch a request made, run `parameters`, or, a dynamic watch, each of its
-    /// matches, which reads them through it ([`Self::parameters`]). Hands back the watch, for its
-    /// line; `None` where they are its own already, and for a number the registry lacks.
+    /// matches, which reads them through it ([`Self::parameters`]). Returns whether that moved any:
+    /// none where they are its own already, or the registry lacks the number.
     ///
     /// Nothing else of it moves: neither its seat, so each match a dynamic watch holds reads its
     /// tree as it did, nor its state, so what its runs left stands through a swap of its actions,
     /// and so does what a dynamic watch has read: a match that appears after the edit is still an
     /// appearance.
     #[must_use]
-    pub(crate) fn rebind(&mut self, id: WatchId, parameters: &WatchParameters) -> Option<&Watch> {
-        let watch = self.by_number.get_mut(id)?;
-        watch.origin.rebind(parameters).then_some(&*watch)
+    pub(crate) fn rebind(&mut self, id: WatchId, parameters: &WatchParameters) -> bool {
+        self.by_number.get_mut(id).is_some_and(|watch| watch.origin.rebind(parameters))
     }
 
     /// The watches anchored at `resource`, in their filing's order: no run kept past its watch among
@@ -354,9 +352,9 @@ impl Watches {
         tree.anchored(resource).filter_map(|id| Some((id, self.by_number.get(id)?)))
     }
 
-    /// The runs kept past their watches, in their numbers' order.
-    pub(crate) fn orphan_runs(&self) -> impl Iterator<Item = &OrphanRun> {
-        self.orphan_runs.values()
+    /// The runs kept past their watches, each under its watch's number, in the numbers' order.
+    pub(crate) fn orphan_runs(&self) -> impl Iterator<Item = (WatchId, &OrphanRun)> {
+        self.orphan_runs.iter().map(|(&id, run)| (id, run))
     }
 
     /// Count the completion of the Effect minted `correlation`, which ended as `outcome` says, toward
@@ -372,10 +370,10 @@ impl Watches {
         match orphan.get_mut().run.note(correlation, outcome) {
             AwaitVerdict::Decremented => OrphanVerdict::Decremented,
             AwaitVerdict::Ended(end) => {
-                let OrphanRun { watch, anchor, .. } = orphan.remove();
+                let OrphanRun { name, anchor, .. } = orphan.remove();
                 tree.detach_watch(anchor, id);
                 tree.try_reap(anchor);
-                OrphanVerdict::Ended(watch, end)
+                OrphanVerdict::Ended(name, end)
             }
             AwaitVerdict::Unawaited => OrphanVerdict::Unawaited,
         }
@@ -415,6 +413,7 @@ mod tests {
     };
     use crate::watch::tests::{reason, requested, run, walk};
     use crate::watch::{Watch, WatchOrigin, WatchState};
+    use specter_core::testkit::watch_name;
     use specter_core::{
         CorrelationId, EffectOutcome, EffectScope, Failures, MintEntry, PathWitness, ResourceId,
         ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
@@ -528,30 +527,30 @@ mod tests {
 
     /// A removal that keeps the run its watch awaits leaves the run's number listed at the anchor
     /// and the slot standing, though no watch is anchored there, and keeps the kind the watch held
-    /// — a file's, where a directory would pass what a `pattern` refuses — said as the watch was.
+    /// — a file's, where a directory would pass what a `pattern` refuses — under the watch's name.
     #[test]
     fn a_removal_that_keeps_a_run_leaves_its_number_listed_and_keeps_its_kind() {
         let (mut tree, resource) = tree_with("a.rs");
         let mut watches = Watches::default();
         let watch = watches.insert(&mut tree, at_rest("w", resource, ResourceKind::File));
         fire(&mut watches, watch, run(1, 1));
-        let reference = watches.get(watch).expect("filed").reference(watch);
 
         watches.remove(&mut tree, watch);
         assert!(tree.anchored(resource).eq([watch]), "its number stays listed");
         assert_eq!(watches.anchored_at(&tree, resource).count(), 0, "no watch is anchored there");
         assert!(!tree.try_reap(resource), "the slot stands");
-        let [orphan] = watches.orphan_runs().collect::<Vec<_>>()[..] else {
+        let [(kept, orphan)] = watches.orphan_runs().collect::<Vec<_>>()[..] else {
             panic!("one run kept")
         };
+        assert_eq!(kept, watch);
         assert_eq!(
-            (&orphan.watch, orphan.anchor, orphan.kind),
-            (&reference, resource, ResourceKind::File)
+            (&*orphan.name, orphan.anchor, orphan.kind),
+            ("w", resource, ResourceKind::File)
         );
     }
 
     /// A run kept past its watch counts the completions it minted and none another run minted; its
-    /// last hands back the watch it was and how its commands ended, takes its number off its slot,
+    /// last hands back its watch's name and how its commands ended, takes its number off its slot,
     /// and lets the slot be reaped.
     #[test]
     fn an_orphan_run_counts_its_own_completions_and_its_last_lets_its_slot_go() {
@@ -559,7 +558,6 @@ mod tests {
         let mut watches = Watches::default();
         let watch = watches.insert(&mut tree, at_rest("w", resource, ResourceKind::Dir));
         fire(&mut watches, watch, run(5, 2));
-        let reference = watches.get(watch).expect("filed").reference(watch);
         watches.remove(&mut tree, watch);
         let mut complete = |correlation, outcome| {
             let correlation = CorrelationId::from(correlation);
@@ -571,7 +569,7 @@ mod tests {
         assert_eq!(complete(5, stopped), OrphanVerdict::Decremented);
         let failures = Some(Failures { count: NonZeroU32::MIN, last: Termination::Stopped });
         let end = RunEnd { commands: NonZeroU32::new(2).expect("two"), failures };
-        assert_eq!(complete(6, EffectOutcome::Ok), OrphanVerdict::Ended(reference, end));
+        assert_eq!(complete(6, EffectOutcome::Ok), OrphanVerdict::Ended(watch_name("w"), end));
         assert_eq!(watches.orphan_runs().count(), 0, "the run is gone");
         assert!(tree.get(resource).is_none(), "and its slot with it");
     }
@@ -833,9 +831,8 @@ mod tests {
         let actions = anchor_request("w", "/w").parameters.spawn.actions;
         let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
         let spawn = SpawnSpec { actions: Arc::clone(&actions), scope: EffectScope::PerStableFile };
-        let rebound = watches
-            .rebind(watch, &WatchParameters { settle, spawn })
-            .expect("the parameters moved");
+        assert!(watches.rebind(watch, &WatchParameters { settle, spawn }), "the parameters moved");
+        let rebound = watches.get(watch).expect("filed");
 
         assert_eq!(history(rebound).last_fired_at, Some(fired_at), "last_fired_at preserved");
         assert_eq!(history(rebound).fire_count, 7, "fire_count preserved across rebind");
@@ -859,7 +856,7 @@ mod tests {
         let watch = watches.insert(&mut tree, declared("w", resource));
         // A request's actions are made anew each time, their `Arc` another.
         let read_again = anchor_request("w", "/w").parameters;
-        assert!(watches.rebind(watch, &read_again).is_none(), "the parameters it runs");
+        assert!(!watches.rebind(watch, &read_again), "the parameters it runs");
     }
 
     /// A dynamic watch's rebind writes the parameters each of its matches runs, through it, and moves
@@ -893,7 +890,7 @@ mod tests {
         let spawn = SpawnSpec { actions: Arc::clone(&actions), scope: EffectScope::SubtreeRoot };
         let rebound = watches.rebind(disc, &WatchParameters { settle, spawn });
 
-        assert!(rebound.is_some(), "the dynamic watch is rebound");
+        assert!(rebound, "the dynamic watch is rebound");
         // Read as the engine reads it: a match's, through its dynamic watch.
         let runs = |watch| {
             let filed = watches.get(watch).expect("filed");

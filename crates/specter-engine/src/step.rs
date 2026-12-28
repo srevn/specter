@@ -5,7 +5,7 @@
 use crate::tree::ClaimKey;
 use crate::watch::NoteOrigin;
 use smallvec::SmallVec;
-use specter_core::{Diagnostic, Effect, ProbeRequest, ResourceId, WatchId};
+use specter_core::{Effect, Line, ProbeRequest, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime};
 
@@ -29,7 +29,7 @@ pub struct StepOutput {
     /// The Effects of the step's one fire, in the order their commands start.
     pub effects: SmallVec<[Effect; 2]>,
     /// The lines the step says, in the order said, which no replay is held to.
-    pub diagnostics: SmallVec<[Diagnostic; 2]>,
+    pub lines: SmallVec<[Line; 2]>,
 }
 
 /// What a step asks of the prober: a read of its owner's tree, in place of the owner's last, or that
@@ -104,9 +104,10 @@ impl Step {
         self.asks.entry(resource).or_default().extend(asker);
     }
 
-    /// The step says `line`, after those it has said.
-    pub(crate) fn say(&mut self, line: Diagnostic) {
-        self.out.diagnostics.push(line);
+    /// The step says `line`, after those it has said. A watch's own is said in its turn
+    /// ([`crate::Engine::lend`]), which names it; a line said here names its watch by hand, or none.
+    pub(crate) fn say(&mut self, line: Line) {
+        self.out.lines.push(line);
     }
 
     /// Append an [`Effect`] of the step's one fire, in the order its commands start: nothing reorders

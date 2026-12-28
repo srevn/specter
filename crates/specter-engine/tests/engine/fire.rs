@@ -3,10 +3,10 @@
 //! it left; one that concludes on its baseline runs nothing.
 
 use super::{chains, detached, path, reads_whole, said, unreadable};
-use specter_core::testkit::exec_actions;
+use specter_core::testkit::{exec_actions, line};
 use specter_core::{
     ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, EntryPath, Failures, FsEvent, GlobPattern, LookOutcome,
+    EffectScope, EffectTarget, EntryPath, Failures, FsEvent, GlobPattern, Line, LookOutcome,
     ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount,
     StateAccount, StateLabel, SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
 };
@@ -160,20 +160,15 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
 #[test]
 fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     let mut harness = running();
-    let watch = harness.watch("test").id();
     let awaiting = harness.watch("test").state(harness.now());
 
     let written = harness.edit(|disk| disk.write("/src/a.rs", 1));
+    let event = FsEvent::Changed(ClassSet::CONTENT);
+    let absorbed = Diagnostic::EventAbsorbedByRun { path: path("/src/a.rs"), event };
     assert!(
-        written.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::EventAbsorbedByRun { watch: reference, path: entry, event }
-                if reference.id == watch
-                    && *entry == path("/src/a.rs")
-                    && *event == FsEvent::Changed(ClassSet::CONTENT)
-        )),
+        written.lines.contains(&line("test", absorbed)),
         "the run absorbs the write: {:?}",
-        written.diagnostics,
+        written.lines,
     );
     assert!(!harness.watch("test").is_probing(), "an absorbed change sends no read");
     assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
@@ -220,7 +215,10 @@ fn a_change_said_as_the_read_after_a_run_is_out_restarts_a_burst() {
     harness.advance(ms(2));
     let said = harness.edit(|disk| disk.write("/src/a.rs", 2));
     assert!(
-        !said.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventAbsorbedByRun { .. })),
+        !said
+            .lines
+            .iter()
+            .any(|line| matches!(line.diagnostic, Diagnostic::EventAbsorbedByRun { .. })),
         "a change after the command's end is not the run's",
     );
     let asked = harness.watcher().asks().len();
@@ -260,7 +258,7 @@ fn an_entry_gone_while_the_read_after_the_run_is_in_flight_is_run_on() {
     harness.read("test");
     let next = harness.conclude("test");
 
-    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+    assert_eq!(next.effects.len(), 1, "{:?}", next.lines);
 }
 
 /// A run that left nothing to read restarts at its last completion where what it leaves names
@@ -335,7 +333,7 @@ fn what_an_event_has_another_watch_bind_past_the_run_is_run_on() {
     harness.answer("test", read);
 
     let next = harness.conclude("test");
-    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+    assert_eq!(next.effects.len(), 1, "{:?}", next.lines);
 }
 
 /// A file removed once the run is over, whose name another watch's ask finds empty before the kernel
@@ -359,7 +357,7 @@ fn a_departure_an_ask_found_first_past_the_run_is_run_on() {
     harness.read("test");
 
     let next = harness.conclude("test");
-    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+    assert_eq!(next.effects.len(), 1, "{:?}", next.lines);
 }
 
 /// A command moves its own directory off its name, makes another there and removes the one it moved.
@@ -383,10 +381,10 @@ fn an_object_that_left_the_anchors_name_says_nothing_of_it_as_it_goes_again() {
     assert_eq!(harness.watcher().looks().len(), looked, "no look down its path");
     assert_eq!(harness.watch("test").label(), StateLabel::Rebasing, "the read after the run");
     let read = harness.read("test");
-    assert!(read.effects.is_empty(), "{:?}", read.diagnostics);
+    assert!(read.effects.is_empty(), "{:?}", read.lines);
     // `a.rs` went with the directory that was moved, a change of its own.
     let next = harness.conclude("test");
-    assert!(next.effects.is_empty(), "{:?}", next.diagnostics);
+    assert!(next.effects.is_empty(), "{:?}", next.lines);
 }
 
 /// Another directory at the anchor's name, which another watch's ask finds as the read after the
@@ -410,7 +408,7 @@ fn an_anchor_another_watch_finds_replaced_past_the_run_is_whose_the_read_after_i
             harness.answer("test", last);
             assert_eq!(harness.watch("test").label(), StateLabel::Verifying, "held anew");
             let next = harness.conclude("test");
-            assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+            assert_eq!(next.effects.len(), 1, "{:?}", next.lines);
         } else {
             harness.read("test");
             let rested = harness.watch("test");
@@ -450,7 +448,7 @@ fn an_anchor_an_event_finds_replaced_past_the_run_is_run_on() {
 
         assert_eq!(harness.watch("test").label(), StateLabel::Verifying, "{left}: held anew");
         let again = harness.conclude("test");
-        assert_eq!(again.effects.len(), 1, "{left}: {:?}", again.diagnostics);
+        assert_eq!(again.effects.len(), 1, "{left}: {:?}", again.lines);
     }
 }
 
@@ -461,13 +459,12 @@ fn an_anchor_an_event_finds_replaced_past_the_run_is_run_on() {
 #[test]
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let mut harness = running();
-    let watch = harness.watch("test").reference();
     let view = harness.watch("test").view().expect("read");
 
     let departed = harness.edit(|disk| disk.remove("/src"));
     let event = FsEvent::Gone(Departure::Removed);
-    let absorbed = Diagnostic::EventAbsorbedByRun { watch, path: path("/src/a.rs"), event };
-    assert_eq!(departed.diagnostics[..], [absorbed]);
+    let absorbed = line("test", Diagnostic::EventAbsorbedByRun { path: path("/src/a.rs"), event });
+    assert_eq!(departed.lines[..], [absorbed]);
     assert_eq!(harness.watch("test").label(), StateLabel::Awaiting);
 
     harness.end_run("test", EffectOutcome::Ok);
@@ -531,8 +528,8 @@ fn a_directory_its_command_put_at_its_files_name_is_held_as_one_after_the_run() 
 
     let read = harness.read("test");
 
-    let vanished = Diagnostic::ProbeVanished { watch: harness.watch("test").reference() };
-    assert_eq!(read.diagnostics[..], [vanished]);
+    let vanished = line("test", Diagnostic::ProbeVanished);
+    assert_eq!(read.lines[..], [vanished]);
     assert!(reads_whole(&harness, "test"), "{:?}", harness.request("test"));
 }
 
@@ -555,7 +552,7 @@ fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
             disk.create(made);
         }
     });
-    assert_eq!(said(&swapped), [""; 0], "{:?}", swapped.diagnostics);
+    assert_eq!(said(&swapped), [""; 0], "{:?}", swapped.lines);
     assert_eq!(harness.watch("test").label(), StateLabel::Awaiting, "it keeps its anchor");
     harness.end_run("test", EffectOutcome::Ok);
     let asked = harness.watcher().asks().len();
@@ -563,7 +560,7 @@ fn a_look_denied_while_the_command_runs_is_taken_again_at_the_runs_end() {
     let read = harness.read("test");
 
     assert_eq!(harness.watcher().asks()[asked..], ["/p", "/p/w"]);
-    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "{:?}", read.diagnostics);
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "{:?}", read.lines);
 }
 
 /// The anchor's removal while the read after its run is in flight cancels that read and loses the
@@ -582,9 +579,8 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     assert_eq!(harness.watch("test").state(harness.now()), waiting);
 
     let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
-    let line =
-        Diagnostic::StaleProbeResponse { owner: rebase.owner, correlation: rebase.correlation };
-    assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
+    let said = Diagnostic::StaleProbeResponse { correlation: rebase.correlation };
+    assert!(stale.lines.contains(&line("test", said)), "{:?}", stale.lines);
     assert_eq!(harness.watch("test").state(harness.now()), waiting);
 }
 
@@ -611,11 +607,10 @@ fn an_anchor_replaced_while_the_read_after_its_run_is_in_flight_is_held_and_run_
     };
     assert_eq!(burst.opened, Some(opened));
     let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
-    let line =
-        Diagnostic::StaleProbeResponse { owner: rebase.owner, correlation: rebase.correlation };
-    assert_eq!(stale.diagnostics[..], [line]);
+    let said = Diagnostic::StaleProbeResponse { correlation: rebase.correlation };
+    assert_eq!(stale.lines[..], [line("test", said)]);
     let again = harness.conclude("test");
-    assert_eq!(again.effects.len(), 1, "a.rs gone with the last one: {:?}", again.diagnostics);
+    assert_eq!(again.effects.len(), 1, "a.rs gone with the last one: {:?}", again.lines);
 }
 
 /// An overflow while the command runs is the run's: the run absorbs the whole subtree, so the read
@@ -651,7 +646,7 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
     harness.advance_to_read("test");
     assert!(reads_whole(&harness, "test"), "its closing read: {:?}", harness.request("test"));
     let next = harness.read("test");
-    assert_eq!(next.effects.len(), 1, "{:?}", next.diagnostics);
+    assert_eq!(next.effects.len(), 1, "{:?}", next.lines);
 }
 
 /// A watch whose anchor refuses its kernel watch while its command runs, as an overflow asks for it
@@ -673,22 +668,22 @@ fn an_anchor_refused_while_its_command_runs_parks_its_watch_at_the_runs_end() {
         harness.watcher_mut().refuse("/var/w", PRESSURE);
         let refused = harness.overflow();
         let beside = harness.edit(|disk| disk.create("/var/beside"));
-        assert_eq!(said(&refused), ["kernel_watch_refused"], "{:?}", refused.diagnostics);
-        assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+        assert_eq!(said(&refused), ["kernel_watch_refused"], "{:?}", refused.lines);
+        assert_eq!(said(&beside), [""; 0], "{:?}", beside.lines);
         assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
         let ended = harness.end_run("test", outcome);
         let failures =
-            ended.diagnostics.iter().filter(|line| line.tag() == DiagnosticTag::RunFailed);
-        assert_eq!(failures.count(), runs, "{:?}", ended.diagnostics);
+            ended.lines.iter().filter(|line| line.diagnostic.tag() == DiagnosticTag::RunFailed);
+        assert_eq!(failures.count(), runs, "{:?}", ended.lines);
 
         let read = harness.read("test");
 
-        assert_eq!(said(&read), ["watch_claim_purged", "watch_parked"], "{:?}", read.diagnostics);
+        assert_eq!(said(&read), ["watch_claim_purged", "watch_parked"], "{:?}", read.lines);
         assert_eq!(harness.watch("test").label(), StateLabel::Parked);
         harness.watcher_mut().accept("/var/w");
         harness.edit(|disk| disk.remove("/var/beside"));
         let back = harness.conclude("test");
-        assert_eq!(back.effects.len(), runs, "{:?}", back.diagnostics);
+        assert_eq!(back.effects.len(), runs, "{:?}", back.lines);
     }
 }
 
@@ -737,7 +732,7 @@ fn an_anchor_its_run_leaves_unheard_is_asked_for_once_the_read_after_it_answers(
 
         assert!(harness.watcher().asks()[asked..].contains(&Path::new("/var/w")));
         assert_eq!(harness.watch("test").label(), StateLabel::Idle, "{beside}");
-        assert_eq!(said(&read), [""; 0], "{beside}: {:?}", read.diagnostics);
+        assert_eq!(said(&read), [""; 0], "{beside}: {:?}", read.lines);
     }
 }
 
@@ -779,7 +774,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let [effect_a, effect_b] = &fired.effects[..] else {
         panic!("an Effect a file: {:?}", fired.effects)
     };
-    let counted = fired.diagnostics.iter().find_map(|line| match line {
+    let counted = fired.lines.iter().find_map(|line| match &line.diagnostic {
         Diagnostic::WatchFired { count, .. } => Some(count.get()),
         _ => None,
     });
@@ -795,11 +790,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let exited = Termination::Exit { code: 1 };
     let failed = EffectOutcome::Failed(exited);
     let first = harness.step(Input::EffectComplete(EffectCompletion::new(effect_a, failed)));
-    assert!(
-        first.diagnostics.is_empty(),
-        "nothing is said before the end: {:?}",
-        first.diagnostics
-    );
+    assert!(first.lines.is_empty(), "nothing is said before the end: {:?}", first.lines);
     assert_eq!(harness.watch("fmt").state(harness.now()), awaiting(1));
     assert_eq!(last_run(&harness, "fmt"), None, "a run ends at its last completion");
 
@@ -809,14 +800,13 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let failures = Failures { count: NonZeroU32::MIN, last: exited };
     let end = RunEnd { commands, failures: Some(failures) };
     assert_eq!(last_run(&harness, "fmt"), Some((harness.moment().wall, end)));
-    let lines: Vec<&Diagnostic> = last
-        .diagnostics
+    let ends: Vec<&Line> = last
+        .lines
         .iter()
-        .filter(|line| matches!(line, Diagnostic::RunFailed { .. }))
+        .filter(|line| matches!(line.diagnostic, Diagnostic::RunFailed { .. }))
         .collect();
-    let fmt = harness.watch("fmt").reference();
-    let line = Diagnostic::RunFailed { watch: fmt, commands, failures };
-    assert_eq!(lines, [&line], "one line for the run, whose last command exited Ok");
+    let failed = line("fmt", Diagnostic::RunFailed { commands, failures });
+    assert_eq!(ends, [&failed], "one line for the run, whose last command exited Ok");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
 }
 
@@ -856,29 +846,28 @@ fn a_per_file_run_of_files_created_written_and_renamed() {
 #[test]
 fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let mut harness = running();
-    let test = harness.watch("test").reference();
 
     let removal = harness.detach("test");
-    assert_eq!(detached(&removal), [(test.clone(), DetachReason::Removed, Some(NonZeroU32::MIN))]);
+    assert_eq!(detached(&removal), [("test", DetachReason::Removed, Some(NonZeroU32::MIN))]);
     assert!(harness.engine().watch("test").is_none(), "detached");
     assert!(harness.watcher().held().is_empty(), "its tree let go: {:?}", harness.watcher().held());
     assert_eq!(harness.engine().active_count(), 1, "its run is at work");
 
     let stopped = EffectOutcome::Failed(Termination::Stopped);
     let reaped = harness.end_run("test", stopped);
-    let ends: Vec<&Diagnostic> = reaped
-        .diagnostics
+    let ends: Vec<&Line> = reaped
+        .lines
         .iter()
         .filter(|line| {
-            matches!(line, Diagnostic::RunFailed { .. } | Diagnostic::WatchReaped { .. })
+            matches!(line.diagnostic, Diagnostic::RunFailed { .. } | Diagnostic::WatchReaped)
         })
         .collect();
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Stopped };
     assert_eq!(
         ends,
         [
-            &Diagnostic::RunFailed { watch: test.clone(), commands: NonZeroU32::MIN, failures },
-            &Diagnostic::WatchReaped { watch: test },
+            &line("test", Diagnostic::RunFailed { commands: NonZeroU32::MIN, failures }),
+            &line("test", Diagnostic::WatchReaped),
         ],
         "the run's line names the watch the registry no longer holds, before the reap",
     );
@@ -891,11 +880,10 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let mut harness = rebasing();
     let watch = harness.watch("test").id();
-    let test = harness.watch("test").reference();
 
     let removal = harness.detach("test");
 
-    assert_eq!(detached(&removal), [(test, DetachReason::Removed, None)]);
+    assert_eq!(detached(&removal), [("test", DetachReason::Removed, None)]);
     let cancel = removal.probe_ops.get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert_eq!(harness.engine().active_count(), 0);
@@ -961,8 +949,8 @@ fn a_rebase_that_lacked_a_resource_leaves_what_its_run_absorbed() {
 
     let failed = harness.answer("test", ProbeOutcome::Failed(failure));
 
-    let said = Diagnostic::ProbeFailed { watch: harness.watch("test").reference(), failure };
-    assert_eq!(failed.diagnostics.iter().filter(|line| **line == said).count(), 1, "said once");
+    let said = line("test", Diagnostic::ProbeFailed { failure });
+    assert_eq!(failed.lines.iter().filter(|line| **line == said).count(), 1, "said once");
     harness.advance_to_read("test");
     assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);
 }

@@ -8,9 +8,9 @@
 //! - [`tick`] — one pass of the drain order. The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the config read again and taken, whatever asked for it, and each watch's path
 //!   looked at again where an operator did.
-//! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; maps a
-//!   `Diagnostic` to tracing, fans diagnostics out to live IPC subscribers via
-//!   [`ipc::Hub::dispatch_to_subscribers`], and performs the config file's own watch's run.
+//! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; logs
+//!   each line, fans it out to live IPC subscribers via [`ipc::Hub::dispatch_to_subscribers`], and
+//!   performs the config file's own watch's run.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
 //!   signal pipe, waker, channel receivers).
 //! - [`ipc`] — the daemon-side IPC concern: kernel-fd owner ([`ipc::Hub`]), each client's connection
@@ -295,12 +295,12 @@ mod tests {
     use serde_json::{Value, json};
     use specter_actuator::RunWiring;
     use specter_config::{Config, LogArgs, LogConfig};
-    use specter_core::testkit::{key, watch_name};
+    use specter_core::testkit::{key, line};
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
         EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
         ReloadTrigger, ResourceId, SettleSpec, StateLabel, Termination, WatchFailure, WatchId,
-        WatchOutcome, WatchParameters, WatchRef, WatchRequest, WatcherEvent,
+        WatchOutcome, WatchParameters, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{
         DEFAULT_EVENTS, Harness, SETTLE_SPEC, anchor_request, probe_response,
@@ -2232,9 +2232,8 @@ actions = [{{ exec = ["{exec}"] }}]
             other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
         }
 
-        let other = WatchRef { id: key(7), name: watch_name("other"), minted_by: None };
         let mut out = StepOutput::default();
-        out.diagnostics.push(Diagnostic::WatchRebound { watch: other });
+        out.lines.push(line("other", Diagnostic::WatchRebound));
         rig.driver.forward(out, now());
         assert_eq!(
             watch_lines(&mut rig, &mut client, &["watch_rebound"], 1),
