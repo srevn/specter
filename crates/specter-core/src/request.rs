@@ -48,7 +48,7 @@ pub enum WatchTarget {
     /// One anchor, where its path leads, on disk or not yet: the watch fires there.
     Path(AttachPath),
     /// Every match of a pattern: the watch is a dynamic watch, anchored where the pattern's prefix
-    /// leads, that mints a watch at each match.
+    /// leads, that holds a watch at each match.
     Pattern(PatternSpec),
 }
 
@@ -85,10 +85,10 @@ impl fmt::Display for WatchTarget {
 
 /// What one watch is asked to be, by its name: its target, and its knobs said once.
 ///
-/// At an anchor the knobs describe the one watch the request attaches; for a pattern, each match
-/// its dynamic watch mints, while the dynamic watch's own walk reads the pattern alone. The scan is
-/// a subtree's by its type, so no request seats a watch that runs on a chain. A request cannot say
-/// "minted": it names no dynamic watch.
+/// At an anchor the knobs describe the one watch the request attaches; for a pattern, each match's,
+/// while the dynamic watch's own walk reads the pattern alone. The scan is a subtree's by its type,
+/// so no request seats a watch that runs on a chain. No request asks for a match: it names no dynamic
+/// watch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchRequest {
     pub name: WatchName,

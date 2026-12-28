@@ -54,7 +54,7 @@ fn rebasing() -> Harness {
 fn last_run(harness: &Harness, name: &str) -> Option<(SystemTime, RunEnd)> {
     match harness.watch(name).reaction() {
         ReactionAccount::Spawn { history, .. } => history.last_run,
-        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its actions: {other:?}"),
+        other @ ReactionAccount::Discovery { .. } => panic!("{name} runs its actions: {other:?}"),
     }
 }
 
@@ -992,7 +992,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let mut harness = running();
     let suppressed = |harness: &Harness| match harness.watch("test").reaction() {
         ReactionAccount::Spawn { suppressed_count, .. } => suppressed_count,
-        other @ ReactionAccount::Mint { .. } => panic!("a watch runs its actions: {other:?}"),
+        other @ ReactionAccount::Discovery { .. } => panic!("a watch runs its actions: {other:?}"),
     };
     assert_eq!(suppressed(&harness), 0, "the first read's pin: nothing asked it for quiet");
 

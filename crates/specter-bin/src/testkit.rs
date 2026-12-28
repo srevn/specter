@@ -13,12 +13,12 @@ use specter_config::Config;
 use specter_core::testkit::{key, line, wanted_watch};
 use specter_core::{
     AbsorbMode, ClaimKind, ClassSet, ConfigRefusal, CorrelationId, Departure, DetachReason,
-    Diagnostic, EffectOutcome, Failures, FsEvent, Line, LossyPath, MintEntry, PathWitness,
+    Diagnostic, EffectOutcome, Failures, FsEvent, Line, LossyPath, MatchEntry, PathWitness,
     ProbeCorrelation, ProbeFailure, ReloadTrigger, ResourceKind, StateLabel, Termination,
     UnwatchableKind, WatchFailure, WatchRefusal, WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{Harness, discovery_request};
+use specter_engine::testkit::{Harness, pattern_request};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
@@ -110,15 +110,15 @@ pub fn ran(outcome: EffectOutcome) -> (Harness, Config, SystemTime) {
     (harness, config, fired_at)
 }
 
-/// The dynamic watch `disc` on `/srv/*`, whose first walk minted `disc@/srv/<match>` for each of
-/// `matches`, a directory made under `/srv`: each match's first read is in flight.
+/// The dynamic watch `disc` on `/srv/*`, whose first walk matched each of `matches`, a directory
+/// made under `/srv`: `disc@/srv/<match>` is attached for each, its first read in flight.
 #[must_use]
-pub fn minted<const N: usize>(matches: [&str; N]) -> Harness {
+pub fn matched<const N: usize>(matches: [&str; N]) -> Harness {
     let mut harness = Harness::new(["/srv/"]);
     for name in matches {
         harness.disk_mut().create(&format!("/srv/{name}/"));
     }
-    harness.attach(discovery_request("disc", "/srv/*"));
+    harness.attach(pattern_request("disc", "/srv/*"));
     harness.read("disc");
     harness
 }
@@ -503,7 +503,7 @@ pub fn diagnostic_lines() -> Vec<(Line, Value, &'static str)> {
             "",
         ),
         (
-            line("watch@/srv/a", Diagnostic::WatchAttached { entry: Some(MintEntry::Appeared) }),
+            line("watch@/srv/a", Diagnostic::WatchAttached { entry: Some(MatchEntry::Appeared) }),
             json!({
                 "diag": "watch_attached", "level": "debug", "watch": "watch@/srv/a",
                 "entry": "appeared",

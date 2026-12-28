@@ -10,9 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// What a dynamic watch's own bursts, its walk's, are timed by.
 ///
-/// Never what a match runs, which times its reaction: a `settle = "30s"` must not become thirty
-/// seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass, and 2 s
-/// bounds mint latency under sustained chain churn.
+/// Never what a match runs, which times its reaction: a `settle = "30s"` must not keep a match from
+/// its watch for thirty seconds. 150 ms coalesces an untar-style burst of entries into one pass,
+/// and 2 s bounds how long a match goes without its watch under sustained chain churn.
 pub(in crate::watch) const DISCOVERY_SETTLE: SettleSpec =
     SettleSpec { settle: Duration::from_millis(150), max_settle: Duration::from_secs(2) };
 
@@ -23,7 +23,7 @@ pub(in crate::watch) enum Reaction {
     /// It runs a command where its view differs from its baseline.
     Spawn(SpawnState),
     /// A dynamic watch: it holds a watch a match of its chain, and runs nothing.
-    Mint(MintState),
+    Discovery(DiscoveryState),
 }
 
 /// What a watch that runs keeps at rest: what its runs left, its `absorb` window, and the bursts it
@@ -133,7 +133,7 @@ pub(in crate::watch) struct AbsorbWindow {
 /// What a dynamic watch keeps: of the lines it says once in its lifetime, the tags of those it has
 /// said.
 #[derive(Debug, Default)]
-pub(in crate::watch) struct MintState {
+pub(in crate::watch) struct DiscoveryState {
     pub(in crate::watch) said: BTreeSet<DiagnosticTag>,
 }
 

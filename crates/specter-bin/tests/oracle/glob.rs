@@ -69,8 +69,8 @@ fn a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
 }
 
 /// A watch waiting at `w/m`, settling in 100 ms, and a pattern `w/*` over its directory: `m` made
-/// at 1000 runs the watch, its command over in 10 ms, and the pattern's pass then mints a watch of
-/// its own at `m`, which runs for the match's appearance; `m/a` made at 3000 runs each.
+/// at 1000 runs the watch, its command over in 10 ms, and the pattern's pass then attaches a watch
+/// of its own at `m`, which runs for the match's appearance; `m/a` made at 3000 runs each.
 #[test]
 fn a_match_made_where_a_watch_already_stands() {
     Scenario::new()
@@ -102,9 +102,9 @@ fn a_match_made_where_a_watch_already_stands() {
 }
 
 /// `w/*` over `w/m`: `m/trig` made at 1000; `w/*` detached at 2100, while its match's four-second
-/// command runs, and attached again at 2200, whose pass mints the match a watch that reads its own
-/// tree. The command makes `m/out` a second in, a change to the new match's watch, which waits for
-/// the old command: the old match's watch is gone at its run's end, and the new one runs then.
+/// command runs, and attached again at 2200, whose pass attaches the match a watch that reads its
+/// own tree. The command makes `m/out` a second in, a change to the new match's watch, which waits
+/// for the old command: the old match's watch is gone at its run's end, and the new one runs then.
 #[test]
 fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
     Scenario::new()

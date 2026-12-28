@@ -108,15 +108,15 @@ impl Engine {
     }
 
     /// Dispatch a [`ProbeResponse`] to the watch whose walk it answers ([`WatchState::on_answer`]),
-    /// and do what of it bears on another watch: a dynamic watch's matches ([`Self::mint_matches`],
+    /// and do what of it bears on another watch: a dynamic watch's matches ([`Self::attach_matches`],
     /// [`Self::reconcile_matches`]), or a run ([`Self::fire`]). One whose watch is gone changes
     /// nothing, and is said of none ([`Diagnostic::StaleProbeResponse`]).
     fn on_probe_response(&mut self, response: ProbeResponse, step: &mut Step) {
         let ProbeResponse { owner: id, correlation, outcome } = response;
         match self.lend(id, step, |state, turn| state.on_answer(correlation, outcome, turn)) {
             Some(AnswerVerdict::Done) => {}
-            Some(AnswerVerdict::OwesMints(matches)) => {
-                self.mint_matches(id, &matches, step);
+            Some(AnswerVerdict::OwesMatches(matches)) => {
+                self.attach_matches(id, &matches, step);
             }
             Some(AnswerVerdict::OwesPass(matches)) => self.reconcile_matches(id, matches, step),
             Some(AnswerVerdict::OwesRun(reason)) => self.fire(id, &reason, step),

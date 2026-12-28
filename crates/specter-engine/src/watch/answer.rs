@@ -41,14 +41,15 @@ pub(crate) enum AnswerVerdict {
     /// over; or it echoes no walk the watch waits for, and moves nothing.
     Done,
     /// It is taken in, into the view of a dynamic watch over a tree that moves still. These, of the
-    /// matches that lists, are those that stood there as the watch attached: the engine's to mint
-    /// ([`crate::Engine::mint_matches`]), and in this step, for the baseline holds the directory of
-    /// each as read from now on, and one left to a later answer would be taken for one that appeared.
-    OwesMints(MatchSet),
+    /// matches that lists, are those that stood there as the watch attached: the engine's to attach
+    /// ([`crate::Engine::attach_matches`]), and in this step, for the baseline holds the directory
+    /// of each as read from now on, and one left to a later answer would be taken for one that
+    /// appeared.
+    OwesMatches(MatchSet),
     /// It is taken in, and concluded a dynamic watch's burst, which is over, or asks on for a
     /// directory it could not read. The pass over these, all the matches its view lists, is the
     /// engine's to run ([`crate::Engine::reconcile_matches`]), and in this step, as
-    /// [`Self::OwesMints`] is.
+    /// [`Self::OwesMatches`] is.
     OwesPass(MatchSet),
     /// It is taken in, and concluded the burst on a run, which a watch below may hold back. The burst
     /// stands as it concluded until the engine says which ([`crate::Engine::fire`]).
@@ -198,7 +199,7 @@ impl HeldAnchor {
                 };
                 let state = match reaction {
                     Reaction::Spawn(state) => state,
-                    Reaction::Mint(_) => {
+                    Reaction::Discovery(_) => {
                         return self.match_view(origin, &unread, baseline, turn);
                     }
                 };

@@ -79,12 +79,12 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
 
 /// The fixtures' dynamic watch over `pattern`.
 ///
-/// Each match it mints reads the default (unbounded) subtree scan, heard by [`NO_EVENTS`], debounced
+/// Each of its matches reads the default (unbounded) subtree scan, heard by [`NO_EVENTS`], debounced
 /// at [`SETTLE`] and bounded at [`MAX_SETTLE`], launching `/bin/true`; its own walk reads the
 /// pattern's chain alone. A request is plain fields: a pin that needs another scope, mask, scan or
 /// actions writes them over this one.
 #[must_use]
-pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
+pub fn pattern_request(name: &str, pattern: &str) -> WatchRequest {
     WatchRequest {
         name: watch_name(name),
         target: WatchTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),

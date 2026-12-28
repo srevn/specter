@@ -9,7 +9,7 @@ use specter_core::{
     UnwatchedAccount, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, discovery_request, watches,
+    DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, pattern_request, watches,
 };
 use specter_engine::{Input, ReactionAccount};
 use std::num::NonZeroU32;
@@ -253,13 +253,13 @@ fn a_watch_says_what_of_its_tree_holds_no_kernel_watch() {
 #[test]
 fn a_dynamic_watch_says_which_directories_of_its_walk_hold_no_kernel_watch() {
     let mut harness = Harness::new(["/srv/a/"]);
-    harness.attach(discovery_request("disc", "/srv/*/log"));
-    // The walk lists `/srv/a`, which holds no `log`: nothing is minted.
+    harness.attach(pattern_request("disc", "/srv/*/log"));
+    // The walk lists `/srv/a`, which holds no `log`: there is no match.
     harness.refuse_next("/srv/a", PRESSURE);
     harness.read("disc");
 
     let disc = harness.watch("disc");
-    assert!(matches!(disc.reaction(), ReactionAccount::Mint { .. }), "{:?}", disc.reaction());
+    assert!(matches!(disc.reaction(), ReactionAccount::Discovery { .. }), "{:?}", disc.reaction());
     assert_eq!(
         disc.unwatched(),
         UnwatchedAccount {
@@ -313,15 +313,15 @@ fn an_absorb_window_is_told_by_what_is_left_of_it() {
     assert_eq!(absorb_count, 0, "arming folds nothing");
 }
 
-/// A dynamic watch counts the watches it minted, one a match its walk found.
+/// A dynamic watch counts the matches it holds, each that its walk found.
 #[test]
-fn a_dynamic_watch_counts_the_watches_it_minted() {
+fn a_dynamic_watch_counts_its_matches() {
     let mut harness = Harness::new(["/srv/a/"]);
-    harness.attach(discovery_request("disc", "/srv/*"));
+    harness.attach(pattern_request("disc", "/srv/*"));
     harness.read("disc");
 
-    let ReactionAccount::Mint { minted_count, .. } = harness.watch("disc").reaction() else {
-        panic!("a dynamic watch mints a watch a match")
+    let ReactionAccount::Discovery { matches } = harness.watch("disc").reaction() else {
+        panic!("a dynamic watch holds its matches")
     };
-    assert_eq!(minted_count, 1, "one live match attributes to disc");
+    assert_eq!(matches, 1, "the one its walk found");
 }

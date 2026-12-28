@@ -176,8 +176,8 @@ impl<'e> WatchAccount<'e> {
                 suppressed_count: state.suppressed_count(),
                 absorb_count: state.absorb_count(),
             },
-            Reaction::Mint(_) => {
-                ReactionAccount::Mint { minted_count: self.engine.watches.minted(self.id).len() }
+            Reaction::Discovery(_) => {
+                ReactionAccount::Discovery { matches: self.engine.watches.matches(self.id).len() }
             }
         }
     }
@@ -248,9 +248,8 @@ pub enum ReactionAccount<'e> {
     /// the bursts that woke and owed no run, and `absorb_count` those an `absorb` folded, both its
     /// watch's.
     Spawn { history: &'e FireHistory, suppressed_count: u64, absorb_count: u64 },
-    /// A dynamic watch: it mints a watch a match, each running its request, and holds `minted_count`
-    /// of them.
-    Mint { minted_count: usize },
+    /// A dynamic watch: it holds a watch a match, each running its request, `matches` of them.
+    Discovery { matches: usize },
 }
 
 /// What [`WatchAccount::state`] says where there is no path to say: the directory of `/`, which is

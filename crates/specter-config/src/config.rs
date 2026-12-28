@@ -708,11 +708,10 @@ mod tests {
         assert_eq!(kinds, vec![("a", false), ("b", true), ("c", false), ("d", true)]);
     }
 
-    // ---- Discovery lowering ----
+    // ---- Dynamic watches ----
 
     /// A minimal dynamic watch takes the defaults a static one does (settle = 200ms, `max_settle` =
-    /// 1h, the default scan, the scope's mask): its knobs are its request's, never the discovery
-    /// constants.
+    /// 1h, the default scan, the scope's mask): its knobs are its request's, and none its walk's.
     #[test]
     fn minimal_dynamic_watch_round_trips_with_defaults() {
         let toml =
@@ -759,8 +758,8 @@ mod tests {
         );
     }
 
-    /// FS-root pattern `/*` lowers to a template anchored at `/` — the bare-root anchor with no
-    /// parent edge.
+    /// FS-root pattern `/*` lowers to a dynamic watch anchored at `/` — the bare-root anchor with
+    /// no parent edge.
     #[test]
     fn fs_root_glob_pattern_accepted() {
         let toml = "[[watch]]\nname = \"root\"\npath = \"/*\"\nactions = [{ exec = [\"echo\"] }]";

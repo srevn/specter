@@ -36,7 +36,7 @@ pub(crate) fn status(
             .map(|LastReload { at, via }| WireLastReload { at: WireTime::from(at), via }),
         attached_count: watches(engine).count(),
         dynamic_attached: watches(engine)
-            .filter(|watch| matches!(watch.reaction(), ReactionAccount::Mint { .. }))
+            .filter(|watch| matches!(watch.reaction(), ReactionAccount::Discovery { .. }))
             .count(),
         watch_disabled_toml: disabled_count(DisabledSource::Toml),
         watch_disabled_runtime: disabled_count(DisabledSource::Runtime),

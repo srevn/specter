@@ -2,15 +2,15 @@
 //! due, and when the directories it could not read are asked for no more; and what it says as a pass
 //! over its matches closes.
 
-use crate::discovery::{MatchSet, UnsupportedMatch};
-use crate::watch::state::{Baseline, HeldAnchor, MintState, PathSet, Reaction};
+use crate::discovery::{MatchSet, UnwatchableMatch};
+use crate::watch::state::{Baseline, DiscoveryState, HeldAnchor, PathSet, Reaction};
 use crate::watch::turn::Turn;
 use crate::watch::{AnswerVerdict, WatchState};
-use specter_core::{Diagnostic, LossyPath, MintEntry, PriorDir, WindowOrigin};
+use specter_core::{Diagnostic, LossyPath, MatchEntry, PriorDir, WindowOrigin};
 use std::sync::Arc;
 
 /// A dynamic watch that holds more matches than this says so ([`Diagnostic::ManyMatches`]).
-const FANOUT_WARNING_THRESHOLD: usize = 1000;
+const MANY_MATCHES: usize = 1000;
 
 impl HeldAnchor {
     /// An answer is in the view of a dynamic watch: `origin` is what of it opens the window again,
@@ -28,7 +28,7 @@ impl HeldAnchor {
         turn: &mut Turn<'_>,
     ) -> AnswerVerdict {
         let matches = self.resolve_matches(baseline, turn);
-        let came = matches.unlisted(MintEntry::Appeared).map(Arc::clone).collect();
+        let came = matches.unlisted(MatchEntry::Appeared).map(Arc::clone).collect();
         baseline.note_view(self, came, &turn.seat().path);
         // The walker names no directory its earlier listing holds denied: one the burst found so is
         // closed still where the view holds it so.
@@ -36,7 +36,7 @@ impl HeldAnchor {
         let unread = unread.iter().chain(closed_still).map(Arc::clone).collect();
         let Some(reason) = self.note_walk_read(unread, origin, turn.now(), turn.spec()) else {
             self.read_on(turn);
-            return AnswerVerdict::OwesMints(matches.enumerated());
+            return AnswerVerdict::OwesMatches(matches.enumerated());
         };
         if self.debt().unread().is_empty() || self.reads_last() {
             for dir in self.debt().unread().iter() {
@@ -57,7 +57,7 @@ impl HeldAnchor {
     /// baseline is moved to that view ([`Baseline::note_view`]).
     fn resolve_matches(&self, baseline: &Baseline, turn: &Turn<'_>) -> MatchSet {
         let seat = turn.seat();
-        let (chain, entry) = (seat.scan_config.match_chain(), baseline.mint_entry());
+        let (chain, entry) = (seat.scan_config.match_chain(), baseline.match_entry());
         debug_assert!(chain.is_some(), "a dynamic watch walks a chain (watch = {:?})", turn.id());
         match self.view_dir().zip(chain) {
             Some((listing, chain)) => MatchSet::resolve(
@@ -74,28 +74,28 @@ impl HeldAnchor {
 }
 
 impl WatchState {
-    /// A dynamic watch's pass is over, and leaves it `minted_count` matches, one kept beneath a
-    /// denied directory among them. It says, each once in its lifetime, that the pass went on without
-    /// a match no watch can anchor, `unsupported` ([`Diagnostic::MatchUnwatchable`]), and that it
-    /// holds more than [`FANOUT_WARNING_THRESHOLD`].
+    /// A dynamic watch's pass is over, and leaves it `count` matches, one kept beneath a denied
+    /// directory among them. It says, each once in its lifetime, that the pass went on without a
+    /// match no watch can anchor, `unwatchable` ([`Diagnostic::MatchUnwatchable`]), and that it holds
+    /// more than [`MANY_MATCHES`].
     pub(crate) fn close_pass(
-        &mut self, minted_count: usize, unsupported: Option<UnsupportedMatch>, turn: &mut Turn<'_>,
+        &mut self, count: usize, unwatchable: Option<UnwatchableMatch>, turn: &mut Turn<'_>,
     ) {
-        let Reaction::Mint(state) = &mut self.reaction else {
+        let Reaction::Discovery(state) = &mut self.reaction else {
             debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
             return;
         };
-        if let Some(UnsupportedMatch { relative, kind }) = unsupported {
+        if let Some(UnwatchableMatch { relative, kind }) = unwatchable {
             let path = LossyPath::from(&*relative.under(&turn.seat().path));
             state.say_once(Diagnostic::MatchUnwatchable { path, kind }, turn);
         }
-        if minted_count > FANOUT_WARNING_THRESHOLD {
-            state.say_once(Diagnostic::ManyMatches { count: minted_count }, turn);
+        if count > MANY_MATCHES {
+            state.say_once(Diagnostic::ManyMatches { count }, turn);
         }
     }
 }
 
-impl MintState {
+impl DiscoveryState {
     /// The dynamic watch says `diagnostic`, unless it has said one under the same tag: such a line
     /// is said once in its lifetime.
     fn say_once(&mut self, diagnostic: Diagnostic, turn: &mut Turn<'_>) {

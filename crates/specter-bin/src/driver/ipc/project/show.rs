@@ -42,8 +42,8 @@ fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
             absorb_count,
             absorb: watch.absorb_windows(now).next(),
         },
-        ReactionAccount::Mint { minted_count } => {
-            WireReaction::Mint { matches: minted_count, absorb: matches_absorb(watch, now) }
+        ReactionAccount::Discovery { matches } => {
+            WireReaction::Discovery { matches, absorb: matches_absorb(watch, now) }
         }
     };
     WatchDetails {
@@ -89,7 +89,7 @@ mod tests {
         DisabledSource, WireLastRun, WireMatchesAbsorb, WireReaction, WireWatchKind,
     };
     use crate::ipc::wire::WireTime;
-    use crate::testkit::{idle, minted, ran};
+    use crate::testkit::{idle, matched, ran};
     use serde_json::json;
     use specter_config::Config;
     use specter_core::testkit::watch_name;
@@ -236,7 +236,7 @@ actions    = [
     /// end, two are counted and the one that ends last is shown; past every end there is no summary.
     #[test]
     fn show_sums_up_the_windows_of_a_dynamic_watchs_matches() {
-        let mut harness = minted(["a", "b", "c"]);
+        let mut harness = matched(["a", "b", "c"]);
         let armed_at = harness.now();
         for (name, window) in [
             ("disc@/srv/a", Duration::from_mins(1)),
@@ -247,7 +247,7 @@ actions    = [
             harness.step(Input::ArmAbsorb { watch: watch_name(name), duration: Some(window) });
         }
         let absorb = |now| match details(harness.watch("disc"), now).reaction {
-            WireReaction::Mint { matches: 3, absorb } => absorb,
+            WireReaction::Discovery { matches: 3, absorb } => absorb,
             other => panic!("a dynamic watch holds its three matches: {other:?}"),
         };
 

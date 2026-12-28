@@ -21,12 +21,12 @@ pub(super) use burst::{
 pub(crate) use burst::{NoteOrigin, Run, StableReason};
 pub(super) use debt::{EntryNote, PathScope, PathSet, ViewDebt};
 pub use reaction::FireHistory;
-pub(super) use reaction::{AbsorbWindow, DISCOVERY_SETTLE, MintState, Reaction, SpawnState};
+pub(super) use reaction::{AbsorbWindow, DISCOVERY_SETTLE, DiscoveryState, Reaction, SpawnState};
 pub use snapshot::TreeSnapshot;
 pub(super) use snapshot::{ViewVerdict, diff_tree};
 
 use smallvec::smallvec;
-use specter_core::{Diff, DirSnapshot, EntryRef, MintEntry, WindowOrigin, WindowTrigger};
+use specter_core::{Diff, DirSnapshot, EntryRef, MatchEntry, WindowOrigin, WindowTrigger};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -117,10 +117,10 @@ impl Baseline {
     /// How a match enters its dynamic watch's set where this holds nothing of the way to it: with
     /// what the watch attached over, where no read has set it, and as one that appeared otherwise.
     #[must_use]
-    pub(super) const fn mint_entry(&self) -> MintEntry {
+    pub(super) const fn match_entry(&self) -> MatchEntry {
         match self {
-            Self::Unset => MintEntry::Enumerated,
-            Self::Absent | Self::Snapshot(_) => MintEntry::Appeared,
+            Self::Unset => MatchEntry::Enumerated,
+            Self::Absent | Self::Snapshot(_) => MatchEntry::Appeared,
         }
     }
 

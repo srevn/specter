@@ -824,14 +824,14 @@ fn wait_fire_observing_detach_exits_two() {
     assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
 }
 
-// ---------- wait goes on across an edit, to a minted fire ------------
+// ---------- wait goes on across an edit, to a match's fire -----------
 
 /// `wait <dynamic> --kind fire` goes on across an edit that replaces the watch, and returns at the
-/// first fire of a match the new one minted: a line about a match belongs to its template's stream.
-/// Ready, before the edit and after it, once the match's row reads `idle` — minted, its Seed pinned,
-/// its anchor watched: a write landing before then becomes its baseline and never fires.
+/// first fire of a match of the new one: a line about a match belongs to its dynamic watch's stream.
+/// Ready, before the edit and after it, once the match's row reads `idle` — attached, its Seed
+/// pinned, its anchor watched: a write landing before then becomes its baseline and never fires.
 #[test]
-fn wait_on_a_dynamic_watch_goes_on_across_an_edit_to_a_minted_fire() {
+fn wait_on_a_dynamic_watch_goes_on_across_an_edit_to_a_matchs_fire() {
     let sb = Sandbox::new();
     let tree = sb.dir.join("tree");
     fs::create_dir_all(tree.join("a")).expect("mkdir the match");
@@ -852,7 +852,7 @@ actions = [{{ exec = ["true"] }}]
         };
         assert!(
             poll_list_until(&sb.socket, is_settled, PATIENCE).is_some(),
-            "the match was never minted and settled",
+            "the match was never attached and settled",
         );
     };
 
@@ -870,14 +870,14 @@ actions = [{{ exec = ["true"] }}]
     let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
     assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
     settled();
-    touch_unique(&tree.join("a"), "minted");
+    touch_unique(&tree.join("a"), "matched");
 
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(8))
         .expect("wait must exit within its own timeout");
     assert_eq!(
         exit.code(),
         Some(0),
-        "wait on a dynamic watch must exit 0 at a minted fire; got {exit:?}\n--- daemon log ---\n{}",
+        "wait on a dynamic watch exits 0 at a match's fire; got {exit:?}\n--- daemon log ---\n{}",
         sb.log_contents(),
     );
 

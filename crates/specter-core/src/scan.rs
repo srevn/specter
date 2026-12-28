@@ -234,7 +234,7 @@ impl ScanConfig {
         }
     }
 
-    /// The chain iff this is the `MatchChain` shape: the discovery discriminant.
+    /// The chain iff this is the `MatchChain` shape, a dynamic watch's walk's.
     #[must_use]
     pub const fn match_chain(&self) -> Option<&Arc<MatchChain>> {
         match self {

@@ -291,7 +291,7 @@ pub(super) fn walk(
 mod tests {
     /// The classes a mask leaves unannounced ([`Seat::unannounced`]), by the shape's proof.
     mod unannounced {
-        use crate::testkit::{anchor_request, discovery_request};
+        use crate::testkit::{anchor_request, pattern_request};
         use crate::watch::tests::requested;
         use specter_core::{ClassSet, ResourceId, WatchRequest};
 
@@ -330,7 +330,7 @@ mod tests {
         /// watch on it speaks for the set.
         #[test]
         fn is_nothing_over_a_chain() {
-            assert_eq!(unannounced(discovery_request("disc", "/srv/*/log")), ClassSet::EMPTY);
+            assert_eq!(unannounced(pattern_request("disc", "/srv/*/log")), ClassSet::EMPTY);
         }
     }
 

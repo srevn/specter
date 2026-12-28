@@ -39,7 +39,7 @@ crate::words!(ClaimKind { Anchor: "anchor", Prefix: "under" });
 ///   it no longer. An edit of a watch's parameters alone rebinds it in place, and says
 ///   [`Diagnostic::WatchRebound`] and no `WatchDetached`.
 /// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at; one
-///   that appears again is minted afresh, another watch under the name. A match replaced under its
+///   that appears again is attached anew, another watch under the name. A match replaced under its
 ///   name is still found, so its watch outlives the replace with its run history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DetachReason {
@@ -86,7 +86,7 @@ crate::words!(AbsorbMode { ConsumeOnFirst: "consume_on_first", PersistUntil: "pe
 /// How a match entered its dynamic watch's set — what its own watch's first read owes, and what
 /// [`Diagnostic::WatchAttached`] says of it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MintEntry {
+pub enum MatchEntry {
     /// It stood there as the dynamic watch attached: that one's first read listed it, or it lies in
     /// a directory that stood closed to the daemon then and has opened since. It may predate the
     /// watch, so its Seed pins cold.
@@ -96,7 +96,7 @@ pub enum MintEntry {
     Appeared,
 }
 
-crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
+crate::words!(MatchEntry { Enumerated: "enumerated", Appeared: "appeared" });
 
 /// What last asked a burst for quiet.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -330,11 +330,11 @@ pub enum Diagnostic {
     /// on. Said once an overflow, it is the engine's only "we missed events" signal: more came
     /// between two drains than the queue holds, which the kernel's `max_queued_events` says.
     SensorOverflow,
-    /// A watch entered the registry, a declared watch or a match: the first line about it. `entry`
-    /// is how a match entered its dynamic watch's set, `None` for a declared watch: an enumeration
+    /// A watch entered the registry, one a request made or a match: the first line about it. `entry`
+    /// is how a match entered its dynamic watch's set, `None` for any other watch: an enumeration
     /// pins cold and an appearance owes its first fire, so the line answers why a match did or did
     /// not run as it came.
-    WatchAttached { entry: Option<MintEntry> },
+    WatchAttached { entry: Option<MatchEntry> },
     /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` one — the diagnostic
     /// aggregates the pass so a one-watch-many-files burst is one wire event, not N. `forced` is
@@ -381,7 +381,7 @@ pub enum Diagnostic {
     ///
     /// A dynamic watch's rebind reaches each of its matches at once and makes one line, naming the
     /// dynamic watch: a count of the matches it reached would repeat its set's size at that instant,
-    /// and a line a match would be noise at fan-out.
+    /// and a line a match would be noise where there are many.
     WatchRebound,
     /// A match of the dynamic watch, at `path`, is what no watch is put on, which `kind` names, and
     /// has none. Once in the dynamic watch's lifetime, of the first that a pass meets: any other

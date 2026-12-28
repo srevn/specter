@@ -1,6 +1,6 @@
 //! The watches wanted, stepped whole: a watch the set no longer names is removed, and one it names
 //! at another seat replaced, every leaver before any arrival; one it names with other parameters is
-//! rebound in place, a dynamic watch with each watch it minted, and one it names by another path to
+//! rebound in place, a dynamic watch with each of its matches, and one it names by another path to
 //! where it stands runs on unsaid. A removal lets its tree go at once, and keeps nothing of it but
 //! a run it started.
 
@@ -10,12 +10,12 @@ use proptest::sample::select;
 use specter_core::testkit::{exec_actions, line};
 use specter_core::{
     AttachPath, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
-    Line, MintEntry, PatternSpec, SettleSpec, StateAccount, StateLabel, SubtreeScan, Termination,
+    Line, MatchEntry, PatternSpec, SettleSpec, StateAccount, StateLabel, SubtreeScan, Termination,
     WantedWatch, WatchParameters, WatchRequest,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
-    discovery_request, one_level, probe_response, watches,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request, one_level,
+    pattern_request, probe_response, watches,
 };
 use specter_engine::{Input, ProbeOp, WatchAccount};
 use std::collections::BTreeMap;
@@ -215,35 +215,33 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
     assert_eq!(harness.watcher().held(), ["/", "/src"], "each let go, then asked for again");
 }
 
-/// An edit of a dynamic watch's seat replaces it and what it minted, in one step: the dynamic watch
-/// and its match detached, both as replaced, and the replacement attached, whose first walk mints
-/// the match again, of another number.
+/// An edit of a dynamic watch's seat replaces it and its matches, in one step: the dynamic watch
+/// and its match detached, both as replaced, and the replacement attached, whose first walk has the
+/// match attached again, of another number.
 #[test]
-fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
+fn a_dynamic_watchs_seat_edit_replaces_it_and_its_matches() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.attach(discovery_request("disc", "/data/*"));
+    harness.attach(pattern_request("disc", "/data/*"));
     harness.read("disc");
-    let (template, minted) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
+    let (dynamic, matched) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
 
-    let edit = harness.step(watches([WatchRequest {
-        scan: one_level(),
-        ..discovery_request("disc", "/data/*")
-    }]));
+    let edit = harness
+        .step(watches([WatchRequest { scan: one_level(), ..pattern_request("disc", "/data/*") }]));
 
     let both = ["disc", "disc@/data/x"].map(|name| (name, DetachReason::Replaced, None));
     assert_eq!(detached(&edit), both);
     assert!(harness.engine().watch("disc@/data/x").is_none(), "its match detached");
-    assert_ne!(harness.watch("disc").id(), template, "the replacement attached");
+    assert_ne!(harness.watch("disc").id(), dynamic, "the replacement attached");
     harness.read("disc");
-    assert_ne!(harness.watch("disc@/data/x").id(), minted, "the match minted again");
+    assert_ne!(harness.watch("disc@/data/x").id(), matched, "the match attached again");
 }
 
-/// A dynamic watch the set no longer names takes what it minted with it, in one step: it is detached,
+/// A dynamic watch the set no longer names takes its matches with it, in one step: it is detached,
 /// each match after it, all as removed, every tree at rest reaped and every watch let go.
 #[test]
 fn a_removed_dynamic_watch_cascades() {
     let mut harness = Harness::new(["/data/x/", "/data/y/"]);
-    harness.attach(discovery_request("disc", "/data/*"));
+    harness.attach(pattern_request("disc", "/data/*"));
     harness.read("disc");
     let matches = ["disc@/data/x", "disc@/data/y"];
     for name in matches {
@@ -259,21 +257,21 @@ fn a_removed_dynamic_watch_cascades() {
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
-/// An edit of a dynamic watch's parameters rebinds it and each watch it minted in place: one line,
+/// An edit of a dynamic watch's parameters rebinds it and each of its matches in place: one line,
 /// no watch asked for again or let go, each match keeping its number, and a match's next run runs
 /// the new actions. What it has read stands: a match made after the edit is an appearance.
 #[test]
-fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
+fn a_parameters_edit_rebinds_a_dynamic_watch_and_its_matches() {
     let mut harness = Harness::new(["/data/a/", "/data/b/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
-    let watch = WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
+    let watch = WatchRequest { events: DEFAULT_EVENTS, ..pattern_request("disc", "/data/*") };
     harness.attach(watch.clone());
     harness.read("disc");
     let matches = ["disc@/data/a", "disc@/data/b"];
     for name in matches {
         harness.read(name);
     }
-    let minted = matches.map(|name| harness.watch(name).id());
+    let ids = matches.map(|name| harness.watch(name).id());
     let asked = harness.watcher().asks().len();
     let actions = exec_actions([["/bin/new"]]);
     let mut edit = watch;
@@ -283,7 +281,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 
     assert_eq!(out.lines[..], [line("disc", Diagnostic::WatchRebound)], "one line");
     assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
-    assert_eq!(matches.map(|name| harness.watch(name).id()), minted, "each match keeps its number");
+    assert_eq!(matches.map(|name| harness.watch(name).id()), ids, "each match keeps its number");
 
     harness.edit(|disk| disk.create("/data/a/f"));
     let fired = harness.conclude("disc@/data/a");
@@ -295,7 +293,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 
     harness.edit(|disk| disk.create("/data/c/"));
     let out = harness.conclude("disc");
-    let appeared = Diagnostic::WatchAttached { entry: Some(MintEntry::Appeared) };
+    let appeared = Diagnostic::WatchAttached { entry: Some(MatchEntry::Appeared) };
     assert!(
         out.lines.contains(&line("disc@/data/c", appeared)),
         "a match after the edit is an appearance: {:?}",
@@ -308,7 +306,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
     let mut harness = Harness::new(["/srv/x/"]);
     // The match hears its tree's listings, so a change in it wakes it.
-    let watch = WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
+    let watch = WatchRequest { events: DEFAULT_EVENTS, ..pattern_request("disc", "/srv/*") };
     harness.attach(watch.clone());
     harness.read("disc");
     harness.read("disc@/srv/x");
@@ -397,14 +395,14 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
     assert_eq!(lines, said);
 }
 
-/// A dynamic watch whose pattern is edited under the same prefix is replaced: its template would
+/// A dynamic watch whose pattern is edited under the same prefix is replaced: the new one would
 /// anchor where it does, and matches another chain there.
 #[test]
 fn a_dynamic_watchs_chain_edited_under_its_prefix_replaces_it() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.attach(discovery_request("disc", "/data/x*"));
+    harness.attach(pattern_request("disc", "/data/x*"));
 
-    let edit = harness.step(watches([discovery_request("disc", "/data/y*")]));
+    let edit = harness.step(watches([pattern_request("disc", "/data/y*")]));
 
     assert_eq!(detached(&edit), [("disc", DetachReason::Replaced, None)]);
 }
@@ -417,7 +415,7 @@ fn a_path_edited_across_the_patterns_boundary_is_replaced_each_way() {
     harness.attach(request("w", "/data"));
 
     let fixed = harness.watch("w").id();
-    let to_pattern = harness.step(watches([discovery_request("w", "/data/*")]));
+    let to_pattern = harness.step(watches([pattern_request("w", "/data/*")]));
     assert_eq!(detached(&to_pattern), [("w", DetachReason::Replaced, None)], "to a pattern");
     let dynamic = harness.watch("w").id();
     assert_ne!(dynamic, fixed, "another watch under the name");
@@ -463,7 +461,7 @@ fn requests(drawn: BTreeMap<&'static str, DrawnWatch>) -> Vec<WatchRequest> {
         .into_iter()
         .map(|(name, DrawnWatch { target, scan, max_settle, events, settle })| {
             let base = if PatternSpec::is_dynamic(target) {
-                discovery_request(name, target)
+                pattern_request(name, target)
             } else {
                 anchor_request(name, target)
             };
@@ -491,7 +489,7 @@ fn read_all(harness: &mut Harness) {
 
 proptest! {
     /// A set stepped over an engine another set brought, at rest or with its reads in flight, leaves
-    /// the watches requests declared the set's, name for name, each standing where it is wanted and
+    /// the watches requests made the set's, name for name, each standing where it is wanted and
     /// running its request, read through the door; and the set stepped again says nothing, sends no
     /// read, and asks no watch and lets none go.
     #[test]
@@ -509,16 +507,16 @@ proptest! {
 
         harness.step(watches(wanted.clone()));
 
-        let mut declared: Vec<&str> = harness
+        let mut requested: Vec<&str> = harness
             .engine()
             .watches()
             .map(WatchAccount::name)
             .filter(|name| **name == *name.block())
             .map(|name| &**name)
             .collect();
-        declared.sort_unstable();
+        requested.sort_unstable();
         let named: Vec<&str> = wanted.iter().map(|request| &*request.name).collect();
-        prop_assert_eq!(declared, named);
+        prop_assert_eq!(requested, named);
         for request in &wanted {
             let watch = harness.watch(&request.name);
             prop_assert_eq!(&*watch.anchor(), request.target.written_path().as_path());

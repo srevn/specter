@@ -191,7 +191,7 @@ mod tests {
         }
 
         /// A directory at which a scan stops is taken, and what lies under it is not: at the bound
-        /// of its depth, and at a chain's terminus, below which a minted watch owns all.
+        /// of its depth, and at a chain's terminus, below which the match's watch owns all.
         #[test]
         fn a_directory_a_scan_stops_at_is_taken_and_nothing_below_it() {
             let one_deep = ScanConfig::Subtree(SubtreeScan {

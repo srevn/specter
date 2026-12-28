@@ -7,7 +7,7 @@ use specter_core::{
     EffectOutcome, LookOutcome, ProbeFailure, StateAccount, StateLabel, WatchRequest,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request,
+    DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, pattern_request,
 };
 use specter_engine::{Baseline, Input, TreeSnapshot};
 use std::path::Path;
@@ -110,7 +110,7 @@ fn a_path_the_disk_will_not_look_up_leaves_its_watch_as_it_is() {
     let mut harness = Harness::new(["/a/b/w/"]);
     harness.attach(request("held", "/a/b/w"));
     harness.attach(request("waits", "/a/b/none"));
-    harness.attach(discovery_request("disc", "/a/b/*"));
+    harness.attach(pattern_request("disc", "/a/b/*"));
     for name in ["held", "disc", "disc@/a/b/w"] {
         harness.read(name);
     }

@@ -14,7 +14,7 @@ use specter_core::{
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, discovery_request, one_level,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, one_level, pattern_request,
     watches,
 };
 use std::num::NonZeroU32;
@@ -649,9 +649,9 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
 }
 
 /// A watch draining for a nested watch through a match between them is released by the pass that
-/// reaps the match. The match's loss alone releases nothing, its watch waiting for its anchor a hop
-/// still. `outer` lists two levels, so `inner` holds it through the match alone, and hears its files'
-/// content alone, so neither the departure nor the listing wakes it.
+/// detaches the match. The match's loss alone releases nothing, its watch waiting for its anchor a
+/// hop still. `outer` lists two levels, so `inner` holds it through the match alone, and hears its
+/// files' content alone, so neither the departure nor the listing wakes it.
 #[test]
 fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     let mut harness = Harness::new(["/p/f", "/p/m/in/src/a"]);
@@ -660,7 +660,7 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     harness.read("outer");
     harness.attach(request("inner", "/p/m/in/src", ClassSet::CONTENT));
     harness.read("inner");
-    harness.attach(discovery_request("dyn", "/p/*/in"));
+    harness.attach(pattern_request("dyn", "/p/*/in"));
     harness.read("dyn");
     harness.read("dyn@/p/m/in");
     harness.edit(|disk| disk.write("/p/m/in/src/a", 1));
@@ -677,9 +677,9 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
 
     harness.conclude("dyn");
 
-    assert!(harness.engine().watch("dyn@/p/m/in").is_none(), "the pass reaps the match");
+    assert!(harness.engine().watch("dyn@/p/m/in").is_none(), "the pass detaches the match");
     harness.advance(Duration::ZERO);
-    assert_eq!(read_ms(&harness, "outer"), 0, "the match's reap releases outer");
+    assert_eq!(read_ms(&harness, "outer"), 0, "the match's detach releases outer");
 }
 
 /// The child runs, and is removed while its command runs: its run is kept past it, said running at

@@ -30,8 +30,8 @@ use crate::watch::state::{
 };
 use crate::watch::turn::Turn;
 use specter_core::{
-    ClaimKind, ClassSet, DetachReason, Diagnostic, LossyPath, MintEntry, PathWitness, ProbeFailure,
-    ResourceId, ResourceKind, WatchRefusal,
+    ClaimKind, ClassSet, DetachReason, Diagnostic, LossyPath, MatchEntry, PathWitness,
+    ProbeFailure, ResourceId, ResourceKind, WatchRefusal,
 };
 use std::sync::Arc;
 
@@ -125,7 +125,7 @@ impl WatchState {
     /// its anchor. A match, which entered its dynamic watch's set as `entry`, takes its listing's
     /// word for it and no look ([`Self::on_look`]): it claims its anchor, and holds it at the claim's
     /// answer. Any other looks down its path in the step's round ([`crate::Engine::descend`]).
-    pub(crate) fn arrive(&mut self, entry: Option<MintEntry>, turn: &mut Turn<'_>) {
+    pub(crate) fn arrive(&mut self, entry: Option<MatchEntry>, turn: &mut Turn<'_>) {
         turn.say(Diagnostic::WatchAttached { entry });
         match entry {
             Some(_) => self.on_look(None, turn),
@@ -187,7 +187,7 @@ impl WatchState {
                 turn.doubt_anchor();
                 // A dynamic watch's tree is paths too: a directory of its chain opened, or a volume
                 // mounted on one, is told by no kernel either.
-                if matches!(self.reaction, Reaction::Mint(_)) {
+                if matches!(self.reaction, Reaction::Discovery(_)) {
                     held.read_whole_subtree(None, turn);
                 }
             }

@@ -140,7 +140,7 @@ const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
 
 /// Classify `line`, `None` for the stream's marker, against the wait kind. `target` is the name of
 /// the watch waited on: any fire on the stream is that watch's, its own or a match's, but only the
-/// target's own detach decides — on a dynamic watch's stream a match's reap is not the watch leaving.
+/// target's own detach decides — on a dynamic watch's stream a match's is not the watch leaving.
 ///
 /// The stream carries the lines under the kind's [`tags`], and the marker, which is skipped as any
 /// other line is.

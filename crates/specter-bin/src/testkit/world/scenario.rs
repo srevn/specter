@@ -173,7 +173,7 @@ impl Watch {
         Self::new(Target::Path(path.into()), path)
     }
 
-    /// A dynamic watch: one watch minted per match of `glob`, named for it.
+    /// A dynamic watch: one watch a match of `glob`, named for it.
     #[must_use]
     pub fn pattern(glob: &str) -> Self {
         Self::new(Target::Pattern(glob.into()), glob)

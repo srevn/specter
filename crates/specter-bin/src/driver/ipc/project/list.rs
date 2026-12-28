@@ -39,7 +39,7 @@ fn attached_row(watch: WatchAccount<'_>) -> ListRow {
             suppressed_count: Some(suppressed_count),
             ..row
         },
-        ReactionAccount::Mint { .. } => row,
+        ReactionAccount::Discovery { .. } => row,
     }
 }
 

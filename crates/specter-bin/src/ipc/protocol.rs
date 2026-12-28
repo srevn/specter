@@ -46,9 +46,9 @@ pub(crate) enum WireRequest {
     Enable {
         name: CompactString,
     },
-    /// Arm an `absorb` window on each tree the named watch fires on — its own, or each one a dynamic
-    /// watch's template minted onto — folding the next fireable burst there into the baseline instead
-    /// of firing (the signal that an expected replication is absorbed). `duration_ms` is the window
+    /// Arm an `absorb` window on each tree the named watch fires on — its own, or, a dynamic watch's,
+    /// each of its matches' — folding the next fireable burst there into the baseline instead of
+    /// firing (the signal that an expected replication is absorbed). `duration_ms` is the window
     /// length: `None` ⇒ the engine's default (one `settle` interval, consume-on-first); `Some(ms)`
     /// ⇒ a time-boxed window. The wire has no `Duration` type, so the duration rides as a scalar
     /// millisecond count (matching [`WireTime`]'s hand-rolled-scalar discipline); the driver rebuilds
@@ -354,7 +354,7 @@ pub(crate) enum WireReaction {
         /// ([`specter_engine::WatchAccount::absorb_windows`]).
         absorb: Option<AbsorbAccount>,
     },
-    Mint {
+    Discovery {
         /// How many matches it holds.
         matches: usize,
         /// The `absorb` windows across them; `None` where there is none.
@@ -1011,7 +1011,7 @@ mod tests {
                 ResponsePayload::Show(ShowResponse {
                     watch_kind: WireWatchKind::Dynamic,
                     ..watched(WatchDetails {
-                        reaction: WireReaction::Mint { matches: 3, absorb: None },
+                        reaction: WireReaction::Discovery { matches: 3, absorb: None },
                         ..details(idle())
                     })
                 }),
@@ -1026,7 +1026,7 @@ mod tests {
                 ResponsePayload::Show(ShowResponse {
                     watch_kind: WireWatchKind::Dynamic,
                     ..watched(WatchDetails {
-                        reaction: WireReaction::Mint {
+                        reaction: WireReaction::Discovery {
                             matches: 3,
                             absorb: Some(WireMatchesAbsorb {
                                 armed: 2,

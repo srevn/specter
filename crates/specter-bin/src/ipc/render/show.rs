@@ -82,7 +82,7 @@ fn details_lines(out: &mut String, styler: Styler, details: &WatchDetails, path:
                 absorbing_line(out, styler, "", *window);
             }
         }
-        WireReaction::Mint { matches, absorb } => {
+        WireReaction::Discovery { matches, absorb } => {
             // Its state is its walk's, at a pace of the daemon's own: said as nobody's, it would
             // read as the `settle` its block prints, which is its matches'.
             state_lines(out, styler, "looking for matches: ", state);
@@ -504,7 +504,7 @@ mod tests {
                 unannounced: ClassSet::EMPTY,
                 entries: paths(1, &["/srv/private"]),
             },
-            reaction: WireReaction::Mint {
+            reaction: WireReaction::Discovery {
                 matches: 3,
                 absorb: Some(WireMatchesAbsorb {
                     armed: 2,
@@ -818,8 +818,8 @@ actions             exec ["true"] (timeout 4h)
         }
 
         let looking = |state| {
-            let mint = WireReaction::Mint { matches: 0, absorb: None };
-            said(attached(state, mint), "state").expect("its line")
+            let discovery = WireReaction::Discovery { matches: 0, absorb: None };
+            said(attached(state, discovery), "state").expect("its line")
         };
         assert_eq!(looking(quiet()), "batching   looking for matches: quiet 37s of 2m");
         assert_eq!(
@@ -846,7 +846,7 @@ actions             exec ["true"] (timeout 4h)
             *absorb = window;
             details
         };
-        let holds = |matches, absorb| attached(IDLE, WireReaction::Mint { matches, absorb });
+        let holds = |matches, absorb| attached(IDLE, WireReaction::Discovery { matches, absorb });
         let once = |left_ms| AbsorbAccount { left_ms, mode: AbsorbMode::ConsumeOnFirst };
         let persist = |left_ms| AbsorbAccount { left_ms, mode: AbsorbMode::PersistUntil };
         let armed = |armed, last| Some(WireMatchesAbsorb { armed, last });

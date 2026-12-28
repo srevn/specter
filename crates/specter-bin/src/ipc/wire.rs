@@ -303,8 +303,8 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::ConfigTaken { .. } => WireLevel::Info,
 
         // What a reader of the daemon's own steps wants: a stale probe answer is a supersede the
-        // response gate is built for (an overflow's reseed, an arrival after a cancel, a fresh mint),
-        // none an operator's to act on.
+        // response gate is built for (an overflow's reseed, an arrival after a cancel, a walk sent
+        // since), none an operator's to act on.
         Diagnostic::StaleProbeResponse { .. }
         | Diagnostic::KernelWatchRefused { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
@@ -325,7 +325,7 @@ mod tests {
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, ClaimKind, ClassSet, Departure, DetachReason, DiagnosticTag, EffectScope,
-        MintEntry, PathWitness, ReloadTrigger, ResourceKind, StateLabel, UnwatchableKind,
+        MatchEntry, PathWitness, ReloadTrigger, ResourceKind, StateLabel, UnwatchableKind,
         WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
@@ -493,8 +493,8 @@ mod tests {
             UnwatchableKind::ALL,
         );
         assert_words(
-            [(MintEntry::Enumerated, "enumerated"), (MintEntry::Appeared, "appeared")],
-            MintEntry::ALL,
+            [(MatchEntry::Enumerated, "enumerated"), (MatchEntry::Appeared, "appeared")],
+            MatchEntry::ALL,
         );
         assert_words(
             [(PathWitness::Unobserved, "unobserved"), (PathWitness::Appeared, "appeared")],

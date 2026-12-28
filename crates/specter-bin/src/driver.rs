@@ -1375,7 +1375,7 @@ actions = [{{ exec = ["true"] }}]
             );
         }
 
-        /// An edit of what a dynamic watch runs applies in place: the watch and each match it minted
+        /// An edit of what a dynamic watch runs applies in place: the watch and each of its matches
         /// keep their numbers, and each match runs the new actions.
         #[test]
         fn an_edit_of_a_dynamic_watchs_command_rebinds_it_and_each_match() {
@@ -1392,12 +1392,12 @@ actions = [{{ exec = ["{exec}"] }}]
 "#
                 )
             };
-            // What the config's first attach leaves: the template's walk found both matches and
-            // minted a watch each.
+            // What the config's first attach leaves: the dynamic watch's walk found both matches,
+            // and each has its watch.
             let mut rig =
                 rig_over(["/w/a/access.log", "/w/b/access.log"], &runs("true"), config_path);
-            let template = watch(&rig, "logs").id();
-            // The numbers of the template's matches.
+            let dynamic = watch(&rig, "logs").id();
+            // The numbers of its matches.
             let matches = |engine: &Engine| -> Vec<WatchId> {
                 engine
                     .watches()
@@ -1405,22 +1405,22 @@ actions = [{{ exec = ["{exec}"] }}]
                     .map(WatchAccount::id)
                     .collect()
             };
-            let minted = matches(&rig.driver.engine);
-            assert_eq!(minted.len(), 2, "premise: the walk mints both matches");
+            let held = matches(&rig.driver.engine);
+            assert_eq!(held.len(), 2, "premise: the walk found both matches");
 
             reload_to(&mut rig, &runs("echo"));
 
             let engine = &rig.driver.engine;
-            let logs = engine.watch("logs").expect("the template stays");
-            assert_eq!(logs.id(), template, "the template keeps its id");
-            assert_eq!(matches(engine), minted, "and so does every match it minted");
+            let logs = engine.watch("logs").expect("the dynamic watch stays");
+            assert_eq!(logs.id(), dynamic, "the dynamic watch keeps its number");
+            assert_eq!(matches(engine), held, "and so does each of its matches");
             let edited = Config::from_str(&runs("echo")).expect("the edit parses");
             let new_actions = &edited.blocks()["logs"].request.parameters.spawn.actions;
             let runs_new =
                 |watch: WatchAccount<'_>| watch.request().parameters.spawn.actions == *new_actions;
-            assert!(runs_new(logs), "the template has each match run the new actions");
+            assert!(runs_new(logs), "the dynamic watch has each match run the new actions");
             assert!(
-                engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
+                engine.watches().filter(|watch| held.contains(&watch.id())).all(runs_new),
                 "and each match runs it",
             );
         }
@@ -1438,7 +1438,7 @@ actions = [{{ exec = ["{exec}"] }}]
                 reload_to(&mut rig, &block("w", path, &[]));
                 let w = watch(&rig, "w");
                 assert_eq!(
-                    (w.id() == held, matches!(w.reaction(), ReactionAccount::Mint { .. })),
+                    (w.id() == held, matches!(w.reaction(), ReactionAccount::Discovery { .. })),
                     (false, dynamic),
                     "edited to {path}, the watch is replaced by the other kind"
                 );

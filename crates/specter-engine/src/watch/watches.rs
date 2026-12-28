@@ -13,7 +13,7 @@ use crate::watch::state::{AwaitVerdict, DISCOVERY_SETTLE, HeldAnchor, Reaction, 
 use crate::watch::{Watch, WatchOrigin};
 use slotmap::SlotMap;
 use specter_core::{
-    CorrelationId, EffectOutcome, MintEntry, ResourceId, ResourceKind, SettleSpec, StateLabel,
+    CorrelationId, EffectOutcome, MatchEntry, ResourceId, ResourceKind, SettleSpec, StateLabel,
     WantedWatch, WatchId, WatchName, WatchRequest,
 };
 use std::collections::btree_map::Entry;
@@ -49,22 +49,22 @@ pub(crate) enum OrphanVerdict {
 }
 
 /// Every watch, under the number its filing mints, and four indices: a watch's name and a match's
-/// dynamic watch ([`WatchOrigin::minted_by`]), each keyed on what no edge writes after
+/// dynamic watch ([`WatchOrigin::matched_by`]), each keyed on what no edge writes after
 /// [`Self::insert`], so `insert` and [`Self::remove`] are the only writers of each; and the bursts
 /// that are due and the watches whose burst drains, each filed as its watch is lent ([`Self::lend`]),
 /// and taken out by `remove`.
 ///
 /// - `by_name` resolves a name to its number, a match's among them, for none is of two kinds
-///   ([`WatchName`]). Readers that tell them apart read [`WatchOrigin::minted_by`], as
+///   ([`WatchName`]). Readers that tell them apart read [`WatchOrigin::matched_by`], as
 ///   [`Self::requested`] and [`Self::find_requested`] do.
-/// - `minted` holds each dynamic watch's matches, each at its slot ([`Self::minted`]): a pass is
-///   two differences over slots, and the key says it. An entry leaves with its last member, and a
-///   dynamic watch after its matches, so a match's dynamic watch is one the registry holds.
+/// - `matches` holds each dynamic watch's, each at its slot ([`Self::matches`]): a pass is two
+///   differences over slots, and the key says it. An entry leaves with its last member, and a dynamic
+///   watch after its matches, so a match's dynamic watch is one the registry holds.
 ///
 /// A second watch under one name, or a second match of one dynamic watch at a slot, is loud in a
 /// debug build — `insert`'s asserts — and unreachable in correct operation: a set of watches holds
 /// one request a name, attached only where no watch a request made holds it, a pass's dedup reads
-/// the slot's match before it mints one ([`Self::minted_at`]), and no match is named as a request
+/// the slot's match before it attaches one ([`Self::match_at`]), and no match is named as a request
 /// is. A release build's breach is contained by `remove`'s number-checked clears: each index is
 /// last-writer-wins, so a name or a slot resolves to the later number, and the check refuses to clear
 /// that mapping when the earlier is removed. The shadowed watch is not inert: filed under its number,
@@ -75,7 +75,7 @@ pub(crate) struct Watches {
     /// Every watch, under its number: the store the indices find a watch in.
     by_number: SlotMap<WatchId, Watch>,
     by_name: BTreeMap<WatchName, WatchId>,
-    minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
+    matches: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
     /// The bursts that are due, each at its instant ([`HeldAnchor::due`]) and then by its watch's
     /// number: the order [`crate::Engine::on_due`] takes them in.
     due: BTreeSet<(Instant, WatchId)>,
@@ -98,17 +98,17 @@ impl Watches {
         self.insert(tree, Watch::requested(anchor, path, &wanted.request))
     }
 
-    /// The match the dynamic watch `template` mints at `terminus`, entering its set as `entry`
-    /// ([`Watch::minted`]), is founded on that slot's path and filed ([`Self::insert`]). Hands back
-    /// its number; `None`, and nothing founded, where the registry holds no watch under the number,
-    /// or the Tree no such slot.
-    pub(crate) fn mint(
-        &mut self, tree: &mut Tree, template: WatchId, terminus: ResourceId, entry: MintEntry,
+    /// The match of the dynamic watch `dynamic` at `resource`, entering its set as `entry`
+    /// ([`Watch::matched`]), is founded on that slot's path and filed ([`Self::insert`]). Hands back
+    /// its number; `None`, and nothing founded, where the registry holds no watch under the number
+    /// `dynamic`, or the Tree no such slot.
+    pub(crate) fn attach_match(
+        &mut self, tree: &mut Tree, dynamic: WatchId, resource: ResourceId, entry: MatchEntry,
     ) -> Option<WatchId> {
-        let path = tree.path_of(terminus)?;
-        let request = self.request(self.get(template)?);
-        let minted = Watch::minted(template, request, terminus, path, entry);
-        Some(self.insert(tree, minted))
+        let path = tree.path_of(resource)?;
+        let request = self.request(self.get(dynamic)?);
+        let watch = Watch::matched(dynamic, request, resource, path, entry);
+        Some(self.insert(tree, watch))
     }
 
     /// File `watch` under the number it mints, by its name and, a match, under its dynamic watch,
@@ -131,19 +131,19 @@ impl Watches {
             watch.seat.name,
         );
         self.by_name.insert(watch.seat.name.clone(), id);
-        if let Some(template) = watch.origin.minted_by() {
+        if let Some(dynamic) = watch.origin.matched_by() {
             // Both facts a match's read stands on ([`Self::request`]): its dynamic watch is held,
             // and is one, so a request's.
             debug_assert!(
                 self.by_number
-                    .get(template)
-                    .is_some_and(|dynamic| matches!(dynamic.state.reaction, Reaction::Mint(_))),
-                "a match of no dynamic watch the registry holds (template = {template:?})",
+                    .get(dynamic)
+                    .is_some_and(|w| matches!(w.state.reaction, Reaction::Discovery(_))),
+                "a match of no dynamic watch the registry holds (dynamic = {dynamic:?})",
             );
-            let shadowed = self.minted.entry(template).or_default().insert(watch.seat.anchor, id);
+            let shadowed = self.matches.entry(dynamic).or_default().insert(watch.seat.anchor, id);
             debug_assert!(
                 shadowed.is_none(),
-                "a second match of one dynamic watch at a slot (template = {template:?})",
+                "a second match of one dynamic watch at a slot (dynamic = {dynamic:?})",
             );
         }
         tree.attach_watch(watch.seat.anchor, id);
@@ -161,7 +161,7 @@ impl Watches {
     /// The caller cancels its read and lets go of its claims first: a claim under a number the
     /// registry lacks is a kernel watch nothing lets go.
     pub(crate) fn remove(&mut self, tree: &mut Tree, id: WatchId) {
-        if self.minted.contains_key(&id) {
+        if self.matches.contains_key(&id) {
             debug_assert!(false, "a dynamic watch leaves after its matches (watch = {id:?})");
             return;
         }
@@ -175,14 +175,14 @@ impl Watches {
         if self.by_name.get(&watch.seat.name) == Some(&id) {
             self.by_name.remove(&watch.seat.name);
         }
-        if let Some(template) = watch.origin.minted_by()
-            && let Entry::Occupied(mut minted) = self.minted.entry(template)
+        if let Some(dynamic) = watch.origin.matched_by()
+            && let Entry::Occupied(mut matches) = self.matches.entry(dynamic)
         {
-            if minted.get().get(&watch.seat.anchor) == Some(&id) {
-                minted.get_mut().remove(&watch.seat.anchor);
+            if matches.get().get(&watch.seat.anchor) == Some(&id) {
+                matches.get_mut().remove(&watch.seat.anchor);
             }
-            if minted.get().is_empty() {
-                minted.remove();
+            if matches.get().is_empty() {
+                matches.remove();
             }
         }
         let anchor = watch.seat.anchor;
@@ -242,7 +242,7 @@ impl Watches {
         self.by_name
             .values()
             .map(|&id| (id, self.by_number.get(id).expect("by_name and by_number move in step")))
-            .filter(|(_, watch)| watch.origin.minted_by().is_none())
+            .filter(|(_, watch)| watch.origin.matched_by().is_none())
     }
 
     /// The watch a request made under `name`; `None` where none holds it, or a match does.
@@ -250,7 +250,7 @@ impl Watches {
     pub(crate) fn find_requested(&self, name: &str) -> Option<WatchId> {
         let id = self.find_by_name(name)?;
         let watch = self.by_number.get(id).expect("by_name and by_number move in step");
-        watch.origin.minted_by().is_none().then_some(id)
+        watch.origin.matched_by().is_none().then_some(id)
     }
 
     /// The number of the watch named `name`, a match among them; `None` where no watch holds it.
@@ -259,18 +259,21 @@ impl Watches {
         self.by_name.get(name).copied()
     }
 
-    /// The matches `template` holds, each at its slot, in their slots' order; none for any other
+    /// The matches `dynamic` holds, each at its slot, in their slots' order; none for any other
     /// watch.
-    pub(crate) fn minted(
-        &self, template: WatchId,
+    pub(crate) fn matches(
+        &self, dynamic: WatchId,
     ) -> impl ExactSizeIterator<Item = (ResourceId, WatchId)> {
-        self.minted.get(&template).map_or_default(BTreeMap::iter).map(|(&slot, &id)| (slot, id))
+        self.matches
+            .get(&dynamic)
+            .map_or_default(BTreeMap::iter)
+            .map(|(&resource, &id)| (resource, id))
     }
 
-    /// The match `template` holds at `slot`.
+    /// The match `dynamic` holds at `resource`.
     #[must_use]
-    pub(crate) fn minted_at(&self, template: WatchId, slot: ResourceId) -> Option<WatchId> {
-        self.minted.get(&template)?.get(&slot).copied()
+    pub(crate) fn match_at(&self, dynamic: WatchId, resource: ResourceId) -> Option<WatchId> {
+        self.matches.get(&dynamic)?.get(&resource).copied()
     }
 
     /// The watches `id` runs on, its matches in their slots' order: its own, or, a dynamic watch's,
@@ -281,7 +284,7 @@ impl Watches {
             .get(id)
             .is_some_and(|watch| matches!(watch.state.reaction, Reaction::Spawn(_)))
             .then_some(id);
-        own.into_iter().chain(self.minted(id).map(|(_, watch)| watch))
+        own.into_iter().chain(self.matches(id).map(|(_, watch)| watch))
     }
 
     /// The bursts that are due, each at its instant and then by its watch's number.
@@ -299,18 +302,18 @@ impl Watches {
 
     /// The request `watch` runs, or, a dynamic watch's, its matches run: its own, or, a match's,
     /// its dynamic watch's own. That one is held from the match's filing to its removal
-    /// ([`Self::insert`], [`Self::remove`]), and is a request's, no match minting any
-    /// ([`Watch::minted`]): so the read through it is one deep, and cannot miss.
+    /// ([`Self::insert`], [`Self::remove`]), and is a request's, no match holding any
+    /// ([`Watch::matched`]): so the read through it is one deep, and cannot miss.
     #[must_use]
     pub(crate) fn request<'a>(&'a self, watch: &'a Watch) -> &'a WatchRequest {
         match &watch.origin {
-            WatchOrigin::Declared(request) => request,
-            WatchOrigin::Minted { template } => {
-                let Some(WatchOrigin::Declared(request)) =
-                    self.by_number.get(*template).map(|dynamic| &dynamic.origin)
+            WatchOrigin::Requested(request) => request,
+            WatchOrigin::Matched { dynamic } => {
+                let Some(WatchOrigin::Requested(request)) =
+                    self.by_number.get(*dynamic).map(|w| &w.origin)
                 else {
                     unreachable!(
-                        "a match's dynamic watch is held, and a request's (template = {template:?})"
+                        "a match's dynamic watch is held, and a request's (dynamic = {dynamic:?})"
                     );
                 };
                 request
@@ -325,7 +328,7 @@ impl Watches {
     pub(super) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
         // The kind first: a dynamic watch's request times its matches.
         match watch.state.reaction {
-            Reaction::Mint(_) => DISCOVERY_SETTLE,
+            Reaction::Discovery(_) => DISCOVERY_SETTLE,
             Reaction::Spawn(_) => self.request(watch).parameters.settle,
         }
     }
@@ -405,7 +408,7 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::{OrphanVerdict, Watches};
-    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
+    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, pattern_request};
     use crate::tree::Tree;
     use crate::watch::state::{
         AnchorState, AwaitVerdict, DISCOVERY_SETTLE, EntryNote, FireHistory, HeldAnchor,
@@ -415,9 +418,9 @@ mod tests {
     use crate::watch::{Watch, WatchState};
     use specter_core::testkit::{exec_actions, watch_name};
     use specter_core::{
-        CorrelationId, DiagnosticTag, EffectOutcome, EffectScope, Failures, MintEntry, PathWitness,
-        ResourceId, ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
-        WatchRequest,
+        CorrelationId, DiagnosticTag, EffectOutcome, EffectScope, Failures, MatchEntry,
+        PathWitness, ResourceId, ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId,
+        WatchParameters, WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -432,28 +435,28 @@ mod tests {
         (tree, resource)
     }
 
-    /// The watch `name` a request declared at `resource`, as it is founded.
-    fn declared(name: &str, resource: ResourceId) -> Watch {
+    /// The fixtures' watch `name` on `/w`, at `resource`, as it is founded: holding no anchor.
+    fn founded(name: &str, resource: ResourceId) -> Watch {
         requested(resource, anchor_request(name, "/w"))
     }
 
-    /// [`declared`]'s watch, at rest holding its anchor as `kind`, none of it read.
+    /// [`founded`]'s watch, at rest holding its anchor as `kind`, none of it read.
     fn at_rest(name: &str, resource: ResourceId, kind: ResourceKind) -> Watch {
-        let (watch, anchor) = (declared(name, resource), AnchorState::Held(HeldAnchor::new(kind)));
+        let (watch, anchor) = (founded(name, resource), AnchorState::Held(HeldAnchor::new(kind)));
         Watch { state: WatchState { anchor, ..watch.state }, ..watch }
     }
 
     /// The dynamic watch `name` at `resource`, as it is founded.
     fn dynamic(name: &str, resource: ResourceId) -> Watch {
-        requested(resource, discovery_request(name, "/srv/*"))
+        requested(resource, pattern_request(name, "/srv/*"))
     }
 
-    /// The match the dynamic watch `template`, which `watches` holds, mints at `resource`, the slot
-    /// of `path`.
-    fn minted(watches: &Watches, template: WatchId, resource: ResourceId, path: &str) -> Watch {
-        let request = watches.request(watches.get(template).expect("a filed dynamic watch"));
+    /// The match of the dynamic watch `dynamic`, which `watches` holds, at `resource`, the slot of
+    /// `path`.
+    fn matched(watches: &Watches, dynamic: WatchId, resource: ResourceId, path: &str) -> Watch {
+        let request = watches.request(watches.get(dynamic).expect("a filed dynamic watch"));
         let path = Arc::from(Path::new(path));
-        Watch::minted(template, request, resource, path, MintEntry::Enumerated)
+        Watch::matched(dynamic, request, resource, path, MatchEntry::Enumerated)
     }
 
     /// What `watch` holds of its anchor, written by `write` as a turn writes it ([`Watches::lend`]).
@@ -495,7 +498,7 @@ mod tests {
         let mut tree = Tree::default();
         let mut watches = Watches::default();
         let resource = tree.ensure_root();
-        let watch = watches.insert(&mut tree, declared("w", resource));
+        let watch = watches.insert(&mut tree, founded("w", resource));
 
         assert!(tree.anchored(resource).eq([watch]));
     }
@@ -504,7 +507,7 @@ mod tests {
     fn insert_anchors_resource_against_reap() {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
-        let _watch = watches.insert(&mut tree, declared("w", resource));
+        let _watch = watches.insert(&mut tree, founded("w", resource));
 
         assert!(!tree.try_reap(resource), "Watch-anchored resource must not reap");
     }
@@ -516,7 +519,7 @@ mod tests {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
         let [first, second] =
-            ["first", "second"].map(|name| watches.insert(&mut tree, declared(name, resource)));
+            ["first", "second"].map(|name| watches.insert(&mut tree, founded(name, resource)));
 
         watches.remove(&mut tree, first);
         assert_eq!(watches.orphan_runs().count(), 0, "nothing of it is kept");
@@ -580,8 +583,8 @@ mod tests {
         let mut watches = Watches::default();
         let resource = tree.ensure_root();
 
-        let watch_a = watches.insert(&mut tree, declared("a", resource));
-        let watch_b = watches.insert(&mut tree, declared("b", resource));
+        let watch_a = watches.insert(&mut tree, founded("a", resource));
+        let watch_b = watches.insert(&mut tree, founded("b", resource));
 
         assert_eq!(tree.anchored(resource).collect::<Vec<_>>(), [watch_a, watch_b]);
     }
@@ -594,8 +597,8 @@ mod tests {
         let resource1 = tree.ensure_child(root, "a");
         let resource2 = tree.ensure_child(root, "b");
 
-        let watch_a = watches.insert(&mut tree, declared("a", resource1));
-        let watch_b = watches.insert(&mut tree, declared("b", resource2));
+        let watch_a = watches.insert(&mut tree, founded("a", resource1));
+        let watch_b = watches.insert(&mut tree, founded("b", resource2));
         assert_ne!(watch_a, watch_b);
         assert_eq!(watches.len(), 2);
     }
@@ -609,7 +612,7 @@ mod tests {
         assert_eq!(watches.active_count(), 0, "empty ⇒ 0");
 
         let resource = tree.ensure_root();
-        let watch = watches.insert(&mut tree, declared("w", resource));
+        let watch = watches.insert(&mut tree, founded("w", resource));
         assert_eq!(watches.active_count(), 1, "one that has not come to rest reads pending");
         assert_eq!(watches.len(), 1, "len() counts every watch");
 
@@ -630,7 +633,7 @@ mod tests {
     fn find_by_name_returns_some_for_match() {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
-        let watch = watches.insert(&mut tree, declared("build", resource));
+        let watch = watches.insert(&mut tree, founded("build", resource));
         assert_eq!(watches.find_by_name("build"), Some(watch));
     }
 
@@ -644,7 +647,7 @@ mod tests {
     fn find_by_name_returns_none_after_remove() {
         let (mut tree, resource) = tree_with("a");
         let mut watches = Watches::default();
-        let watch = watches.insert(&mut tree, declared("build", resource));
+        let watch = watches.insert(&mut tree, founded("build", resource));
         watches.remove(&mut tree, watch);
         assert!(watches.find_by_name("build").is_none());
     }
@@ -652,20 +655,20 @@ mod tests {
     /// `by_name` indexes every watch whatever its origin: a request's name and a match's both resolve
     /// through `find_by_name`.
     #[test]
-    fn by_name_indexes_declared_watches_and_matches() {
+    fn by_name_indexes_requested_watches_and_matches() {
         let (mut tree, resource) = tree_with("srv");
         let x = tree.ensure_child(resource, "x");
         let mut watches = Watches::default();
-        let foo = watches.insert(&mut tree, declared("foo", resource));
+        let foo = watches.insert(&mut tree, founded("foo", resource));
         let p = watches.insert(&mut tree, dynamic("p", resource));
-        let x = watches.insert(&mut tree, minted(&watches, p, x, "/srv/x"));
+        let x = watches.insert(&mut tree, matched(&watches, p, x, "/srv/x"));
 
-        assert_eq!(watches.find_by_name("foo"), Some(foo), "a declared name resolves");
+        assert_eq!(watches.find_by_name("foo"), Some(foo), "a request's name resolves");
         assert_eq!(watches.find_by_name("p@/srv/x"), Some(x), "a match's name resolves");
         assert!(watches.find_by_name("nope").is_none(), "absent name yields None");
     }
 
-    /// The watches a request made are each declared watch and each dynamic watch, by name, and no
+    /// The watches a request made are each static watch and each dynamic watch, by name, and no
     /// match, whichever way it is looked for.
     #[test]
     fn requested_leaves_out_a_dynamic_watchs_matches() {
@@ -673,8 +676,8 @@ mod tests {
         let x = tree.ensure_child(resource, "x");
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
-        let x = watches.insert(&mut tree, minted(&watches, disc, x, "/srv/x"));
-        let build = watches.insert(&mut tree, declared("build", resource));
+        let x = watches.insert(&mut tree, matched(&watches, disc, x, "/srv/x"));
+        let build = watches.insert(&mut tree, founded("build", resource));
 
         let requested: Vec<WatchId> = watches.requested().map(|(id, _)| id).collect();
         assert_eq!(requested, [build, disc], "by name");
@@ -687,14 +690,14 @@ mod tests {
         assert_eq!(watches.find_requested("disc@/srv/x"), None, "a match");
     }
 
-    /// `remove` drops a match's `by_name` entry just as a declared watch's.
+    /// `remove` drops a match's `by_name` entry just as a requested watch's.
     #[test]
     fn remove_clears_by_name_for_a_match() {
         let (mut tree, resource) = tree_with("srv");
         let x = tree.ensure_child(resource, "x");
         let mut watches = Watches::default();
         let p = watches.insert(&mut tree, dynamic("p", resource));
-        let x = watches.insert(&mut tree, minted(&watches, p, x, "/srv/x"));
+        let x = watches.insert(&mut tree, matched(&watches, p, x, "/srv/x"));
         assert_eq!(watches.find_by_name("p@/srv/x"), Some(x));
 
         watches.remove(&mut tree, x);
@@ -710,15 +713,15 @@ mod tests {
         let [at_a, at_b] = ["a", "b"].map(|name| tree.ensure_child(resource, name));
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
-        let a = watches.insert(&mut tree, minted(&watches, disc, at_a, "/srv/a"));
-        let b = watches.insert(&mut tree, minted(&watches, disc, at_b, "/srv/b"));
-        let _ = watches.insert(&mut tree, declared("build", resource));
-        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [(at_a, a), (at_b, b)]);
+        let a = watches.insert(&mut tree, matched(&watches, disc, at_a, "/srv/a"));
+        let b = watches.insert(&mut tree, matched(&watches, disc, at_b, "/srv/b"));
+        let _ = watches.insert(&mut tree, founded("build", resource));
+        assert_eq!(watches.matches(disc).collect::<Vec<_>>(), [(at_a, a), (at_b, b)]);
 
         watches.remove(&mut tree, a);
-        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [(at_b, b)]);
+        assert_eq!(watches.matches(disc).collect::<Vec<_>>(), [(at_b, b)]);
         watches.remove(&mut tree, b);
-        assert!(watches.minted.is_empty(), "no entry outlives the matches it holds");
+        assert!(watches.matches.is_empty(), "no entry outlives the matches it holds");
 
         watches.remove(&mut tree, disc);
         assert!(watches.get(disc).is_none(), "the dynamic watch leaves after its matches");
@@ -813,7 +816,7 @@ mod tests {
     fn record_fired(watches: &mut Watches, watch: WatchId, count: NonZeroU32, at: SystemTime) {
         watches.lend(watch, |watch, _| match &mut watch.state.reaction {
             Reaction::Spawn(state) => state.record_fired(count, at),
-            Reaction::Mint(_) => panic!("a watch that runs"),
+            Reaction::Discovery(_) => panic!("a watch that runs"),
         });
     }
 
@@ -833,7 +836,7 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let mut watches = Watches::default();
-        let watch = watches.insert(&mut tree, declared("w", resource));
+        let watch = watches.insert(&mut tree, founded("w", resource));
         let fired_at = SystemTime::UNIX_EPOCH;
         record_fired(&mut watches, watch, NonZeroU32::new(7).expect("seven"), fired_at);
 
@@ -853,7 +856,7 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let mut watches = Watches::default();
-        let watch = watches.insert(&mut tree, declared("w", resource));
+        let watch = watches.insert(&mut tree, founded("w", resource));
         // A request's actions are made anew each time, their `Arc` another.
         let read_again = Arc::new(anchor_request("w", "/w"));
         assert!(!watches.rebind(watch, &read_again), "the parameters it runs");
@@ -869,22 +872,22 @@ mod tests {
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
         let other = watches.insert(&mut tree, dynamic("other", resource));
-        let a = watches.insert(&mut tree, minted(&watches, disc, at_a, "/srv/a"));
-        let b = watches.insert(&mut tree, minted(&watches, disc, at_b, "/srv/b"));
-        let other_a = watches.insert(&mut tree, minted(&watches, other, at_a, "/srv/a"));
-        let op = watches.insert(&mut tree, declared("op", resource));
+        let a = watches.insert(&mut tree, matched(&watches, disc, at_a, "/srv/a"));
+        let b = watches.insert(&mut tree, matched(&watches, disc, at_b, "/srv/b"));
+        let other_a = watches.insert(&mut tree, matched(&watches, other, at_a, "/srv/a"));
+        let op = watches.insert(&mut tree, founded("op", resource));
         let beside = [other_a, op];
         record_fired(&mut watches, a, NonZeroU32::MIN, SystemTime::UNIX_EPOCH);
         // Whether `disc` says a line it says once: now, where it has not.
         let says_its_line = |watches: &mut Watches| {
             watches.lend(disc, |watch, _| match &mut watch.state.reaction {
-                Reaction::Mint(state) => state.said.insert(DiagnosticTag::ManyMatches),
-                Reaction::Spawn(_) => panic!("a dynamic watch mints"),
+                Reaction::Discovery(state) => state.said.insert(DiagnosticTag::ManyMatches),
+                Reaction::Spawn(_) => panic!("a dynamic watch"),
             })
         };
         assert_eq!(says_its_line(&mut watches), Some(true));
 
-        let request = edited(discovery_request("disc", "/srv/*"));
+        let request = edited(pattern_request("disc", "/srv/*"));
         assert!(watches.rebind(disc, &request), "the dynamic watch is rebound");
 
         // Read as the engine reads it: a match's, through its dynamic watch.
@@ -902,7 +905,7 @@ mod tests {
             "its own walk is timed as a walk"
         );
         let filed = watches.get(a).expect("filed");
-        assert_eq!(filed.origin.minted_by(), Some(disc), "a match runs through it still");
+        assert_eq!(filed.origin.matched_by(), Some(disc), "a match runs through it still");
         assert_eq!(history(filed).fire_count, 1, "a match's history stands");
         assert_eq!(says_its_line(&mut watches), Some(false), "a line it has said is said");
     }
