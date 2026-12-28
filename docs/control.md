@@ -90,7 +90,9 @@ socket              /var/run/specter/specter.sock
 `uptime` is counted from `started`, what the machine slept included.
 
 `watches … attached` counts every watch the config declares that the daemon
-holds: each static watch, each dynamic watch, and each of its matches.
+holds: each static watch, each dynamic watch, and each of its matches. A
+watch that is off is counted once: one that both `specter disable` and the
+file hold off counts as `runtime`.
 `active` counts the watches at work — settling, reading or running, or
 waiting for a path not there yet — the daemon's own on its config file
 among them; one removed, disabled or replaced while its commands ran is

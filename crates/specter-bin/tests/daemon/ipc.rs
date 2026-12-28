@@ -1050,10 +1050,10 @@ fn disable_unknown_minted_shape_name_returns_unknown_watch() {
 
 /// Sequence:
 /// 1. `disable foo` records a runtime override + detaches.
-/// 2. Edit TOML to set `enabled = false` for foo, then reload. The reload-pipeline prune retains
-///    the override (TOML still carries foo, just disabled).
+/// 2. Edit TOML to set `enabled = false` for foo, then reload. The reload keeps the override, for
+///    the TOML still carries foo; held off by both, foo is counted once, as `disable`'s.
 /// 3. `enable foo` clears the override but returns `Err { code: "toml_disabled" }` — the runtime
-///    override is gone, but the TOML keeps foo inactive.
+///    override is gone, but the TOML keeps foo inactive, and foo is counted as the TOML's.
 /// 4. A second `enable foo` returns `Err { code: "not_disabled" }` — proves step 3 cleared the
 ///    override.
 #[test]
@@ -1087,9 +1087,12 @@ enabled   = false
     let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
     assert!(matches!(response, ResponseSnapshot::Ok));
 
-    // After reload, override still recorded (TOML-disabled retention).
-    let post_reload = status(&sb.socket);
-    assert_eq!(post_reload.watch_disabled_runtime, 1, "TOML-disabled retention kept the override");
+    let off = |by: &str| {
+        let answer = status(&sb.socket);
+        assert_eq!(answer.attached_count, 0, "foo is off, by {by}");
+        (answer.watch_disabled_toml, answer.watch_disabled_runtime)
+    };
+    assert_eq!(off("both"), (0, 1), "the override stands over the file's word");
 
     // Step 3: enable returns toml_disabled.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 1");
@@ -1102,6 +1105,7 @@ enabled   = false
         }
         other => panic!("expected Err(toml_disabled), got {other:?}"),
     }
+    assert_eq!(off("the file"), (1, 0), "the override is let go");
 
     // Step 4: second enable returns not_disabled — override was cleared on step 3's failure path.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 2");
@@ -1163,56 +1167,6 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
         }
         other => panic!("expected Err(not_disabled), got {other:?}"),
     }
-
-    let exit = terminate(child);
-    assert!(exit.success(), "clean exit; got {exit:?}");
-}
-
-// ---------- reload retains override over TOML-disabled row ----------
-
-/// Operator's "off twice" preference survives: when the TOML carries the entry as `enabled = false`
-/// (still operator-declared, just disabled), a runtime override stacked over it is preserved across
-/// the reload's prune. Only a complete removal from the TOML evaporates the override (covered by
-/// `reload_prune_drops_disabled_runtime_when_name_leaves_toml`).
-#[test]
-fn reload_retains_disabled_runtime_when_toml_keeps_row_disabled() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
-
-    let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
-
-    let text_v2 = format!(
-        r#"
-[[watch]]
-name      = "foo"
-path      = "{}"
-settle    = "50ms"
-actions   = [{{ exec = ["true"] }}]
-enabled   = false
-"#,
-        anchor.display(),
-    );
-    fs::write(&sb.config, &text_v2).expect("write config v2");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
-
-    let after = status(&sb.socket);
-    assert_eq!(
-        after.watch_disabled_runtime, 1,
-        "TOML-disabled row anchors the override; prune retains it",
-    );
-    assert_eq!(after.watch_disabled_toml, 1, "TOML carries foo as enabled=false");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");

@@ -191,7 +191,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 error: "not disabled at runtime".into(),
             });
         }
-        if self.loader.current_config().disabled().contains(name) {
+        let block = self.loader.current_config().blocks().get(name);
+        if block.is_some_and(|block| !block.enabled) {
             return Err(RequestRefusal {
                 code: WireErrorCode::TomlDisabled,
                 error: "runtime override cleared, but the watch is not active in the current TOML \

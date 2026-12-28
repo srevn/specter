@@ -9,7 +9,6 @@ use specter_core::WatchRequest;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::Arc;
 
 /// The config `fixtures/<name>` holds.
 fn load(name: &str) -> Config {
@@ -18,9 +17,9 @@ fn load(name: &str) -> Config {
 }
 
 /// The request the one `[[watch]]` of `toml` lowers to.
-fn lowered(toml: &str) -> Arc<WatchRequest> {
+fn lowered(toml: &str) -> WatchRequest {
     let config = Config::from_str(toml).expect("a valid config");
-    let requests: Vec<_> = config.watches().iter().collect();
+    let requests: Vec<_> = config.enabled().collect();
     let [request] = requests[..] else { panic!("one block, enabled: {config:?}") };
-    Arc::clone(request)
+    request.clone()
 }

@@ -25,6 +25,7 @@ use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 /// A fresh daemon's loader of `config`, read from no file: its path `/etc/specter.toml`, and no watch
@@ -60,7 +61,7 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
 #[must_use]
 pub fn attached(config: &Config) -> Harness {
     let mut harness = Harness::new([]);
-    harness.step(Input::Watches(config.watches().clone()));
+    harness.step(Input::Watches(config.enabled().cloned().map(Arc::new).collect()));
     harness
 }
 
@@ -73,9 +74,9 @@ pub fn attached(config: &Config) -> Harness {
 #[must_use]
 pub fn idle<const N: usize>(config: &Config, paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    harness.step(Input::Watches(config.watches().clone()));
+    harness.step(Input::Watches(config.enabled().cloned().map(Arc::new).collect()));
     while let Some(request) =
-        config.watches().iter().find(|request| harness.watch(&request.name).is_probing())
+        config.enabled().find(|request| harness.watch(&request.name).is_probing())
     {
         harness.read(&request.name);
     }

@@ -13,7 +13,7 @@ use std::time::Duration;
 #[test]
 fn minimal_fixture_round_trips() {
     let config = load("minimal.toml");
-    assert!(config.watches().iter().map(|request| &*request.name).eq(["build"]));
+    assert!(config.blocks().keys().eq(["build"]));
 }
 
 #[test]
@@ -23,8 +23,8 @@ fn full_fixture_round_trips_every_field() {
         config.log,
         LogConfig { level: LogLevel::Debug, path: Some("/var/log/specter.log".into()) },
     );
-    assert_eq!(config.watches().len(), 1);
-    let request = config.watches().get("build").expect("the fixture enables `build`");
+    assert_eq!(config.blocks().len(), 1);
+    let request = &config.blocks()["build"].request;
     assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(500));
     assert_eq!(request.parameters.settle.max_settle, Duration::from_secs(30));
@@ -49,18 +49,15 @@ fn full_fixture_round_trips_every_field() {
 #[test]
 fn the_example_config_loads() {
     let config = Config::from_str(include_str!("../../../../etc/specter.example.toml")).unwrap();
-    assert!(config.watches().iter().map(|request| &*request.name).eq(["example"]));
+    assert!(config.blocks().keys().eq(["example"]));
 }
 
-/// The file writes `build`, `lint`, `fmt`; the set holds them in the names' order.
+/// The file writes `build`, `lint`, `fmt`; the config holds them in the names' order.
 #[test]
 fn three_watches_are_held_in_the_names_order() {
     let config = load("three-watches.toml");
-    assert!(
-        config.watches().iter().map(|request| &*request.name).eq(["build", "fmt", "lint"]),
-        "{config:?}",
-    );
-    let request = |name: &str| config.watches().get(name).expect("the fixture enables each");
+    assert!(config.blocks().keys().eq(["build", "fmt", "lint"]), "{config:?}");
+    let request = |name: &str| &config.blocks()[name].request;
     assert_eq!(request("fmt").parameters.spawn.scope, EffectScope::PerStableFile);
     assert_eq!(request("build").events, ClassSet::DEFAULT_SUBTREE_ROOT);
     assert_eq!(request("lint").events, ClassSet::DEFAULT_SUBTREE_ROOT);
@@ -70,13 +67,13 @@ fn three_watches_are_held_in_the_names_order() {
 #[test]
 fn unicode_name_preserved_byte_equal() {
     let config = load("unicode-name.toml");
-    assert!(config.watches().iter().map(|request| &*request.name).eq(["build-🚀"]));
+    assert!(config.blocks().keys().eq(["build-🚀"]));
 }
 
 #[test]
 fn all_defaults_fixture_applies_documented_defaults() {
     let config = load("all-defaults.toml");
-    let request = config.watches().get("minimal").expect("the fixture enables `minimal`");
+    let request = &config.blocks()["minimal"].request;
     assert_eq!(request.scan, SubtreeScan::builder().build());
     assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));

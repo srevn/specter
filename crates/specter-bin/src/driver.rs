@@ -1536,13 +1536,7 @@ actions = [{{ exec = ["{exec}"] }}]
             assert_eq!(logs.id(), template, "the template keeps its id");
             assert_eq!(matches(engine), minted, "and so does every match it minted");
             let edited = Config::from_str(&runs("echo")).expect("the edit parses");
-            let new_actions = &edited
-                .watches()
-                .get("logs")
-                .expect("the edit enables `logs`")
-                .parameters
-                .spawn
-                .actions;
+            let new_actions = &edited.blocks()["logs"].request.parameters.spawn.actions;
             // What a match runs, and what its template stamps on each.
             let runs_new = |watch: WatchAccount<'_>| match watch.reaction() {
                 ReactionAccount::Spawn { parameters, .. }

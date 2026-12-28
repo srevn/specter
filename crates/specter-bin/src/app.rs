@@ -63,6 +63,7 @@ use specter_config::DaemonArgs;
 use specter_core::EffectCompletion;
 use specter_engine::Engine;
 use specter_sensor::{Descriptors, WorkerProber, default_watcher};
+use std::collections::BTreeSet;
 use std::io;
 use std::num::NonZeroUsize;
 use std::process::ExitCode;
@@ -120,14 +121,19 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // it has written what was queued.
     let (log_handle, _log_guard) = log::init(log_args, &initial_config.log)
         .map_err(|error| eprintln!("specter: log init failed: {error}"))?;
-    // `disabled_watches` names each block the file holds off, `[]` where none rather than a branch
-    // in the format: an operator asking why a watch never runs finds its name in the log.
+    // Each block the file holds off, `{}` where none rather than a branch in the format: an operator
+    // asking why a watch never runs finds its name in the log.
+    let disabled: BTreeSet<_> = initial_config
+        .blocks()
+        .iter()
+        .filter_map(|(name, block)| (!block.enabled).then_some(name))
+        .collect();
     tracing::info!(
         level = %log_handle.level(),
         path = log_handle.path().map(|path| tracing::field::display(path.display())),
-        watches = initial_config.watches().len() + initial_config.disabled().len(),
+        watches = initial_config.blocks().len(),
         discovery = initial_config.dynamic_count(),
-        disabled_watches = ?initial_config.disabled(),
+        disabled_watches = ?disabled,
         config = %config.display(),
         "specter starting"
     );

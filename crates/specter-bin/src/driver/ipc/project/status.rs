@@ -3,7 +3,9 @@
 //! change of the file reloads it and what the last reload refused it for.
 
 use super::watches;
-use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload};
+use crate::ipc::protocol::{
+    DisabledSource, StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload,
+};
 use crate::ipc::wire::WireTime;
 use crate::loader::{CONFIG_WATCH, ConfigWatch, LastRefusal, LastReload, Loader, Reloads};
 use specter_core::{ConfigRefusal, LossyPath, Sample, StateAccount};
@@ -20,6 +22,10 @@ pub(crate) fn status(
     kernel_watches: WatchCount, now: Moment,
 ) -> StatusResponse {
     let Reloads { taken, last_taken, refused } = loader.reloads();
+    let blocks = loader.current_config().blocks();
+    let disabled_count = |source| {
+        blocks.values().filter(|block| loader.disabled_source(block) == Some(source)).count()
+    };
     StatusResponse {
         // By the clock the start is told by, so that the two add up: zero where it was set back past
         // the start.
@@ -29,8 +35,8 @@ pub(crate) fn status(
         last_reload: last_taken
             .map(|LastReload { at, via }| WireLastReload { at: WireTime::from(at), via }),
         attached_count: watches(engine).count(),
-        watch_disabled_toml: loader.current_config().disabled().len(),
-        watch_disabled_runtime: loader.disabled_runtime().len(),
+        watch_disabled_toml: disabled_count(DisabledSource::Toml),
+        watch_disabled_runtime: disabled_count(DisabledSource::Runtime),
         watch_active: engine.active_count(),
         discovery_attached: watches(engine)
             .filter(|watch| matches!(watch.reaction(), ReactionAccount::Mint { .. }))
@@ -156,24 +162,23 @@ mod tests {
         }
     }
 
+    /// Each block that is off is counted once, by whose word: `disable`'s where the file holds it
+    /// off as well.
     #[test]
-    fn status_disabled_runtime_count_from_set() {
-        let mut loader =
-            fresh_loader(config_from_watches(&[("foo", "/tmp", true), ("bar", "/tmp", true)]));
-        loader.disable(watch_name("foo"));
-        loader.disable(watch_name("bar"));
-
-        assert_eq!(answer(&Engine::new(), &loader).watch_disabled_runtime, 2);
-    }
-
-    #[test]
-    fn status_disabled_toml_from_config() {
-        let loader = fresh_loader(config_from_watches(&[
-            ("off_one", "/tmp", false),
-            ("on_one", "/tmp", true),
+    fn status_counts_each_block_that_is_off_once() {
+        let mut loader = fresh_loader(config_from_watches(&[
+            ("build", "/tmp", true),
+            ("held", "/tmp", false),
+            ("later", "/tmp", true),
+            ("twice", "/tmp", false),
         ]));
+        for name in ["later", "twice"] {
+            loader.disable(watch_name(name));
+        }
 
-        assert_eq!(answer(&Engine::new(), &loader).watch_disabled_toml, 1);
+        let response = answer(&Engine::new(), &loader);
+
+        assert_eq!((response.watch_disabled_toml, response.watch_disabled_runtime), (1, 2));
     }
 
     /// `discovery_attached` counts templates — the operator's "how many patterns" view. Two dynamic

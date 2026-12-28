@@ -1,10 +1,5 @@
-//! `specter list` projection — union three populations (the operator's watches the engine holds,
-//! runtime-disabled, TOML-disabled) into one alphabetically-sorted row set.
-//!
-//! [`BTreeMap`]-keyed by name: the first population to name a row keeps it, and the rows come out
-//! in the names' order. The map allocates once a request, at an operator's pace, and drops on send.
-
-use std::collections::BTreeMap;
+//! `specter list` projection — a row a name, in the names' order: each of the operator's watches
+//! the engine holds, and each block that is off.
 
 use specter_core::{WatchName, millis};
 use specter_engine::{Engine, ReactionAccount, WatchAccount};
@@ -15,28 +10,17 @@ use crate::loader::Loader;
 
 use super::watches;
 
-/// Project the three populations into a [`ListResponse`], read in turn: the operator's watches the
-/// engine holds ([`watches`]) — declared, dynamic and minted — then the names `disable` holds off,
-/// then the blocks the file holds off. A name held off by both is the override's row: `enable` clears
-/// that one, and the file's is said once it has.
-///
-/// A key borrows its name from its source, each of which outlives the map; a row holds a count of it.
+/// The rows of the operator's watches the engine holds ([`watches`]), a match among them, and of
+/// the blocks that are off, each by whose word ([`Loader::disabled_source`]). The engine holds what
+/// the loader wants, so no name is in both.
 pub(crate) fn list(engine: &Engine, loader: &Loader) -> ListResponse {
-    let mut rows: BTreeMap<&WatchName, ListRow> = BTreeMap::new();
-
-    for watch in watches(engine) {
-        rows.insert(watch.name(), attached_row(watch));
-    }
-
-    for name in loader.disabled_runtime() {
-        rows.entry(name).or_insert_with(|| disabled_row(name, DisabledSource::Runtime));
-    }
-
-    for name in loader.current_config().disabled() {
-        rows.entry(name).or_insert_with(|| disabled_row(name, DisabledSource::Toml));
-    }
-
-    ListResponse { rows: rows.into_values().collect() }
+    let blocks = loader.current_config().blocks();
+    let off = blocks
+        .iter()
+        .filter_map(|(name, block)| Some(disabled_row(name, loader.disabled_source(block)?)));
+    let mut rows: Vec<ListRow> = watches(engine).map(attached_row).chain(off).collect();
+    rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    ListResponse { rows }
 }
 
 /// The row of a watch the engine holds. A dynamic watch runs nothing, so its fire columns stay
@@ -67,8 +51,8 @@ fn attached_row(watch: WatchAccount<'_>) -> ListRow {
     }
 }
 
-/// Construct a row for a non-attached watch (runtime-disabled or TOML-disabled). Every engine-derived
-/// field is `None`; only `name` and `disabled` are set.
+/// The row of a block that is off, by `source`'s word. The engine holds no watch of it, so every
+/// field that is a watch's is `None`.
 fn disabled_row(name: &WatchName, source: DisabledSource) -> ListRow {
     ListRow {
         name: name.clone(),
@@ -100,79 +84,40 @@ mod tests {
     use std::num::NonZeroU32;
     use std::str::FromStr;
 
-    /// All three sources contribute rows; output is name-keyed and alphabetic.
+    /// A row a name, in the names' order: a watch the engine holds says its state, and a block that
+    /// is off by whose word, `disable`'s where the file holds it off as well.
     #[test]
-    fn list_unions_engine_disabled_runtime_toml() {
+    fn list_gives_a_row_a_name_in_the_names_order_on_or_off() {
         let mut loader = fresh_loader(config_from_watches(&[
-            ("attached_a", "/tmp/a", true),
-            ("runtime_off", "/tmp/r", true),
-            ("toml_off", "/tmp/b", false),
+            ("build", "/tmp/b", true),
+            ("held", "/tmp/h", false),
+            ("later", "/tmp/l", true),
+            ("notes", "/tmp/n", true),
+            ("twice", "/tmp/t", false),
         ]));
-        loader.disable(watch_name("runtime_off"));
+        for name in ["later", "twice"] {
+            loader.disable(watch_name(name));
+        }
         let mut harness = Harness::new([]);
         harness.step(Input::Watches(loader.wanted()));
 
         let response = list(harness.engine(), &loader);
 
+        let rows: Vec<_> = response
+            .rows
+            .iter()
+            .map(|row| (&*row.name, row.state.is_some(), row.disabled))
+            .collect();
+        let (runtime, toml) = (Some(DisabledSource::Runtime), Some(DisabledSource::Toml));
         assert_eq!(
-            response.rows.len(),
-            3,
-            "one attached, one runtime-disabled, one toml-disabled — got {}",
-            response.rows.len(),
-        );
-        // Alphabetic order is structural via BTreeMap.
-        let names: Vec<_> = response.rows.iter().map(|row| &*row.name).collect();
-        assert_eq!(names, vec!["attached_a", "runtime_off", "toml_off"]);
-
-        // Field discrimination by source.
-        let attached = &response.rows[0];
-        assert!(attached.disabled.is_none(), "engine row carries no disabled");
-        assert!(attached.state.is_some(), "engine row carries state");
-
-        let runtime = &response.rows[1];
-        assert_eq!(runtime.disabled, Some(DisabledSource::Runtime));
-        assert!(runtime.state.is_none());
-
-        let toml = &response.rows[2];
-        assert_eq!(toml.disabled, Some(DisabledSource::Toml));
-        assert!(toml.state.is_none());
-    }
-
-    /// A watch disabled at runtime whose block a reload then holds off is held off twice: its one
-    /// row is the override's.
-    #[test]
-    fn list_row_says_a_name_held_off_twice_is_the_overrides() {
-        let config = config_from_watches(&[("twice", "/w", false)]);
-        let harness = attached(&config);
-        let mut loader = fresh_loader(config);
-        loader.disable(watch_name("twice"));
-
-        let response = list(harness.engine(), &loader);
-
-        let [row] = &response.rows[..] else { panic!("one row a name: {:?}", response.rows) };
-        assert_eq!(row.disabled, Some(DisabledSource::Runtime));
-    }
-
-    /// Insertion order across sources does not break sort — the `BTreeMap` reorders
-    /// deterministically. Construct in reverse and observe alphabetic output.
-    #[test]
-    fn list_alphabetic_order_across_sources() {
-        // Source order: TOML first (disabled), then runtime, then engine.
-        let mut loader = fresh_loader(config_from_watches(&[
-            ("zebra_toml", "/tmp/z", false),
-            ("middle_runtime", "/tmp/m", true),
-            ("alpha_attached", "/tmp/a", true),
-        ]));
-        loader.disable(watch_name("middle_runtime"));
-        let mut harness = Harness::new([]);
-        harness.step(Input::Watches(loader.wanted()));
-
-        let response = list(harness.engine(), &loader);
-        let names: Vec<_> = response.rows.iter().map(|row| &*row.name).collect();
-        assert_eq!(
-            names,
-            vec!["alpha_attached", "middle_runtime", "zebra_toml"],
-            "alphabetic regardless of source order",
+            rows,
+            [
+                ("build", true, None),
+                ("held", false, toml),
+                ("later", false, runtime),
+                ("notes", true, None),
+                ("twice", false, runtime),
+            ],
         );
     }
 

@@ -117,18 +117,6 @@ impl WatchSet {
     pub fn iter(&self) -> impl Iterator<Item = &Arc<WatchRequest>> {
         self.requests.iter()
     }
-
-    /// How many requests it holds.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.requests.len()
-    }
-
-    /// Whether it holds none.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.requests.is_empty()
-    }
 }
 
 /// In the names' order; of two requests of one name the later is kept, as a map keeps a key's.

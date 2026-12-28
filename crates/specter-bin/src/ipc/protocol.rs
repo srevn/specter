@@ -153,16 +153,14 @@ specter_core::words!(WireErrorCode {
     ShuttingDown: "shutting_down"
 });
 
-/// Why an operator-declared watch is currently not in the engine registry. Surfaced on
-/// [`ListRow::disabled`] and [`ShowResponse::Disabled::source`] so operators distinguish "I disabled
-/// this via IPC and haven't re-enabled" from "the TOML has `enabled = false`".
+/// By whose word a `[[watch]]` is off, as the loader judges it
+/// ([`Loader::disabled_source`](crate::loader::Loader::disabled_source)), so an operator tells what
+/// they held off by a verb from what the file does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DisabledSource {
-    /// Operator ran `specter disable <name>` via IPC and has not yet run `enable`. Cleared by
-    /// `enable`, or implicitly by the TOML `[[watch]]` entry leaving the file entirely.
+    /// `specter disable`'s, until `enable`, or until a reload takes a file without the block.
     Runtime,
-    /// `[[watch]]` entry carries `enabled = false`. Cleared by the operator editing the config and
-    /// triggering a reload.
+    /// The file's alone (`enabled = false`), until a reload takes one that enables it.
     Toml,
 }
 
@@ -182,9 +180,9 @@ pub(crate) struct StatusResponse {
     pub(crate) last_reload: Option<WireLastReload>,
     /// The operator's watches the engine holds, each match of a dynamic watch among them.
     pub(crate) attached_count: usize,
-    /// The watches the config declares with `enabled = false`.
+    /// The blocks the file alone holds off ([`DisabledSource::Toml`]).
     pub(crate) watch_disabled_toml: usize,
-    /// Operator-runtime-disabled watches (`disabled_runtime.len()`).
+    /// The blocks `specter disable` holds off, the file as well or not ([`DisabledSource::Runtime`]).
     pub(crate) watch_disabled_runtime: usize,
     /// Watches at work — a burst in flight, or a watch waiting for a name of its path — and the runs
     /// kept past their watches, whose commands are still out.

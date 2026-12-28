@@ -7,10 +7,10 @@ use clap::ValueEnum as _;
 use specter_core::{
     Action, ArgTemplate, AttachPath, ClassSet, ConfigRefusal, EffectScope, ExecAction, GlobPattern,
     MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchName, WatchParameters,
-    WatchRequest, WatchSet, WatchTarget,
+    WatchRequest, WatchTarget,
 };
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -32,14 +32,22 @@ const DEFAULT_TIMEOUT_FACTOR: u32 = 4;
 
 /// What a config file says: its `[log]` block, and each `[[watch]]` by its name.
 ///
-/// A block is among the watches the file enables ([`Self::watches`]) or the names it holds off
-/// ([`Self::disabled`]), as its `enabled` says. A file's text alone makes a `Config`, and the text
-/// names each block once, so no name is in both.
+/// A file's text alone makes a `Config`, and the text names each block once: each stands under the
+/// name of its own request.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Config {
     pub log: LogConfig,
-    watches: WatchSet,
-    disabled: BTreeSet<WatchName>,
+    blocks: BTreeMap<WatchName, WatchBlock>,
+}
+
+/// A `[[watch]]` as the file has it. One held off is read whole all the same, so a typo is refused
+/// at the load and not where the block is enabled again.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct WatchBlock {
+    /// The file's word alone: `specter disable` may hold off a block the file enables.
+    pub enabled: bool,
+    /// What it asks for, its path as the file writes it.
+    pub request: WatchRequest,
 }
 
 /// What the file's `[log]` says of the daemon's log, a key it leaves out at its default. The command
@@ -65,31 +73,21 @@ pub enum LogLevel {
 }
 
 impl Config {
-    /// Each `[[watch]]` the file enables, as the request it makes, its path as the file writes it.
+    /// Each `[[watch]]` of the file, enabled or held off (`enabled = false`), under its name.
     #[must_use]
-    pub const fn watches(&self) -> &WatchSet {
-        &self.watches
+    pub const fn blocks(&self) -> &BTreeMap<WatchName, WatchBlock> {
+        &self.blocks
     }
 
-    /// The name of each `[[watch]]` the file holds off (`enabled = false`).
-    #[must_use]
-    pub const fn disabled(&self) -> &BTreeSet<WatchName> {
-        &self.disabled
+    /// The request of each block the file enables, in the names' order.
+    pub fn enabled(&self) -> impl Iterator<Item = &WatchRequest> {
+        self.blocks.values().filter(|block| block.enabled).map(|block| &block.request)
     }
 
-    /// Whether the file holds a `[[watch]]` named `name`, enabled or held off.
-    #[must_use]
-    pub fn holds(&self, name: &str) -> bool {
-        self.watches.get(name).is_some() || self.disabled.contains(name)
-    }
-
-    /// How many of the watches the file enables are dynamic.
+    /// How many of the blocks the file enables ask for a dynamic watch.
     #[must_use]
     pub fn dynamic_count(&self) -> usize {
-        self.watches
-            .iter()
-            .filter(|request| matches!(request.target, WatchTarget::Pattern(_)))
-            .count()
+        self.enabled().filter(|request| matches!(request.target, WatchTarget::Pattern(_))).count()
     }
 }
 
@@ -103,24 +101,10 @@ impl FromStr for Config {
     }
 }
 
-/// A `[[watch]]` as the file has it. One held off is read whole all the same, so a typo is refused
-/// at the load and not where the block is enabled again.
-struct WatchBlock {
-    enabled: bool,
-    request: WatchRequest,
-}
-
 fn validate(config: &mut Table<'_>) -> Result<Config, Refusal> {
     let log = config.read("log", |log| log.read_table(validate_log));
-    let watches = config.read("watch", validate_watches);
-
-    let (on, off): (Vec<_>, Vec<_>) =
-        watches?.unwrap_or_default().into_iter().partition(|block| block.enabled);
-    Ok(Config {
-        log: log?.unwrap_or_default(),
-        watches: on.into_iter().map(|block| Arc::new(block.request)).collect(),
-        disabled: off.into_iter().map(|block| block.request.name).collect(),
-    })
+    let blocks = config.read("watch", validate_blocks);
+    Ok(Config { log: log?.unwrap_or_default(), blocks: blocks?.unwrap_or_default() })
 }
 
 fn validate_log(log: &mut Table<'_>) -> Result<LogConfig, Refusal> {
@@ -144,19 +128,21 @@ pub(crate) fn refuse_relative(path: PathBuf) -> Result<PathBuf, &'static str> {
     if path.is_absolute() { Ok(path) } else { Err("must be absolute") }
 }
 
-fn validate_watches(watches: Value<'_>) -> Result<Vec<WatchBlock>, Refusal> {
+fn validate_blocks(blocks: Value<'_>) -> Result<BTreeMap<WatchName, WatchBlock>, Refusal> {
     let mut names = BTreeMap::new();
-    let blocks = watches.read_items("a `[[watch]]`", |block| {
-        block.read_table(|block| validate_watch(block, &mut names))
+    let listed = blocks.read_items("a `[[watch]]`", |block| {
+        block.read_table(|block| validate_block(block, &mut names))
     })?;
-    match blocks {
-        Some(blocks) => Ok(blocks),
-        None => watches.refuse("must be a block of its own, under `[[watch]]`"),
+    match listed {
+        Some(listed) => {
+            Ok(listed.into_iter().map(|block| (block.request.name.clone(), block)).collect())
+        }
+        None => blocks.refuse("must be a block of its own, under `[[watch]]`"),
     }
 }
 
 /// One block. `names` holds the name of each before it, one refused for another key among them.
-fn validate_watch<'t>(
+fn validate_block<'t>(
     block: &mut Table<'t>, names: &mut BTreeMap<&'t str, Value<'t>>,
 ) -> Result<WatchBlock, Refusal> {
     let name = block.require("name", |name| validate_name(name, names));
@@ -424,7 +410,6 @@ mod tests {
     };
     use std::num::NonZeroU32;
     use std::str::FromStr;
-    use std::sync::Arc;
     use std::time::Duration;
 
     const ROOT: &str = "/";
@@ -436,18 +421,18 @@ mod tests {
     }
 
     /// The request the one `[[watch]]` of `toml` lowers to.
-    fn lowered(toml: &str) -> Arc<WatchRequest> {
+    fn lowered(toml: &str) -> WatchRequest {
         let config = Config::from_str(toml).expect("a valid config");
-        let requests: Vec<_> = config.watches().iter().collect();
+        let requests: Vec<_> = config.enabled().collect();
         let [request] = requests[..] else { panic!("one block, enabled: {config:?}") };
-        Arc::clone(request)
+        request.clone()
     }
 
     #[test]
     fn empty_input_yields_default_log_config_and_no_watches() {
         let config = Config::from_str("").unwrap();
         assert_eq!(config.log, LogConfig { level: LogLevel::Info, path: None });
-        assert!(config.watches().is_empty() && config.disabled().is_empty(), "{config:?}");
+        assert!(config.blocks().is_empty(), "{config:?}");
     }
 
     #[test]
@@ -462,11 +447,10 @@ mod tests {
         assert_eq!(request.parameters.spawn.actions[..], [Action::Exec(echo)]);
     }
 
-    /// A file's blocks part by `enabled`, static and dynamic alike, whatever the order they are
-    /// written in: the set holds each one the file enables and the names each one it holds off, each
-    /// in the names' order, and the config holds each name and no other.
+    /// A file's blocks stand under their names, static and dynamic alike, whatever the order they
+    /// are written in, each with the file's word on it; those it enables are asked for.
     #[test]
-    fn a_files_blocks_part_into_the_set_and_the_names_by_enabled() {
+    fn a_files_blocks_stand_under_their_names_each_enabled_or_held_off() {
         let block = |name: &str, path: &str, enabled: bool| {
             format!(
                 "[[watch]]\nname = \"{name}\"\npath = \"{path}\"\n\
@@ -483,15 +467,13 @@ mod tests {
         ]
         .concat();
         let config = Config::from_str(&toml).unwrap();
-        assert!(
-            config.watches().iter().map(|request| &*request.name).eq(["a", "c", "f"]),
-            "{config:?}",
+        let words: Vec<_> =
+            config.blocks().iter().map(|(name, block)| (&**name, block.enabled)).collect();
+        assert_eq!(
+            words,
+            [("a", true), ("b", false), ("c", true), ("d", false), ("e", false), ("f", true)],
         );
-        assert!(config.disabled().iter().map(|name| &**name).eq(["b", "d", "e"]), "{config:?}");
-        for name in ["a", "b", "c", "d", "e", "f"] {
-            assert!(config.holds(name), "the file holds {name}");
-        }
-        assert!(!config.holds("g"), "and no other name");
+        assert!(config.enabled().map(|request| &*request.name).eq(["a", "c", "f"]), "{config:?}");
     }
 
     #[test]
@@ -519,7 +501,7 @@ mod tests {
             );
             let config =
                 Config::from_str(&toml).expect("config should accept uppercase shell vars");
-            assert_eq!(config.watches().len(), 1);
+            assert_eq!(config.blocks().len(), 1);
         }
     }
 
@@ -696,7 +678,7 @@ mod tests {
         assert_eq!(pattern.prefix.as_str(), "/srv/log");
     }
 
-    /// Mixed config — both kinds land in the one set; the kind difference is the target.
+    /// Mixed config — both kinds land in the one map; the kind difference is the target.
     #[test]
     fn mixed_static_and_dynamic_routes_each_correctly() {
         let toml = "\
@@ -707,8 +689,7 @@ mod tests {
         ";
         let config = Config::from_str(toml).unwrap();
         let kinds: Vec<(&str, bool)> = config
-            .watches()
-            .iter()
+            .enabled()
             .map(|w| (&*w.name, matches!(w.target, WatchTarget::Pattern(_))))
             .collect();
         assert_eq!(kinds, vec![("a", false), ("b", true), ("c", false), ("d", true)]);

@@ -1,5 +1,5 @@
 //! `specter show <name>` projection — the block of an operator's watch the engine holds, with what
-//! its state waits for, or why the name holds none: runtime-disabled, TOML-disabled, or Unknown.
+//! its state waits for, or why the name holds none: its block is off, and by whose word, or Unknown.
 //!
 //! An `Active` answer names any of the operator's watches by the name `list` gives it, a match of a
 //! dynamic watch among them; `disable` and `absorb` take a watch's own name alone
@@ -12,7 +12,7 @@ use specter_core::{SettleSpec, millis};
 use specter_engine::{Engine, ReactionAccount, WatchAccount};
 
 use crate::ipc::protocol::{
-    DisabledSource, ShowResponse, WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction,
+    ShowResponse, WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction,
 };
 use crate::ipc::render::show::action_lines;
 use crate::ipc::wire::WireTime;
@@ -21,19 +21,17 @@ use crate::loader::Loader;
 use super::watch;
 
 /// Resolve `name` into the matching [`ShowResponse`] arm: the operator's watch by it ([`watch`]: a
-/// declared watch, a dynamic one, or a match one minted), or why it holds none — held off by
-/// `disable`, then by the file, so a name both hold off answers the override's — or `Unknown`.
+/// declared watch, a dynamic one, or a match one minted), or by whose word its block is off
+/// ([`Loader::disabled_source`]), or `Unknown`.
 pub(crate) fn show(engine: &Engine, loader: &Loader, name: &str, now: Instant) -> ShowResponse {
     if let Some(watch) = watch(engine, name) {
         return ShowResponse::Active(Box::new(details(watch, now)));
     }
 
-    if let Some(name) = loader.disabled_runtime().get(name) {
-        return ShowResponse::Disabled { name: name.clone(), source: DisabledSource::Runtime };
-    }
-
-    if let Some(name) = loader.current_config().disabled().get(name) {
-        return ShowResponse::Disabled { name: name.clone(), source: DisabledSource::Toml };
+    if let Some(block) = loader.current_config().blocks().get(name)
+        && let Some(source) = loader.disabled_source(block)
+    {
+        return ShowResponse::Disabled { name: block.request.name.clone(), source };
     }
 
     ShowResponse::Unknown { name: name.to_string() }

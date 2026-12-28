@@ -17,5 +17,5 @@ pub use cli::{
     AbsorbArgs, Cli, ClientArgs, ColorWhen, Command, DaemonArgs, ListArgs, LogArgs, NameTargetArgs,
     OutputFormat, ShowArgs, StatusArgs, TailArgs, WaitArgs, WaitKind,
 };
-pub use config::{Config, LogConfig, LogLevel};
+pub use config::{Config, LogConfig, LogLevel, WatchBlock};
 pub use duration::DisplayDuration;

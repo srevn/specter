@@ -1,11 +1,13 @@
 //! `Loader` — the config file the operator named, read here, and what the daemon last took of it:
 //! the file's config, where the disk said each of its paths leads, and the file's own watch, with
-//! the names `specter disable` holds off; and what the reloads of it came to.
+//! the blocks `specter disable` holds off, and so by whose word a block is off; and what the reloads
+//! of it came to.
 
 mod path;
 
+use crate::ipc::protocol::DisabledSource;
 use path::PathRefusal;
-use specter_config::Config;
+use specter_config::{Config, WatchBlock};
 use specter_core::{
     AttachPath, ClassSet, ConfigRefusal, EffectScope, ReloadTrigger, SettleSpec, SpawnSpec,
     SubtreeScan, WatchName, WatchParameters, WatchRequest, WatchSet, WatchTarget,
@@ -36,8 +38,8 @@ pub(crate) struct Loader {
     path: PathBuf,
     /// What the file last taken says, each path as it writes it.
     current_config: Config,
-    /// Where each path of `current_config`'s watches leads, by the path as written, as the start or
-    /// the last take asked the disk ([`resolve_paths`]).
+    /// Where the path of each block `current_config` enables leads, by the path as written, as the
+    /// start or the last take asked the disk ([`resolve_paths`]).
     anchors: BTreeMap<AttachPath, AttachPath>,
     /// The file's own watch, as the start or the last take resolved its path.
     config_watch: ConfigWatch,
@@ -124,7 +126,7 @@ impl Loader {
     /// up now, and the file's own watch; no name held off.
     #[must_use]
     pub(crate) fn new(path: PathBuf, current_config: Config, config_watch: ConfigWatch) -> Self {
-        let anchors = resolve_paths(current_config.watches(), &BTreeMap::new());
+        let anchors = resolve_paths(&current_config, &BTreeMap::new());
         Self {
             path,
             current_config,
@@ -160,8 +162,18 @@ impl Loader {
         &self.reloads
     }
 
-    /// The watches the daemon wants: each block the file enables, where its path leads, less those
-    /// `disable` holds off, and the file's own watch where one is wanted.
+    /// By whose word `block`, one of the config's, is off; `None` where it is on. `disable`'s where
+    /// the file holds it off as well: `enable` takes that word back, and leaves the file's.
+    pub(crate) fn disabled_source(&self, block: &WatchBlock) -> Option<DisabledSource> {
+        if self.disabled_runtime.contains(&block.request.name) {
+            Some(DisabledSource::Runtime)
+        } else {
+            (!block.enabled).then_some(DisabledSource::Toml)
+        }
+    }
+
+    /// The watches the daemon wants: each block that is on, where its path leads, and the file's
+    /// own watch where one is wanted.
     #[must_use]
     pub(crate) fn wanted(&self) -> WatchSet {
         let config_watch = match &self.config_watch {
@@ -169,11 +181,11 @@ impl Loader {
             ConfigWatch::Off | ConfigWatch::Unresolved(_) => None,
         };
         self.current_config
-            .watches()
-            .iter()
-            .filter(|request| !self.disabled_runtime.contains(&request.name))
-            .map(|request| {
-                let mut request = WatchRequest::clone(request);
+            .blocks()
+            .values()
+            .filter(|block| self.disabled_source(block).is_none())
+            .map(|block| {
+                let mut request = block.request.clone();
                 let path = request.target.path_mut();
                 *path = self.anchors[path].clone();
                 Arc::new(request)
@@ -189,8 +201,8 @@ impl Loader {
     /// Each path is looked up again, the watches' and the file's own: a link retargeted on the way
     /// is followed here, and nowhere else.
     pub(crate) fn take(&mut self, config: Config, via: ReloadTrigger, at: SystemTime) {
-        self.disabled_runtime.retain(|name| config.holds(name));
-        self.anchors = resolve_paths(config.watches(), &self.anchors);
+        self.disabled_runtime.retain(|name| config.blocks().contains_key(name));
+        self.anchors = resolve_paths(&config, &self.anchors);
         self.current_config = config;
         match self.config_watch {
             ConfigWatch::Off => {}
@@ -222,14 +234,17 @@ impl Loader {
     }
 }
 
-/// Where each path of `watches` leads, by the path as written, asked of the disk now
-/// ([`path::resolve`]). One the disk refuses leads where it did in `last`, or, new to it, as far as
-/// it was resolved; and why is said at `warn`, a line a watch.
+/// Where the path of each block `config` enables leads, by the path as written, asked of the disk
+/// now ([`path::resolve`]). One the disk refuses leads where it did in `last`, or, new to it, as
+/// far as it was resolved; and why is said at `warn`, a line a watch.
+///
+/// By the file's word alone: a block `disable` holds off is looked up as any other, for `enable`
+/// asks the disk nothing ([`Loader::wanted`]).
 fn resolve_paths(
-    watches: &WatchSet, last: &BTreeMap<AttachPath, AttachPath>,
+    config: &Config, last: &BTreeMap<AttachPath, AttachPath>,
 ) -> BTreeMap<AttachPath, AttachPath> {
-    watches
-        .iter()
+    config
+        .enabled()
         .map(|request| {
             let written = request.target.path();
             let anchor = match path::resolve(written.as_path()) {
@@ -320,6 +335,7 @@ fn refuse_irregular(metadata: &Metadata) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{CONFIG_WATCH, ConfigWatch, Loader};
+    use crate::ipc::protocol::DisabledSource;
     use crate::testkit::{MockLog, config_from_watches, fresh_loader};
     use specter_config::Config;
     use specter_core::testkit::watch_name;
@@ -338,24 +354,37 @@ mod tests {
     const ONE_WATCH: &str =
         "[[watch]]\nname = \"x\"\npath = \"/\"\nactions = [{ exec = [\"echo\"] }]\n";
 
+    /// `loader`'s word on each block of its config, by name.
+    fn sources(loader: &Loader) -> Vec<(&str, Option<DisabledSource>)> {
+        let blocks = loader.current_config().blocks();
+        blocks.iter().map(|(name, block)| (&**name, loader.disabled_source(block))).collect()
+    }
+
+    /// A block is on, or off by the word of `disable`, of the file, or of both, told then as
+    /// `disable`'s; and a watch is wanted of each that is on.
     #[test]
-    fn wanted_is_each_block_the_file_enables_less_those_disable_holds_off() {
+    fn a_block_is_wanted_where_neither_the_file_nor_disable_holds_it_off() {
         let mut loader = fresh_loader(config_from_watches(&[
             ("a", "/w", true),
-            ("held", "/w", true),
-            ("off", "/w", false),
+            ("held", "/w", false),
+            ("later", "/w", true),
             ("logs", "/srv/*", true),
+            ("twice", "/w", false),
         ]));
-        loader.disable(watch_name("held"));
+        for name in ["later", "twice"] {
+            loader.disable(watch_name(name));
+        }
 
-        let wanted = loader.wanted();
-        assert!(
-            wanted.iter().map(|request| &*request.name).eq(["a", "logs"]),
-            "the file holds `off` off, and `disable` holds off `held`: {wanted:?}",
-        );
+        let (runtime, toml) = (Some(DisabledSource::Runtime), Some(DisabledSource::Toml));
         assert_eq!(
-            wanted.get("a"),
-            loader.current_config().watches().get("a"),
+            sources(&loader),
+            [("a", None), ("held", toml), ("later", runtime), ("logs", None), ("twice", runtime)],
+        );
+        let wanted = loader.wanted();
+        assert!(wanted.iter().map(|request| &*request.name).eq(["a", "logs"]), "{wanted:?}");
+        assert_eq!(
+            wanted.get("a").map(|request| &**request),
+            Some(&loader.current_config().blocks()["a"].request),
             "a step hands the request the file makes, its path here leading to itself",
         );
     }
@@ -563,24 +592,25 @@ mod tests {
         assert_eq!(file.target.path().as_path(), config_path);
     }
 
+    /// A take lets go of the override whose block has left the file, and the block declared again
+    /// is on. It keeps every other, one the file held off meanwhile among them.
     #[test]
     fn a_take_lets_go_of_each_override_whose_block_left_the_file() {
-        let mut loader = fresh_loader(config_from_watches(&[
-            ("kept", "/w", true),
-            ("held", "/w", true),
+        let declared = config_from_watches(&[
             ("gone", "/w", true),
-        ]));
-        for name in ["kept", "held", "gone"] {
+            ("held", "/w", true),
+            ("kept", "/w", true),
+        ]);
+        let mut loader = fresh_loader(declared.clone());
+        for name in ["gone", "held", "kept"] {
             loader.disable(watch_name(name));
         }
 
-        take(&mut loader, config_from_watches(&[("kept", "/w", true), ("held", "/w", false)]));
+        take(&mut loader, config_from_watches(&[("held", "/w", false), ("kept", "/w", true)]));
+        take(&mut loader, declared);
 
-        assert!(
-            loader.disabled_runtime().iter().map(|name| &**name).eq(["held", "kept"]),
-            "the file holds off `held` and keeps `kept`, and has no block of `gone`: {:?}",
-            loader.disabled_runtime(),
-        );
+        let runtime = Some(DisabledSource::Runtime);
+        assert_eq!(sources(&loader), [("gone", None), ("held", runtime), ("kept", runtime)]);
     }
 
     /// A read takes the config the file says.
@@ -592,7 +622,7 @@ mod tests {
 
         let config = Loader::read(&config_path).expect("the file is read");
 
-        assert!(config.watches().iter().map(|request| &*request.name).eq(["x"]));
+        assert!(config.blocks().keys().eq(["x"]));
     }
 
     /// A file refused is told by its path, a line a mistake: each at the line it is written on, or
@@ -635,6 +665,6 @@ mod tests {
         let config = Loader::read(Path::new(&format!("/dev/fd/{}", held.as_raw_fd())))
             .expect("the file is read");
 
-        assert!(config.watches().iter().map(|request| &*request.name).eq(["x"]));
+        assert!(config.blocks().keys().eq(["x"]));
     }
 }
