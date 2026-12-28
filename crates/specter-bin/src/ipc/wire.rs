@@ -527,8 +527,8 @@ mod tests {
         );
         assert_words(
             [
-                (EffectScope::SubtreeRoot, "subtree_root"),
-                (EffectScope::PerStableFile, "per_stable_file"),
+                (EffectScope::SubtreeRoot, "subtree-root"),
+                (EffectScope::PerStableFile, "per-stable-file"),
             ],
             EffectScope::ALL,
         );

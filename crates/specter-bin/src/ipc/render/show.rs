@@ -10,8 +10,8 @@
 //! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`].
 
 use specter_core::{
-    AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, EffectScope, ExecAction, Holder,
-    Sample, ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
+    AbsorbAccount, AbsorbMode, Action, BurstAccount, ClassSet, ExecAction, Holder, Sample,
+    ScopeAccount, StateAccount, UnwatchedAccount, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::iter;
@@ -111,7 +111,7 @@ fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
             absorb,
             absorb_count,
         } => {
-            let _ = writeln!(out, "{}{}", label_cell(styler, "scope"), effect_scope_str(*scope));
+            let _ = writeln!(out, "{}{scope}", label_cell(styler, "scope"));
             let _ =
                 writeln!(out, "{}{}", label_cell(styler, "settle"), configured(details.settle_ms));
             let _ = writeln!(
@@ -188,12 +188,7 @@ fn render_active(out: &mut String, details: &WatchDetails, styler: Styler) {
                 label_cell(styler, "minted max_settle"),
                 configured(*minted_max_settle_ms),
             );
-            let _ = writeln!(
-                out,
-                "{}{}",
-                label_cell(styler, "minted scope"),
-                effect_scope_str(*minted_scope),
-            );
+            let _ = writeln!(out, "{}{minted_scope}", label_cell(styler, "minted scope"));
             events_line(out, styler, "minted events", *minted_events);
             if let Some(absorbing) = minted_absorbing {
                 let matches = counted(*minted_live, "match", "matches");
@@ -375,16 +370,6 @@ fn missing_line(out: &mut String, styler: Styler, label: &str) {
     let _ = writeln!(out, "{}{}", label_cell(styler, label), styler.paint(style::MISSING, "-"));
 }
 
-/// View-local label for an [`EffectScope`] — hyphenated form already familiar from the config TOML
-/// (`scope = "subtree-root"`). The wire's own word is [`EffectScope::as_str`]'s; `show.rs` chooses
-/// to diverge for the detail block.
-const fn effect_scope_str(scope: EffectScope) -> &'static str {
-    match scope {
-        EffectScope::SubtreeRoot => "subtree-root",
-        EffectScope::PerStableFile => "per-stable-file",
-    }
-}
-
 /// How a command ended, as the `last run` line says it: `could not start: errno 2`, `exit 1`, `signal
 /// 15`, `stopped` or `internal`. A `tail` field carries the wire's own token (`exit(1)`).
 fn ending(ended: Termination) -> impl Display {
@@ -400,10 +385,8 @@ fn ending(ended: Termination) -> impl Display {
     })
 }
 
-/// View-local mode label for the `absorbing for …` line. Hyphenated to match this view's label table
-/// (`subtree-root`, `per-stable-file`); `persist` is the bare form since how long already sits on
-/// the same line. The wire's own word is [`AbsorbMode::as_str`]'s, which `diagnostic` and `tail`
-/// print through `Display`.
+/// How an `absorb` window retires, as the `absorbing` line says it: `persist` alone, for how long
+/// the window goes on stands beside it. A `tail` field carries the wire's own word (`persist_until`).
 const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
     match mode {
         AbsorbMode::ConsumeOnFirst => "consume-on-first",

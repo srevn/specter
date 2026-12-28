@@ -129,4 +129,4 @@ pub enum EffectScope {
     PerStableFile,
 }
 
-crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_stable_file" });
+crate::words!(EffectScope { SubtreeRoot: "subtree-root", PerStableFile: "per-stable-file" });

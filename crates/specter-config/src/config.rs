@@ -381,10 +381,10 @@ fn validate_depth(block: &mut Table<'_>) -> Result<Option<NonZeroU32>, Refusal> 
 }
 
 fn validate_scope(scope: Value<'_>) -> Result<EffectScope, Refusal> {
-    match scope.text() {
-        "subtree-root" => Ok(EffectScope::SubtreeRoot),
-        "per-stable-file" => Ok(EffectScope::PerStableFile),
-        _ => scope.refuse("must be `subtree-root` or `per-stable-file`"),
+    let [subtree_root, per_stable_file] = EffectScope::ALL;
+    match EffectScope::named(scope.text()) {
+        Some(scope) => Ok(scope),
+        None => scope.refuse(format_args!("must be `{subtree_root}` or `{per_stable_file}`")),
     }
 }
 
