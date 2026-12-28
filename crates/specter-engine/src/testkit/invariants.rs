@@ -191,6 +191,7 @@ mod tests {
     use crate::testkit::{Harness, NO_EVENTS, PRESSURE, anchor_request, moment};
     use crate::tree::ClaimKey;
     use crate::{Engine, Input};
+    use specter_core::testkit::watch_name;
     use specter_core::{ClassSet, ResourceId, WatchId, WatchRequest};
     use std::time::Instant;
 
@@ -332,7 +333,7 @@ mod tests {
     #[should_panic(expected = "a watch drains for a run it will not start: ")]
     fn a_draining_watch_whose_burst_folds() {
         let mut harness = reading();
-        harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration: None });
+        harness.step(Input::ArmAbsorb { watch: watch_name("w"), duration: None });
         assert_invariants(&drained(harness));
     }
 

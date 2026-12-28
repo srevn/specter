@@ -4,7 +4,7 @@
 //! wakes the next burst is the first change the run leaves it, whenever that burst starts.
 
 use super::request;
-use specter_core::testkit::line;
+use specter_core::testkit::{line, watch_name};
 use specter_core::{AbsorbAccount, AbsorbMode, Diagnostic, EffectOutcome, StateLabel, millis};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput};
@@ -20,7 +20,7 @@ fn watching() -> Harness {
 
 /// An `absorb` of `w` for `duration`, at the clock.
 fn absorb(harness: &mut Harness, duration: Option<Duration>) -> StepOutput {
-    harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration })
+    harness.step(Input::ArmAbsorb { watch: watch_name("w"), duration })
 }
 
 /// `name` made in `w`'s tree, heard at its listing.

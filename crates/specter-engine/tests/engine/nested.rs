@@ -218,7 +218,7 @@ fn a_burst_an_absorb_takes_in_folds_while_a_nested_command_runs() {
     let mut harness = reading_together();
     harness.read("child");
     assert_eq!(harness.watch("child").label(), StateLabel::Awaiting, "fixture: the child runs");
-    harness.step(Input::ArmAbsorb { watch: harness.watch("parent").id(), duration: None });
+    harness.step(Input::ArmAbsorb { watch: watch_name("parent"), duration: None });
 
     let concluded = harness.read("parent");
 
@@ -240,7 +240,7 @@ fn a_draining_burst_met_by_an_absorb_folds_while_the_nested_command_runs() {
     for mut harness in [heard, draining_unasked()] {
         assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: it drains");
 
-        harness.step(Input::ArmAbsorb { watch: harness.watch("parent").id(), duration: None });
+        harness.step(Input::ArmAbsorb { watch: watch_name("parent"), duration: None });
 
         harness.advance(Duration::ZERO);
         assert_eq!(read_ms(&harness, "parent"), 0, "the arm has it read");
@@ -260,7 +260,7 @@ fn a_draining_burst_met_by_an_absorb_folds_while_the_nested_command_runs() {
 fn a_child_burst_met_by_an_absorb_while_its_parent_drains() {
     let mut harness = draining();
 
-    harness.step(Input::ArmAbsorb { watch: harness.watch("child").id(), duration: None });
+    harness.step(Input::ArmAbsorb { watch: watch_name("child"), duration: None });
 
     harness.advance(Duration::ZERO);
     assert_eq!(read_ms(&harness, "parent"), 0, "the arm releases the parent");
@@ -277,7 +277,7 @@ fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
     harness.read("child");
     harness.read("parent");
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: the run holds it");
-    harness.step(Input::ArmAbsorb { watch: harness.watch("child").id(), duration: None });
+    harness.step(Input::ArmAbsorb { watch: watch_name("child"), duration: None });
     harness.end_run("child", EffectOutcome::Ok);
     harness.edit(|disk| disk.write("/src/foo/bar", 2));
 

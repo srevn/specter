@@ -8,12 +8,15 @@ use crate::tree::Resource;
 use crate::watch::{AnswerVerdict, NoteOrigin, OrphanVerdict, RunEnd, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
-    Diagnostic, EffectCompletion, FsEvent, Line, ProbeResponse, ResourceId, WatchId, WatchSet,
-    WatcherEvent,
+    Diagnostic, EffectCompletion, FsEvent, Line, ProbeResponse, ResourceId, WatchId, WatchName,
+    WatchSet, WatcherEvent,
 };
 use std::time::Duration;
 
 /// What one step is handed: what a watch or an actor says, what is due, or an operator's command.
+///
+/// An actor answers by its watch's number, so a late answer is never a later watch's of the name;
+/// an operator asks by the name.
 #[derive(Debug)]
 pub enum Input {
     /// What a drain of the watcher handed over, whole: one observation of the disk, which names a
@@ -26,18 +29,19 @@ pub enum Input {
     EffectComplete(EffectCompletion),
     /// The watches the operator wants, whole: the engine brings the watches requests made to them.
     Watches(WatchSet),
-    /// Arm the operator `absorb` window on each watch `watch` fires on, its own or, a dynamic
-    /// watch's, each of its matches': its next fireable burst, or the one in flight, advances the
-    /// baseline silently instead of firing — an expected replication folded into the settled
+    /// Arm the operator `absorb` window on each watch the one named `watch` fires on, its own or, a
+    /// dynamic watch's, each of its matches': its next fireable burst, or the one in flight, advances
+    /// the baseline silently instead of firing — an expected replication folded into the settled
     /// reference, not echoed ([`Diagnostic::AbsorbArmed`] per window,
-    /// [`Diagnostic::QuiescenceAbsorbed`] per fold). A stale `watch` arms nothing.
+    /// [`Diagnostic::QuiescenceAbsorbed`] per fold). A name no watch has arms nothing: nothing there
+    /// would run.
     ///
     /// `duration` is the window length: `None` ⇒ one `settle` interval of the watch it arms,
     /// consume-on-first (a one-shot cover for a single replication); `Some(d)` ⇒ a window persisting
     /// `d` (a run of them). The engine derives each `(expiry, mode)`, so the wire carries only the
     /// raw duration.
     ArmAbsorb {
-        watch: WatchId,
+        watch: WatchName,
         duration: Option<Duration>,
     },
     /// Each watch looks down its path again, as an operator asks, for what no kernel tells of a path:
@@ -59,7 +63,7 @@ impl Engine {
             Input::Due => self.on_due(&mut step),
             Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
             Input::Watches(wanted) => self.on_watches(&wanted, &mut step),
-            Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(watch, duration, &mut step),
+            Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(&watch, duration, &mut step),
             Input::LookAgain => self.on_look_again(&mut step),
         }
         step
@@ -204,12 +208,13 @@ impl Engine {
         step.say(Line { watch: None, diagnostic: Diagnostic::SensorOverflow });
     }
 
-    /// Dispatch a [`Input::ArmAbsorb`]: each watch `watch` runs on, in the order of
+    /// Dispatch a [`Input::ArmAbsorb`]: each watch the one named `watch` runs on, in the order of
     /// [`crate::watch::Watches::firing`], arms its window for `duration` ([`WatchState::on_absorb`]).
-    /// A stale `watch`, or a dynamic watch that holds no match, arms nothing.
-    fn on_arm_absorb(&mut self, watch: WatchId, duration: Option<Duration>, step: &mut Step) {
+    /// A name no watch has, or a dynamic watch that holds no match, arms nothing.
+    fn on_arm_absorb(&mut self, watch: &WatchName, duration: Option<Duration>, step: &mut Step) {
+        let Some(id) = self.watches.find_by_name(watch) else { return };
         // Collected before the first arm, which takes a watch of the registry `firing` reads.
-        let firing: SmallVec<[WatchId; 4]> = self.watches.firing(watch).collect();
+        let firing: SmallVec<[WatchId; 4]> = self.watches.firing(id).collect();
         for id in firing {
             self.lend(id, step, |state, turn| state.on_absorb(duration, turn));
         }

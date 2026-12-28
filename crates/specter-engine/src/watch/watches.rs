@@ -255,7 +255,7 @@ impl Watches {
 
     /// The number of the watch named `name`, a match among them; `None` where no watch holds it.
     #[must_use]
-    pub(super) fn find_by_name(&self, name: &str) -> Option<WatchId> {
+    pub(crate) fn find_by_name(&self, name: &str) -> Option<WatchId> {
         self.by_name.get(name).copied()
     }
 

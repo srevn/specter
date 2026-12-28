@@ -304,7 +304,7 @@ fn an_absorb_window_is_told_by_what_is_left_of_it() {
     harness.attach(request(Duration::from_millis(200)));
     harness.read("w");
     let window = Duration::from_mins(1);
-    harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration: Some(window) });
+    harness.step(Input::ArmAbsorb { watch: watch_name("w"), duration: Some(window) });
 
     let armed = harness.now();
     let w = harness.watch("w");

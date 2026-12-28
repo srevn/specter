@@ -157,8 +157,8 @@ mod tests {
     #[test]
     fn show_says_when_a_watch_fired_and_how_long_its_window_goes_on() {
         let (mut harness, config, fired) = ran(EffectOutcome::Ok);
-        let watch = harness.watch("w").id();
-        harness.step(Input::ArmAbsorb { watch, duration: Some(Duration::from_mins(1)) });
+        let duration = Some(Duration::from_mins(1));
+        harness.step(Input::ArmAbsorb { watch: watch_name("w"), duration });
         let asked = harness.now() + Duration::from_secs(2);
         let response = show(harness.engine(), &fresh_loader(config), "w", asked);
         let ShowResponse::Active(details) = response else {
@@ -251,8 +251,7 @@ mod tests {
             ("disc@/srv/c", Duration::from_secs(1)),
         ] {
             harness.read(name);
-            let watch = harness.watch(name).id();
-            harness.step(Input::ArmAbsorb { watch, duration: Some(window) });
+            harness.step(Input::ArmAbsorb { watch: watch_name(name), duration: Some(window) });
         }
         let loader = fresh_loader(Config::from_str("").expect("empty"));
         let minted_absorbing = |now| match show(harness.engine(), &loader, "disc", now) {

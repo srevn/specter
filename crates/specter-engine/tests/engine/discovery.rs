@@ -1177,7 +1177,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
     }
 
     let duration = Some(Duration::from_mins(1));
-    let armed = harness.step(Input::ArmAbsorb { watch: harness.watch("disc").id(), duration });
+    let armed = harness.step(Input::ArmAbsorb { watch: watch_name("disc"), duration });
 
     let windows: Vec<_> = armed
         .lines

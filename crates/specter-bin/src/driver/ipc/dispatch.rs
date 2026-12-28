@@ -213,7 +213,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     fn on_absorb(
         &mut self, name: &str, duration_millis: Option<u64>, now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
-        let watch = self.admit_watch(name)?.id();
+        let watch = self.admit_watch(name)?.name().clone();
         let duration = duration_millis.map(Duration::from_millis);
         self.step(Input::ArmAbsorb { watch, duration }, now);
         Ok(ResponsePayload::Ok)

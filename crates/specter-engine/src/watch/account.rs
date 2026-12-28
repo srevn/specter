@@ -40,8 +40,9 @@ impl Engine {
 
 /// A watch the engine holds, read off the engine as it stands, for the life of one answer.
 ///
-/// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
-/// [`Self::is_probing`] — is what an instrument reads to set against the disk.
+/// Its number ([`Self::id`]) and what it holds of its tree — [`Self::view`], [`Self::baseline`],
+/// [`Self::scan_config`] and [`Self::is_probing`] — are an instrument's to read: the one to know
+/// its reads and its commands by, the others to set against the disk.
 #[derive(Clone, Copy)]
 pub struct WatchAccount<'e> {
     engine: &'e Engine,
@@ -204,7 +205,8 @@ impl<'e> WatchAccount<'e> {
         })
     }
 
-    /// Its number, which an input names it by. An operator is told its name.
+    /// Its number, which each read it sends and each command it runs is answered by. An operator
+    /// asks for it, and is told of it, by its name.
     #[must_use]
     pub const fn id(self) -> WatchId {
         self.id
