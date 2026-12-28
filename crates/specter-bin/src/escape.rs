@@ -3,10 +3,10 @@
 use std::fmt::{self, Display, Write as _};
 
 /// `value`, each control character in it written as its escape: a C0 control and DEL as `\x1b`, a
-/// C1 control as `\u{9b}`, as the log writes the ones it escapes in a message, so an escaped ESC
-/// reads alike in both. So what a file or a watched tree holds acts on no terminal and starts no
-/// line. A backslash is written as it is: the escape is no encoding a reader inverts, and `-o json`
-/// is the form read back.
+/// C1 control as `\u{9b}`. So what a file or a watched tree holds acts on no terminal and starts no
+/// line. A backslash is written as it is, so a text escaped twice, as a line's fields are in the
+/// log, reads as one escaped once: the escape is no encoding a reader inverts, and `-o json` is the
+/// form read back.
 ///
 /// Paint goes around it and never inside: an SGR sequence is control characters too.
 pub(crate) fn escaped(value: impl Display) -> impl Display {

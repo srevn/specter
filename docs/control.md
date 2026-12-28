@@ -367,9 +367,9 @@ time and level. [Lines](#lines) says what each tag means.
 first, then the watch it is about:
 `{"at":"2026-12-03T14:47:21Z","level":"info","watch":"build","diag":"watch_fired",…}`.
 A value's control characters are written as their escapes (`\x1b`,
-`\x0a`, `\u{9b}`), here, on every screen, and where the log prints the
-line, so a name read off a watched tree starts no line of its own; `-o json`
-carries the name itself.
+`\x0a`, `\u{9b}`), here and on every screen, and no line of the daemon's
+log holds one either, so a name read off a watched tree starts no line of
+its own; `-o json` carries the name itself.
 
 ```sh
 specter tail

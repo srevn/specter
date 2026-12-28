@@ -8,10 +8,11 @@
 //! A pure writer, as [`crate::ipc::render::diagnostic::render`] is: its caller reads the clock and
 //! the thread, and owns the buffer.
 
+use crate::escape::escaped;
 use crate::ipc::render::style::{self, Styler};
 use anstyle::{AnsiColor, Style};
 use jiff::Timestamp;
-use std::fmt::{self, Debug, Write as _};
+use std::fmt::{Debug, Write as _};
 use std::thread::Thread;
 use std::time::SystemTime;
 use tracing::field::{Field, Visit};
@@ -66,8 +67,8 @@ pub(super) fn render(
 }
 
 /// An event's fields in the order its callsite names them, each after a space: its message as it
-/// reads, through an [`EscapeWriter`], and any other as `key=value`, the key painted [`KEY`] and
-/// the `=` dim.
+/// reads, and any other as `key=value`, the key painted [`KEY`] and the `=` dim. What either says
+/// is [`escaped`], so an event is one line whatever a value in it holds.
 struct Fields<'a> {
     out: &'a mut String,
     styler: Styler,
@@ -78,31 +79,16 @@ impl Visit for Fields<'_> {
     // recorded as a `&str` reads quoted, and a `dyn Error` as its `Display` alone, without its
     // sources. No event of the daemon records either.
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        let value = format_args!("{value:?}");
         let _ = match field.name() {
-            "message" => write!(EscapeWriter(self.out), " {value:?}"),
+            "message" => write!(self.out, " {}", escaped(value)),
             key => write!(
                 self.out,
-                " {}{}{value:?}",
+                " {}{}{}",
                 self.styler.paint(KEY, key),
-                self.styler.paint(style::DELIMITER, "=")
+                self.styler.paint(style::DELIMITER, "="),
+                escaped(value),
             ),
         };
-    }
-}
-
-/// A message's writer into its line, each character a terminal acts on written as its escape: ESC,
-/// BEL, BS, FF and DEL as `\x1b`, a C1 control as `\u{9b}`. Every other character passes, a newline
-/// and a tab among them.
-struct EscapeWriter<'a>(&'a mut String);
-
-impl fmt::Write for EscapeWriter<'_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.chars().try_for_each(|character| match character {
-            '\x1b' | '\x07' | '\x08' | '\x0c' | '\x7f' => {
-                write!(self.0, "\\x{:02x}", u32::from(character))
-            }
-            '\u{80}'..='\u{9f}' => write!(self.0, "\\u{{{:x}}}", u32::from(character)),
-            _ => self.0.write_char(character),
-        })
     }
 }

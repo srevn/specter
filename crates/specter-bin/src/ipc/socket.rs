@@ -149,16 +149,13 @@ impl fmt::Display for BindFailure {
             ParentKind::Missing => "does not exist",
             ParentKind::NotDir => "is not a directory",
         };
-        // Layout line (which path failed, tagged by source) + the parent-directory reason + the
-        // source's escape advice, each on its own indented line so the operator reads cause then
-        // cure.
+        // The cause, then the cure, in one sentence: the log tells an event on one line.
         write!(
             f,
-            "cannot bind IPC socket at {} ({}):\n  parent directory {} {}.\n  {}",
+            "cannot bind IPC socket at {} ({}): its parent {} {reason}; {}",
             self.path.display(),
             self.source.label(),
             self.parent.display(),
-            reason,
             self.source.daemon_hint(),
         )
     }
@@ -394,10 +391,9 @@ mod tests {
         assert!(basename.starts_with("specter.sock.tmp."), "got {basename:?}");
     }
 
-    /// `precheck_bind_parent` accepts an existing-directory parent, rejects a missing parent with a
-    /// source-attributed `BindFailure` carrying the actionable hint, and rejects a non-directory
-    /// parent. The three arms exercise the one new code path, so they bundle into one fixture to
-    /// keep the test surface narrow.
+    /// `precheck_bind_parent` accepts a parent that is a directory, and refuses one that is missing
+    /// and one that is not a directory, in one sentence: the path and its source, the parent and
+    /// what is wrong with it, then the source's hint.
     #[test]
     fn precheck_bind_parent_classifies_parent_directory() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -409,27 +405,22 @@ mod tests {
             "an extant directory parent must pass the pre-check",
         );
 
-        // Missing parent ⇒ BindFailure whose Display names the source, the missing-parent reason,
-        // and the (Cli-source) creation hint.
-        let missing = cli_candidate(temp_dir.path().join("absent").join("specter.sock"));
-        let error = precheck_bind_parent(&missing).expect_err("missing parent must fail");
-        let message = error.to_string();
-        assert!(
-            message.contains("from --socket")
-                && message.contains("does not exist")
-                && message.contains("create the parent directory"),
-            "missing-parent failure must be source-tagged and actionable: {message}",
-        );
-
-        // Parent path that is a file, not a directory ⇒ BindFailure.
+        let missing = temp_dir.path().join("absent");
         let file = temp_dir.path().join("not-a-dir");
         fs::write(&file, b"").unwrap();
-        let not_dir = cli_candidate(file.join("specter.sock"));
-        let error = precheck_bind_parent(&not_dir).expect_err("file parent must fail");
-        assert!(
-            error.to_string().contains("is not a directory"),
-            "a non-directory parent must report its kind: {error}",
-        );
+        for (parent, reason) in [(missing, "does not exist"), (file, "is not a directory")] {
+            let path = parent.join("specter.sock");
+            let refused = precheck_bind_parent(&cli_candidate(path.clone())).expect_err(reason);
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "cannot bind IPC socket at {} (from --socket): its parent {} {reason}; \
+                     create the parent directory",
+                    path.display(),
+                    parent.display(),
+                ),
+            );
+        }
     }
 
     /// The live `.tmp.<pid>` suffix `temp_sibling` appends stays within the `STAGING_SUFFIX_MAX`

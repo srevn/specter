@@ -228,14 +228,14 @@ mod tests {
     }
 
     /// An event of each kind the daemon's events record, once each: the [`levels`]; a message shaped
-    /// as a diagnostic's; a path holding an ESC, as a `%` field and as a `?` field; two integers
-    /// and a bool, a `&str` and arguments, each bare; an `Option` of a display that holds one and
-    /// one that holds none; a message holding each character the log escapes, a newline, a tab and
-    /// two multi-byte characters; and an event with no message.
+    /// as a diagnostic's; a path holding an ESC and a newline, as a `%` field and as a `?` field;
+    /// two integers and a bool, a `&str` and arguments, each bare; an `Option` of a display that
+    /// holds one and one that holds none; a message holding what the path does; and an event with
+    /// no message.
     fn corpus() {
         levels();
         tracing::info!("watch_fired  watch=w  count=1");
-        let path = Path::new("/srv/a b/\x1b[31mred");
+        let path = Path::new("/srv/a b/\x1b[31mred\nINFO");
         tracing::info!(path = %path.display(), "a display field");
         tracing::info!(?path, "a debug field");
         tracing::info!(
@@ -249,10 +249,7 @@ mod tests {
         for file in [Some("a.rs"), None] {
             tracing::info!(file = file.map(tracing::field::display), pid = 3, "an option");
         }
-        tracing::info!(
-            "esc \x1b[31m bel \x07 bs \x08 ff \x0c del \x7f c1 \u{85}\u{9b} \
-             nl \n tab \t é 日本"
-        );
+        tracing::info!("a message \x1b[31mred\nINFO");
         tracing::info!(only = 1);
     }
 
@@ -423,8 +420,8 @@ mod tests {
 
     /// Each line the [`corpus`] says on a thread named `main` is its time, RFC 3339 to the
     /// microsecond, then its level, its thread, its target and its fields, its message first: each
-    /// part after one space, the level right-aligned five wide, and a character of the message a
-    /// terminal acts on written as its escape.
+    /// part after one space, the level right-aligned five wide, and a control character of a field
+    /// or of the message written as its escape.
     #[test]
     fn a_line_is_its_time_level_thread_target_and_fields() {
         let said = lines("main", Styler::Plain, corpus);
@@ -435,8 +432,8 @@ mod tests {
             (" DEBUG", " a debug's message"),
             (" TRACE", " a trace's message"),
             ("  INFO", " watch_fired  watch=w  count=1"),
-            ("  INFO", " a display field path=/srv/a b/\x1b[31mred"),
-            ("  INFO", " a debug field path=\"/srv/a b/\\u{1b}[31mred\""),
+            ("  INFO", " a display field path=/srv/a b/\\x1b[31mred\\x0aINFO"),
+            ("  INFO", " a debug field path=\"/srv/a b/\\u{1b}[31mred\\nINFO\""),
             (
                 "  INFO",
                 " bare integers and a bool count=18446744073709551615 signed=-42 present=true",
@@ -445,11 +442,7 @@ mod tests {
             ("  INFO", " bare arguments mask=0x100"),
             ("  INFO", " an option file=a.rs pid=3"),
             ("  INFO", " an option pid=3"),
-            (
-                "  INFO",
-                " esc \\x1b[31m bel \\x07 bs \\x08 ff \\x0c del \\x7f c1 \\u{85}\\u{9b} \
-                 nl \n tab \t é 日本",
-            ),
+            ("  INFO", " a message \\x1b[31mred\\x0aINFO"),
             ("  INFO", " only=1"),
         ]
         .map(|(level, fields)| format!("{level} main {TARGET}:{fields}\n"))

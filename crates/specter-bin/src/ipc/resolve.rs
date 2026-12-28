@@ -146,8 +146,8 @@ impl SocketSource {
     }
 }
 
-/// The source-specific escape line of a daemon bind-failure message. `Display` renders the advice
-/// sentence; the caller owns the surrounding layout (which path failed, why its parent is unusable).
+/// The source-specific escape advice that ends a daemon bind-failure message. `Display` renders it;
+/// the caller owns what stands before it (which path failed, why its parent is unusable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DaemonHint {
     /// The path was operator-chosen (`--socket` / `$SPECTER_SOCK`) or a fixed location: its parent
