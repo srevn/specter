@@ -5,6 +5,7 @@
 
 mod path;
 
+use crate::escape::escaped;
 use crate::ipc::protocol::DisabledSource;
 use path::PathRefusal;
 use specter_config::{Config, WatchBlock};
@@ -99,14 +100,16 @@ pub(crate) struct RefusedFile {
 
 impl fmt::Display for RefusedFile {
     /// A line a refusal, as a compiler writes one, which a terminal or an editor opens the file at.
+    /// Each is [`escaped`] by itself, for the newline between two is this text's own.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.display();
         let mut joiner = "";
         for ConfigRefusal { line, why } in &self.refusals {
-            match line {
-                Some(line) => write!(f, "{joiner}{path}:{line}: {why}")?,
-                None => write!(f, "{joiner}{path}: {why}")?,
-            }
+            let refusal = fmt::from_fn(|f| match line {
+                Some(line) => write!(f, "{path}:{line}: {why}"),
+                None => write!(f, "{path}: {why}"),
+            });
+            write!(f, "{joiner}{}", escaped(refusal))?;
             joiner = "\n";
         }
         Ok(())
@@ -629,7 +632,8 @@ mod tests {
 
     /// A file refused is told by its path, a line a mistake: each at the line it is written on, or
     /// at none where the file could not be read, one that is not there or a directory, which an open
-    /// takes.
+    /// takes. A control character that a mistake quotes is written as its escape, so none splits
+    /// its line.
     #[test]
     fn a_file_refused_is_told_by_its_path_a_line_a_mistake() {
         let temp_dir = TempDir::new().unwrap();
@@ -642,13 +646,14 @@ mod tests {
         let dir = temp_dir.path();
         assert_eq!(refused(dir), format!("{}: not a regular file", dir.display()));
 
-        let text = ONE_WATCH.replace("\"/\"", "\"srv\"") + "settle = \"0s\"\n";
+        let text = ONE_WATCH.replace("\"/\"", "\"srv\"") + "[log]\n\"a\\u001b[31m\\nb\" = 1\n";
         fs::write(&config_path, text).unwrap();
         let file = config_path.display();
         assert_eq!(
             refused(&config_path),
             format!(
-                "{file}:3: path `srv` must be absolute\n{file}:5: settle `0s` must be longer than 0"
+                "{file}:3: path `srv` must be absolute\n\
+                 {file}:6: unknown key `a\\x1b[31m\\x0ab`: log takes `level`, `path`"
             ),
         );
     }

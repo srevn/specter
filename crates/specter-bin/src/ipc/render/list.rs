@@ -13,6 +13,7 @@ use std::fmt::{Display, Write as _};
 
 use anstyle::Style;
 
+use crate::escape::escaped;
 use crate::ipc::protocol::{ListResponse, ListRow};
 use crate::ipc::render::style::{self, PadRight, Rule, Styler};
 use crate::ipc::render::{configured, disabled};
@@ -71,9 +72,10 @@ struct Cell {
 }
 
 impl Cell {
-    /// A value cell painted with an explicit style.
+    /// A value cell painted with an explicit style: `value`, [`escaped`] as the cell is made, for
+    /// the widths fold over the text a row prints.
     fn styled(value: impl Display, style: Style) -> Self {
-        Self { text: value.to_string(), style }
+        Self { text: escaped(value).to_string(), style }
     }
 
     /// An unstyled value cell.
@@ -321,5 +323,22 @@ SUPPRESSED  SETTLE
             assert_ne!(painted, plain, "a terminal's table is painted");
             assert_eq!(strip_ansi(&painted), plain);
         }
+    }
+
+    /// A name read off a watched tree starts no row and acts on no terminal: its control characters
+    /// are written as their escapes, and its column is as wide as what it prints.
+    #[test]
+    fn a_names_control_characters_are_written_as_their_escapes() {
+        let rows = vec![row("logs@/srv/\x1b[31m\nheld", "/srv/*"), row("notes", "/srv/notes")];
+        let mut out = String::new();
+        render(&mut out, &ListResponse { rows }, false, Styler::Plain);
+        let table: Vec<&str> = out.lines().map(str::trim_end).collect();
+        assert_eq!(
+            table.join("\n"),
+            r"NAME                        STATE  PATH        LAST_FIRED  FIRES  LAST_RUN  KIND
+──────────────────────────  ─────  ──────────  ──────────  ─────  ────────  ──────
+logs@/srv/\x1b[31m\x0aheld  idle   /srv/*      -           0      -         static
+notes                       idle   /srv/notes  -           0      -         static",
+        );
     }
 }

@@ -27,6 +27,7 @@ use specter_config::DisplayDuration;
 use specter_core::UnwatchableKind;
 
 use self::style::{PadRight, Styler};
+use crate::escape::escaped;
 use crate::ipc::protocol::DisabledSource;
 
 pub(crate) mod diagnostic;
@@ -54,14 +55,15 @@ pub(crate) fn counted(count: usize, one: &'static str, many: &'static str) -> im
     fmt::from_fn(move |f| write!(f, "{count} {}", if count == 1 { one } else { many }))
 }
 
-/// A line of a key/value screen: `label`, then `value`, which is not painted.
+/// A line of a key/value screen: `label`, then `value`, [`escaped`]. A value that is painted is
+/// written by hand, for its paint would be escaped too.
 fn value_line(out: &mut String, styler: Styler, label: &str, value: impl Display) {
-    let _ = writeln!(out, "{}{value}", label_cell(styler, label));
+    let _ = writeln!(out, "{}{}", label_cell(styler, label), escaped(value));
 }
 
-/// A line under the one before it, in the value column.
+/// A line under the one before it, in the value column: `value`, [`escaped`].
 fn continued_line(out: &mut String, value: impl Display) {
-    let _ = writeln!(out, "{:LABEL_WIDTH$}{value}", "");
+    let _ = writeln!(out, "{:LABEL_WIDTH$}{}", "", escaped(value));
 }
 
 /// Each of `named` on a line of its own in the value column, then how many more there are.
@@ -71,28 +73,6 @@ fn sample_lines(out: &mut String, named: impl IntoIterator<Item = impl Display>,
     }
     if unnamed > 0 {
         continued_line(out, format_args!("and {unnamed} more"));
-    }
-}
-
-/// `value`, each control character in it written as its escape: a C0 control and DEL as `\x1b`, a
-/// C1 control as `\u{9b}`, as the log writes the ones it escapes in a message, so an escaped ESC
-/// reads alike in both. So what a file or a watched tree holds acts on no terminal and starts no
-/// line. A backslash is written as it is: the escape is no encoding a reader inverts, and `-o json`
-/// is the form read back.
-fn escaped(value: impl Display) -> impl Display {
-    fmt::from_fn(move |f| write!(EscapeWriter(f), "{value}"))
-}
-
-/// [`escaped`]'s writer.
-struct EscapeWriter<'a, 'f>(&'a mut fmt::Formatter<'f>);
-
-impl fmt::Write for EscapeWriter<'_, '_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.chars().try_for_each(|character| match character {
-            '\0'..='\x1f' | '\x7f' => write!(self.0, "\\x{:02x}", u32::from(character)),
-            '\u{80}'..='\u{9f}' => write!(self.0, "\\u{{{:x}}}", u32::from(character)),
-            _ => self.0.write_char(character),
-        })
     }
 }
 

@@ -17,6 +17,7 @@ use std::fmt::{self, Display, Write as _};
 use std::iter;
 use std::time::Duration;
 
+use crate::escape::escaped;
 use crate::ipc::protocol::{
     ShowResponse, WatchDetails, WatchStatus, WireBlock, WireLastRun, WireMatchesAbsorb,
     WireReaction,
@@ -32,7 +33,8 @@ use crate::ipc::render::{
 pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) {
     let ShowResponse { name, watch_kind: _, status, block } = response;
     out.reserve(1024);
-    let _ = writeln!(out, "{}", styler.paint(style::LABEL, &**name));
+    let name = escaped(name).to_string();
+    let _ = writeln!(out, "{}", styler.paint(style::LABEL, name.as_str()));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(name.len().max(40))));
     match status {
         WatchStatus::Attached(details) => details_lines(out, styler, details, &block.path),
@@ -197,9 +199,9 @@ fn unwatched_lines(out: &mut String, styler: Styler, unwatched: &UnwatchedAccoun
     }
 }
 
-/// End the `state` line with what the state waits for.
+/// End the `state` line with what the state waits for, [`escaped`].
 fn reason(out: &mut String, text: impl Display) {
-    let _ = writeln!(out, "   {text}");
+    let _ = writeln!(out, "   {}", escaped(text));
 }
 
 /// What a burst before its run waits on besides the state's own wait: its deadline, what last opened
@@ -341,7 +343,8 @@ fn keyed(key: &str, lines: impl IntoIterator<Item = String>) -> Vec<String> {
 /// `exec` as the config writes one, each argument a string of its own, so that where one ends is
 /// told whatever it holds; then its deadline, a default one as one the config writes.
 fn exec_line(exec: &ExecAction) -> String {
-    // A JSON string reads as a TOML one, but for a DEL, which TOML wants escaped.
+    // A JSON string reads as a TOML one, but for a DEL, which TOML wants escaped and its line's
+    // writer escapes.
     let argv: Vec<String> =
         exec.argv.iter().map(|arg| Value::from(arg.source()).to_string()).collect();
     format!("exec [{}] (timeout {})", argv.join(", "), DisplayDuration(exec.timeout))
@@ -858,5 +861,44 @@ actions             exec ["true"] (timeout 4h)
         ] {
             assert_eq!(said(details, "absorbing").as_deref(), expected);
         }
+    }
+
+    /// A name read off a watched tree starts no line and acts on no terminal, wherever it stands:
+    /// in the title, whose rule is as long as what it prints, beside the state, under another line
+    /// or behind a label of its own.
+    #[test]
+    fn a_names_control_characters_are_written_as_their_escapes() {
+        let forged = "logs@/srv/\x1b[31m\nstate               idle";
+        let place = path(forged.strip_prefix("logs@").expect("a match's name"));
+        let burst = BurstAccount {
+            opened: Some(WindowAccount {
+                quiet_ms: 300,
+                opened_by: WindowTrigger::Event,
+                opened_path: Some(place.clone()),
+            }),
+            window_ms: 200,
+            deadline_in_ms: 9_000,
+            unread: paths(0, &[]),
+        };
+        let held_by = Sample { count: 1, first: vec![Holder::Watch(watch_name(forged))] };
+        let details = WatchDetails {
+            anchor: place,
+            ..attached(StateAccount::Draining { burst, held_by }, unfired())
+        };
+        let status = WatchStatus::Attached(Box::new(details));
+        let screen = rendered(&answer(forged, status, bare("/srv/*")), Styler::Plain);
+        assert_eq!(
+            screen.split("\n\n").next().expect("its first part"),
+            r"logs@/srv/\x1b[31m\x0astate               idle
+──────────────────────────────────────────────
+state               draining   held by logs@/srv/\x1b[31m\x0astate               idle
+                    deadline in 9s
+last                an event announced a change
+                    /srv/\x1b[31m\x0astate               idle
+fires               0 (suppressed: 0, absorbed: 0)
+last fired          -
+last run            -
+anchor              /srv/\x1b[31m\x0astate               idle",
+        );
     }
 }

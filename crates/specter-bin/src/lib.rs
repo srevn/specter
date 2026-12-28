@@ -14,6 +14,7 @@
 mod actuator;
 mod app;
 mod driver;
+mod escape;
 mod ipc;
 mod loader;
 mod log;

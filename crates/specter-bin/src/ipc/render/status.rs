@@ -1,29 +1,17 @@
-//! `specter status -o human` renderer — key/value layout of the daemon's [`StatusResponse`].
-//!
-//! Layout:
-//!
-//! ```text
-//! specter status
-//! ─────────────────────────────────────────────────────────────
-//! uptime              0:02:13
-//! started             2026-05-23T11:41:02Z
-//! reloads             3 (last 2026-05-23T11:43:00Z via sighup)
-//! watches             12 attached · 1 disabled (toml) · 2 disabled (runtime)
-//! active              4
-//! discovery           1 template
-//! kernel              205 watches of a share of 16349
-//! config              /etc/specter.toml (watched)
-//! refused             2026-05-23T11:44:35Z (the running config stays)
-//!                     line 3: path `x` must be absolute
-//! socket              /run/user/1000/specter.sock
-//! ```
+//! `specter status -o human` renderer — a key/value line for each fact of the daemon's
+//! [`StatusResponse`]: `the_daemon_is_told_whole` holds a screen of them. `refused` is there where
+//! the last reload refused the config file.
 //!
 //! The title and labels paint [`style::LABEL`], the rule and the `·` separators [`style::DELIMITER`];
-//! values stay unstyled. `refused` is there where the last reload refused the config file.
+//! values stay unstyled.
 
-use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload};
+use crate::ipc::protocol::{
+    DisabledSource, StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload,
+};
 use crate::ipc::render::style::{self, Rule, Styler};
-use crate::ipc::render::{counted, escaped, label_cell, sample_lines, unwatchable_kind};
+use crate::ipc::render::{
+    counted, disabled, label_cell, sample_lines, unwatchable_kind, value_line,
+};
 use specter_core::ConfigRefusal;
 use std::fmt::{self, Display, Write as _};
 
@@ -32,72 +20,36 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler
     out.reserve(512);
     let _ = writeln!(out, "{}", styler.paint(style::LABEL, "specter status"));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(61)));
-    let _ = writeln!(out, "{}{}", label_cell(styler, "uptime"), uptime(response.uptime_secs));
-    let _ = writeln!(out, "{}{}", label_cell(styler, "started"), response.start_wall);
-    let _ = writeln!(
-        out,
-        "{}{}",
-        label_cell(styler, "reloads"),
-        reloads(response.reload_count, response.last_reload.as_ref()),
-    );
+    value_line(out, styler, "uptime", uptime(response.uptime_secs));
+    value_line(out, styler, "started", &response.start_wall);
+    let reloads = reloads(response.reload_count, response.last_reload.as_ref());
+    value_line(out, styler, "reloads", reloads);
     // The `·` separators paint as siblings — counts and trailing text stay unstyled, so the line
     // reads identically when plain.
+    let separator = styler.paint(style::DELIMITER, "·");
+    let (toml, runtime) = (disabled(DisabledSource::Toml), disabled(DisabledSource::Runtime));
     let _ = writeln!(
         out,
-        "{}{} attached {} {} disabled (toml) {} {} disabled (runtime)",
+        "{}{} attached {separator} {} {toml} {separator} {} {runtime}",
         label_cell(styler, "watches"),
         response.attached_count,
-        styler.paint(style::DELIMITER, "·"),
         response.watch_disabled_toml,
-        styler.paint(style::DELIMITER, "·"),
         response.watch_disabled_runtime,
     );
-    let _ = writeln!(out, "{}{}", label_cell(styler, "active"), response.watch_active);
-    let _ = writeln!(
-        out,
-        "{}{}",
-        label_cell(styler, "discovery"),
-        counted(response.discovery_attached, "template", "templates"),
-    );
+    value_line(out, styler, "active", response.watch_active);
+    let discovery = counted(response.discovery_attached, "template", "templates");
+    value_line(out, styler, "discovery", discovery);
     // The kernel's watches go under `kernel`, as templates under `discovery`: `watches` counts the
     // operator's.
-    let _ = write!(
-        out,
-        "{}{}",
-        label_cell(styler, "kernel"),
-        counted(response.kernel_watch_held, "watch", "watches"),
-    );
-    if let Some(share) = response.kernel_watch_share {
-        let _ = write!(out, " of a share of {share}");
-    }
-    out.push('\n');
-    // A watch that waits or is parked is said in `show`'s words, on one line.
-    let _ = write!(out, "{}{} (", label_cell(styler, "config"), response.config_path);
-    match &response.config_watch {
-        WireConfigWatch::Watched => out.push_str("watched"),
-        WireConfigWatch::Pending { awaits, under, unwatchable } => {
-            let _ = write!(out, "waiting for {awaits} under {under}");
-            if let Some(kind) = unwatchable {
-                let _ = write!(out, ": {} holds the name", unwatchable_kind(*kind));
-            }
-        }
-        WireConfigWatch::Parked { resumes_at } => {
-            out.push_str("parked");
-            if let Some(parent) = resumes_at {
-                let _ = write!(out, ": resumes at a change in {parent}");
-            }
-        }
-        WireConfigWatch::Off => out.push_str("not watched: --no-config-watch"),
-        WireConfigWatch::Unresolved { why } => {
-            let _ = write!(out, "not watched: {why}");
-        }
-    }
-    out.push_str(")\n");
+    let kernel = kernel_watches(response.kernel_watch_held, response.kernel_watch_share);
+    value_line(out, styler, "kernel", kernel);
+    let watch = config_watch(&response.config_watch);
+    value_line(out, styler, "config", format_args!("{} ({watch})", response.config_path));
     if let Some(WireLastRefusal { at, refusals }) = &response.config_refused {
-        let _ = writeln!(out, "{}{at} (the running config stays)", label_cell(styler, "refused"));
+        value_line(out, styler, "refused", format_args!("{at} (the running config stays)"));
         sample_lines(out, refusals.first.iter().map(refusal), refusals.unnamed());
     }
-    let _ = writeln!(out, "{}{}", label_cell(styler, "socket"), response.socket_path);
+    value_line(out, styler, "socket", &response.socket_path);
 }
 
 /// `secs` as `H:MM:SS`, behind their days where they make one: `1d 02:03:04`.
@@ -119,13 +71,43 @@ fn reloads(count: u64, last: Option<&WireLastReload>) -> impl Display {
     })
 }
 
+/// How many kernel watches the watcher holds, and of what share where it keeps to one.
+fn kernel_watches(held: usize, share: Option<usize>) -> impl Display {
+    let held = counted(held, "watch", "watches");
+    fmt::from_fn(move |f| match share {
+        Some(share) => write!(f, "{held} of a share of {share}"),
+        None => held.fmt(f),
+    })
+}
+
+/// Whether a change of the config file reloads it: how the daemon's own watch on it stands, in
+/// `show`'s words where it waits or is parked, or why there is none.
+fn config_watch(watch: &WireConfigWatch) -> impl Display {
+    fmt::from_fn(move |f| match watch {
+        WireConfigWatch::Watched => f.write_str("watched"),
+        WireConfigWatch::Pending { awaits, under, unwatchable } => {
+            write!(f, "waiting for {awaits} under {under}")?;
+            match unwatchable {
+                Some(kind) => write!(f, ": {} holds the name", unwatchable_kind(*kind)),
+                None => Ok(()),
+            }
+        }
+        WireConfigWatch::Parked { resumes_at: None } => f.write_str("parked"),
+        WireConfigWatch::Parked { resumes_at: Some(parent) } => {
+            write!(f, "parked: resumes at a change in {parent}")
+        }
+        WireConfigWatch::Off => f.write_str("not watched: --no-config-watch"),
+        WireConfigWatch::Unresolved { why } => write!(f, "not watched: {why}"),
+    })
+}
+
 /// A mistake of the config file, behind the line it is written on where the file was read.
 fn refusal(ConfigRefusal { line, why }: &ConfigRefusal) -> impl Display {
     fmt::from_fn(move |f| {
         if let Some(line) = line {
             write!(f, "line {line}: ")?;
         }
-        escaped(why).fmt(f)
+        f.write_str(why)
     })
 }
 
@@ -135,6 +117,7 @@ mod tests {
     use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastRefusal, WireLastReload};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
+    use crate::testkit::strip_ansi;
     use specter_core::{ConfigRefusal, LossyPath, ReloadTrigger, Sample, UnwatchableKind};
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -159,28 +142,44 @@ mod tests {
         }
     }
 
-    /// Smoke test: every field renders on its own line, no panic. The output starts with the header
-    /// banner and includes the canonical socket-path + config-path footer.
+    /// The daemon is told whole, a line a fact. Painted, and stripped of its paint, the screen is
+    /// the plain one.
     #[test]
-    fn render_minimal_status_includes_every_label() {
-        let mut out = String::new();
-        render(&mut out, &fresh_status(), Styler::Plain);
-        assert!(out.starts_with("specter status\n"), "header present");
-        for label in
-            ["uptime", "started", "reloads", "watches", "active", "discovery", "config", "socket"]
-        {
-            assert!(out.contains(label), "missing label {label:?} in:\n{out}");
-        }
-        assert!(out.contains("/tmp/specter-test.sock"), "socket path appears");
-        assert!(out.contains("/etc/specter.toml"), "config path appears");
-
-        let one = StatusResponse { discovery_attached: 1, ..fresh_status() };
-        let mut out = String::new();
-        render(&mut out, &one, Styler::Plain);
-        assert!(
-            out.lines().any(|l| l == "discovery           1 template"),
-            "one template is counted as one:\n{out}",
-        );
+    fn the_daemon_is_told_whole() {
+        let at = |mins| WireTime::from(UNIX_EPOCH + Duration::from_mins(mins));
+        let response = StatusResponse {
+            uptime_secs: 133,
+            start_wall: at(1),
+            reload_count: 3,
+            last_reload: Some(WireLastReload { at: at(2), via: ReloadTrigger::Sighup }),
+            attached_count: 12,
+            watch_disabled_toml: 1,
+            watch_disabled_runtime: 2,
+            watch_active: 4,
+            discovery_attached: 1,
+            kernel_watch_held: 205,
+            ..fresh_status()
+        };
+        let screen = "\
+specter status
+─────────────────────────────────────────────────────────────
+uptime              0:02:13
+started             1970-01-01T00:01:00Z
+reloads             3 (last 1970-01-01T00:02:00Z via sighup)
+watches             12 attached · 1 disabled (toml) · 2 disabled (runtime)
+active              4
+discovery           1 template
+kernel              205 watches
+config              /etc/specter.toml (watched)
+socket              /tmp/specter-test.sock
+";
+        let mut plain = String::new();
+        render(&mut plain, &response, Styler::Plain);
+        assert_eq!(plain, screen);
+        let mut painted = String::new();
+        render(&mut painted, &response, Styler::Active);
+        assert_ne!(painted, screen, "a terminal's screen is painted");
+        assert_eq!(strip_ansi(&painted), screen);
     }
 
     /// The `kernel` line says how many watches the watcher holds, and of what share where it keeps
@@ -205,7 +204,8 @@ mod tests {
     }
 
     /// The `config` line says the file and whether a change of it reloads: its own watch's state,
-    /// in `show`'s words where it waits or is parked, or why there is none.
+    /// in `show`'s words where it waits or is parked, or why there is none. A name read off the disk
+    /// has its control characters escaped.
     #[test]
     fn render_says_whether_a_change_of_the_config_file_reloads() {
         let line = |config_watch| {
@@ -226,6 +226,14 @@ mod tests {
             (
                 pending(Some(UnwatchableKind::Symlink)),
                 "waiting for specter.toml under /etc: a symlink holds the name",
+            ),
+            (
+                WireConfigWatch::Pending {
+                    awaits: "a\nb".into(),
+                    under: LossyPath::from(Path::new("/etc/\x1b[31m")),
+                    unwatchable: None,
+                },
+                r"waiting for a\x0ab under /etc/\x1b[31m",
             ),
             (WireConfigWatch::Parked { resumes_at: None }, "parked"),
             (
@@ -313,21 +321,5 @@ mod tests {
             via: ReloadTrigger::Sighup,
         };
         assert_eq!(reloads(3, Some(&last)).to_string(), "3 (last 1970-01-01T00:02:00Z via sighup)");
-    }
-
-    /// Color is purely additive: an `Active` render stripped of every SGR escape reproduces the
-    /// `Plain` render byte-for-byte, and the `Active` render does carry escapes (title / labels /
-    /// rule are painted).
-    #[test]
-    fn status_active_strips_to_plain() {
-        use crate::testkit::strip_ansi;
-
-        let response = fresh_status();
-        let mut active = String::new();
-        render(&mut active, &response, Styler::Active);
-        let mut plain = String::new();
-        render(&mut plain, &response, Styler::Plain);
-        assert!(active.contains('\x1b'), "Active emits SGR escapes: {active:?}");
-        assert_eq!(strip_ansi(&active), plain, "stripping Active yields Plain");
     }
 }
