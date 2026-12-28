@@ -9,12 +9,13 @@ use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use globset::{Glob, GlobMatcher};
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
-/// A glob pattern: the canonical `source` text and its compiled matcher.
+/// A glob: the canonical `source` text and its compiled matcher.
 ///
 /// `source` is the sole identity axis across `PartialEq`/`Eq`/`Ord`. `matcher` is a transient
 /// compiled artifact derived from `source` — never key any of those three on it.
@@ -77,100 +78,23 @@ impl fmt::Debug for GlobPattern {
     }
 }
 
-/// A `[[watch]]`'s scan knobs: the cumulative predicate one walk of a subtree admits.
+/// A `[[watch]]`'s scan knobs: what one walk of a subtree lists, each knob narrowing it. The default
+/// is a block that writes none: every entry but a dotfile, at every depth.
 ///
-/// Every filter narrows what the walk lists. A firing watch's identity is built from one; a walk
-/// reads it as [`ScanConfig::Subtree`]. [`SubtreeScanBuilder`] is its one constructor, so `exclude`
-/// is in its canonical order.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Each list of globs is a set, so blocks that name the same ones, in any order and however often,
+/// ask for one scan; and is shared, so a scan's copy, and an Effect's of its `exclude`, is a count's
+/// bump.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SubtreeScan {
-    hidden: bool,
-    /// Shared: a request's list is its watch's scan's and each of its Effects', a count's bump each.
-    exclude: Arc<[GlobPattern]>,
-    pattern: Option<GlobPattern>,
-    /// How deep the walk lists, the anchor's own entries being depth one; `None` is unbounded.
-    max_depth: Option<NonZeroU32>,
-}
-
-impl SubtreeScan {
-    #[must_use]
-    pub fn builder() -> SubtreeScanBuilder {
-        SubtreeScanBuilder::default()
-    }
-
-    /// The globs it excludes, in their canonical order, behind their sharing handle.
-    #[must_use]
-    pub const fn exclude_globs(&self) -> &Arc<[GlobPattern]> {
-        &self.exclude
-    }
-}
-
-/// The one constructor of a [`SubtreeScan`].
-///
-/// `build` canonicalises `exclude` — sorted by source, adjacent duplicates dropped — so knobs that
-/// name one set of globs, in any order and however often, build equal scans.
-///
-/// Its default is a `[[watch]]` that writes none of these knobs: every depth, no dotfiles, no filter.
-#[derive(Debug, Default)]
-pub struct SubtreeScanBuilder {
-    hidden: bool,
-    exclude: Vec<GlobPattern>,
-    pattern: Option<GlobPattern>,
-    max_depth: Option<NonZeroU32>,
-}
-
-impl SubtreeScanBuilder {
-    #[must_use]
-    pub const fn hidden(mut self, hidden: bool) -> Self {
-        self.hidden = hidden;
-        self
-    }
-
-    #[must_use]
-    pub fn exclude(mut self, glob: GlobPattern) -> Self {
-        self.exclude.push(glob);
-        self
-    }
-
-    #[must_use]
-    pub fn excludes<I: IntoIterator<Item = GlobPattern>>(mut self, globs: I) -> Self {
-        self.exclude.extend(globs);
-        self
-    }
-
-    #[must_use]
-    pub fn pattern(mut self, pattern: GlobPattern) -> Self {
-        self.pattern = Some(pattern);
-        self
-    }
-
-    #[must_use]
-    pub const fn max_depth(mut self, max_depth: Option<NonZeroU32>) -> Self {
-        self.max_depth = max_depth;
-        self
-    }
-
-    #[must_use]
-    pub fn build(mut self) -> SubtreeScan {
-        // Sort then collapse duplicates: `GlobPattern` equality is source-keyed, so after the sort
-        // every duplicate source is adjacent and `dedup` removes it exactly. This is the
-        // canonicalisation the derived equality relies on: it compares the list in order, so a
-        // logically equal exclude set must be one list.
-        self.exclude.sort();
-        self.exclude.dedup();
-        SubtreeScan {
-            hidden: self.hidden,
-            exclude: self.exclude.into(),
-            pattern: self.pattern,
-            max_depth: self.max_depth,
-        }
-    }
-}
-
-impl From<SubtreeScan> for ScanConfig {
-    fn from(scan: SubtreeScan) -> Self {
-        Self::Subtree(scan)
-    }
+    /// The files it lists: each that one of these matches, by its whole path below the anchor, or
+    /// every one where there is none. A directory is listed all the same: the walk goes through it.
+    pub include: Arc<BTreeSet<GlobPattern>>,
+    /// The entries it leaves out, matched alike, a directory with all it holds.
+    pub exclude: Arc<BTreeSet<GlobPattern>>,
+    /// Whether it lists dotfiles.
+    pub hidden: bool,
+    /// How deep it lists, the anchor's own entries being depth one; `None` is unbounded.
+    pub max_depth: Option<NonZeroU32>,
 }
 
 /// What a walk reads: a subtree scan, or a pattern's chain.
@@ -204,7 +128,7 @@ impl ScanConfig {
     /// entry's kind only from its `lstat` calls one on each side of it.
     ///
     /// `Subtree` folds `max_depth`, `hidden` (the entry's own name), `exclude` (its whole path),
-    /// and `pattern` (a file's whole path — a directory passes it, for the walk descends through
+    /// and `include` (a file's whole path — a directory passes it, for the walk descends through
     /// it); `MatchChain` tests the entry's name against its positional component and applies the
     /// chain kind rule (mid-chain must be Dir; the terminus admits any kind).
     #[must_use]
@@ -220,32 +144,25 @@ impl ScanConfig {
     /// `false`).
     ///
     /// Exists for the walker, which doesn't know `is_dir` until after the per-dirent `lstat`. Calling
-    /// [`Self::accepts`] there with a guessed kind would either skip an in-scope Dir (guess `File` +
-    /// `pattern.matches == false`) or admit a pattern-violating File (guess `Dir`). Splitting lets
-    /// the walker reject out-of-scope dirents pre-`lstat` — saving the syscall on a `target/` tree
-    /// in a Cargo project (thousands of excluded dirents) — and gate the kinded half post-`lstat`
-    /// against the known kind.
+    /// [`Self::accepts`] there with a guessed kind would either skip an in-scope Dir (guess `File`)
+    /// or admit a File that no glob of `include` matches (guess `Dir`). Splitting lets the walker
+    /// reject out-of-scope dirents pre-`lstat` — saving the syscall on a `target/` tree in a Cargo
+    /// project (thousands of excluded dirents) — and gate the kinded half post-`lstat` against the
+    /// known kind.
     ///
     /// **Fold-completeness ratchet.** The `Subtree` arm destructures exhaustively: a new field of
     /// [`SubtreeScan`] is a compile error here until the author decides which half it folds into —
     /// structural (a clause below) or kind-dependent (an arm in [`Self::accepts_kinded`], where
-    /// `pattern` lives). A new *variant* is a non-exhaustive-match compile error across every
+    /// `include` lives). A new *variant* is a non-exhaustive-match compile error across every
     /// predicate at once.
     #[must_use]
     pub fn accepts_structural(&self, relative: &ScanPath) -> bool {
         match self {
-            // `pattern` lives here only to discharge the destructure; its gate is the kinded half.
-            Self::Subtree(SubtreeScan { hidden, exclude, pattern: _, max_depth }) => {
-                if max_depth.is_some_and(|max| relative.depth() > max.get()) {
-                    return false;
-                }
-                if !*hidden && relative.name().starts_with('.') {
-                    return false;
-                }
-                if exclude.iter().any(|g| g.matches_path(relative.as_path())) {
-                    return false;
-                }
-                true
+            // `include` lives here only to discharge the destructure; its gate is the kinded half.
+            Self::Subtree(SubtreeScan { include: _, exclude, hidden, max_depth }) => {
+                max_depth.is_none_or(|max| relative.depth() <= max.get())
+                    && (*hidden || !relative.name().starts_with('.'))
+                    && !exclude.iter().any(|glob| glob.matches_path(relative.as_path()))
             }
             // The positional test is the whole arm: `matches_at` already folds the depth bound
             // (beyond-terminus ⇒ false).
@@ -254,8 +171,8 @@ impl ScanConfig {
     }
 
     /// The kind-dependent half of [`Self::accepts`]: the residual gate that needs to know whether
-    /// the entry is a directory. For `Subtree`, the `pattern` arm — files must match the pattern
-    /// when one is set, and a directory passes it, for the walk descends through it. For
+    /// the entry is a directory. For `Subtree`, the `include` arm — a file must match one of its
+    /// globs where it holds any, and a directory passes it, for the walk descends through it. For
     /// `MatchChain`, the positional kind rule — an intermediate chain position names a directory
     /// the walk descends through, so a mid-chain non-dir is out of scope; the terminus admits any
     /// kind (a match terminates there regardless).
@@ -266,8 +183,10 @@ impl ScanConfig {
     #[must_use]
     pub fn accepts_kinded(&self, relative: &ScanPath, is_dir: bool) -> bool {
         match self {
-            Self::Subtree(SubtreeScan { pattern, .. }) => {
-                is_dir || pattern.as_ref().is_none_or(|g| g.matches_path(relative.as_path()))
+            Self::Subtree(SubtreeScan { include, .. }) => {
+                is_dir
+                    || include.is_empty()
+                    || include.iter().any(|glob| glob.matches_path(relative.as_path()))
             }
             Self::MatchChain(chain) => is_dir || relative.depth() >= chain.terminus_depth(),
         }
@@ -422,8 +341,8 @@ impl fmt::Display for GlobError {
 impl std::error::Error for GlobError {}
 
 /// Refuse a glob that `globset` compiles and that matches no path below an anchor. The four shapes
-/// were found by trying each on `globset` 0.4. One that matches every path, as `**`, is taken: as a
-/// `pattern` it says what none at all says.
+/// were found by trying each on `globset` 0.4. One that matches every path, as `**`, is taken: as
+/// an `include` it says what none at all says.
 fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
     let reason = match source {
         "" => "it is empty",
@@ -441,6 +360,7 @@ fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
 mod tests {
     use super::{GlobError, GlobPattern, ResourceKind, ScanConfig, ScanPath, SubtreeScan};
     use crate::pattern::PatternSpec;
+    use crate::testkit::globs;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -479,35 +399,6 @@ mod tests {
         let glob = glob("*.rs");
         assert!(glob.matches_path(std::path::Path::new("foo.rs")));
         assert!(!glob.matches_path(std::path::Path::new("foo.txt")));
-    }
-
-    #[test]
-    fn excludes_sorted_at_build_regardless_of_insertion_order() {
-        let scan =
-            SubtreeScan::builder().exclude(glob("z")).exclude(glob("a")).exclude(glob("m")).build();
-        let sources: Vec<&str> = scan.exclude.iter().map(GlobPattern::source).collect();
-        assert_eq!(sources, vec!["a", "m", "z"]);
-    }
-
-    #[test]
-    fn empty_builder_yields_default_shaped_config() {
-        let SubtreeScan { hidden, exclude, pattern, max_depth } = SubtreeScan::builder().build();
-        assert!(!hidden);
-        assert!(exclude.is_empty());
-        assert!(pattern.is_none());
-        assert!(max_depth.is_none());
-    }
-
-    /// Duplicate excludes collapse at `build()`: `["a", "a", "z"]` and `["a", "z"]` build one scan.
-    #[test]
-    fn build_collapses_duplicate_excludes() {
-        let with_dup =
-            SubtreeScan::builder().exclude(glob("a")).exclude(glob("a")).exclude(glob("z")).build();
-        let without_dup = SubtreeScan::builder().exclude(glob("a")).exclude(glob("z")).build();
-
-        let sources: Vec<&str> = with_dup.exclude.iter().map(GlobPattern::source).collect();
-        assert_eq!(sources, vec!["a", "z"], "duplicate dropped at build");
-        assert_eq!(with_dup, without_dup);
     }
 
     /// Predicate grid for the positional shape over `/srv/*/data/*/log` (terminus depth 4): a
@@ -550,7 +441,7 @@ mod tests {
         assert!(match_chain.descends_into(3, false));
         assert!(!match_chain.descends_into(4, true), "the terminus depth never descends");
 
-        let subtree = ScanConfig::from(SubtreeScan::builder().build());
+        let subtree = ScanConfig::Subtree(SubtreeScan::default());
         assert!(subtree.descends_into(1, true));
         assert!(
             !subtree.descends_into(1, false),
@@ -558,54 +449,42 @@ mod tests {
         );
     }
 
-    /// Fold-completeness ratchet for [`ScanConfig::accepts`]: a fully-populated [`SubtreeScan`] plus
-    /// a neutral target; toggling each filter field must move at least one `accepts` verdict on a
-    /// small test grid.
-    ///
-    /// The exhaustive destructure inside `accepts_structural` makes a new field a *compile error*
-    /// until folded; this test makes the fold *discriminate*, so the ratchet cannot be satisfied by
-    /// folding a new field as a constant.
-    ///
-    /// Not itself ratcheted: a new field still needs a new mutation here. The compile error from
-    /// the destructure is the forcing function that drives the author to add it; this test then
-    /// guards that the fold actually discriminates.
+    /// Each knob decides an entry that the others pass, a file being taken, and an entry left out,
+    /// where any glob of its list matches, here the second alone. The scan is written whole, so a
+    /// knob it gains is a compile error here as it is in [`ScanConfig::accepts_structural`], until
+    /// an entry shows that it is read.
     #[test]
     fn accepts_reads_every_field() {
-        fn populated() -> SubtreeScan {
-            SubtreeScan::builder()
-                .hidden(true)
-                .exclude(glob("excluded"))
-                .pattern(glob("*.rs"))
-                .max_depth(NonZeroU32::new(7))
-                .build()
-        }
-
-        fn verdicts(scan: SubtreeScan, probes: &[(&str, ResourceKind)]) -> Vec<bool> {
-            let scan_config = ScanConfig::from(scan);
-            probes.iter().map(|(path, kind)| scan_config.accepts(&relative(path), *kind)).collect()
-        }
-
-        // Grid of probes: (path, kind). Each probe is chosen so a *single* field toggle shifts its
-        // verdict — the other fields are picked to "pass" so the predicate stops on the field under
-        // test. Verdicts overlap by design (the predicate short-circuits), so a probe that's already
-        // rejected by a *different* field cannot discriminate.
-        let probes: &[(&str, ResourceKind)] = &[
-            (".hidden_dir", ResourceKind::Dir),
-            ("a/b/c/d/e/f/foo.rs", ResourceKind::File),
-            ("excluded", ResourceKind::Dir),
-            ("foo.txt", ResourceKind::File),
-        ];
-        let base_verdicts = verdicts(populated(), probes);
-        let shifted = |mutate: fn(&mut SubtreeScan)| {
-            let mut scan = populated();
-            mutate(&mut scan);
-            verdicts(scan, probes) != base_verdicts
+        let scan = || SubtreeScan {
+            include: globs(["*.rs", "*.toml"]),
+            exclude: globs(["build", "target"]),
+            hidden: true,
+            max_depth: NonZeroU32::new(2),
+        };
+        let taken = |scan| -> Vec<&str> {
+            let scan_config = ScanConfig::Subtree(scan);
+            [
+                (".git", ResourceKind::Dir),
+                ("target", ResourceKind::Dir),
+                ("src/lib.rs", ResourceKind::File),
+                ("Cargo.toml", ResourceKind::File),
+                ("notes.txt", ResourceKind::File),
+            ]
+            .into_iter()
+            .filter(|(path, kind)| scan_config.accepts(&relative(path), *kind))
+            .map(|(path, _)| path)
+            .collect()
         };
 
-        assert!(shifted(|scan| scan.hidden = false), "hidden must discriminate");
-        assert!(shifted(|scan| scan.exclude = Arc::default()), "exclude must discriminate");
-        assert!(shifted(|scan| scan.pattern = None), "pattern must discriminate");
-        assert!(shifted(|scan| scan.max_depth = NonZeroU32::new(6)), "max_depth must discriminate");
+        assert_eq!(taken(scan()), [".git", "src/lib.rs", "Cargo.toml"]);
+        let include = SubtreeScan { include: Arc::default(), ..scan() };
+        assert_eq!(taken(include), [".git", "src/lib.rs", "Cargo.toml", "notes.txt"]);
+        let exclude = SubtreeScan { exclude: Arc::default(), ..scan() };
+        assert_eq!(taken(exclude), [".git", "target", "src/lib.rs", "Cargo.toml"]);
+        let hidden = SubtreeScan { hidden: false, ..scan() };
+        assert_eq!(taken(hidden), ["src/lib.rs", "Cargo.toml"]);
+        let max_depth = SubtreeScan { max_depth: NonZeroU32::new(1), ..scan() };
+        assert_eq!(taken(max_depth), [".git", "Cargo.toml"]);
     }
 
     /// A path steps down and back up a name at a time, its path, the name it ends in and its depth

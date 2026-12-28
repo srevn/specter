@@ -2,7 +2,8 @@
 
 use super::{DEFAULT, STRUCTURE, creates, on, primed, watch};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
-use specter_core::{ClassSet, GlobPattern, SubtreeScan};
+use specter_core::testkit::globs;
+use specter_core::{ClassSet, SubtreeScan};
 
 /// `newfile.bin` made at 1000 and grown a byte every 200 ms to 6800.
 fn created_and_filled(events: ClassSet) -> Scenario {
@@ -179,8 +180,7 @@ fn an_entry_outside_the_scope_a_watch_never_fired() {
 /// A watch that never fired; the entry is excluded by name.
 #[test]
 fn an_excluded_entry_a_watch_never_fired() {
-    let scan =
-        SubtreeScan::builder().exclude(GlobPattern::compile("*.part").expect("a glob")).build();
+    let scan = SubtreeScan { exclude: globs(["*.part"]), ..SubtreeScan::default() };
     on(Watch::at("w").scan(scan))
         .with(Op::write("w/target.txt", 10))
         .every(1000, 6800, 200, &Op::append("w/dl.part", 1))

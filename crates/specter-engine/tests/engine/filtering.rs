@@ -7,11 +7,10 @@ use specter_core::testkit::{Disk, line, proven};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirMetadata, DirSnapshot,
     EffectOutcome, FsEvent, FsIdentity, ProbeFailure, ProbeOutcome, StateAccount, StateLabel,
-    SubtreeScan, WatchRequest, WatcherEvent,
+    WatchRequest, WatcherEvent,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
-use std::num::NonZeroU32;
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, one_level};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -214,9 +213,8 @@ fn a_file_another_watch_has_found_is_heard_by_a_watch_once_it_finds_it() {
 /// the entry says.
 #[test]
 fn an_entry_watched_for_another_alone_tells_a_watch_nothing() {
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let listing = request("w", "/x", ClassSet::STRUCTURE);
-    let bounded = WatchRequest { scan: one_level, ..request("w", "/x", DEFAULT_EVENTS) };
+    let bounded = WatchRequest { scan: one_level(), ..request("w", "/x", DEFAULT_EVENTS) };
     let remove: fn(&mut Disk) = |disk| disk.remove("/x/f");
     let create: fn(&mut Disk) = |disk| disk.create("/x/sub/new");
     for (w, entry, edit) in [(listing, "/x/f", remove), (bounded, "/x/sub", create)] {
@@ -278,8 +276,7 @@ fn a_volume_mounted_in_its_tree_tells_a_watch_that_it_left_and_nothing_else() {
 #[test]
 fn a_watch_says_absorbed_what_it_hears_of_an_event_and_no_more() {
     let mut harness = Harness::new(["/x/sub/", "/x/f"]);
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/x", DEFAULT_EVENTS) });
+    harness.attach(WatchRequest { scan: one_level(), ..request("outer", "/x", DEFAULT_EVENTS) });
     harness.attach(request("mode", "/x/f", ClassSet::METADATA));
     harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
     for name in ["outer", "mode", "inner"] {
@@ -305,8 +302,7 @@ fn a_watch_says_absorbed_what_it_hears_of_an_event_and_no_more() {
 #[test]
 fn boundary_dir_holds_no_watch() {
     let mut harness = Harness::new(["/x/sub/", "/x/f"]);
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(WatchRequest { scan: one_level, ..request("w", "/x", DEFAULT_EVENTS) });
+    harness.attach(WatchRequest { scan: one_level(), ..request("w", "/x", DEFAULT_EVENTS) });
     harness.read("w");
 
     assert_eq!(harness.watcher().held(), ["/", "/x", "/x/f"]);

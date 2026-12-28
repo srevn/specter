@@ -10,6 +10,7 @@ pub mod effect;
 pub mod line;
 pub mod name;
 pub mod prober;
+pub mod scan;
 
 pub use action::{exec, exec_actions, true_actions};
 pub use builders::{
@@ -21,3 +22,4 @@ pub use effect::effect;
 pub use line::line;
 pub use name::watch_name;
 pub use prober::{anchor_file_request, root_path, subtree_walk};
+pub use scan::globs;

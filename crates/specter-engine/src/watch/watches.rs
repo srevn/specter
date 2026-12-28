@@ -527,7 +527,7 @@ mod tests {
 
     /// A removal that keeps the run its watch awaits leaves the run's number listed at the anchor
     /// and the slot standing, though no watch is anchored there, and keeps the kind the watch held
-    /// — a file's, where a directory would pass what a `pattern` refuses — under the watch's name.
+    /// — a file's, where a directory would pass what an `include` refuses — under the watch's name.
     #[test]
     fn a_removal_that_keeps_a_run_leaves_its_number_listed_and_keeps_its_kind() {
         let (mut tree, resource) = tree_with("a.rs");

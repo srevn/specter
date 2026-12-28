@@ -25,6 +25,7 @@ use specter_core::{
     AttachPath, ClassSet, EffectScope, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
     WatchFailure, WatchParameters, WatchRequest, WatchTarget,
 };
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Debounce window every fixture uses.
@@ -51,6 +52,12 @@ pub const fn moment(instant: Instant) -> Moment {
     Moment { instant, wall: SystemTime::UNIX_EPOCH }
 }
 
+/// The scan that lists its anchor's own entries alone.
+#[must_use]
+pub fn one_level() -> SubtreeScan {
+    SubtreeScan { max_depth: Some(NonZeroU32::MIN), ..SubtreeScan::default() }
+}
+
 /// The fixtures' watch at `anchor`.
 ///
 /// Its watch scans the default (unbounded) subtree, heard by [`NO_EVENTS`], debounced at [`SETTLE`]
@@ -61,7 +68,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest {
         name: watch_name(name),
         target: WatchTarget::Path(AttachPath::parse(anchor).expect("valid test path")),
-        scan: SubtreeScan::builder().build(),
+        scan: SubtreeScan::default(),
         events: NO_EVENTS,
         parameters: WatchParameters {
             settle: SETTLE_SPEC,
@@ -81,7 +88,7 @@ pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
     WatchRequest {
         name: watch_name(name),
         target: WatchTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),
-        scan: SubtreeScan::builder().build(),
+        scan: SubtreeScan::default(),
         events: NO_EVENTS,
         parameters: WatchParameters {
             settle: SETTLE_SPEC,

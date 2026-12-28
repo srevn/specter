@@ -7,7 +7,7 @@ name          = "build"
 path          = "/"
 actions       = [{ exec = ["make", "--input=${specter.path}", "${specter.created}"] }]
 recursive     = true
-pattern       = "**/*.{c,h,rs}"
+include       = ["**/*.{c,h}", "**/*.rs"]
 exclude       = ["target/**", "**/node_modules/**"]
 hidden        = false
 settle        = "500ms"

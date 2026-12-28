@@ -14,7 +14,7 @@ use specter_core::{
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
-    discovery_request, probe_response, watches,
+    discovery_request, one_level, probe_response, watches,
 };
 use specter_engine::{Input, ProbeOp, ReactionAccount, WatchAccount};
 use std::collections::BTreeMap;
@@ -26,11 +26,6 @@ use std::time::Duration;
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
 fn request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
-}
-
-/// A scan one level deep: a knob that moves a watch to another tree.
-fn one_level() -> SubtreeScan {
-    SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()
 }
 
 /// A watch the set no longer names while its burst reads is gone at its removal: one line, its read
@@ -406,7 +401,7 @@ struct DrawnWatch {
 fn any_set() -> impl Strategy<Value = BTreeMap<&'static str, DrawnWatch>> {
     let watch = (
         select(vec!["/x/y", "/x/z", "/x/q", "/x/y*", "/x/z*"]),
-        select(vec![SubtreeScan::builder().build(), one_level()]),
+        select(vec![SubtreeScan::default(), one_level()]),
         select(vec![MAX_SETTLE, MAX_SETTLE * 2]),
         select(vec![NO_EVENTS, DEFAULT_EVENTS]),
         select(vec![SETTLE, SETTLE * 2]),

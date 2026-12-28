@@ -5,11 +5,11 @@
 //! anchor again itself.
 
 use super::{chains, detached, path, reads_whole, request, said};
-use specter_core::testkit::{Disk, line, root_path, watch_name};
+use specter_core::testkit::{Disk, globs, line, root_path, watch_name};
 use specter_core::{
     ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, EffectCompletion, EffectOutcome,
-    EffectScope, GlobPattern, Holder, Line, LossyPath, MintEntry, ProbeRead, Sample, ScanConfig,
-    StateAccount, StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchName, WatchRequest,
+    EffectScope, Holder, Line, LossyPath, MintEntry, ProbeRead, Sample, ScanConfig, StateAccount,
+    StateLabel, SubtreeScan, UnwatchableKind, WatchId, WatchName, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Baseline, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -1099,13 +1099,12 @@ fn a_matched_file_written_as_its_pattern_settles_holds_no_mint_back() {
 /// excludes.
 #[test]
 fn a_match_reads_under_its_blocks_scan_and_its_run_is_told_the_excludes() {
-    let glob = |source| GlobPattern::compile(source).expect("a glob");
-    let scan = SubtreeScan::builder()
-        .exclude(glob("*.tmp"))
-        .pattern(glob("*.log"))
-        .hidden(true)
-        .max_depth(NonZeroU32::new(2))
-        .build();
+    let scan = SubtreeScan {
+        include: globs(["*.log"]),
+        exclude: globs(["*.tmp"]),
+        hidden: true,
+        max_depth: NonZeroU32::new(2),
+    };
     let mut harness = Harness::new(["/srv/a/x.log"]);
     harness.attach(WatchRequest {
         scan: scan.clone(),
@@ -1123,7 +1122,7 @@ fn a_match_reads_under_its_blocks_scan_and_its_run_is_told_the_excludes() {
     let fired = harness.conclude("disc@/srv/a");
 
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
-    assert_eq!(&effect.exclude, scan.exclude_globs());
+    assert_eq!(effect.exclude, scan.exclude);
 }
 
 /// A match's watch's run, per file, and a completion of its Effect the engine no longer waits for,

@@ -1,11 +1,11 @@
-//! Real-fs recursive walks with `max_depth`, `exclude`, `pattern`, `hidden`. Pins the walker
+//! Real-fs recursive walks with `max_depth`, `exclude`, `include`, `hidden`. Pins the walker
 //! semantics through a `WorkerProber`, read off the channel it answers on.
 
 use crossbeam::channel::unbounded;
-use specter_core::testkit::{key, non_zero, subtree_walk};
+use specter_core::testkit::{globs, key, non_zero, subtree_walk};
 use specter_core::{
-    ChildEntry, DirChild, DirSnapshot, GlobPattern, ProbeCorrelation, ProbeOutcome, ProbeRead,
-    ProbeRequest, ProbeResponse, ScanConfig, SubtreeScan, SubtreeWalk,
+    ChildEntry, DirChild, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRead, ProbeRequest,
+    ProbeResponse, ScanConfig, SubtreeScan, SubtreeWalk,
 };
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
@@ -58,8 +58,10 @@ fn recursive_walk_with_max_depth_three_collects_three_levels() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let scan_config =
-        ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(3)).build());
+    let scan_config = ScanConfig::Subtree(SubtreeScan {
+        max_depth: NonZeroU32::new(3),
+        ..SubtreeScan::default()
+    });
     let paths = relative_paths(&mut prober, &rx, temp_dir.path(), scan_config);
     // depth 1: a; 2: a/b; 3: a/b/c; 4 (file): excluded.
     assert!(paths.contains("a"));
@@ -79,9 +81,10 @@ fn exclude_target_dir_omits_subtree_contents() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let scan_config = ScanConfig::from(
-        SubtreeScan::builder().exclude(GlobPattern::compile("target/**").unwrap()).build(),
-    );
+    let scan_config = ScanConfig::Subtree(SubtreeScan {
+        exclude: globs(["target/**"]),
+        ..SubtreeScan::default()
+    });
     let paths = relative_paths(&mut prober, &rx, temp_dir.path(), scan_config);
     // No entry under `target/` is emitted (every cumulative path starting with `target/` matches
     // the glob).
@@ -91,7 +94,7 @@ fn exclude_target_dir_omits_subtree_contents() {
 }
 
 #[test]
-fn pattern_double_star_matches_recursive_files() {
+fn include_double_star_matches_recursive_files() {
     let temp_dir = TempDir::new().unwrap();
     std::fs::create_dir(temp_dir.path().join("src")).unwrap();
     std::fs::write(temp_dir.path().join("src/main.c"), b"x").unwrap();
@@ -99,11 +102,10 @@ fn pattern_double_star_matches_recursive_files() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let scan_config = ScanConfig::from(
-        SubtreeScan::builder().pattern(GlobPattern::compile("**/*.c").unwrap()).build(),
-    );
+    let scan_config =
+        ScanConfig::Subtree(SubtreeScan { include: globs(["**/*.c"]), ..SubtreeScan::default() });
     let paths = relative_paths(&mut prober, &rx, temp_dir.path(), scan_config);
-    // Dirs always emit (pattern bypass); .c file emits; .txt does not.
+    // Dirs always emit (include bypass); .c file emits; .txt does not.
     assert!(paths.contains("src"));
     assert!(paths.contains("src/main.c"));
     assert!(!paths.contains("src/foo.txt"));
@@ -118,7 +120,7 @@ fn hidden_false_skips_dot_subtree_entirely() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let scan_config = ScanConfig::from(SubtreeScan::builder().hidden(false).build());
+    let scan_config = ScanConfig::Subtree(SubtreeScan { hidden: false, ..SubtreeScan::default() });
     let paths = relative_paths(&mut prober, &rx, temp_dir.path(), scan_config);
     assert!(!paths.contains(".git"));
     assert!(!paths.contains(".git/HEAD"));
@@ -133,7 +135,7 @@ fn hidden_true_includes_dot_subtree() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let scan_config = ScanConfig::from(SubtreeScan::builder().hidden(true).build());
+    let scan_config = ScanConfig::Subtree(SubtreeScan { hidden: true, ..SubtreeScan::default() });
     let paths = relative_paths(&mut prober, &rx, temp_dir.path(), scan_config);
     assert!(paths.contains(".git"));
     assert!(paths.contains(".git/HEAD"));

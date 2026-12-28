@@ -6,15 +6,16 @@
 //! told; what an outer watch is refused is its own.
 
 use super::{chains, detached, path, read_ms, reads_whole, request};
-use specter_core::testkit::{Disk, line, watch_name};
+use specter_core::testkit::{Disk, globs, line, watch_name};
 use specter_core::{
-    ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, GlobPattern, Holder,
-    Line, ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
+    ClassSet, DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, Holder, Line,
+    ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel, SubtreeScan, Termination,
     WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, discovery_request, watches,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, discovery_request, one_level,
+    watches,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -50,9 +51,8 @@ fn draining_for(child: WatchRequest) -> Harness {
 /// `a` on `/src`, listing its anchor alone, `b` on `/src/mid`, hearing `events`, and `p` on
 /// `/src/mid/foo`, each hearing its files' content: `p` holds `a` through `b` alone.
 fn between(events: ClassSet) -> [WatchRequest; 3] {
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     [
-        WatchRequest { scan: one_level, ..request("a", "/src", ClassSet::CONTENT) },
+        WatchRequest { scan: one_level(), ..request("a", "/src", ClassSet::CONTENT) },
         request("b", "/src/mid", events),
         request("p", "/src/mid/foo", ClassSet::CONTENT),
     ]
@@ -102,9 +102,8 @@ fn reading_together() -> Harness {
 /// its view differing from its baseline still. `outer` on `/o`, listing its anchor alone, is at rest.
 fn draining_unasked() -> Harness {
     let mut harness = Harness::new(["/o/f", "/o/src/g", "/o/src/foo/bar"]);
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     harness.step(watches([
-        WatchRequest { scan: one_level, ..request("outer", "/o", ClassSet::CONTENT) },
+        WatchRequest { scan: one_level(), ..request("outer", "/o", ClassSet::CONTENT) },
         request("parent", "/o/src", ClassSet::METADATA),
         request("child", "/o/src/foo", ClassSet::CONTENT),
     ]));
@@ -527,21 +526,22 @@ fn a_nested_watch_that_lets_go_and_takes_hold_in_one_step_keeps_the_outer_held()
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "a is held through it");
 }
 
-/// A nested watch on a directory holds the outer watch through a watch between them that takes files
-/// by a pattern. A file put at that directory's name, which the pattern refuses, is the nested
+/// A nested watch on a directory holds the outer watch through a watch between them that includes
+/// `*.rs` alone. A file put at that directory's name, which no glob of it matches, is the nested
 /// watch's to hold, its burst going on over it, and the outer is released: nothing in its tree holds
 /// it any longer. The watch between has read nothing, parked on a denied read, so its scan alone
 /// says where its tree would reach.
 #[test]
-fn a_nested_directory_replaced_by_a_file_a_pattern_refuses_releases_the_outer() {
+fn a_nested_directory_replaced_by_a_file_no_include_matches_releases_the_outer() {
     let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);
-    let rust = || SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
-    let one_level = rust().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/p", ClassSet::CONTENT) });
+    let rust = |scan| SubtreeScan { include: globs(["*.rs"]), ..scan };
+    let outer = request("outer", "/p", ClassSet::CONTENT);
+    harness.attach(WatchRequest { scan: rust(one_level()), ..outer });
     harness.read("outer");
     harness.attach(request("inner", "/p/m/src", ClassSet::CONTENT));
     harness.read("inner");
-    harness.attach(WatchRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) });
+    let middle = request("middle", "/p/m", NO_EVENTS);
+    harness.attach(WatchRequest { scan: rust(SubtreeScan::default()), ..middle });
     harness.answer("middle", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     for file in ["/p/f.rs", "/p/m/src/a"] {
         harness.edit(|disk| disk.write(file, 1));
@@ -655,7 +655,7 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
 #[test]
 fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     let mut harness = Harness::new(["/p/f", "/p/m/in/src/a"]);
-    let two_levels = SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build();
+    let two_levels = SubtreeScan { max_depth: NonZeroU32::new(2), ..SubtreeScan::default() };
     harness.attach(WatchRequest { scan: two_levels, ..request("outer", "/p", ClassSet::CONTENT) });
     harness.read("outer");
     harness.attach(request("inner", "/p/m/in/src", ClassSet::CONTENT));
@@ -719,20 +719,20 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
 /// A nested watch's run holds an outer watch back through the watch between them before that one
 /// has read, and where it holds no anchor at all: the holder's anchor is read as the kind its watch
 /// holds, and each hop as a directory, for another anchor lies below it. `outer` lists its anchor
-/// alone, so no read has listed `src`; and both take files by a pattern that a directory passes and
-/// that `src` and `m`, read as files, would not.
+/// alone, so no read has listed `src`; and both include `*.rs`, which a directory passes and which
+/// `src` and `m`, read as files, would not.
 #[test]
 fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read() {
     for parked in [false, true] {
         let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);
-        let rust = || SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
-        let one_level = rust().max_depth(NonZeroU32::new(1)).build();
-        harness.attach(WatchRequest { scan: one_level, ..request("outer", "/p", DEFAULT_EVENTS) });
+        let rust = |scan| SubtreeScan { include: globs(["*.rs"]), ..scan };
+        let outer = request("outer", "/p", DEFAULT_EVENTS);
+        harness.attach(WatchRequest { scan: rust(one_level()), ..outer });
         harness.read("outer");
         harness.attach(request("inner", "/p/m/src", ClassSet::CONTENT));
         harness.read("inner");
-        let between = WatchRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) };
-        harness.attach(between);
+        let between = request("middle", "/p/m", NO_EVENTS);
+        harness.attach(WatchRequest { scan: rust(SubtreeScan::default()), ..between });
         if parked {
             harness.answer("middle", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
         }
@@ -755,19 +755,16 @@ fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read()
     }
 }
 
-/// A watch on a file, removed while its command runs, holds back an outer watch whose `pattern` takes
-/// the file, and none whose `pattern` refuses it: the run holds as the file its watch held, where
-/// read as a directory `notes.txt` would pass the pattern and hold. `outer` hears its files' metadata
-/// alone and `inner` its file's content, so each change wakes one of them.
+/// A watch on a file, removed while its command runs, holds back an outer watch whose `include` takes
+/// the file, and none whose `include` refuses it: the run holds as the file its watch held, where
+/// read as a directory `notes.txt` would pass and hold. `outer` hears its files' metadata alone and
+/// `inner` its file's content, so each change wakes one of them.
 #[test]
 fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
     for (file, taken) in [("/p/a.rs", true), ("/p/notes.txt", false)] {
         let mut harness = Harness::new(["/p/f.rs", file]);
-        let rust = SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
-        harness.attach(WatchRequest {
-            scan: rust.build(),
-            ..request("outer", "/p", ClassSet::METADATA)
-        });
+        let rust = SubtreeScan { include: globs(["*.rs"]), ..SubtreeScan::default() };
+        harness.attach(WatchRequest { scan: rust, ..request("outer", "/p", ClassSet::METADATA) });
         harness.read("outer");
         harness.attach(request("inner", file, ClassSet::CONTENT));
         harness.read("inner");
@@ -886,14 +883,13 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
 /// `outer` that hears no listing reads its tree as `f` changes.
 #[test]
 fn a_directory_an_outer_watch_finds_gone_is_told_to_a_watch_nested_below_it() {
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     let hears = |events| request("outer", "/a", events);
     for outer in [
         hears(DEFAULT_EVENTS),
         hears(ClassSet::STRUCTURE),
         hears(ClassSet::CONTENT),
         hears(ClassSet::METADATA),
-        WatchRequest { scan: one_level, ..hears(DEFAULT_EVENTS) },
+        WatchRequest { scan: one_level(), ..hears(DEFAULT_EVENTS) },
     ] {
         for (left, awaits, under) in [("/a/b", "b", "/a"), ("/a", "a", "/")] {
             for remade in [false, true] {
@@ -939,8 +935,7 @@ fn a_directory_an_outer_watch_finds_gone_is_told_to_a_watch_nested_below_it() {
 #[test]
 fn a_steps_files_are_asked_for_before_its_watches_look() {
     let mut harness = Harness::new(["/a/b/c/w/"]);
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(WatchRequest { scan: one_level, ..request("outer", "/a", DEFAULT_EVENTS) });
+    harness.attach(WatchRequest { scan: one_level(), ..request("outer", "/a", DEFAULT_EVENTS) });
     harness.read("outer");
     harness.attach(request("inner", "/a/b/c/w", DEFAULT_EVENTS));
     harness.read("inner");
@@ -1016,8 +1011,8 @@ fn another_directory_an_outer_watch_reads_is_told_to_a_watch_in_what_it_leaves_o
 fn a_removal_its_listing_alone_says_is_told_to_whoever_leans_on_the_name() {
     for anchor in ["/a/b", "/a/b/w"] {
         let mut harness = Harness::new(["/a/b/w/"]);
-        let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-        harness.attach(WatchRequest { scan: one_level, ..request("outer", "/a", DEFAULT_EVENTS) });
+        harness
+            .attach(WatchRequest { scan: one_level(), ..request("outer", "/a", DEFAULT_EVENTS) });
         harness.read("outer");
         harness.attach(request("inner", anchor, DEFAULT_EVENTS));
         harness.read("inner");

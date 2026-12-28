@@ -276,7 +276,7 @@ impl ConfigWatch {
                 name: WatchName::reserved(CONFIG_WATCH),
                 target: WatchTarget::Path(anchor),
                 // One level deep: a directory put at the file's name is listed, and not walked.
-                scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),
+                scan: SubtreeScan { max_depth: Some(NonZeroU32::MIN), ..SubtreeScan::default() },
                 // Its metadata too: a `chmod` that lets a locked-out file back in is heard, and reads
                 // it again, the refused run having kept its edit out of the baseline. A mode is no
                 // part of a read, so a `chmod` alone runs nothing.

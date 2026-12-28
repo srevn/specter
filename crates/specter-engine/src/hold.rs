@@ -104,28 +104,20 @@ fn takes(scan_config: &ScanConfig, names: &[&str], kind: ResourceKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{Harness, anchor_request};
-    use specter_core::{GlobPattern, SubtreeScan, WatchRequest};
+    use crate::testkit::{Harness, anchor_request, one_level};
+    use specter_core::testkit::globs;
+    use specter_core::{SubtreeScan, WatchRequest};
     use std::num::NonZeroU32;
-
-    fn glob(source: &str) -> GlobPattern {
-        GlobPattern::compile(source).expect("test glob compiles")
-    }
 
     /// The fold's rules over values: a scan and the names below an anchor, with no `Tree` and no
     /// `Watch`. A scope predicate's own arms are `core/scan.rs`'s grid's.
     mod takes {
         use super::*;
-        use specter_core::{PatternSpec, SubtreeScanBuilder};
+        use specter_core::PatternSpec;
 
         /// Whether `scan_config` takes the entry of `kind` at `relative` below its anchor.
         fn takes(scan_config: &ScanConfig, relative: &str, kind: ResourceKind) -> bool {
             super::takes(scan_config, &relative.split('/').collect::<Vec<_>>(), kind)
-        }
-
-        /// The scan `builder` builds.
-        fn subtree(builder: SubtreeScanBuilder) -> ScanConfig {
-            builder.build().into()
         }
 
         /// The scan that walks the chain `pattern` matches below its prefix.
@@ -137,29 +129,38 @@ mod tests {
         /// holds for all that lies under it — and past a name it admits.
         #[test]
         fn a_name_refused_above_the_entry_refuses_it() {
-            let without_a = subtree(SubtreeScan::builder().exclude(glob("a")));
+            let without_a = ScanConfig::Subtree(SubtreeScan {
+                exclude: globs(["a"]),
+                ..SubtreeScan::default()
+            });
             assert!(!takes(&without_a, "a/b.rs", ResourceKind::File));
             assert!(takes(&without_a, "b/a.rs", ResourceKind::File));
 
-            let visible = subtree(SubtreeScan::builder());
+            let visible = ScanConfig::Subtree(SubtreeScan::default());
             assert!(!takes(&visible, ".hidden/leaf.rs", ResourceKind::File));
             assert!(!takes(&visible, "src/.secret", ResourceKind::Dir));
             assert!(takes(&visible, "src/leaf.rs", ResourceKind::File));
         }
 
-        /// A name above the entry is read as a directory and the entry's own as its kind: a file
-        /// pattern passes the directories a file lies under, and a chain's file terminus the
+        /// A name above the entry is read as a directory and the entry's own as its kind: an
+        /// `include` passes the directories a file lies under, and a chain's file terminus the
         /// positions above it.
         #[test]
         fn a_name_above_the_entry_is_read_as_a_directory() {
-            let sources = subtree(SubtreeScan::builder().pattern(glob("src/**/*.rs")));
+            let sources = ScanConfig::Subtree(SubtreeScan {
+                include: globs(["src/**/*.rs"]),
+                ..SubtreeScan::default()
+            });
             assert!(takes(&sources, "src/lib.rs", ResourceKind::File));
             assert!(
                 !takes(&sources, "lib.rs", ResourceKind::File),
-                "the pattern reads a file's whole path",
+                "the glob reads a file's whole path",
             );
 
-            let rust = subtree(SubtreeScan::builder().pattern(glob("*.rs")));
+            let rust = ScanConfig::Subtree(SubtreeScan {
+                include: globs(["*.rs"]),
+                ..SubtreeScan::default()
+            });
             assert!(
                 takes(&rust, "src/foo/deeper.rs", ResourceKind::File),
                 "the glob's `*` crosses a `/`",
@@ -174,7 +175,10 @@ mod tests {
         /// exclude and a chain's positions match it.
         #[test]
         fn the_names_are_read_from_the_anchor_down() {
-            let under_target = subtree(SubtreeScan::builder().exclude(glob("target/**")));
+            let under_target = ScanConfig::Subtree(SubtreeScan {
+                exclude: globs(["target/**"]),
+                ..SubtreeScan::default()
+            });
             assert!(
                 takes(&under_target, "target", ResourceKind::Dir),
                 "`target/**` matches what lies under `target`, not `target` itself",
@@ -190,7 +194,10 @@ mod tests {
         /// of its depth, and at a chain's terminus, below which a minted watch owns all.
         #[test]
         fn a_directory_a_scan_stops_at_is_taken_and_nothing_below_it() {
-            let one_deep = subtree(SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
+            let one_deep = ScanConfig::Subtree(SubtreeScan {
+                max_depth: NonZeroU32::new(1),
+                ..SubtreeScan::default()
+            });
             assert!(takes(&one_deep, "sub", ResourceKind::Dir));
             assert!(!takes(&one_deep, "sub/deep", ResourceKind::Dir));
 
@@ -225,7 +232,7 @@ mod tests {
         fn a_watch_not_anchored_above_the_holder_is_not_reached() {
             let mut engine = Engine::new();
             let [at_root, at_a, at_b] = ["/root", "/root/a", "/root/b"]
-                .map(|path| attach(&mut engine, path, path, SubtreeScan::builder().build()));
+                .map(|path| attach(&mut engine, path, path, SubtreeScan::default()));
             assert!(reaches(&mut engine, "/root/a", at_root));
             assert!(!reaches(&mut engine, "/root/a", at_a), "the holder's own slot");
             assert!(!reaches(&mut engine, "/root/a", at_b), "a slot beside its path");
@@ -239,7 +246,7 @@ mod tests {
             let mut engine = Engine::new();
             let [unbounded, one_level] = [("unbounded", None), ("one_level", NonZeroU32::new(1))]
                 .map(|(name, max_depth)| {
-                    let scan = SubtreeScan::builder().max_depth(max_depth).build();
+                    let scan = SubtreeScan { max_depth, ..SubtreeScan::default() };
                     attach(&mut engine, name, "/root", scan)
                 });
             assert!(reaches(&mut engine, "/root/a/b", unbounded));
@@ -251,11 +258,10 @@ mod tests {
         #[test]
         fn each_watch_at_a_slot_is_asked_for_the_hop() {
             let mut engine = Engine::new();
-            let one_level = || SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let outer = attach(&mut engine, "outer", "/root", one_level());
             attach(&mut engine, "first", "/root/mid", one_level());
             assert!(!reaches(&mut engine, "/root/mid/a/b", outer), "`first` does not take it");
-            attach(&mut engine, "second", "/root/mid", SubtreeScan::builder().build());
+            attach(&mut engine, "second", "/root/mid", SubtreeScan::default());
             assert!(reaches(&mut engine, "/root/mid/a/b", outer));
         }
     }
@@ -303,9 +309,9 @@ mod tests {
         #[test]
         fn follows_transitive_chain_not_subtree() {
             let above = [("a", "/a"), ("mid", "/a/mid"), ("low", "/a/mid/low")];
-            let [a, mid, low] = above.map(|(name, anchor)| {
-                let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-                WatchRequest { scan, ..anchor_request(name, anchor) }
+            let [a, mid, low] = above.map(|(name, anchor)| WatchRequest {
+                scan: one_level(),
+                ..anchor_request(name, anchor)
             });
             let deep = request("deep", "/a/mid/low/deep", ClassSet::STRUCTURE);
             let mut harness = at_rest(["/a/mid/low/deep/"], [a, mid, deep]);
@@ -371,7 +377,7 @@ mod tests {
         /// watch at `m`, which it passes as a directory, and not by one on `x.txt`.
         #[test]
         fn a_file_holder_is_read_as_a_file_and_a_hop_as_a_directory() {
-            let scan = SubtreeScan::builder().pattern(glob("*.rs")).build();
+            let scan = SubtreeScan { include: globs(["*.rs"]), ..SubtreeScan::default() };
             let rust = WatchRequest { scan, ..anchor_request("rust", "/p") };
             let files = ["/p/x.txt", "/p/x.rs", "/p/m/x.txt"];
             let [txt, rs, m_txt] = files.map(|file| request(file, file, ClassSet::CONTENT));

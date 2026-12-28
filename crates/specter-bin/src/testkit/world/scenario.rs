@@ -187,7 +187,7 @@ impl Watch {
             settle: 1000,
             max_settle: 8000,
             scope: EffectScope::SubtreeRoot,
-            scan: SubtreeScan::builder().build(),
+            scan: SubtreeScan::default(),
             attached: None,
             detached: None,
         }

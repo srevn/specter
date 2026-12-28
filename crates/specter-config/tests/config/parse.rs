@@ -2,10 +2,8 @@
 
 use super::{load, lowered};
 use specter_config::{Config, LogConfig, LogLevel};
-use specter_core::testkit::exec;
-use specter_core::{
-    Action, ClassSet, EffectScope, ExecAction, GlobPattern, MultiStage, SubtreeScan,
-};
+use specter_core::testkit::{exec, globs};
+use specter_core::{Action, ClassSet, EffectScope, ExecAction, MultiStage, SubtreeScan};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
@@ -28,14 +26,14 @@ fn full_fixture_round_trips_every_field() {
     assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(500));
     assert_eq!(request.parameters.settle.max_settle, Duration::from_secs(30));
-    let glob = |source| GlobPattern::compile(source).expect("fixture glob compiles");
     assert_eq!(
         request.scan,
-        SubtreeScan::builder()
-            .pattern(glob("**/*.{c,h,rs}"))
-            .excludes([glob("target/**"), glob("**/node_modules/**")])
-            .max_depth(NonZeroU32::new(5))
-            .build()
+        SubtreeScan {
+            include: globs(["**/*.{c,h}", "**/*.rs"]),
+            exclude: globs(["target/**", "**/node_modules/**"]),
+            hidden: false,
+            max_depth: NonZeroU32::new(5),
+        }
     );
     assert_eq!(request.events, ClassSet::STRUCTURE | ClassSet::CONTENT);
     let make = ExecAction {
@@ -74,7 +72,7 @@ fn unicode_name_preserved_byte_equal() {
 fn all_defaults_fixture_applies_documented_defaults() {
     let config = load("all-defaults.toml");
     let request = &config.blocks()["minimal"].request;
-    assert_eq!(request.scan, SubtreeScan::builder().build());
+    assert_eq!(request.scan, SubtreeScan::default());
     assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
     assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
     assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));

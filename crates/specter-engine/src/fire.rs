@@ -84,8 +84,7 @@ fn emit(
     reason: &StableReason, correlations: &mut MonotonicCounter<CorrelationId>, step: &mut Step,
 ) -> Option<Run> {
     // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
-    let exclude =
-        watch.seat.scan_config.subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
+    let exclude = watch.seat.scan_config.subtree().map_or_default(|scan| Arc::clone(&scan.exclude));
     let diff = LazyCell::new(|| Arc::new(watch.state.net_diff()));
     // Each Effect takes the next correlation, in its run's order, so the run's nth is `first` plus n.
     let first = correlations.upcoming();

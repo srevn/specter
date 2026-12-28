@@ -49,9 +49,7 @@ pub use prober::{
 pub use request::{
     EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
-pub use scan::{
-    Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan, SubtreeScanBuilder,
-};
+pub use scan::{Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan};
 pub use sink::SendError;
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,

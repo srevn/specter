@@ -22,7 +22,7 @@ actions = [{ exec = ["logger", "-t", "specter", "${specter.watch}: ${specter.pat
 # max_settle = "1h"                           # or 4 × settle if longer; runs even if changes go on
 # scope      = "subtree-root"                 # | "per-stable-file"
 # events     = ["structure", "content"]       # default depends on scope
-# pattern    = "**/*.{c,h,rs}"                # example; default: every file
+# include    = ["**/*.{c,h,rs}"]              # example; default: every file
 # exclude    = ["target/**", "node_modules/**"]  # example; default: []
 # hidden     = false
 # recursive  = true                           # false lists one level, as max_depth = 1

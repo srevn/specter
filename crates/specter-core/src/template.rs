@@ -99,7 +99,7 @@ pub enum Placeholder {
     Modified,
     RenamedFrom,
     RenamedTo,
-    /// One argv slot per pattern of the Effect's `exclude`.
+    /// One argv slot per glob of the Effect's `exclude`.
     Excluded,
 }
 

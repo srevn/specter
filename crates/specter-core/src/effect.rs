@@ -16,6 +16,7 @@ use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ pub struct Effect {
     pub anchor_path: Arc<Path>,
     pub anchor_kind: ResourceKind,
     /// The globs its watch's scan excludes: `${specter.excluded}` lists their sources.
-    pub exclude: Arc<[GlobPattern]>,
+    pub exclude: Arc<BTreeSet<GlobPattern>>,
     pub target: EffectTarget,
 }
 

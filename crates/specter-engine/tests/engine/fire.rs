@@ -3,12 +3,12 @@
 //! it left; one that concludes on its baseline runs nothing.
 
 use super::{chains, detached, path, reads_whole, said, unreadable};
-use specter_core::testkit::{exec_actions, line};
+use specter_core::testkit::{exec_actions, globs, line};
 use specter_core::{
     ClassSet, Departure, DetachReason, Diagnostic, DiagnosticTag, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, EntryPath, Failures, FsEvent, GlobPattern, Line, LookOutcome,
-    ProbeFailure, ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount,
-    StateAccount, StateLabel, SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
+    EffectScope, EffectTarget, EntryPath, Failures, FsEvent, Line, LookOutcome, ProbeFailure,
+    ProbeOutcome, ProbeRead, Rename, ResourceKind, Sample, ScopeAccount, StateAccount, StateLabel,
+    SubtreeScan, Termination, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -93,8 +93,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
 #[test]
 fn a_run_carries_its_watch_its_actions_and_its_anchor() {
     let mut harness = Harness::new(["/src/"]);
-    let left_out = GlobPattern::compile("*.o").expect("a glob");
-    let scan = SubtreeScan::builder().exclude(left_out.clone()).build();
+    let scan = SubtreeScan { exclude: globs(["*.o"]), ..SubtreeScan::default() };
     harness.attach(WatchRequest { scan, ..request("test", "/src") });
     harness.read("test");
     harness.edit(|disk| disk.create("/src/a.rs"));
@@ -110,7 +109,7 @@ fn a_run_carries_its_watch_its_actions_and_its_anchor() {
     assert!(!effect.forced, "its window closed short of its deadline");
     assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);
     assert_eq!((&*effect.anchor_path, effect.anchor_kind), (Path::new("/src"), ResourceKind::Dir));
-    assert_eq!(effect.exclude[..], [left_out], "what its scan leaves out");
+    assert_eq!(effect.exclude, globs(["*.o"]), "what its scan leaves out");
     assert!(effect.diff().is_none(), "its actions name no diff");
 }
 

@@ -9,8 +9,8 @@ use specter_core::{
     MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchName, WatchParameters,
     WatchRequest, WatchTarget,
 };
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -326,24 +326,32 @@ fn validate_argument(argument: Value<'_>) -> Result<ArgTemplate, Refusal> {
 
 /// What a watch reads below its anchor, whatever its path's kind.
 fn validate_scan(block: &mut Table<'_>) -> Result<SubtreeScan, Refusal> {
-    let pattern = block.read("pattern", validate_glob);
-    let exclude = block.read("exclude", validate_globs);
+    let include = block.read("include", |include| {
+        let globs = validate_globs(include, "an include")?;
+        // Taken, it would read as one left out, and take every file.
+        if globs.is_empty() {
+            return include.refuse("must hold one glob at least: leave it out for every file");
+        }
+        Ok(globs)
+    });
+    let exclude = block.read("exclude", |exclude| validate_globs(exclude, "an exclude"));
     let hidden = block.read("hidden", validate_flag);
     let max_depth = validate_depth(block);
 
-    let mut scan = SubtreeScan::builder()
-        .excludes(exclude?.unwrap_or_default())
-        .hidden(hidden?.unwrap_or_default())
-        .max_depth(max_depth?);
-    if let Some(pattern) = pattern? {
-        scan = scan.pattern(pattern);
-    }
-    Ok(scan.build())
+    Ok(SubtreeScan {
+        include: include?.unwrap_or_default(),
+        exclude: exclude?.unwrap_or_default(),
+        hidden: hidden?.unwrap_or_default(),
+        max_depth: max_depth?,
+    })
 }
 
-fn validate_globs(globs: Value<'_>) -> Result<Vec<GlobPattern>, Refusal> {
-    match globs.read_items("an exclude", validate_glob)? {
-        Some(globs) => Ok(globs),
+/// The globs a list writes, each of them called `name`.
+fn validate_globs(
+    globs: Value<'_>, name: &'static str,
+) -> Result<Arc<BTreeSet<GlobPattern>>, Refusal> {
+    match globs.read_items(name, validate_glob)? {
+        Some(globs) => Ok(Arc::new(globs.into_iter().collect())),
         None => globs.refuse("must be a list of globs"),
     }
 }
@@ -403,7 +411,7 @@ fn validate_events(events: Value<'_>) -> Result<ClassSet, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::{Config, LogConfig, LogLevel, WatchTarget};
-    use specter_core::testkit::exec;
+    use specter_core::testkit::{exec, globs};
     use specter_core::{
         Action, AttachPath, ClassSet, EffectScope, ExecAction, GlobPattern, PatternSpec,
         SubtreeScan, WatchRequest,
@@ -442,7 +450,7 @@ mod tests {
         assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
-        assert_eq!(request.scan, SubtreeScan::builder().build());
+        assert_eq!(request.scan, SubtreeScan::default());
         let echo = ExecAction { timeout: Duration::from_hours(4), ..exec(["echo"]) };
         assert_eq!(request.parameters.spawn.actions[..], [Action::Exec(echo)]);
     }
@@ -550,7 +558,10 @@ mod tests {
     #[test]
     fn recursive_false_lowers_as_max_depth_one() {
         let one_level = lowered(&minimal_toml("max_depth = 1\n"));
-        assert_eq!(one_level.scan, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
+        assert_eq!(
+            one_level.scan,
+            SubtreeScan { max_depth: NonZeroU32::new(1), ..SubtreeScan::default() }
+        );
         assert_eq!(lowered(&minimal_toml("recursive = false\n")), one_level);
         assert_eq!(lowered(&minimal_toml("recursive = false\nmax_depth = 1\n")), one_level);
     }
@@ -558,22 +569,23 @@ mod tests {
     #[test]
     fn a_max_depth_is_read_in_the_radix_it_is_written_in() {
         let request = lowered(&minimal_toml("max_depth = 0x10\n"));
-        assert_eq!(request.scan, SubtreeScan::builder().max_depth(NonZeroU32::new(16)).build());
+        assert_eq!(
+            request.scan,
+            SubtreeScan { max_depth: NonZeroU32::new(16), ..SubtreeScan::default() }
+        );
     }
 
+    /// A list of globs says which, and neither in what order nor how often: written so, two blocks
+    /// lower to one request, and an edit between them moves no watch.
     #[test]
-    fn brace_expansion_pattern_compiles() {
-        let request = lowered(&minimal_toml("pattern = \"**/*.{c,h,rs}\"\n"));
-        let pattern = GlobPattern::compile("**/*.{c,h,rs}").expect("valid glob");
-        assert_eq!(request.scan, SubtreeScan::builder().pattern(pattern).build());
-    }
-
-    #[test]
-    fn excludes_sorted_by_source_after_validate() {
-        let request = lowered(&minimal_toml("exclude = [\"z/**\", \"a/**\", \"m/**\"]\n"));
-        let sources: Vec<&str> =
-            request.scan.exclude_globs().iter().map(GlobPattern::source).collect();
-        assert_eq!(sources, vec!["a/**", "m/**", "z/**"]);
+    fn a_list_of_globs_lowers_alike_in_any_order_and_however_often_one_is_written() {
+        let toml = r#"include = ["*.c", "*.h"]
+                      exclude = ["a/**", "z/**"]"#;
+        let request = lowered(&minimal_toml(toml));
+        let toml = r#"include = ["*.h", "*.c", "*.h"]
+                      exclude = ["z/**", "a/**", "z/**"]"#;
+        assert_eq!(lowered(&minimal_toml(toml)), request);
+        assert!(request.scan.exclude.iter().map(GlobPattern::source).eq(["a/**", "z/**"]));
     }
 
     #[test]
@@ -621,7 +633,7 @@ mod tests {
         assert_eq!(request.parameters.spawn.scope, EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
-        assert_eq!(request.scan, SubtreeScan::builder().build());
+        assert_eq!(request.scan, SubtreeScan::default());
     }
 
     // ---- Auto-detect dispatch ----
@@ -711,7 +723,7 @@ mod tests {
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
-        assert_eq!(request.scan, SubtreeScan::builder().build());
+        assert_eq!(request.scan, SubtreeScan::default());
     }
 
     /// The full lowering grid: a dynamic block's request is addressed to its parsed pattern and
@@ -723,7 +735,7 @@ mod tests {
                     settle = \"300ms\"\nmax_settle = \"1200ms\"\n\
                     scope = \"per-stable-file\"\n\
                     events = [\"content\"]\n\
-                    pattern = \"*.log\"\n\
+                    include = [\"*.log\"]\nexclude = [\"*.gz\"]\n\
                     recursive = false\nhidden = true\n";
         let request = lowered(toml);
 
@@ -737,27 +749,12 @@ mod tests {
         assert_eq!(request.events, ClassSet::CONTENT);
         assert_eq!(
             request.scan,
-            SubtreeScan::builder()
-                .hidden(true)
-                .pattern(GlobPattern::compile("*.log").expect("valid glob"))
-                .max_depth(NonZeroU32::new(1))
-                .build()
-        );
-    }
-
-    /// Dynamic watches accept `pattern` (an include filter) and `exclude` (an exclude list) the same
-    /// way static watches do — they're orthogonal to the path-pattern dispatch and scope the *minted*
-    /// watches.
-    #[test]
-    fn dynamic_watch_carries_scan_pattern_and_excludes() {
-        let toml = "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\n\
-                    actions = [{ exec = [\"echo\"] }]\n\
-                    pattern = \"*.log\"\n\
-                    exclude = [\"*.gz\"]\n";
-        let glob = |source| GlobPattern::compile(source).expect("valid glob");
-        assert_eq!(
-            lowered(toml).scan,
-            SubtreeScan::builder().pattern(glob("*.log")).exclude(glob("*.gz")).build()
+            SubtreeScan {
+                include: globs(["*.log"]),
+                exclude: globs(["*.gz"]),
+                hidden: true,
+                max_depth: NonZeroU32::new(1),
+            }
         );
     }
 

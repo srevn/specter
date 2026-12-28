@@ -499,7 +499,7 @@ mod tests {
     /// the scan and mask it stamps.
     #[test]
     fn sits_as_discriminates_every_axis() {
-        let hidden = || SubtreeScan::builder().hidden(true).build();
+        let hidden = || SubtreeScan { hidden: true, ..SubtreeScan::default() };
         let declared = WatchRequest {
             events: ClassSet::CONTENT | ClassSet::METADATA,
             ..anchor_request("w", "/w")

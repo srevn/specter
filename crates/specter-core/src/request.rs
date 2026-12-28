@@ -158,7 +158,7 @@ mod tests {
         WatchRequest {
             name: watch_name(name),
             target: WatchTarget::Path(AttachPath::parse("/a").expect("absolute")),
-            scan: SubtreeScan::builder().build(),
+            scan: SubtreeScan::default(),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
             parameters: WatchParameters {
                 settle: SettleSpec { settle, max_settle: Duration::from_hours(1) },

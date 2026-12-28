@@ -146,7 +146,12 @@ fn a_blocks_other_keys_are_refused_each_for_its_value() {
         ("scope = 3", "scope must be `subtree-root` or `per-stable-file`"),
         ("events = []", &*format!("events {EVENTS}")),
         (r#"events = "content""#, &*format!("events `content` {EVENTS}")),
-        (r#"pattern = "[bad""#, "pattern `[bad` is no glob: unclosed character class; missing ']'"),
+        (
+            r#"include = ["[bad"]"#,
+            "an include `[bad` is no glob: unclosed character class; missing ']'",
+        ),
+        ("include = []", "include must hold one glob at least: leave it out for every file"),
+        (r#"include = "*.c""#, "include `*.c` must be a list of globs"),
         (r#"exclude = "target""#, "exclude `target` must be a list of globs"),
     ] {
         assert_refused(&block(&format!("{key} #<")), &[why]);
@@ -216,9 +221,9 @@ fn a_blocks_other_keys_are_refused_each_for_its_value() {
         ),
         // A text of several lines is known by its line alone.
         (
-            r#"pattern = """ #<
-               [bad""""#,
-            &["pattern is no glob: unclosed character class; missing ']'"],
+            r#"include = [""" #<
+               [bad"""]"#,
+            &["an include is no glob: unclosed character class; missing ']'"],
         ),
     ] {
         assert_refused(&block(keys), whys);
@@ -503,7 +508,7 @@ fn a_key_unknown_and_a_key_left_out_are_told_what_the_table_takes() {
             block("setle = \"1s\" #<") + "[[watch]] #<<<",
             &[
                 "unknown key `setle`: a `[[watch]]` takes `name`, `path`, `settle`, `max_settle`, \
-                 `actions`, `enabled`, `scope`, `events`, `pattern`, `exclude`, `hidden`, \
+                 `actions`, `enabled`, `scope`, `events`, `include`, `exclude`, `hidden`, \
                  `recursive`, `max_depth`",
                 "a `[[watch]]` must set `name`",
                 "a `[[watch]]` must set `path`",
@@ -568,7 +573,7 @@ settle = "1s"
 max_settle = "1h"
 scope = "subtree-root"
 events = ["content"]
-pattern = "*.c"
+include = ["*.c"]
 exclude = ["x"]
 hidden = true
 recursive = true

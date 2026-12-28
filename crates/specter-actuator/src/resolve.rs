@@ -364,8 +364,8 @@ fn has_multivalue(arg: &ArgTemplate) -> bool {
     arg.parts().iter().any(ArgPart::is_multivalue)
 }
 
-/// Walk a multi-value placeholder's source list, yielding each value as `&str` via `emit`: each
-/// pattern of `effect.exclude` (Excluded), or each entry of the Effect's diff (the five diff-derived
+/// Walk a multi-value placeholder's source list, yielding each value as `&str` via `emit`: each glob
+/// of `effect.exclude` (Excluded), or each entry of the Effect's diff (the five diff-derived
 /// variants) as its command is told it under `base` ([`render_relative`]). An Effect without a diff
 /// lists nothing from it. A value is borrowed in place but for an entry below a watched file.
 ///
@@ -573,10 +573,10 @@ mod tests {
     use crate::env::EnvSnapshot;
     use crate::spawner::StageSpec;
     use smallvec::smallvec;
-    use specter_core::testkit::{effect, entry_path, exec_actions, watch_name};
+    use specter_core::testkit::{effect, entry_path, exec_actions, globs, watch_name};
     use specter_core::{
         Action, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryRef,
-        ExecAction, FsIdentity, GlobPattern, Rename, ResourceKind,
+        ExecAction, FsIdentity, Rename, ResourceKind,
     };
     use std::borrow::Cow;
     use std::path::Path;
@@ -715,8 +715,8 @@ mod tests {
     // ---------- ${specter.excluded} / SPECTER_EXCLUDED ----------
 
     #[test]
-    fn resolve_excluded_one_arg_per_pattern() {
-        // `--exclude=${specter.excluded}` tiles the literal prefix per pattern, mirroring the
+    fn resolve_excluded_one_arg_per_glob() {
+        // `--exclude=${specter.excluded}` tiles the literal prefix per glob, mirroring the
         // diff-derived multi-value behaviour.
         let mut effect = make_effect(
             "rsync",
@@ -728,16 +728,14 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        effect.exclude = ["*.tmp", "cache/**", "**/.git/**"]
-            .map(|source| GlobPattern::compile(source).expect("a glob"))
-            .into();
+        effect.exclude = globs(["**/.git/**", "*.tmp", "cache/**"]);
         assert_eq!(
             argv(&resolve(&effect)),
             vec![
                 "rsync".to_string(),
+                "--exclude=**/.git/**".to_string(),
                 "--exclude=*.tmp".to_string(),
                 "--exclude=cache/**".to_string(),
-                "--exclude=**/.git/**".to_string(),
                 "/src/".to_string(),
             ]
         );
@@ -767,8 +765,8 @@ mod tests {
 
     #[test]
     fn env_exclude_newline_separated() {
-        // Newline-separated source strings, no trailing newline. Survives any pattern content
-        // (commas, spaces, apostrophes) that's legal in glob source strings.
+        // Newline-separated source strings, no trailing newline. Survives any content (commas,
+        // spaces, apostrophes) that's legal in glob source strings.
         let mut effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
@@ -779,13 +777,11 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        effect.exclude = ["*.tmp", "cache/**", "**/.git/**"]
-            .map(|source| GlobPattern::compile(source).expect("a glob"))
-            .into();
+        effect.exclude = globs(["**/.git/**", "*.tmp", "cache/**"]);
         let env = resolve(&effect).env;
         assert_eq!(
             env.iter().find(|e| e.key == "SPECTER_EXCLUDED").unwrap().value,
-            "*.tmp\ncache/**\n**/.git/**",
+            "**/.git/**\n*.tmp\ncache/**",
             "no trailing newline; entries joined by single \\n",
         );
     }

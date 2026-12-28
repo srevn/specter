@@ -33,7 +33,7 @@ the entire surrounding slot.
 | `${specter.modified}`      | Entries whose size or modification time moved              |
 | `${specter.renamed_from}`  | Source side of each rename                                 |
 | `${specter.renamed_to}`    | Target side of each rename                                 |
-| `${specter.excluded}`      | The watch's `exclude` patterns                             |
+| `${specter.excluded}`      | The watch's `exclude` globs                                |
 
 The five change lists say what changed since the watch's last successful
 run — before its first, since the tree it found when it attached; an
@@ -48,7 +48,7 @@ the watch is per-file; otherwise each is empty, in argv and environment
 alike. A script that reads the lists from its environment names one of
 them in its command.
 
-Example — `rsync` with one `--exclude=` per pattern:
+Example — `rsync` with one `--exclude=` per glob:
 
 ```toml
 actions = [{ exec = ["rsync", "-av", "--exclude=${specter.excluded}", "${specter.anchor}/", "/backup/"] }]
