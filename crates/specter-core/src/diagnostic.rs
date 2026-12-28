@@ -20,11 +20,12 @@ use std::sync::Arc;
 pub enum ClaimKind {
     /// On its anchor.
     Anchor,
-    /// On the directory of its path it stands on, above its anchor.
+    /// On the directory of its path it stands on, above its anchor: the one a line of its wait says
+    /// as `under`.
     Prefix,
 }
 
-crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
+crate::words!(ClaimKind { Anchor: "anchor", Prefix: "under" });
 
 /// Why a watch was detached from the engine, as [`Diagnostic::WatchDetached`] says it, so an operator
 /// tells the lifecycle paths apart without inferring the trigger from the lines around it.
@@ -265,16 +266,17 @@ pub enum Diagnostic {
     /// since its read, another object under its name, or nothing there — and names it for the watch's
     /// next read: a bind's finding, not an event.
     BoundNotAsRead { path: LossyPath },
-    /// A watch without its anchor could not look at the next name of its path below `prefix`, as
-    /// `failure` says, and rests there: the [`Self::WatchParked`] after it says what resumes it.
-    PendingPathLookFailed { prefix: LossyPath, failure: ProbeFailure },
-    /// A watch without its anchor came to rest at `prefix`: `segment`, the next name of its path,
-    /// is not there, or holds what the path cannot run through.
-    PendingPathAwaitingSegment { prefix: LossyPath, segment: CompactString },
-    /// A watch without its anchor came to rest at `prefix`: its anchor's own name, `segment`, holds
-    /// what no watch is put on, which `kind` names. A regular file or a directory that takes the
-    /// name is the anchor's appearance.
-    PendingPathUnwatchable { prefix: LossyPath, segment: CompactString, kind: UnwatchableKind },
+    /// A watch without its anchor could not look at the next name of its path in the directory
+    /// `under`, as `failure` says, and rests there: the [`Self::WatchParked`] after it says what
+    /// resumes it.
+    PendingPathLookFailed { under: LossyPath, failure: ProbeFailure },
+    /// A watch without its anchor came to rest in the directory `under`: `awaits`, the next name of
+    /// its path, is not there, or holds what the path cannot run through.
+    PendingPathAwaitingSegment { under: LossyPath, awaits: CompactString },
+    /// A watch without its anchor came to rest in the directory `under`: its anchor's own name,
+    /// `awaits`, holds what no watch is put on, which `kind` names. A regular file or a directory
+    /// that takes the name is the anchor's appearance.
+    PendingPathUnwatchable { under: LossyPath, awaits: CompactString, kind: UnwatchableKind },
     /// A watch that waited holds its anchor: `prior` is the word it read while it waited, `pending`
     /// or `parked`, and `witness` what it had seen of its path. A watch that found its anchor before
     /// it came to rest says nothing: its [`Self::WatchAttached`] or [`Self::WatchFired`] is its line.
@@ -284,14 +286,14 @@ pub enum Diagnostic {
     /// their [`Self::RunFailed`] is the line right before this one.
     WatchReaped,
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
-    /// of the directory it would wait in, or of its anchor's watch or read. `prefix` is the directory
+    /// of the directory it would wait in, or of its anchor's watch or read. `under` is the directory
     /// it stands on, where a change resumes it; with none, an overflow or its anchor bound anew for
     /// another watch does. A look an operator asks for resumes either, once nothing refuses it.
     /// `refusal` is there where it rests on a refused kernel watch, whose own line
     /// ([`Self::KernelWatchRefused`]) may have been said long before; a failed lookup and a denied
     /// read are each said by the line before this one.
     WatchParked {
-        prefix: Option<LossyPath>,
+        under: Option<LossyPath>,
         #[serde(flatten)]
         refusal: Option<WatchRefusal>,
     },

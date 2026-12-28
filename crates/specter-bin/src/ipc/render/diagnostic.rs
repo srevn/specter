@@ -142,17 +142,17 @@ fn write_fields(
             field(out, styler, "path", path)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
-        Diagnostic::PendingPathLookFailed { prefix, failure } => {
-            field(out, styler, "prefix", prefix)?;
+        Diagnostic::PendingPathLookFailed { under, failure } => {
+            field(out, styler, "under", under)?;
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::PendingPathAwaitingSegment { prefix, segment } => {
-            field(out, styler, "prefix", prefix)?;
-            field(out, styler, "segment", segment)
+        Diagnostic::PendingPathAwaitingSegment { under, awaits } => {
+            field(out, styler, "under", under)?;
+            field(out, styler, "awaits", awaits)
         }
-        Diagnostic::PendingPathUnwatchable { prefix, segment, kind } => {
-            field(out, styler, "prefix", prefix)?;
-            field(out, styler, "segment", segment)?;
+        Diagnostic::PendingPathUnwatchable { under, awaits, kind } => {
+            field(out, styler, "under", under)?;
+            field(out, styler, "awaits", awaits)?;
             field(out, styler, "kind", kind)
         }
         Diagnostic::PendingPathMaterialized { prior, witness } => {
@@ -160,8 +160,8 @@ fn write_fields(
             field(out, styler, "witness", witness)
         }
         Diagnostic::AbsorbArmed { mode } => field(out, styler, "mode", mode),
-        Diagnostic::WatchParked { prefix, refusal } => {
-            optional_field(out, styler, "prefix", prefix.as_ref())?;
+        Diagnostic::WatchParked { under, refusal } => {
+            optional_field(out, styler, "under", under.as_ref())?;
             let Some(WatchRefusal { path, failure }) = refusal else {
                 return Ok(());
             };

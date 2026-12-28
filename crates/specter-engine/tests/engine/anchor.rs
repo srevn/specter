@@ -421,10 +421,8 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     harness.read("del-then-write");
 
     let lost = harness.edit(|disk| disk.remove("/watch/app.log"));
-    let waits = Diagnostic::PendingPathAwaitingSegment {
-        prefix: path("/watch"),
-        segment: "app.log".into(),
-    };
+    let waits =
+        Diagnostic::PendingPathAwaitingSegment { under: path("/watch"), awaits: "app.log".into() };
     assert!(
         lost.lines.contains(&line("del-then-write", waits)),
         "a loss's look that finds nothing says it waits: {:?}",

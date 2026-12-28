@@ -7,9 +7,9 @@
 use super::{lifted, path, request, said};
 use specter_core::testkit::line;
 use specter_core::{
-    ClassSet, Diagnostic, DiagnosticTag, EffectOutcome, EntryKind, LookOutcome, PathWitness,
-    ProbeFailure, ProbeOutcome, StateAccount, StateLabel, UnwatchableKind, WatchOutcome,
-    WindowAccount, WindowOrigin, WindowTrigger,
+    ClassSet, Diagnostic, EffectOutcome, EntryKind, LookOutcome, PathWitness, ProbeFailure,
+    ProbeOutcome, StateAccount, StateLabel, UnwatchableKind, WatchOutcome, WindowAccount,
+    WindowOrigin, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, ReactionAccount};
@@ -128,10 +128,10 @@ fn a_refused_lookup_parks_and_is_said_once() {
 
     let attached = harness.attach(request("watch", "/var/private/x", NO_EVENTS));
 
-    let prefix = path("/var/private");
+    let under = path("/var/private");
     let lines = [
-        Diagnostic::PendingPathLookFailed { prefix: prefix.clone(), failure: denied },
-        Diagnostic::WatchParked { prefix: Some(prefix), refusal: None },
+        Diagnostic::PendingPathLookFailed { under: under.clone(), failure: denied },
+        Diagnostic::WatchParked { under: Some(under), refusal: None },
     ]
     .map(|said| line("watch", said));
     assert!(attached.lines.ends_with(&lines), "{:?}", attached.lines);
@@ -256,16 +256,9 @@ fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
 
         let found = harness.attach(request("guard", "/foo/bar", NO_EVENTS));
 
-        let [Diagnostic::PendingPathUnwatchable { segment, kind: named, .. }] = found
-            .lines
-            .iter()
-            .map(|line| &line.diagnostic)
-            .filter(|diagnostic| diagnostic.tag() != DiagnosticTag::WatchAttached)
-            .collect::<Vec<_>>()[..]
-        else {
-            panic!("{kind:?}: its line alone: {:?}", found.lines)
-        };
-        assert_eq!((segment.as_str(), *named), ("bar", kind));
+        let waits =
+            Diagnostic::PendingPathUnwatchable { under: path("/foo"), awaits: "bar".into(), kind };
+        assert_eq!(found.lines[1..], [line("guard", waits)], "alone, past its attach's");
         let held = StateAccount::Pending {
             awaits: "bar".into(),
             under: path("/foo"),

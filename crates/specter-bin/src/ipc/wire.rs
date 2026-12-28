@@ -500,10 +500,7 @@ mod tests {
             [(PathWitness::Unobserved, "unobserved"), (PathWitness::Appeared, "appeared")],
             PathWitness::ALL,
         );
-        assert_words(
-            [(ClaimKind::Anchor, "anchor"), (ClaimKind::Prefix, "prefix")],
-            ClaimKind::ALL,
-        );
+        assert_words([(ClaimKind::Anchor, "anchor"), (ClaimKind::Prefix, "under")], ClaimKind::ALL);
         assert_words(
             [
                 (DetachReason::Removed, "removed"),

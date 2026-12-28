@@ -488,33 +488,26 @@ impl PendingPath {
         if !self.wait_on(finding) {
             return;
         }
-        let prefix = match prefix.dir().map(|dir| turn.path_of(dir)) {
+        let under = match prefix.dir().map(|dir| turn.path_of(dir)) {
             Some(Some(path)) => Some(LossyPath::from(path)),
             // No line, rather than one that says it stands on none.
             Some(None) => return,
             None => None,
         };
-        match (finding, prefix, turn.tree().name(finding.resource())) {
-            (PathFinding::Absent(_), Some(prefix), Some(segment)) => {
-                turn.say(Diagnostic::PendingPathAwaitingSegment {
-                    prefix,
-                    segment: segment.into(),
-                });
+        match (finding, under, turn.tree().name(finding.resource())) {
+            (PathFinding::Absent(_), Some(under), Some(awaits)) => {
+                turn.say(Diagnostic::PendingPathAwaitingSegment { under, awaits: awaits.into() });
             }
-            (PathFinding::Unwatchable(_, kind), Some(prefix), Some(segment)) => {
-                turn.say(Diagnostic::PendingPathUnwatchable {
-                    prefix,
-                    segment: segment.into(),
-                    kind,
-                });
+            (PathFinding::Unwatchable(_, kind), Some(under), Some(awaits)) => {
+                turn.say(Diagnostic::PendingPathUnwatchable { under, awaits: awaits.into(), kind });
             }
-            (PathFinding::Failed(_, failure), Some(prefix), Some(_)) => {
-                turn.say(Diagnostic::PendingPathLookFailed { prefix: prefix.clone(), failure });
-                turn.say(Diagnostic::WatchParked { prefix: Some(prefix), refusal: None });
+            (PathFinding::Failed(_, failure), Some(under), Some(_)) => {
+                turn.say(Diagnostic::PendingPathLookFailed { under: under.clone(), failure });
+                turn.say(Diagnostic::WatchParked { under: Some(under), refusal: None });
             }
             // The slot's own line may be long past, so the park says the refusal, as the Tree holds
             // it: a copy in the watch's rest would go stale at another watch's ask.
-            (PathFinding::Refused(slot), prefix, _) => {
+            (PathFinding::Refused(slot), under, _) => {
                 let refusal = turn
                     .path_of(slot)
                     .zip(turn.tree().refusal(slot))
@@ -524,11 +517,11 @@ impl PendingPath {
                     "wait: {slot:?} refused nothing (watch = {:?})",
                     turn.id(),
                 );
-                turn.say(Diagnostic::WatchParked { prefix, refusal });
+                turn.say(Diagnostic::WatchParked { under, refusal });
             }
             // The line before said the denial.
-            (PathFinding::Denied(_), prefix, _) => {
-                turn.say(Diagnostic::WatchParked { prefix, refusal: None });
+            (PathFinding::Denied(_), under, _) => {
+                turn.say(Diagnostic::WatchParked { under, refusal: None });
             }
             (_, _, None) => {
                 debug_assert!(false, "wait: its finding's slot is gone (watch = {:?})", turn.id());

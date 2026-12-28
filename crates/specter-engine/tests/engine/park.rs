@@ -173,13 +173,13 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
 fn a_kernel_watch_refused_after_a_denied_read_is_said() {
     let mut harness = Harness::new(["/var/log/"]);
     harness.attach(request("P", "/var/log"));
-    let (prefix, denial) = (Some(path("/var")), ProbeFailure::Denied { errno: 13 });
+    let (under, denial) = (Some(path("/var")), ProbeFailure::Denied { errno: 13 });
 
     let denied = harness.answer("P", ProbeOutcome::Failed(denial));
 
     let lines = [
         line("P", Diagnostic::ProbeFailed { failure: denial }),
-        line("P", Diagnostic::WatchParked { prefix: prefix.clone(), refusal: None }),
+        line("P", Diagnostic::WatchParked { under: under.clone(), refusal: None }),
     ];
     assert_eq!(denied.lines[..], lines);
     let failure = WatchFailure::Unwatchable { errno: 13 };
@@ -195,7 +195,7 @@ fn a_kernel_watch_refused_after_a_denied_read_is_said() {
             watch: None,
             diagnostic: Diagnostic::KernelWatchRefused { path: path("/var/log"), failure },
         },
-        line("P", Diagnostic::WatchParked { prefix, refusal: Some(refusal) }),
+        line("P", Diagnostic::WatchParked { under, refusal: Some(refusal) }),
     ];
     assert_eq!(beside.lines[..], lines);
     let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };

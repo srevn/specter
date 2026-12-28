@@ -316,44 +316,44 @@ pub fn diagnostic_lines() -> Vec<(Line, Value, &'static str)> {
             line(
                 "watch@/srv/a",
                 Diagnostic::PendingPathLookFailed {
-                    prefix: path(b"/srv/a\xe9"),
+                    under: path(b"/srv/a\xe9"),
                     failure: ProbeFailure::Denied { errno: 13 },
                 },
             ),
             json!({
                 "diag": "pending_path_look_failed", "level": "warn", "watch": "watch@/srv/a",
-                "prefix": "/srv/a\u{fffd}", "failure": {"kind": "denied", "errno": 13},
+                "under": "/srv/a\u{fffd}", "failure": {"kind": "denied", "errno": 13},
             }),
-            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  failure=denied(errno=13)",
+            "watch=watch@/srv/a  under=/srv/a\u{fffd}  failure=denied(errno=13)",
         ),
         (
             line(
                 "watch@/srv/a",
                 Diagnostic::PendingPathAwaitingSegment {
-                    prefix: path(b"/srv/a\xe9"),
-                    segment: "app.log".into(),
+                    under: path(b"/srv/a\xe9"),
+                    awaits: "app.log".into(),
                 },
             ),
             json!({
                 "diag": "pending_path_awaiting_segment", "level": "debug", "watch": "watch@/srv/a",
-                "prefix": "/srv/a\u{fffd}", "segment": "app.log",
+                "under": "/srv/a\u{fffd}", "awaits": "app.log",
             }),
-            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  segment=app.log",
+            "watch=watch@/srv/a  under=/srv/a\u{fffd}  awaits=app.log",
         ),
         (
             line(
                 "watch@/srv/a",
                 Diagnostic::PendingPathUnwatchable {
-                    prefix: path(b"/srv/a\xe9"),
-                    segment: "app.fifo".into(),
+                    under: path(b"/srv/a\xe9"),
+                    awaits: "app.fifo".into(),
                     kind: UnwatchableKind::Special,
                 },
             ),
             json!({
                 "diag": "pending_path_unwatchable", "level": "warn", "watch": "watch@/srv/a",
-                "prefix": "/srv/a\u{fffd}", "segment": "app.fifo", "kind": "special",
+                "under": "/srv/a\u{fffd}", "awaits": "app.fifo", "kind": "special",
             }),
-            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  segment=app.fifo  kind=special",
+            "watch=watch@/srv/a  under=/srv/a\u{fffd}  awaits=app.fifo  kind=special",
         ),
         (
             line(
@@ -378,7 +378,7 @@ pub fn diagnostic_lines() -> Vec<(Line, Value, &'static str)> {
             line(
                 "watch@/srv/a",
                 Diagnostic::WatchParked {
-                    prefix: Some(path(b"/srv/a\xe9")),
+                    under: Some(path(b"/srv/a\xe9")),
                     refusal: Some(WatchRefusal {
                         path: path(b"/srv/a/private\xe9"),
                         failure: WatchFailure::Unwatchable { errno: 13 },
@@ -387,28 +387,28 @@ pub fn diagnostic_lines() -> Vec<(Line, Value, &'static str)> {
             ),
             json!({
                 "diag": "watch_parked", "level": "warn", "watch": "watch@/srv/a",
-                "prefix": "/srv/a\u{fffd}", "path": "/srv/a/private\u{fffd}",
+                "under": "/srv/a\u{fffd}", "path": "/srv/a/private\u{fffd}",
                 "failure": {"kind": "unwatchable", "errno": 13},
             }),
-            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  path=/srv/a/private\u{fffd}  \
+            "watch=watch@/srv/a  under=/srv/a\u{fffd}  path=/srv/a/private\u{fffd}  \
              failure=unwatchable(errno=13)",
         ),
         (
             line(
                 "watch@/srv/a",
-                Diagnostic::WatchParked { prefix: Some(path(b"/srv/a\xe9")), refusal: None },
+                Diagnostic::WatchParked { under: Some(path(b"/srv/a\xe9")), refusal: None },
             ),
             json!({
                 "diag": "watch_parked", "level": "warn", "watch": "watch@/srv/a",
-                "prefix": "/srv/a\u{fffd}",
+                "under": "/srv/a\u{fffd}",
             }),
-            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}",
+            "watch=watch@/srv/a  under=/srv/a\u{fffd}",
         ),
         (
-            line("watch@/srv/a", Diagnostic::WatchParked { prefix: None, refusal: None }),
+            line("watch@/srv/a", Diagnostic::WatchParked { under: None, refusal: None }),
             json!({
                 "diag": "watch_parked", "level": "warn", "watch": "watch@/srv/a",
-                "prefix": null,
+                "under": null,
             }),
             "watch=watch@/srv/a",
         ),

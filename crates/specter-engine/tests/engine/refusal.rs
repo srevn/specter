@@ -194,7 +194,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
 
     assert_eq!(said(&lost), ["watch_parked"]);
     let refusal = Some(WatchRefusal { path: path("/var"), failure: PRESSURE });
-    let parks = Diagnostic::WatchParked { prefix: Some(path("/")), refusal };
+    let parks = Diagnostic::WatchParked { under: Some(path("/")), refusal };
     assert!(lost.lines.contains(&line("watch", parks)), "{:?}", lost.lines);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
@@ -288,7 +288,7 @@ fn a_watch_that_comes_to_rest_on_a_refusal_already_said_parks_with_its_reason() 
 
     assert_eq!(said(&attached), ["watch_parked"]);
     let refusal = Some(WatchRefusal { path: path("/p/d"), failure: PRESSURE });
-    let parks = Diagnostic::WatchParked { prefix: Some(path("/p")), refusal };
+    let parks = Diagnostic::WatchParked { under: Some(path("/p")), refusal };
     assert!(attached.lines.contains(&line("b", parks)), "{:?}", attached.lines);
     assert_eq!(harness.watch("b").state(harness.now()), parked, "b rests beside a");
 }

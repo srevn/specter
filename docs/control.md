@@ -530,10 +530,10 @@ its `run_failed` says the daemon refused the file, for what the
 | `many_matches` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
 | `match_unwatchable` | warn | A dynamic watch's match at `path` is what no watch is put on (`kind`), and holds none. Said once a dynamic watch. |
 | `matches_unknown` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
-| `pending_path_awaiting_segment` | debug | A watch whose path is not there waits in `prefix` for `segment`. Said once as it comes to wait there; a change in `prefix` has it look again. |
-| `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |
+| `pending_path_awaiting_segment` | debug | A watch whose path is not there waits for `awaits`, the next name of it, under the directory `under`. Said once as it comes to wait there; a change in that directory has it look again. |
+| `pending_path_look_failed` | warn | A watch could not look up its path under the directory `under` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `watch_parked` follows. |
 | `pending_path_materialized` | info | A watch that waited for its path found it. `prior` is what it read until then, `pending` or `parked`; `witness` says whether the path was seen missing since the watch attached (`appeared`) or never (`unobserved`). What it then runs on is in [configuration.md](configuration.md#when-a-watch-runs). |
-| `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`); it waits for a file or a directory there. |
+| `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`), at `awaits` under the directory `under`; it waits for a file or a directory there. |
 | `probe_failed` | warn | A read of a watch's path failed (`failure`): a path that refused it (`denied`) parks the watch; for want of descriptors or memory (`pressure`) it reads again a `settle` later, but for one at `max_settle` and one after a run that leaves the watch at rest, which the next change takes; where the run replaced the watch's own path, the watch reads again at once. |
 | `probe_vanished` | warn | A read found nothing at a watch's path; the watch looks for it at once, and waits where it is not there. |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
@@ -543,10 +543,10 @@ its `run_failed` says the daemon refused the file, for what the
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. There is no `watch` where that one has left. |
 | `watch_attached` | info, debug for a match | A watch was attached. A dynamic watch's match says how it came (`entry`): one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |
-| `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`anchor`), said once its commands have ended where they run, or the directory above it, where it hears its path come and go (`prefix`). |
+| `watch_claim_purged` | warn | A watch lost the kernel watch it held at `path` (`failure`): its own path (`claim=anchor`), said once its commands have ended where they run, or the directory above it, where it hears its path come and go (`claim=under`). |
 | `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone). A dynamic watch's matches leave with it, for its reason. Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
 | `watch_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
-| `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It waits in `prefix`: [`parked`](#states) says what resumes it. |
+| `watch_parked` | warn | A watch stopped at a refusal: its path's read was denied or a lookup on its way failed, as the line before it says, or the kernel refused a watch on its path, at `path` (`failure`). It waits in the directory `under`: [`parked`](#states) says what resumes it. |
 | `watch_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. Where one of them failed, its `run_failed` is the line right before this one. |
 | `watch_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 
