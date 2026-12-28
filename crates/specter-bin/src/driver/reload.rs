@@ -1,11 +1,11 @@
 //! The reload pipeline — until a stop has begun, the config file read again, and refused whole or
-//! taken, the engine then stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter
-//! reload` or a run of the config file's own watch. After either of the first two, which an operator
-//! asks for, each watch looks down its path again.
+//! taken, what came of it said, the engine then stepped to the watches it wants, whatever asked for
+//! it: a SIGHUP, `specter reload` or a run of the config file's own watch. After either of the first
+//! two, which an operator asks for, each watch looks down its path again.
 
 use super::EngineDriver;
-use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::{Loader, RefusedFile};
+use specter_core::{Diagnostic, ReloadTrigger};
 use specter_engine::{Input, Moment};
 use specter_sensor::{FsWatcher, Prober};
 
@@ -36,22 +36,22 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             return Err(ReloadRefusal::ShuttingDown);
         }
 
-        let new_config = Loader::read(self.loader.path()).map_err(|file| {
-            tracing::error!(error = %file, "config reload failed; keeping running config");
-            ReloadRefusal::Config(file)
-        })?;
+        let new_config = match Loader::read(self.loader.path()) {
+            Ok(config) => config,
+            Err(file) => {
+                let lines: Vec<_> =
+                    file.refusals.iter().cloned().map(Diagnostic::ConfigRefused).collect();
+                self.forward_diagnostics(&lines, now.wall);
+                return Err(ReloadRefusal::Config(file));
+            }
+        };
 
         self.driver_state.record_reload(trigger, now.wall);
         // The log first: the level the file asks for governs what the loader says of the rest.
         self.log_handle.take(&new_config.log);
         self.loader.take(new_config);
-        let config = self.loader.current_config();
-        tracing::info!(
-            watches = config.watches().len() + config.disabled().len(),
-            discovery = config.dynamic_count(),
-            disabled_watches = ?config.disabled(),
-            "config reload applied",
-        );
+        // Before the watches are stepped: it stands over the lines of what the file moves.
+        self.forward_diagnostics(&[Diagnostic::ConfigTaken { via: trigger }], now.wall);
 
         self.step_watches(now);
         match trigger {

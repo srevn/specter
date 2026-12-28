@@ -1,4 +1,5 @@
-//! Engine diagnostics: the lines a step says, each about the subject its fields name.
+//! Diagnostics: the lines the daemon says of its watches and of its config file, each about the
+//! subject its fields name.
 
 use crate::account::StateLabel;
 use crate::effect::{EffectOutcome, Failures};
@@ -136,12 +137,25 @@ pub struct WatchRefusal {
 }
 
 /// One mistake a config file is refused for: the line it is written on, and why.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConfigRefusal {
     /// None where the file could not be read.
     pub line: Option<usize>,
     pub why: String,
 }
+
+/// What asked for a reload of the config file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReloadTrigger {
+    /// A SIGHUP.
+    Sighup,
+    /// The file changed, seen by the daemon's own watch of it.
+    Auto,
+    /// `specter reload`.
+    Ipc,
+}
+
+crate::words!(ReloadTrigger { Sighup: "sighup", Auto: "auto", Ipc: "ipc" });
 
 /// A path a line or an answer says. The operator is told its text, a U+FFFD where its bytes are not
 /// UTF-8, and a value read back holds the path of that text.
@@ -210,8 +224,7 @@ impl<'de> Deserialize<'de> for LossyPath {
     }
 }
 
-/// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
-/// produced by a given step.
+/// A line the daemon says. Equality is structural so tests can pin the exact variant + fields said.
 ///
 /// A line names what the engine holds: a watch by its [`WatchRef`], its first field
 /// ([`Self::watch`]), and a place by its path, read off the slot where the step holds it. A line
@@ -219,7 +232,8 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// completion's or event's, a key that matched nothing.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
-/// a [`WatchRef`]'s, a [`WatchRefusal`]'s and a [`Failures`]' flat beside the line's own.
+/// a [`WatchRef`]'s, a [`WatchRefusal`]'s, a [`ConfigRefusal`]'s and a [`Failures`]' flat beside
+/// the line's own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
@@ -498,11 +512,16 @@ pub enum Diagnostic {
         watch: WatchRef,
         path: LossyPath,
     },
+    /// A reload refused the config file, and this is one of its mistakes: each is a line, in the
+    /// file's order. The daemon runs on the config it holds.
+    ConfigRefused(ConfigRefusal),
+    /// A reload took the config file, an unchanged one too.
+    ConfigTaken { via: ReloadTrigger },
 }
 
 impl Diagnostic {
-    /// The watch it is about: `None` for a line about a slot or the daemon, and for one keyed by
-    /// what the engine no longer holds.
+    /// The watch it is about: `None` for a line about a slot, the daemon or its config file, and
+    /// for one keyed by what the engine no longer holds.
     #[must_use]
     pub const fn watch(&self) -> Option<&WatchRef> {
         match self {
@@ -536,7 +555,9 @@ impl Diagnostic {
             | Self::EffectCompleteForUnknownWatch { .. }
             | Self::EventOnUnwatchedResource { .. }
             | Self::KernelWatchRefused { .. }
-            | Self::SensorOverflow => None,
+            | Self::SensorOverflow
+            | Self::ConfigRefused(_)
+            | Self::ConfigTaken { .. } => None,
         }
     }
 }
@@ -602,6 +623,8 @@ tags!(
         DiscoveryMinted: "discovery_minted",
         DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
         DiscoveryFanoutThreshold: "discovery_fanout_threshold",
-        DiscoveryDenied: "discovery_denied"
+        DiscoveryDenied: "discovery_denied",
+        ConfigRefused: "config_refused",
+        ConfigTaken: "config_taken"
     }
 );

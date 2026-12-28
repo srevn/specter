@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use specter_config::Config;
 use specter_core::testkit::key;
 use specter_core::{
-    AbsorbMode, ClaimKind, ClassSet, CorrelationId, Departure, DetachReason, Diagnostic,
-    EffectOutcome, Failures, FsEvent, LossyPath, MintEntry, PathWitness, ProbeCorrelation,
-    ProbeFailure, ResourceKind, StateLabel, Termination, UnwatchableKind, WatchFailure, WatchId,
-    WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
+    AbsorbMode, ClaimKind, ClassSet, ConfigRefusal, CorrelationId, Departure, DetachReason,
+    Diagnostic, EffectOutcome, Failures, FsEvent, LossyPath, MintEntry, PathWitness,
+    ProbeCorrelation, ProbeFailure, ReloadTrigger, ResourceKind, StateLabel, Termination,
+    UnwatchableKind, WatchFailure, WatchId, WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -718,6 +718,34 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             }),
             "watch=watch  path=/srv/lost+found\u{fffd}",
         ),
+        (
+            Diagnostic::ConfigRefused(ConfigRefusal {
+                line: Some(3),
+                why: "path `x` must be absolute".to_owned(),
+            }),
+            json!({
+                "diag": "config_refused", "level": "warn",
+                "line": 3, "why": "path `x` must be absolute",
+            }),
+            "line=3  why=path `x` must be absolute",
+        ),
+        (
+            // A file that could not be read has no line.
+            Diagnostic::ConfigRefused(ConfigRefusal {
+                line: None,
+                why: "path `x` must be absolute".to_owned(),
+            }),
+            json!({
+                "diag": "config_refused", "level": "warn",
+                "line": null, "why": "path `x` must be absolute",
+            }),
+            "why=path `x` must be absolute",
+        ),
+        (
+            Diagnostic::ConfigTaken { via: ReloadTrigger::Auto },
+            json!({"diag": "config_taken", "level": "info", "via": "auto"}),
+            "via=auto",
+        ),
     ]
     .into_iter()
     .map(|(diagnostic, line, fields)| (diagnostic, at_the_epoch(line), fields))
@@ -744,7 +772,7 @@ pub fn stream_lines() -> Vec<(Value, &'static str)> {
         .collect()
 }
 
-/// `line`, said at the epoch: a line's time is its step's, not its diagnostic's, so no row of
+/// `line`, said at the epoch: a line's time is none of its diagnostic's fields, so no row of
 /// [`diagnostic_lines`] spells one.
 fn at_the_epoch(mut line: Value) -> Value {
     line["at"] = json!("1970-01-01T00:00:00Z");

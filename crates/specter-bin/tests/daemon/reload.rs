@@ -8,13 +8,12 @@
 //!   `nix::sys::signal::kill`.
 //! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
 //!   took and says what asked for the last, and `attached_count` and `list` what it holds. A reload
-//!   the daemon refuses is said by its log alone, where a test waits for it or counts it, and so is
-//!   the config the start and a reload each took, read once the daemon has exited.
+//!   the daemon refuses is read off its log, where a test waits for it or counts it, and so is the
+//!   config the start took, once the daemon has exited.
 
 use super::{
-    PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox, StatusResponseSnapshot, list,
-    one_shot, one_watch_config, poll_status_until, spawn_specter, status, terminate,
-    wait_for_socket, watched_anchor,
+    PATIENCE, POLL, ReloadTriggerSnapshot, Sandbox, StatusResponseSnapshot, list, one_watch_config,
+    poll_status_until, spawn_specter, status, terminate, wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -32,8 +31,8 @@ use std::time::{Duration, Instant};
 /// own watch, 100 ms, so kernel and scheduler jitter cannot hide one.
 const NO_RELOAD_WINDOW: Duration = Duration::from_millis(600);
 
-/// What the daemon logs at each reload it refuses.
-const REFUSAL: &str = "config reload failed; keeping running config";
+/// What the daemon logs of each mistake it refuses the config for: a file refused here holds one.
+const REFUSAL: &str = "config_refused  ";
 
 /// Send SIGHUP to `child`.
 fn send_sighup(child: &Child) {
@@ -88,7 +87,7 @@ fn wait_for_log<F: Fn(&str) -> bool>(
 
 /// What the daemon holds of its config: the reloads it took, what asked for the last and the watches
 /// it holds — `status`'s `reload_count`, `last_reload_via` and `attached_count` — then the reloads
-/// it refused, which its log alone says.
+/// it refused, counted in its log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Tally(u64, Option<ReloadTriggerSnapshot>, usize, usize);
 
@@ -208,7 +207,7 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
 
-    // Step 1: write garbage; expect "config reload failed", which nothing but the log says.
+    // Step 1: write garbage; expect the refusal in the log.
     fs::write(&sb.config, "this is not valid TOML !@#$%").expect("write garbage");
     wait_for_log(&sb.log, |s| s.contains(REFUSAL), PATIENCE).expect("parse-fail logged");
     let refused = status(&sb.socket);
@@ -283,10 +282,10 @@ fn a_chmod_alone_reloads_nothing() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// The start and a reload each say the config they took: every block, the dynamic watches the file
-/// enables, and the names it holds off.
+/// The start says the config it takes: every block, the dynamic watches the file enables, and the
+/// names it holds off.
 #[test]
-fn the_start_and_a_reload_each_count_the_config_they_take() {
+fn the_start_counts_the_config_it_takes() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
     let block = |name: &str, path: &str, enabled: bool| {
@@ -296,42 +295,22 @@ fn the_start_and_a_reload_each_count_the_config_they_take() {
             anchor.display(),
         )
     };
-    let started =
-        [block("site", "site", true), block("logs", "*/log", false), block("docs", "docs", false)];
-    fs::write(&sb.config, started.concat()).expect("write config");
-    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon binds its socket");
-
-    let reloaded = [
+    let config = [
         block("site", "site", true),
         block("logs", "*/log", true),
-        block("build", "build", true),
-        block("docs", "docs", false),
+        block("build", "build", false),
+        block("apps", "*/app", false),
     ];
-    fs::write(&sb.config, reloaded.concat()).expect("write config");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(response, ResponseSnapshot::Ok), "the reload is taken: {response:?}");
+    fs::write(&sb.config, config.concat()).expect("write config");
+    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon binds its socket");
 
     // A clean exit writes every line the daemon logged.
     assert!(terminate(daemon).success(), "clean exit");
     let log = sb.log_contents();
-    let line = |message: &str| {
-        log.lines()
-            .find(|line| line.contains(message))
-            .unwrap_or_else(|| panic!("no `{message}` line in:\n{log}"))
-    };
-    let start = line("specter starting");
-    assert!(
-        start.contains(r#" watches=3 discovery=0 disabled_watches={"docs", "logs"} config="#),
-        "{start}",
-    );
-    let reload = line("config reload applied");
-    assert!(
-        reload
-            .ends_with(r#"config reload applied watches=4 discovery=1 disabled_watches={"docs"}"#),
-        "{reload}",
-    );
+    let start = log.lines().find(|line| line.contains("specter starting")).unwrap_or_default();
+    let counted = r#" watches=4 discovery=1 disabled_watches={"apps", "build"} config="#;
+    assert!(start.contains(counted), "{log}");
 }
 
 /// From a config of no watch, a save by rename, then an edit in place: the file's watch stands where

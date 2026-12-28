@@ -284,18 +284,18 @@ A watched path that cannot be looked up refuses no file: the log says which
 and why, and the rest of the file applies
 ([configuration.md](configuration.md#path)).
 
-A `SIGHUP` or an edit the daemon refuses is said in its log, and an
-edit's refusal on `tail` too, as a `run_failed` of `@config`
+Whatever asked for it, what a reload came to is said on `tail` and in the
+log: `config_taken`, or `config_refused` for each mistake
 ([Lines](#lines)).
 
 ### `tail`
 
-Stream every line the daemon writes of its watches, from the moment the
-subscription is acknowledged. A line says when, how loud and what: its
-time, its level (`error`, `warn`, `info`, `debug` or `trace`), its tag,
-and its fields. `tail` shows every level, whatever level the log keeps;
-the daemon's log prints the same line after its own time and level.
-[Lines](#lines) says what each tag means.
+Stream every line the daemon writes of its watches and of its config
+file, from the moment the subscription is acknowledged. A line says when,
+how loud and what: its time, its level (`error`, `warn`, `info`, `debug`
+or `trace`), its tag, and its fields. `tail` shows every level, whatever
+level the log keeps; the daemon's log prints the same line after its own
+time and level. [Lines](#lines) says what each tag means.
 
 ```text
 2026-12-03T14:47:21Z  info   watch_fired  watch=build  count=1
@@ -444,7 +444,8 @@ the daemon stops.
 `@config` is the daemon's own watch on its config file: no `[[watch]]`
 declares it, `list` does not show it and no verb takes its name. Its
 `watch_fired` says the file settled after a change, and a reload follows;
-its `run_failed` says the daemon refused the file, and the log says why.
+its `run_failed` says the daemon refused the file, for what the
+`config_refused` lines before it say.
 
 | Tag | Level | Means |
 |-----|-------|-------|
@@ -452,6 +453,8 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `absorb_armed` | info | `absorb` armed a window: the next change (`consume_on_first`), or each change until the window ends (`persist_until`), is taken in without running the watch. |
 | `anchor_kind_mismatch` | error | A read found the watched path a file where the daemon held a directory, or the reverse: a daemon fault, recovered by reading the path afresh. Report it. |
 | `bound_not_as_read` | debug | A kernel watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
+| `config_refused` | warn | A reload refused the config file, and the running config stays: a line a mistake, `line` where it is written and `why`. A file that could not be read has no `line`. |
+| `config_taken` | info | A reload took the config file, changed or not. `via` says what asked for it: `sighup`, `auto` (an edit) or `ipc` (`specter reload`). What the file changed is said by the lines after it. |
 | `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
 | `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
 | `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one that was there as the dynamic watch attached (`enumerated`) starts from what it finds, one that came since (`appeared`) runs. |

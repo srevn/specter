@@ -1,5 +1,6 @@
-//! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`]: each diagnostic logged as
-//! `tail` prints it after its time and level, and sent to operator-IPC subscribers.
+//! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`], and where every line is
+//! said, a step's or the driver's own: each diagnostic logged as `tail` prints it after its time
+//! and level, and sent to operator-IPC subscribers.
 //!
 //! [`EngineDriver::step`] steps the engine lent the owned watcher ([`specter_engine::Engine::step`]),
 //! and [`EngineDriver::forward`] ships what the step hands on: `diagnostics` → [`log`], each at its
@@ -8,11 +9,10 @@
 //! `effects` → `actuator_io.effects_tx`, the config file's own watch's to the driver's reload.
 
 use super::EngineDriver;
-use crate::ipc::protocol::ReloadTrigger;
 use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use crate::loader::CONFIG_WATCH;
-use specter_core::{Diagnostic, EffectCompletion, EffectOutcome, Termination};
+use specter_core::{Diagnostic, EffectCompletion, EffectOutcome, ReloadTrigger, Termination};
 use specter_engine::{Input, Moment, ProbeOp, StepOutput};
 use specter_sensor::{FsWatcher, Prober};
 use std::time::SystemTime;
@@ -79,15 +79,17 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
     }
 
-    /// Log each [`Diagnostic`] as `tail` prints it after its time and level, and send its line to
-    /// live IPC subscribers through [`crate::driver::Hub::dispatch_to_subscribers`].
+    /// Say `diagnostics`, a step's or a reload's ([`Self::reload`]): log each as `tail` prints it
+    /// after its time and level, and send its line to live IPC subscribers through
+    /// [`crate::driver::Hub::dispatch_to_subscribers`].
     ///
     /// **Nothing is built for the log.** The log formats a diagnostic only where it takes its level;
     /// the stream lends each to one line, serialized once for the subscribers that take it.
     ///
-    /// **One time a step**: `at`, by which the engine stamps what the step's runs leave, so `tail`,
-    /// `list` and `show` tell a run by one time. It is rendered once: every line carries a clone of
-    /// one `Arc<str>`, whatever each subscriber's delivery cadence.
+    /// **One time a step, or a reload**: `at`, by which what the step's runs leave and what the
+    /// reload came to is kept, so `tail`, `list`, `show` and `status` tell each by one time. It is
+    /// rendered once: every line carries a clone of one `Arc<str>`, whatever each subscriber's
+    /// delivery cadence.
     ///
     /// **Empty-slice short-circuit.** Most ticks emit zero diagnostics; the early return keeps the
     /// conn-map walk and the time's rendering off the common path.
@@ -96,7 +98,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), no time is rendered, and no line is
     /// built nor dispatched. For a `StepOutput` carrying N diagnostics on a quiet daemon this
     /// collapses to N tracing emits plus one conn-map walk, rather than N walks of the dispatch.
-    fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic], at: SystemTime) {
+    pub(super) fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic], at: SystemTime) {
         if diagnostics.is_empty() {
             return;
         }

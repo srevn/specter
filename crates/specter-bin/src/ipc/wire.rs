@@ -124,7 +124,7 @@ const MISSED: &str = "_missed";
 /// `level`, then its body flat beside them: the human line's columns, time, level, tag and fields.
 #[derive(Debug, Serialize)]
 pub(crate) struct WireLine<'a> {
-    /// When its step was taken, by the wall clock: every line of one step's output shares it.
+    /// The time of its step, or of its reload, by the wall clock: every line of one shares it.
     at: WireTime,
     level: WireLevel,
     #[serde(flatten)]
@@ -198,13 +198,13 @@ impl FromStr for WireLine<'static> {
     }
 }
 
-/// A line cannot fail to serialize: a string it carries — its time, a word, a name — is a
-/// `serialize_str`, a number a `serialize_u64` or a derive's, and a path or an event a `collect_str`
-/// of a `Display` that fails only where its writer does (`serde_json` panics where a `Display` fails
-/// and its writer did not); every variant written under a tag is a struct or a unit, the payloads a
-/// tag goes beside. Every shape a line takes is a pinned row, which
-/// `a_diagnostic_crosses_the_wire_as_its_line` and `the_marker_crosses_the_wire_as_its_line` write
-/// through [`crate::ipc::framing::encode_line`].
+/// A line cannot fail to serialize: a string it carries — its time, a word, a name, why a file was
+/// refused — is a `serialize_str`, a number a `serialize_u64` or a derive's, and a path or an event
+/// a `collect_str` of a `Display` that fails only where its writer does (`serde_json` panics where
+/// a `Display` fails and its writer did not); every variant written under a tag is a struct, a
+/// newtype of one or a unit, the payloads a tag goes beside. Every shape a line takes is a pinned
+/// row, which `a_diagnostic_crosses_the_wire_as_its_line` and
+/// `the_marker_crosses_the_wire_as_its_line` write through [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireLine<'_> {}
 
 /// What a line says: the stream's count of the lines a slow reader lost, or a diagnostic, lent by
@@ -268,9 +268,9 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
             WireLevel::Error
         }
 
-        // An edge met and handled: a read or a watch refused, a watch parked, a run in which a
-        // command failed, an overflow, a race the daemon recovered from, a completion or an event
-        // that fits nothing the engine holds.
+        // An edge met and handled: a read, a watch or a config file refused, a watch parked, a run
+        // in which a command failed, an overflow, a race the daemon recovered from, a completion or
+        // an event that fits nothing the engine holds.
         Diagnostic::EffectCompleteUnawaited { .. }
         | Diagnostic::EffectCompleteForUnknownWatch { .. }
         | Diagnostic::ProbeVanished { .. }
@@ -287,9 +287,11 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::RunFailed { .. }
         | Diagnostic::DiscoveryUnsupportedAnchorKind { .. }
         | Diagnostic::DiscoveryFanoutThreshold { .. }
-        | Diagnostic::DiscoveryDenied { .. } => WireLevel::Warn,
+        | Diagnostic::DiscoveryDenied { .. }
+        | Diagnostic::ConfigRefused(_) => WireLevel::Warn,
 
-        // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted.
+        // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted;
+        // and a config file taken.
         Diagnostic::PendingPathMaterialized { .. }
         | Diagnostic::WatchReaped { .. }
         | Diagnostic::WatchAttached { watch: WatchRef { minted_by: None, .. } }
@@ -297,7 +299,8 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::QuiescenceAbsorbed { .. }
         | Diagnostic::AbsorbArmed { .. }
         | Diagnostic::WatchDetached { .. }
-        | Diagnostic::WatchRebound { .. } => WireLevel::Info,
+        | Diagnostic::WatchRebound { .. }
+        | Diagnostic::ConfigTaken { .. } => WireLevel::Info,
 
         // What a reader of the daemon's own steps wants: a stale probe answer is a supersede the
         // response gate is built for (an overflow's reseed, an arrival after a cancel, a fresh mint),
@@ -318,12 +321,13 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 mod tests {
     use super::{MISSED, WireLevel, WireLine, WireTime};
     use crate::ipc::framing::encode_line;
-    use crate::ipc::protocol::{DisabledSource, ReloadTrigger, WireErrorCode, WireReactionKind};
+    use crate::ipc::protocol::{DisabledSource, WireErrorCode, WireReactionKind};
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, ClaimKind, ClassSet, Departure, DetachReason, DiagnosticTag, EffectScope,
-        MintEntry, PathWitness, ResourceKind, StateLabel, UnwatchableKind, WindowTrigger,
+        MintEntry, PathWitness, ReloadTrigger, ResourceKind, StateLabel, UnwatchableKind,
+        WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 

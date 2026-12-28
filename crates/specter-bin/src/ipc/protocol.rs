@@ -8,8 +8,8 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbAccount, ClassSet, DiagnosticTag, EffectScope, Failures, LossyPath, StateAccount,
-    StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
+    AbsorbAccount, ClassSet, DiagnosticTag, EffectScope, Failures, LossyPath, ReloadTrigger,
+    StateAccount, StateLabel, UnwatchableKind, UnwatchedAccount, WatchId,
 };
 
 use super::framing::InfallibleSerialize;
@@ -133,7 +133,7 @@ pub(crate) enum WireErrorCode {
     /// reloads.
     TomlDisabled,
     /// `reload` found a config the daemon refuses — unreadable, not TOML, or invalid — and runs on
-    /// the one it holds. `error` is the loader's message, as the log says it.
+    /// the one it holds. `error` says each mistake by the file and its line there.
     ReloadRefused,
     /// The daemon cannot take the connection: its cap of concurrent operator clients is reached, or
     /// it has no descriptor free.
@@ -234,20 +234,6 @@ pub(crate) struct WireLastReload {
     #[serde(rename = "last_reload_via")]
     pub(crate) via: ReloadTrigger,
 }
-
-/// What drove a reload, in the word `status` says it: each caller that asks for a reload names its
-/// own, and the driver records it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReloadTrigger {
-    /// A SIGHUP.
-    Sighup,
-    /// The config file changed, seen by the daemon's own watch of it.
-    Auto,
-    /// `specter reload`.
-    Ipc,
-}
-
-specter_core::words!(ReloadTrigger { Sighup: "sighup", Auto: "auto", Ipc: "ipc" });
 
 /// How the daemon's own watch on its config file stands, or why it holds none: whether a change of
 /// the file reloads it, as `status`'s `config` line says it.
@@ -492,8 +478,8 @@ pub(crate) struct WireMintedAbsorbing {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisabledSource, ListResponse, ListRow, ReloadTrigger, ResponsePayload, ShowResponse,
-        StatusResponse, WatchDetails, WireConfigWatch, WireErrorCode, WireLastReload, WireLastRun,
+        DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
+        WatchDetails, WireConfigWatch, WireErrorCode, WireLastReload, WireLastRun,
         WireMintedAbsorbing, WireReaction, WireReactionKind, WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
@@ -504,8 +490,8 @@ mod tests {
     use specter_core::testkit::key;
     use specter_core::{
         AbsorbAccount, AbsorbMode, BurstAccount, ClassSet, DiagnosticTag, EffectScope, Failures,
-        Holder, LossyPath, Sample, ScopeAccount, StateAccount, StateLabel, Termination,
-        UnwatchableKind, UnwatchedAccount, WindowAccount, WindowTrigger,
+        Holder, LossyPath, ReloadTrigger, Sample, ScopeAccount, StateAccount, StateLabel,
+        Termination, UnwatchableKind, UnwatchedAccount, WindowAccount, WindowTrigger,
     };
     use std::ffi::OsStr;
     use std::num::NonZeroU32;

@@ -7,8 +7,7 @@
 //! <wall-clock>  <level>  <tag>  key=value  key=value  ...
 //! ```
 //!
-//! - `<wall-clock>` is when the step that said the line was taken, RFC 3339
-//!   ([`crate::ipc::wire::WireTime`], monospaced).
+//! - `<wall-clock>` is the line's time ([`WireLine::at`]), RFC 3339, monospaced.
 //! - `<level>` is how loud the daemon judged the line ([`WireLine::level`]), padded to the longest
 //!   level word so every line's tag starts in one column.
 //! - `<tag>` is the word the line is told under ([`LineBody::tag`]): the marker's, or a diagnostic's
@@ -28,8 +27,8 @@
 //! ([`crate::ipc::client::tail::run`] reuses one buffer for the lifetime of the subscription).
 
 use specter_core::{
-    Diagnostic, EffectOutcome, Failures, ProbeFailure, Termination, WatchFailure, WatchRef,
-    WatchRefusal, WindowOrigin,
+    ConfigRefusal, Diagnostic, EffectOutcome, Failures, ProbeFailure, Termination, WatchFailure,
+    WatchRef, WatchRefusal, WindowOrigin,
 };
 use std::fmt::{self, Display, Write as _};
 
@@ -230,6 +229,11 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "kind", kind)
         }
         Diagnostic::DiscoveryFanoutThreshold { count, .. } => field(out, styler, "count", count),
+        Diagnostic::ConfigRefused(ConfigRefusal { line, why }) => {
+            optional_field(out, styler, "line", *line)?;
+            field(out, styler, "why", why)
+        }
+        Diagnostic::ConfigTaken { via } => field(out, styler, "via", via),
     }
 }
 

@@ -32,7 +32,7 @@ pub use account::{
 pub use action::{Action, ExecAction, MultiStage};
 pub use diagnostic::{
     AbsorbMode, ClaimKind, ConfigRefusal, DetachReason, Diagnostic, DiagnosticTag, LossyPath,
-    MintEntry, PathWitness, WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
+    MintEntry, PathWitness, ReloadTrigger, WatchRef, WatchRefusal, WindowOrigin, WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};

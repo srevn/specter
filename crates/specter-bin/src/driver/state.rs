@@ -28,8 +28,9 @@
 //! *driver* owns the only `&mut DriverState` (it is a field of [`super::EngineDriver`]); a
 //! `&DriverState` borrow handed out cross-module cannot mutate.
 
-use crate::ipc::protocol::{ReloadTrigger, WireLastReload};
+use crate::ipc::protocol::WireLastReload;
 use crate::ipc::wire::WireTime;
+use specter_core::ReloadTrigger;
 use std::path::PathBuf;
 use std::time::SystemTime;
 

@@ -32,9 +32,9 @@ mod tick;
 mod wake;
 
 use crate::actuator::ActuatorIO;
-use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
+use specter_core::ReloadTrigger;
 use specter_engine::{Engine, Input, Moment};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WorkerProber};
 use std::ops::ControlFlow;
@@ -183,7 +183,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     fn dispatch_signal(&mut self, signal: i32, now: Moment) {
         match resolve_signal(signal, now.instant, &mut self.first_termination, &self.actuator_io) {
             SignalAction::None | SignalAction::Shutdown => {}
-            // A refusal is said by the log alone: a signal has no one to answer.
+            // What comes of it is said by the reload's own lines: a signal has no one to answer.
             SignalAction::Reload => {
                 let _ = self.reload(ReloadTrigger::Sighup, now);
             }
@@ -291,9 +291,7 @@ mod tests {
     use super::state::LastReload;
     use super::{EngineDriver, Hub, Reactor, Stop, now};
     use crate::actuator::ActuatorIO;
-    use crate::ipc::protocol::{
-        ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
-    };
+    use crate::ipc::protocol::{ResponsePayload, ShowResponse, WireErrorCode, WireRequest};
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
     use compact_str::CompactString;
@@ -305,8 +303,8 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
         EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
-        ResourceId, SettleSpec, StateLabel, Termination, WatchFailure, WatchId, WatchOutcome,
-        WatchParameters, WatchRef, WatchRequest, WatcherEvent,
+        ReloadTrigger, ResourceId, SettleSpec, StateLabel, Termination, WatchFailure, WatchId,
+        WatchOutcome, WatchParameters, WatchRef, WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{
         DEFAULT_EVENTS, Harness, SETTLE_SPEC, anchor_request, probe_response,
@@ -1631,7 +1629,7 @@ actions = [{{ exec = ["{exec}"] }}]
                         tracing::Level::WARN,
                         "watched path could not be looked up; specter reload looks again",
                     ),
-                    (tracing::Level::INFO, "config reload applied"),
+                    (tracing::Level::INFO, "config_taken  via=sighup"),
                 ]
                 .map(|(level, line)| (level, line.to_owned())),
                 "{said:?}",
@@ -1963,8 +1961,9 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     /// A run of the config file's own watch is the driver's: the file is reloaded, `via auto`, the
-    /// actuator is handed nothing, and the run is completed in the forward that met it. The run's
-    /// line is said before what its reload attaches, and the reload sits on the watch it ran for.
+    /// actuator is handed nothing, and the run is completed in the forward that met it, on the watch
+    /// the reload sat on. The run's line is said first, then that the file was taken, then what it
+    /// attaches, all at one time.
     #[test]
     fn a_run_of_the_configs_own_watch_is_the_drivers_reload() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1989,11 +1988,10 @@ actions   = [{{ exec = ["true"] }}]
             (held, StateLabel::Rebasing),
             "the run is completed, on the watch the reload sat on"
         );
-        assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["watch_fired", "watch_attached"], 2),
-            [("watch_fired", CONFIG_WATCH), ("watch_attached", "w")]
-                .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
-        );
+        let kinds = ["watch_fired", "config_taken", "watch_attached"];
+        let said = lines(&mut rig, &mut stream, &kinds, kinds.len());
+        assert_eq!(said.iter().map(|line| &line["diag"]).collect::<Vec<_>>(), kinds);
+        assert!(said.iter().all(|line| line["at"] == said[0]["at"]), "at one time: {said:?}");
     }
 
     /// A subscription that names a tag is sent the lines under it alone: of a run of the config
@@ -2015,15 +2013,17 @@ actions   = [{{ exec = ["true"] }}]
         );
     }
 
-    /// A refused run of the config file's own watch is completed failed: the stream says the run
-    /// failed after it fired, nothing is taken, and the watch is not left awaiting its run.
+    /// A refused run of the config file's own watch is completed failed: nothing is taken, and the
+    /// watch is not left awaiting its run. Between the run's line and its failure's the stream says
+    /// what the file was refused for, a line a mistake, all at one time.
     #[test]
     fn a_refused_run_of_the_configs_own_watch_is_completed_failed() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
         let mut stream = subscribe(&mut rig, None, Vec::new());
-        std::fs::write(rig.driver.loader.path(), "not valid toml [[[").expect("edit the config");
+        std::fs::write(rig.driver.loader.path(), "[log]\nlevel = \"loud\"\nfile = 3\n")
+            .expect("edit the config");
 
         rig.driver.forward(concluded, now);
 
@@ -2033,11 +2033,11 @@ actions   = [{{ exec = ["true"] }}]
             Some(StateLabel::Rebasing),
             "the run is completed"
         );
-        assert_eq!(
-            watch_lines(&mut rig, &mut stream, &["watch_fired", "run_failed"], 2),
-            [("watch_fired", CONFIG_WATCH), ("run_failed", CONFIG_WATCH)]
-                .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
-        );
+        let kinds = ["watch_fired", "config_refused", "config_refused", "run_failed"];
+        let said = lines(&mut rig, &mut stream, &kinds, kinds.len());
+        assert_eq!(said.iter().map(|line| &line["diag"]).collect::<Vec<_>>(), kinds);
+        assert_eq!([&said[1]["line"], &said[2]["line"]], [2, 3], "in the file's order: {said:?}");
+        assert!(said.iter().all(|line| line["at"] == said[0]["at"]), "at one time: {said:?}");
     }
 
     // ============================================================

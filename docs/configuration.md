@@ -478,10 +478,11 @@ is not watched on macOS: reload it with SIGHUP or `specter reload`. A
 change of the file's permissions alone reloads nothing. SIGHUP and
 `specter reload` always reload, and nothing reloads once the daemon has
 begun to stop. `specter reload` answers what came of it
-([control.md](control.md#reload)); a file the daemon refuses otherwise
-leaves the running config in place and says why in the log, and is read
-again at the next change to it, of its permissions too. `specter status`
-says whether the file is watched ([control.md](control.md#status)).
+([control.md](control.md#reload)), and whatever asked, `tail` and the log
+say it. A file the daemon refuses leaves the running config in place, and
+is read again at the next change to it, of its permissions too.
+`specter status` says whether the file is watched
+([control.md](control.md#status)).
 
 A reload leaves each watch the file did not change as it was. An edit of
 `actions`, `settle`, `max_settle` or `scope` applies in place, the watch's

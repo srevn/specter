@@ -79,8 +79,8 @@ fn a_rotated_log_is_opened_again_at_the_next_reload() {
 
     let [before, after] = [&rotated, &sb.log].map(|path| fs::read_to_string(path).expect("a log"));
     assert!(before.contains("specter starting"), "the start's line stays: {before:?}");
-    assert!(!before.contains("config reload applied"), "and the reload's is not in it: {before:?}");
-    assert!(after.contains("config reload applied"), "it is in the new file: {after:?}");
+    assert!(!before.contains("config_taken"), "and the reload's is not in it: {before:?}");
+    assert!(after.contains("config_taken  via=ipc"), "it is in the new file: {after:?}");
 }
 
 /// A command that cannot start is named by its program as the config writes it, a pipe's by the stage

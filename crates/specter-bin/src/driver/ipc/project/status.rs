@@ -78,12 +78,12 @@ fn config_watch(engine: &Engine, loader: &Loader, now: Instant) -> WireConfigWat
 mod tests {
     use super::status;
     use crate::driver::{DriverState, now};
-    use crate::ipc::protocol::{ReloadTrigger, WireConfigWatch, WireLastReload};
+    use crate::ipc::protocol::{WireConfigWatch, WireLastReload};
     use crate::ipc::wire::WireTime;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state};
     use specter_config::Config;
-    use specter_core::{LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
+    use specter_core::{LossyPath, ProbeFailure, ProbeOutcome, ReloadTrigger, StateLabel};
     use specter_engine::testkit::{Harness, anchor_request};
     use specter_engine::{Engine, Input, Moment};
     use specter_sensor::WatchCount;

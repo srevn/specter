@@ -66,7 +66,7 @@ pub(crate) enum ConfigWatch {
 #[derive(Debug)]
 pub(crate) struct RefusedFile {
     path: PathBuf,
-    refusals: Vec<ConfigRefusal>,
+    pub(crate) refusals: Vec<ConfigRefusal>,
 }
 
 impl fmt::Display for RefusedFile {
