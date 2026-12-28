@@ -5,11 +5,11 @@
 //! arrive, the watches taking turns for a global count of permits (default `2 × num_cpus`), spawns
 //! children via `std::process::Command`, writes the file a run's commands read their
 //! [`specter_core::Diff`] from, reaps children in per-process wait threads, and ships effect
-//! completions back to the engine through an [`EffectCompleteSender`] wired in at constructor time.
+//! completions back to the engine through the [`EffectCompleteSender`] its run is lent
+//! ([`SubprocessActuator::run`]).
 //!
 //! A non-zero exit, a signal or a failed spawn all surface as
-//! [`specter_core::EffectOutcome::Failed`]; the engine refuses to re-baseline on Failed. Shutdown
-//! sequences SIGTERM → 5s grace → SIGKILL.
+//! [`specter_core::EffectOutcome::Failed`]. Shutdown sequences SIGTERM → 5s grace → SIGKILL.
 //!
 //! Process I/O sits behind a seam of the crate's own — a spawner, and each process it hands back as
 //! one handle — so the queue, concurrency and shutdown logic is tested without forking real children,

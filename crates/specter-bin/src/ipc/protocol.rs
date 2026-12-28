@@ -5,10 +5,6 @@
 //! writes it. What no other layer holds goes by its own name, as an answer does, which puts several
 //! values together; and a value the wire writes as its layer holds it crosses as that layer's type
 //! ([`StateAccount`], [`Action`], [`SubtreeScan`]).
-//!
-//! [`ResponsePayload`] is internally tagged on `kind`; every variant flattens into a single JSON
-//! object keyed by `kind`, symmetric with a line's `diag` tag ([`super::wire::WireLine`]). Operators
-//! filter the entire wire surface with one `jq` pattern.
 
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
@@ -52,9 +48,7 @@ pub(crate) enum WireRequest {
     /// each of its matches' — folding the next fireable burst there into the baseline instead of
     /// firing (the signal that an expected replication is absorbed). `duration_ms` is the window
     /// length: `None` ⇒ the engine's default (one `settle` interval, consume-on-first); `Some(ms)`
-    /// ⇒ a time-boxed window. The wire has no `Duration` type, so the duration rides as a scalar
-    /// millisecond count (matching [`WireTime`]'s hand-rolled-scalar discipline); the driver rebuilds
-    /// the `Duration` before lifting `Input::ArmAbsorb`.
+    /// ⇒ a time-boxed window.
     Absorb {
         name: CompactString,
         #[serde(default)]
@@ -83,7 +77,8 @@ impl InfallibleSerialize for WireRequest {}
 /// What the daemon answers a request, as it writes it and a client reads it back
 /// ([`crate::ipc::framing::parse_strict`]).
 ///
-/// Tagged by `kind`: each variant is one flat JSON object, its answer's keys beside the tag.
+/// Tagged by `kind`: each variant is one flat JSON object, its answer's keys beside the tag, as a
+/// line's are beside its `diag` ([`super::wire::WireLine`]).
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponsePayload {

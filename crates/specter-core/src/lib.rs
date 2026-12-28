@@ -1,5 +1,5 @@
 //! `specter-core` — types and traits shared by the engine, the actors, and the binary. Zero I/O, no
-//! syscalls, no time except `Instant` passed in.
+//! syscalls, no clock: a time it holds is a file's.
 
 // Stricter than the workspace default (`deny`). `forbid` cannot be lifted at any inner scope, so no
 // unsafe code compiles in this crate (or in `core::testkit`, which inherits).

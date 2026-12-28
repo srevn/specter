@@ -171,10 +171,9 @@ leaf!(str, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, ErrorCo
 
 // --- Paintable layout primitives. ------------------------------------
 
-/// Left-aligned padding to a fixed column width, computed on the **plain** text so a surrounding
-/// [`Styler::paint`] wraps the padded result (SGR bytes never count toward the width). Reproduces
-/// the `{:<width$}` the renderers used before color, byte-for-byte — including the pre-existing
-/// byte-vs-display-width skew on multi-byte names, which this neither fixes nor worsens.
+/// `.0` padded with spaces on its right to `.1` characters: a cell of a column. The pad is counted
+/// on the plain text, so a [`Styler::paint`] goes around the padded cell and its escapes take no
+/// width.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PadRight<'a>(pub(crate) &'a str, pub(crate) usize);
 

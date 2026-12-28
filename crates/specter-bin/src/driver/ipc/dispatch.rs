@@ -2,9 +2,9 @@
 //! response back to the one loop that queues it.
 //!
 //! A verb that takes a name begins by finding what has it: `disable`, `enable` and `absorb` a block
-//! of the config file, on or off ([`EngineDriver::find_block`]); `show` and a subscribe a watch the
-//! engine holds ([`EngineDriver::find_watch`]). A name that finds none is refused there, in the same
-//! words whichever verb asked.
+//! of the config file, on or off ([`EngineDriver::find_block`]); a subscribe a watch the engine holds
+//! ([`EngineDriver::find_watch`]); and `show` either, a block that is off first. A name that finds
+//! none is refused there, in the same words whichever verb asked.
 
 use super::conns::StreamFilter;
 use super::project;

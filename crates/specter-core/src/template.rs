@@ -144,8 +144,7 @@ impl Placeholder {
 /// arbitrary shell / awk / perl `$` syntax in argv slots without a Specter typo tax.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum TemplateError {
-    /// `${specter.<name>}` where `<name>` is not in the placeholder catalog. Catches mistypes
-    /// (`${specter.ptah}`) and members of the catalog that aren't yet implemented.
+    /// `${specter.<name>}` where `<name>` is no placeholder's: a misspelt one (`${specter.ptah}`).
     UnknownPlaceholder { name: String },
     /// A recognised namespace opener (`${specter.…}` or `${env.…}`) with no closing `}` on its line.
     /// `partial` is the text from the opening `${` to the line's end.

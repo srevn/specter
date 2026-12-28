@@ -14,8 +14,8 @@
 //! - [`protocol`] — the request (`WireRequest`) and every answer (`ResponsePayload`), with each type
 //!   an answer holds that no line does.
 //! - [`wire`] — `WireLine` (a line of the diagnostic stream: its time, its level, and the
-//!   `specter_core::Diagnostic` it says or the stream's own marker) and `WireTime`, which a line
-//!   and an answer both carry.
+//!   `specter_core::Line` it says or the stream's own marker) and `WireTime`, which a line and an
+//!   answer both carry.
 //! - [`framing`] — `encode_line`, which writes a line of the socket, and `parse_strict`, which reads
 //!   a request or an answer and refuses a key it does not know.
 //! - [`resolve`] — socket-path resolution policy: one `resolve` → `Resolution` consumed two ways

@@ -17,54 +17,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::framing::InfallibleSerialize;
 
-/// A [`SystemTime`] in RFC 3339, at second resolution.
+/// A [`SystemTime`] as a line and an answer tell it: RFC 3339, in UTC, to the second, as a command
+/// is told its `SPECTER_TIME`.
 ///
-/// Second precision matches the `SPECTER_TIME` subprocess env ([`specter_actuator`]'s `format_now`)
-/// so operators see one timestamp shape across both surfaces. Sub-second digits would be unread by
-/// every current consumer, so the wire disclaims them.
+/// It is that text, made once and shared: each line of a step, or of a reload, holds a count of it
+/// ([`crate::driver::EngineDriver::forward_lines`]). A clock set before 1970, or past the last time
+/// [`Timestamp`] holds, late in 9999, is told as that bound, and the log warns of it.
 ///
-/// The projection clamps into the renderable range. A pre-epoch `SystemTime` clamps to
-/// [`UNIX_EPOCH`]: a Unix wall clock before 1970 is a wedged clock, and years below 0000 have no
-/// RFC 3339 form. NTP stepping, an operator `date` reset, or container clock skew at boot can all
-/// produce a pre-epoch value in the wild, so the floor is defense-in-depth, not a theoretical
-/// concern. A value past [`Timestamp::MAX`] (late 9999) clamps to it — nothing later is
-/// representable.
-///
-/// # Symmetric validation
-///
-/// Both [`Serialize`] and [`Deserialize`] are manual and both gate the same vocabulary: the one shape
-/// [`render`] produces. Serialize writes the inner `&str` verbatim (it is canonical by construction
-/// thanks to its `From<SystemTime>` impl). Deserialize takes any JSON string, parses it as a
-/// timestamp, and stores the bytes only if [`render`] reproduces them exactly. A token that is not
-/// a timestamp — or another spelling of one (fractional seconds, a numeric offset, lowercase `t` /
-/// `z`) — fails the boundary: the wire layer cannot accept opaque text masquerading as a timestamp.
-///
-/// JSON form is a bare quoted string (`"2026-05-23T15:30:00Z"`), not a wrapped object.
-///
-/// # Shared allocation
-///
-/// The inner storage is `Arc<str>`. The fan-out path ([`crate::driver::EngineDriver::forward_lines`])
-/// builds a single `WireTime` per `StepOutput`, and every [`WireLine`] it makes holds a clone: a
-/// refcount bump instead of a re-format. The `Display` consumer (status / list / show / tail human
-/// renderers) writes the inner `&str` verbatim, so the only consumer outside the JSON wire path is
-/// also zero-alloc.
+/// Read back, it takes what [`render`] writes and nothing else: another spelling of a time fails
+/// the read of the line or the answer that holds it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WireTime(Arc<str>);
 
 impl Serialize for WireTime {
-    /// Wire form is a bare JSON string — invariant-by-construction RFC 3339 second-resolution UTF-8
-    /// thanks to [`Self::from`] and the matching [`Deserialize`] gate.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0)
     }
 }
 
 impl<'de> Deserialize<'de> for WireTime {
-    /// Parse-on-deserialize: every incoming byte sequence must parse as a timestamp *and* be exactly
-    /// what [`render`] produces for it before it becomes a `WireTime`. The gate reuses the
-    /// server-side `From` projection's renderer, so the wire vocabulary is invariant in both
-    /// directions; a future malformed daemon emit or a hostile client cannot smuggle arbitrary text
-    /// — or a second spelling of a timestamp — past this gate.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
         let timestamp: Timestamp = raw
@@ -99,16 +70,13 @@ impl From<SystemTime> for WireTime {
     }
 }
 
-/// The one shape every [`WireTime`] holds — RFC 3339 UTC at second resolution, fractional seconds
-/// truncated. Shared by the `From<SystemTime>` projection and the [`Deserialize`] gate's
-/// canonical-form check so the two cannot drift.
+/// The one spelling of a [`WireTime`], a fraction of a second cut: its writer's, and what its reader
+/// holds a text to.
 fn render(timestamp: Timestamp) -> String {
     format!("{timestamp:.0}")
 }
 
 impl std::fmt::Display for WireTime {
-    /// Renderers reproduce the RFC 3339 token verbatim through `Display`, so the token is a
-    /// zero-alloc `&str` write — the only consumer outside the JSON wire path.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }

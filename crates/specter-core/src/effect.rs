@@ -93,7 +93,7 @@ impl Effect {
     }
 }
 
-/// Terminal outcome of an Effect's plan at the engine boundary.
+/// How what the daemon ran ended: a process, a step of a plan, or an Effect's plan whole.
 ///
 /// The engine routes on `Ok` against `Failed` alone: what a failed Effect was handed stays out of
 /// the baseline. The [`Termination`] payload says how it failed, which its run keeps

@@ -350,13 +350,9 @@ pub enum Diagnostic {
         #[serde(flatten)]
         failures: Failures,
     },
-    /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
-    /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
-    /// its watch's reaction. The fold counterpart of [`Self::WatchFired`] — one emission per folded
-    /// episode, where a concluded burst whose view differs from its baseline folds.
-    ///
-    /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
-    /// replication is the whole point. Bumps the watch's `absorb_count`.
+    /// An `absorb` window took in a burst that would have run its watch: it ran nothing, and the
+    /// tree it settled on is the watch's baseline. [`Self::WatchFired`]'s counterpart, said once a
+    /// burst, each counted in the watch's `absorb_count`.
     QuiescenceAbsorbed,
     /// An operator `absorb` armed a window on a watch: one line per watch it reached, so a `tail`
     /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes

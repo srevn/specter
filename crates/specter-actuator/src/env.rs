@@ -1,28 +1,15 @@
-//! Captured operator environment for `${env.<NAME>}` resolution.
+//! The operator's environment as the actuator found it at its start, which each `${env.<NAME>}` is
+//! read from.
 //!
-//! # Why a snapshot, not live reads
+//! A snapshot, and not the live environment: two steps of one plan that name a variable are handed
+//! one value, whatever moved it between them, and a read copies nothing, where `std::env::vars_os`
+//! walks the whole block at each. It answers for Specter's placeholders alone: a command that reads
+//! its environment itself is handed the daemon's live one ([`crate::os`]'s `build_command`).
 //!
-//! Two reasons:
-//!
-//! 1. **Determinism (scoped).** Two spawn-time resolves of the same `${env.X}` placeholder, within
-//!    one Effect's plan, must return the same value — even if a separate thread (or, in theory, the
-//!    operator) mutates the process env between steps. A snapshot pins "what env did Specter start
-//!    under" as the authoritative answer for **specter-mediated placeholder reads**. It is *not* a
-//!    guarantee about what the child process sees when it reads env directly — see [`crate::os`]'s
-//!    `build_command` for the additive parent-env contract; a child shell reading `$HOME` reads the
-//!    daemon's live env, not the snapshot.
-//! 2. **Cheap reads.** `std::env::vars_os` allocates and re-walks the OS env block on every call;
-//!    per-step resolves would re-pay that cost. The snapshot is read with a `BTreeMap::get` plus a
-//!    string borrow — no allocation on the lookup path.
-//!
-//! Specter never `setenv`s internally, so the snapshot doesn't go stale under our own code.
-//!
-//! Non-UTF-8 entries are dropped at capture time and logged at `tracing::warn!`. specter-config's
-//! template lexer admits only ASCII placeholder names (`[A-Za-z_][A-Za-z0-9_]*`), and the resolver
-//! compares the placeholder name byte-for-byte against the captured key — UTF-8 lossy keys would
-//! never match a well-formed placeholder, so dropping them costs no behaviour. The warn ensures an
-//! operator with a non-UTF-8 `LANG` (or similar) sees one diagnostic line at startup rather than
-//! chasing an opaque `UnsetEnvVar` resolver failure later.
+//! An entry that is not UTF-8 is dropped, and said at `warn`. No placeholder names such a key, for
+//! an argument's grammar admits ASCII names alone (`[A-Za-z_][A-Za-z0-9_]*`,
+//! [`specter_core::ArgTemplate::parse`]); and a variable dropped for its value reads as unset, which
+//! that line tells an operator before a command fails for it.
 
 use compact_str::CompactString;
 use std::collections::BTreeMap;

@@ -18,13 +18,9 @@
 //! Layout discipline: timestamp first, level second, tag third, fields after. Same row shape on every
 //! line so a column-aligning eye can scan quickly without `column -t`.
 //!
-//! Pure writer: `(&mut String, &WireLine, Styler)`. No I/O. The leading timestamp paints
-//! [`style::SECONDARY`], the level word and the tag the level's hue ([`style::level`]) but for a
-//! fire's tag ([`style::FIRED`]), and each field's key/`=` paint [`style::LABEL`] /
-//! [`style::DELIMITER`] (values stay unstyled). Under `Styler::Plain` the line is byte-identical to
-//! the pre-color form, and the painted path stays allocation-free — the caller owns the buffer's
-//! lifetime so the per-event work amortizes across stream-loop iterations
-//! ([`crate::ipc::client::tail::run`] reuses one buffer for the lifetime of the subscription).
+//! The time paints [`style::SECONDARY`], the level word and the tag the level's hue
+//! ([`style::level`]) but for a fire's tag ([`style::FIRED`]), and each field's key and `=`
+//! [`style::LABEL`] and [`style::DELIMITER`]; values are unstyled.
 
 use specter_core::{
     ConfigRefusal, Diagnostic, EffectOutcome, Failures, Line, ProbeFailure, Termination,
@@ -99,8 +95,8 @@ fn optional_field(
     value.map_or(Ok(()), |value| field(out, styler, key, value))
 }
 
-/// Append every field as ` key=value` pairs via [`field`], into a `tail` line or the log's formatter
-/// alike. Exhaustive: a new variant is a compile error here until its fields are written.
+/// Append the line's fields, each behind two spaces ([`field`]), into a `tail` line or the log's
+/// formatter alike. Exhaustive: a new variant is a compile error here until its fields are written.
 ///
 /// A line about a watch leads with its name, as `watch=` ([`Line::watch`]). Its diagnostic's fields
 /// follow in the variant's declaration order, as the JSON form holds them.

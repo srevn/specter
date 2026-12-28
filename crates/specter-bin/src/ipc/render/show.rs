@@ -292,7 +292,7 @@ fn missing_line(out: &mut String, styler: Styler, label: &str) {
 }
 
 /// How a command ended, as the `last run` line says it: `could not start: errno 2`, `exit 1`, `signal
-/// 15`, `stopped` or `internal`. A `tail` field carries the wire's own token (`exit(1)`).
+/// 15`, `stopped` or `internal`. A `tail` line has a token for it (`exit(1)`).
 fn ending(ended: Termination) -> impl Display {
     fmt::from_fn(move |f| match ended {
         Termination::Unstarted { errno: Some(errno) } => {

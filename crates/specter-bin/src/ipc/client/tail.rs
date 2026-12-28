@@ -51,17 +51,11 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
         return verb.fail(format_args!("clear read deadline failed: {error}"));
     }
 
-    // Resolve the stdout Styler once for the loop's lifetime. The `-o json` path ignores it (it
-    // re-emits the wire bytes verbatim); the `-o human` path threads it into every
-    // `diagnostic::render`.
+    // Resolved once, for the loop: `-o json` paints nothing.
     let styler = verb.stdout_styler();
 
     let mut stdout = io::stdout().lock();
-    // One render buffer reused for the lifetime of the stream loop — amortizes the per-event
-    // allocation the previous owned-String `render` shape paid. Symmetric with
-    // [`crate::ipc::client::subscribe::Subscription`]'s reused inbound `line_buf`. The 256-byte
-    // initial capacity covers the common diagnostic line (~120 bytes) without growing on the first
-    // hit.
+    // Kept from one line to the next, so a line rendered allocates nothing once the longest has been.
     let mut buf = String::with_capacity(256);
     loop {
         match subscription.read_next() {
@@ -85,20 +79,9 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
     }
 }
 
-/// Write one event to `out` and flush. Returns the underlying `io::Error` on any failure so the
-/// caller can distinguish `BrokenPipe` (graceful exit) from genuine write failures.
-///
-/// `buf` is the caller's reused render buffer — the Human branch clears and refills it through
-/// [`diagnostic::render`]'s writer-shape surface (painting via `styler`); the Json branch is
-/// untouched and goes through [`encode_line`]'s owned [`Vec<u8>`] path, ignoring `styler`. Threading
-/// the buffer keeps the per-event amortization legible at the call site without inlining the I/O
-/// error matching into the stream loop.
-///
-/// JSON output re-serializes the parsed [`WireLine`] rather than passing through the daemon's
-/// original bytes: a line read back writes the bytes the daemon wrote, which
-/// `a_line_round_trips_via_serde` pins over every pinned line. [`encode_line`]'s
-/// [`crate::ipc::framing::InfallibleSerialize`] bound asserts the re-emit's `Vec<u8>`-build cannot
-/// fail (audited at the marker impl in [`crate::ipc::wire`]).
+/// Write `line` to `out`, and flush: as `-o human` has it, rendered into `buf`, which is the caller's
+/// to keep; or, under `-o json`, written again, which gives the daemon's bytes back but for a key
+/// this build does not know (`a_line_round_trips_via_serde`).
 fn emit<W: Write>(
     out: &mut W, line: &WireLine<'_>, output: OutputFormat, buf: &mut String, styler: Styler,
 ) -> io::Result<()> {

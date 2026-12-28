@@ -1,24 +1,15 @@
-//! Human-readable rendering of operator-IPC responses.
+//! An answer and a line as a verb prints them for a person to read.
 //!
-//! Every renderer is a pure writer: it appends a response's human-readable projection into a
-//! caller-owned `String` and does no I/O. The caller owns the buffer — one-shot verbs (`status` /
-//! `list` / `show`) hand over a fresh `String`; `specter tail` reuses one buffer across the event
-//! stream, so the steady-state per-event path is allocation-free.
-//!
-//! Renderers paint semantic tokens via a [`style::Styler`] threaded as their trailing argument:
-//! `Styler::Active` brackets tokens with ANSI, `Styler::Plain` is a byte-identical passthrough. The
-//! Styler is resolved once per output stream by [`style::resolve`]; `-o json` output is never styled.
+//! A renderer appends to the `String` its caller lends it and does no I/O: a one-shot verb lends a
+//! fresh one, `specter tail` one it keeps from line to line. It paints by the [`style::Styler`] it
+//! is handed, resolved once a stream ([`style::resolve`]), of which `Styler::Plain` writes the text
+//! alone; `-o json` is never painted.
 //!
 //! - [`status`] — `specter status` key/value block.
 //! - [`list`] — `specter list` padded table.
 //! - [`show`] — `specter show <name>` detail block.
-//! - [`diagnostic`] — per-event line for `specter tail` / `specter wait`.
-//! - [`style`] — the semantic color vocabulary (palette, `Styler`, gating) shared across all four.
-//!
-//! # Visibility
-//!
-//! Every export is `pub(crate)`. The client verb handlers reach `status::render` etc. directly;
-//! nothing here is part of a published API surface.
+//! - [`diagnostic`] — a line, for `specter tail`, `specter wait` and the daemon's log.
+//! - [`style`] — the palette, `Styler` and its gating, the daemon's log's too.
 
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;

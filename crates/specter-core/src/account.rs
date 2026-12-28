@@ -174,7 +174,7 @@ impl<T> Sample<T> {
     }
 }
 
-/// A duration as an answer says it: whole milliseconds, the most a `u64` holds past that.
+/// `duration` as the socket carries one, in whole milliseconds: the most a `u64` holds past that.
 #[must_use]
 pub fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
