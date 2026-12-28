@@ -11,6 +11,7 @@ mod account;
 mod action;
 mod diagnostic;
 mod diff;
+mod glob;
 mod hash;
 mod ids;
 mod inode;
@@ -37,6 +38,7 @@ pub use diagnostic::{
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};
+pub use glob::{Glob, GlobError};
 pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, WatchId};
 pub use inode::FsIdentity;
 pub use name::{WatchName, WatchNameError};
@@ -50,7 +52,7 @@ pub use request::{
     EffectScope, SettleSpec, SpawnSpec, WantedWatch, WatchParameters, WatchRequest, WatchSet,
     WatchTarget,
 };
-pub use scan::{Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan};
+pub use scan::{Denial, ScanConfig, ScanPath, SubtreeScan};
 pub use sink::SendError;
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,

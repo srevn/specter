@@ -10,8 +10,8 @@
 use serde_json::Value;
 use specter_config::DisplayDuration;
 use specter_core::{
-    AbsorbAccount, AbsorbMode, Action, BurstAccount, ExecAction, Failures, GlobPattern, Holder,
-    Sample, ScopeAccount, StateAccount, SubtreeScan, Termination, UnwatchedAccount, WindowTrigger,
+    AbsorbAccount, AbsorbMode, Action, BurstAccount, ExecAction, Failures, Glob, Holder, Sample,
+    ScopeAccount, StateAccount, SubtreeScan, Termination, UnwatchedAccount, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::iter;
@@ -110,7 +110,7 @@ fn block_lines(out: &mut String, styler: Styler, block: &WireBlock) {
     value_line(out, styler, "events", events.words().collect::<Vec<_>>().join(", "));
     for (label, globs) in [("include", include), ("exclude", exclude)] {
         if !globs.is_empty() {
-            let globs: Vec<&str> = globs.iter().map(GlobPattern::source).collect();
+            let globs: Vec<&str> = globs.iter().map(Glob::source).collect();
             value_line(out, styler, label, globs.join(", "));
         }
     }

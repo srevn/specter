@@ -1,8 +1,8 @@
 //! A dynamic watch's path, parted where the segment holding its first glob character begins: the
 //! prefix before it, and the chain of names and globs it matches below.
 
+use crate::glob::{Glob, GlobError};
 use crate::path::{AttachPath, AttachPathError};
-use crate::scan::{GlobError, GlobPattern};
 use compact_str::CompactString;
 use std::fmt;
 use std::path::Path;
@@ -36,7 +36,7 @@ pub struct MatchChain {
 /// A brace (`{a,b}`) is one glob, its alternatives matched by `globset`.
 enum PatternComponent {
     Literal(CompactString),
-    Glob(GlobPattern),
+    Glob(Glob),
 }
 
 /// Why [`PatternSpec::parse`] refuses a dynamic watch's path, told as a predicate of its text:
@@ -121,7 +121,7 @@ impl MatchChain {
                 "" => Err(PatternError::EmptySegment),
                 "." | ".." => Err(PatternError::NonCanonical),
                 _ if segment.contains("**") => Err(PatternError::GlobstarUnsupported),
-                _ if segment.contains(GLOB_CHARACTERS) => GlobPattern::compile(segment)
+                _ if segment.contains(GLOB_CHARACTERS) => Glob::compile(segment)
                     .map(PatternComponent::Glob)
                     .map_err(|error| PatternError::InvalidGlob { segment: segment.into(), error }),
                 _ => Ok(PatternComponent::Literal(segment.into())),

@@ -3,97 +3,15 @@
 //! A [`SubtreeScan`] is a `[[watch]]`'s scan knobs; a [`ScanConfig`] is what a walk reads — a subtree
 //! scan, or a pattern's chain.
 
+use crate::glob::Glob;
 use crate::pattern::MatchChain;
 use crate::snapshot::ResourceKind;
 use crate::watcher::ClassSet;
-use compact_str::CompactString;
-use globset::{Glob, GlobMatcher};
-use serde::{Deserialize, Serialize, Serializer};
-use std::cmp::Ordering;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fmt;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-
-/// A glob: the canonical `source` text and its compiled matcher.
-///
-/// `source` is the sole identity axis across `PartialEq`/`Eq`/`Ord`. `matcher` is a transient
-/// compiled artifact derived from `source` — never key any of those three on it.
-///
-/// It crosses as its text, and is compiled again where it is read.
-#[derive(Clone, Deserialize)]
-#[serde(try_from = "CompactString")]
-pub struct GlobPattern {
-    source: CompactString,
-    matcher: GlobMatcher,
-}
-
-impl GlobPattern {
-    /// `source` compiled, or why no walk can use it: `globset` refuses it ([`GlobError::Invalid`]),
-    /// or takes it and it matches no path below an anchor ([`GlobError::Unreachable`]).
-    ///
-    /// The second is refused here, so whoever holds a `GlobPattern` holds one that may match: the
-    /// `target/` a `.gitignore` takes is told, where a walk would pass it over in silence.
-    pub fn compile(source: impl Into<CompactString>) -> Result<Self, GlobError> {
-        let source: CompactString = source.into();
-        validate_source_reachability(source.as_str())?;
-        // The kind alone: the error's own words say the glob again.
-        let glob = Glob::new(&source)
-            .map_err(|error| GlobError::Invalid { message: error.kind().to_string() })?;
-        Ok(Self { source, matcher: glob.compile_matcher() })
-    }
-
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-
-    #[must_use]
-    pub fn matches_path(&self, path: &Path) -> bool {
-        self.matcher.is_match(path)
-    }
-}
-
-impl TryFrom<CompactString> for GlobPattern {
-    type Error = GlobError;
-    fn try_from(source: CompactString) -> Result<Self, GlobError> {
-        Self::compile(source)
-    }
-}
-
-impl Serialize for GlobPattern {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.source)
-    }
-}
-
-impl PartialEq for GlobPattern {
-    fn eq(&self, other: &Self) -> bool {
-        self.source == other.source
-    }
-}
-
-impl Eq for GlobPattern {}
-
-impl Ord for GlobPattern {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.source.cmp(&other.source)
-    }
-}
-
-impl PartialOrd for GlobPattern {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl fmt::Debug for GlobPattern {
-    /// The glob as written: a derive prints its compiled matcher.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("GlobPattern").field(&self.source).finish()
-    }
-}
 
 /// A `[[watch]]`'s scan knobs: what one walk of a subtree lists, each knob narrowing it. The default
 /// is a block that writes none: every entry but a dotfile, at every depth. It crosses in the file's
@@ -106,9 +24,9 @@ impl fmt::Debug for GlobPattern {
 pub struct SubtreeScan {
     /// The files it lists: each that one of these matches, by its whole path below the anchor, or
     /// every one where there is none. A directory is listed all the same: the walk goes through it.
-    pub include: Arc<BTreeSet<GlobPattern>>,
+    pub include: Arc<BTreeSet<Glob>>,
     /// The entries it leaves out, matched alike, a directory with all it holds.
-    pub exclude: Arc<BTreeSet<GlobPattern>>,
+    pub exclude: Arc<BTreeSet<Glob>>,
     /// Whether it lists dotfiles.
     pub hidden: bool,
     /// How deep it lists, the anchor's own entries being depth one; `None` is unbounded.
@@ -327,55 +245,14 @@ pub enum Denial {
     Bound,
 }
 
-/// Why [`GlobPattern::compile`] refuses a glob, told as a predicate of its text: whoever holds the
-/// text opens the sentence.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum GlobError {
-    /// `globset` refuses it, as `message` says: a bracket left open, a malformed alternation.
-    Invalid { message: String },
-    /// `globset` takes it, and it matches no path below an anchor, for `reason`.
-    Unreachable { reason: &'static str },
-}
-
-impl fmt::Display for GlobError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid { message } => write!(f, "is no glob: {message}"),
-            Self::Unreachable { reason } => write!(f, "matches no entry: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for GlobError {}
-
-/// Refuse a glob that `globset` compiles and that matches no path below an anchor. The four shapes
-/// were found by trying each on `globset` 0.4. One that matches every path, as `**`, is taken: as
-/// an `include` it says what none at all says.
-fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
-    let reason = match source {
-        "" => "it is empty",
-        "." | ".." => "a path below the watched one is never `.` or `..`",
-        _ if source.starts_with('/') => {
-            "a path below the watched one begins with no `/`, so drop it"
-        }
-        _ if source.ends_with('/') => "a path below the watched one ends in no `/`, so drop it",
-        _ => return Ok(()),
-    };
-    Err(GlobError::Unreachable { reason })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{GlobError, GlobPattern, ResourceKind, ScanConfig, ScanPath, SubtreeScan};
+    use super::{ResourceKind, ScanConfig, ScanPath, SubtreeScan};
     use crate::pattern::PatternSpec;
     use crate::testkit::globs;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
-
-    fn glob(source: &str) -> GlobPattern {
-        GlobPattern::compile(source).expect("test glob compiles")
-    }
 
     /// The scan that walks the chain `pattern` matches below its prefix.
     fn chain(pattern: &str) -> ScanConfig {
@@ -387,26 +264,6 @@ mod tests {
         let mut relative = ScanPath::default();
         path.split_terminator('/').for_each(|name| relative.push(name));
         relative
-    }
-
-    #[test]
-    fn glob_compile_failure_returns_invalid_glob() {
-        assert!(matches!(GlobPattern::compile("[invalid"), Err(GlobError::Invalid { .. })));
-    }
-
-    #[test]
-    fn glob_eq_over_source_only() {
-        let first = glob("*.rs");
-        let second = glob("*.rs");
-        assert_eq!(first, second);
-        assert_eq!(first.cmp(&second), std::cmp::Ordering::Equal);
-    }
-
-    #[test]
-    fn glob_matches_path() {
-        let glob = glob("*.rs");
-        assert!(glob.matches_path(std::path::Path::new("foo.rs")));
-        assert!(!glob.matches_path(std::path::Path::new("foo.txt")));
     }
 
     /// Predicate grid for the positional shape over `/srv/*/data/*/log` (terminus depth 4): a

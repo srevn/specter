@@ -9,10 +9,10 @@
 
 use crate::action::Action;
 use crate::diff::Diff;
+use crate::glob::Glob;
 use crate::ids::{CorrelationId, WatchId};
 use crate::name::WatchName;
 use crate::path::EntryPath;
-use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -43,7 +43,7 @@ pub struct Effect {
     pub anchor_path: Arc<Path>,
     pub anchor_kind: ResourceKind,
     /// The globs its watch's scan excludes: `${specter.excluded}` lists their sources.
-    pub exclude: Arc<BTreeSet<GlobPattern>>,
+    pub exclude: Arc<BTreeSet<Glob>>,
     pub target: EffectTarget,
 }
 

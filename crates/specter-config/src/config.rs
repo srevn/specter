@@ -5,7 +5,7 @@ use crate::duration::{self, DisplayDuration};
 use crate::value::{Refusal, Table, Value, read_text};
 use clap::ValueEnum as _;
 use specter_core::{
-    Action, ArgTemplate, AttachPath, ClassSet, ConfigRefusal, EffectScope, ExecAction, GlobPattern,
+    Action, ArgTemplate, AttachPath, ClassSet, ConfigRefusal, EffectScope, ExecAction, Glob,
     MultiStage, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchName, WatchParameters,
     WatchRequest, WatchTarget,
 };
@@ -347,17 +347,15 @@ fn validate_scan(block: &mut Table<'_>) -> Result<SubtreeScan, Refusal> {
 }
 
 /// The globs a list writes, each of them called `name`.
-fn validate_globs(
-    globs: Value<'_>, name: &'static str,
-) -> Result<Arc<BTreeSet<GlobPattern>>, Refusal> {
+fn validate_globs(globs: Value<'_>, name: &'static str) -> Result<Arc<BTreeSet<Glob>>, Refusal> {
     match globs.read_items(name, validate_glob)? {
         Some(globs) => Ok(Arc::new(globs.into_iter().collect())),
         None => globs.refuse("must be a list of globs"),
     }
 }
 
-fn validate_glob(glob: Value<'_>) -> Result<GlobPattern, Refusal> {
-    GlobPattern::compile(glob.require_text()?).or_else(|error| glob.refuse(error))
+fn validate_glob(glob: Value<'_>) -> Result<Glob, Refusal> {
+    Glob::compile(glob.require_text()?).or_else(|error| glob.refuse(error))
 }
 
 /// The bound a watch lists to. `recursive = false` is the TOML's other spelling of one level, so a
@@ -413,8 +411,8 @@ mod tests {
     use super::{Config, LogConfig, LogLevel, WatchTarget};
     use specter_core::testkit::{exec, globs};
     use specter_core::{
-        Action, AttachPath, ClassSet, EffectScope, ExecAction, GlobPattern, PatternSpec,
-        SubtreeScan, WatchRequest,
+        Action, AttachPath, ClassSet, EffectScope, ExecAction, Glob, PatternSpec, SubtreeScan,
+        WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::str::FromStr;
@@ -586,7 +584,7 @@ mod tests {
         let toml = r#"include = ["*.h", "*.c", "*.h"]
                       exclude = ["z/**", "a/**", "z/**"]"#;
         assert_eq!(lowered(&minimal_toml(toml)), request);
-        assert!(request.scan.exclude.iter().map(GlobPattern::source).eq(["a/**", "z/**"]));
+        assert!(request.scan.exclude.iter().map(Glob::source).eq(["a/**", "z/**"]));
     }
 
     #[test]
