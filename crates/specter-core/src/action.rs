@@ -86,7 +86,8 @@ fn read_stages<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[ExecAc
 /// One process, run by its argv and read by no shell: an action by itself, a pipe's stage, or a
 /// conditional's `when`.
 ///
-/// The config's reader refuses an empty argv and a timeout of zero, and no type here does.
+/// The config's reader refuses an argv that opens with no program and a timeout of zero, and no type
+/// here does.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExecAction {
     /// Shared: each process that runs holds its exec.

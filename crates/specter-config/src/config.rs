@@ -114,8 +114,10 @@ fn validate_log(log: &mut Table<'_>) -> Result<LogConfig, Refusal> {
 }
 
 fn validate_level(level: Value<'_>) -> Result<LogLevel, Refusal> {
-    LogLevel::from_str(level.text(), true)
-        .or_else(|_| level.refuse("must be `trace`, `debug`, `info`, `warn` or `error`"))
+    match level.as_text().and_then(|text| LogLevel::from_str(text, true).ok()) {
+        Some(level) => Ok(level),
+        None => level.refuse("must be `trace`, `debug`, `info`, `warn` or `error`"),
+    }
 }
 
 fn validate_log_path(path: Value<'_>) -> Result<PathBuf, Refusal> {
@@ -227,7 +229,8 @@ fn validate_settle(block: &mut Table<'_>) -> Result<SettleSpec, Refusal> {
 /// A duration longer than none: a `settle` of zero waits for nothing, and a `timeout` of zero stops
 /// a command before it has begun.
 fn validate_duration(duration: Value<'_>) -> Result<Duration, Refusal> {
-    match duration::parse(duration.text()) {
+    // A value of another type is read as an empty text: no duration, so it is told the grammar.
+    match duration::parse(duration.as_text().unwrap_or_default()) {
         Ok(Duration::ZERO) => duration.refuse("must be longer than 0"),
         Ok(duration) => Ok(duration),
         Err(why) => duration.refuse(why),
@@ -313,15 +316,23 @@ fn validate_exec(table: &mut Table<'_>, default_timeout: Duration) -> Result<Exe
     Ok(ExecAction { argv: argv?, timeout: timeout?.unwrap_or(default_timeout) })
 }
 
+/// A process's argv. An argument may be empty, for a command may want one; the program may not, for
+/// the system has none of that name. An argv that opens with no program is refused once each argument
+/// is valid.
 fn validate_argv(exec: Value<'_>) -> Result<Arc<[ArgTemplate]>, Refusal> {
     match exec.read_items("an argument", validate_argument)? {
-        Some(argv) if !argv.is_empty() => Ok(argv.into()),
-        _ => exec.refuse("must be a list of one argument at least"),
+        Some(argv) if argv.first().is_some_and(|program| !program.source().is_empty()) => {
+            Ok(argv.into())
+        }
+        _ => exec.refuse("must be a list that opens with a program"),
     }
 }
 
 fn validate_argument(argument: Value<'_>) -> Result<ArgTemplate, Refusal> {
-    ArgTemplate::parse(argument.require_text()?).or_else(|error| argument.refuse(error))
+    match argument.as_text() {
+        Some(text) => ArgTemplate::parse(text).or_else(|error| argument.refuse(error)),
+        None => argument.refuse("must be a string"),
+    }
 }
 
 /// What a watch reads below its anchor, whatever its path's kind.
@@ -380,7 +391,7 @@ fn validate_depth(block: &mut Table<'_>) -> Result<Option<NonZeroU32>, Refusal> 
 
 fn validate_scope(scope: Value<'_>) -> Result<EffectScope, Refusal> {
     let [subtree_root, per_stable_file] = EffectScope::ALL;
-    match EffectScope::named(scope.text()) {
+    match scope.as_text().and_then(EffectScope::named) {
         Some(scope) => Ok(scope),
         None => scope.refuse(format_args!("must be `{subtree_root}` or `{per_stable_file}`")),
     }
@@ -391,7 +402,7 @@ fn validate_scope(scope: Value<'_>) -> Result<EffectScope, Refusal> {
 fn validate_events(events: Value<'_>) -> Result<ClassSet, Refusal> {
     let [(_, structure), (_, content), (_, metadata)] = ClassSet::WORDS;
     let mut classes = ClassSet::EMPTY;
-    events.read_items("an event class", |word| match ClassSet::named(word.text()) {
+    events.read_items("an event class", |word| match word.as_text().and_then(ClassSet::named) {
         None => word.refuse(format_args!("must be `{structure}`, `{content}` or `{metadata}`")),
         Some(class) if classes.intersects(class) => word.refuse("is named twice"),
         Some(class) => {

@@ -237,7 +237,7 @@ fn a_blocks_other_keys_are_refused_each_for_its_value() {
 #[test]
 fn an_action_is_refused_for_its_shape_and_each_value_for_its_own() {
     const LIST: &str = "must be a list of tables: `[{ … }]`, or a `[[…]]` for each";
-    const ARGV: &str = "must be a list of one argument at least";
+    const ARGV: &str = "must be a list that opens with a program";
     const PIPE: &str = "must be a list of two stages at least: one alone is an `exec`";
     const NONE: &str = "an action must set `exec`, `pipe`, or `when` and `then`";
     const HALF: &str = "an action must set both `when` and `then`";
@@ -364,8 +364,7 @@ fn an_action_is_refused_for_its_shape_and_each_value_for_its_own() {
 #[test]
 fn an_argument_is_refused_for_the_placeholder_it_holds() {
     for (argument, why) in [
-        (r#""""#, "an argument must be a string, and not empty"),
-        ("5", "an argument must be a string, and not empty"),
+        ("5", "an argument must be a string"),
         (
             r#""--in=${specter.paht}""#,
             "an argument `--in=${specter.paht}` holds an unknown placeholder `${specter.paht}`",
@@ -438,10 +437,10 @@ fn an_action_of_the_wrong_shape_is_told_of_what_it_holds_too() {
         &acting(actions),
         &[
             "an action must set one alone of `exec`, `pipe`, and `when` with `then`",
-            "an argument must be a string, and not empty",
+            "exec must be a list that opens with a program",
             "an argument `${specter.nope}` holds an unknown placeholder `${specter.nope}`",
             "an action must set both `when` and `then`",
-            "exec must be a list of one argument at least",
+            "exec must be a list that opens with a program",
             "timeout `0s` must be longer than 0",
             "an action must set both `when` and `then`",
             "an action must set one alone of `exec`, `pipe`, and `when` with `then`",
@@ -450,7 +449,7 @@ fn an_action_of_the_wrong_shape_is_told_of_what_it_holds_too() {
             "timeout `0s` must stand beside an `exec`: a `when` and a pipe's stage each set \
              their own",
             // The stage is told, and that it stands alone once it is right.
-            "exec must be a list of one argument at least",
+            "exec must be a list that opens with a program",
             "timeout `5x` must be written as `500ms`, `1m 30s` or `24h`, its longest unit the hour",
         ],
     );
@@ -460,15 +459,15 @@ fn an_action_of_the_wrong_shape_is_told_of_what_it_holds_too() {
 /// and so is each of a list's.
 #[test]
 fn a_nested_action_is_refused_at_its_own_line() {
-    const EMPTY: &str = "an argument must be a string, and not empty";
+    const ARGUMENT: &str = "an argument must be a string";
     for actions in [
         r#"actions = [
             { when = { exec = ["a"] }, then = [
-                { when = { exec = [""] }, then = [ #<
+                { when = { exec = [5] }, then = [ #<
                     { exec = ["ok"] },
-                    { exec = ["", ""] }, #<<
+                    { exec = [5, 5] }, #<<
                 ], else = [
-                    { exec = [""] }, #<
+                    { exec = [5] }, #<
                 ] },
             ] },
         ]"#,
@@ -477,16 +476,16 @@ fn a_nested_action_is_refused_at_its_own_line() {
             when.exec = ["a"]
             [[watch.actions.then]]
             [watch.actions.then.when]
-            exec = [""] #<
+            exec = [5] #<
             [[watch.actions.then.then]]
             exec = ["ok"]
             [[watch.actions.then.then]]
-            exec = ["", ""] #<<
+            exec = [5, 5] #<<
             [[watch.actions.then.else]]
-            exec = [""] #<
+            exec = [5] #<
         "#,
     ] {
-        assert_refused(&acting(actions), &[EMPTY; 4]);
+        assert_refused(&acting(actions), &[ARGUMENT; 4]);
     }
 }
 
@@ -628,7 +627,7 @@ fn a_files_mistakes_are_told_together_in_its_order() {
         path = "/srv"
         enabled = false
         scope = "weekly" #<
-        actions = [{ exec = ["", "${specter.nope}"], timout = "1s" }] #<<<
+        actions = [{ exec = [5, "${specter.nope}"], timout = "1s" }] #<<<
 
         [log]
         level = "loud" #<
@@ -644,7 +643,7 @@ fn a_files_mistakes_are_told_together_in_its_order() {
             "actions must hold one action at least",
             "hidden must be `true` or `false`, unquoted",
             "scope `weekly` must be `subtree-root` or `per-stable-file`",
-            "an argument must be a string, and not empty",
+            "an argument must be a string",
             "an argument `${specter.nope}` holds an unknown placeholder `${specter.nope}`",
             "unknown key `timout`: an action takes `exec`, `timeout`, `pipe`, `when`, `then`, \
              `else`",

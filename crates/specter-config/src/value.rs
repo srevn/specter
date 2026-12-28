@@ -68,17 +68,16 @@ pub(crate) fn read_text<T>(
 }
 
 impl<'t> Value<'t> {
-    /// Its text; an empty one where it is of another type, which is no word a validator takes, and
-    /// no duration.
-    pub(crate) fn text(self) -> &'t str {
-        self.placed.get_ref().as_str().unwrap_or_default()
+    /// Its text; none where it is of another type.
+    pub(crate) fn as_text(self) -> Option<&'t str> {
+        self.placed.get_ref().as_str()
     }
 
     /// Its text, refused where it is of another type, or empty.
     pub(crate) fn require_text(self) -> Result<&'t str, Refusal> {
-        match self.text() {
-            "" => self.refuse("must be a string, and not empty"),
-            text => Ok(text),
+        match self.as_text() {
+            Some(text) if !text.is_empty() => Ok(text),
+            _ => self.refuse("must be a string, and not empty"),
         }
     }
 
@@ -132,11 +131,11 @@ impl<'t> Value<'t> {
     /// that is one line. Always the `Err`, a validator's answer as it stands.
     pub(crate) fn refuse<T>(self, why: impl fmt::Display) -> Result<T, Refusal> {
         let (at, name) = (self.at(), self.name);
-        Err(match self.text() {
-            text if text.is_empty() || text.contains('\n') => {
-                self.source.refuse(at, format_args!("{name} {why}"))
+        Err(match self.as_text() {
+            Some(text) if !text.is_empty() && !text.contains('\n') => {
+                self.source.refuse(at, format_args!("{name} `{text}` {why}"))
             }
-            text => self.source.refuse(at, format_args!("{name} `{text}` {why}")),
+            _ => self.source.refuse(at, format_args!("{name} {why}")),
         })
     }
 

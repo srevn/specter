@@ -79,9 +79,9 @@ fn all_defaults_fixture_applies_documented_defaults() {
     assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
 }
 
-/// A block's `actions` are read as the file has them: each argument in its own text; each `timeout`
-/// its `exec`'s own, a pipe's stage's and a `when`'s too, and four of the block's `max_settle` where
-/// one sets none; and no `else` as an `else` of nothing.
+/// A block's `actions` are read as the file has them: each argument in its own text, an empty one
+/// too; each `timeout` its `exec`'s own, a pipe's stage's and a `when`'s too, and four of the block's
+/// `max_settle` where one sets none; and no `else` as an `else` of nothing.
 #[test]
 fn actions_are_read_as_the_file_has_them() {
     let half = Duration::from_millis(500);
@@ -96,8 +96,11 @@ fn actions_are_read_as_the_file_has_them() {
     let pipe = MultiStage::new(vec![due(&["grep", "x"], half), due(&["sort"], default)]);
     for (toml, actions) in [
         (
-            r#"[{ exec = ["a", "$$", "${env.HOME:-/tmp}"] }, { exec = ["b"], timeout = "500ms" }]"#,
-            vec![run(&["a", "$$", "${env.HOME:-/tmp}"]), Action::Exec(due(&["b"], half))],
+            r#"[
+                { exec = ["a", "", "$$", "${env.HOME:-/tmp}"] },
+                { exec = ["b"], timeout = "500ms" },
+            ]"#,
+            vec![run(&["a", "", "$$", "${env.HOME:-/tmp}"]), Action::Exec(due(&["b"], half))],
         ),
         (
             r#"[{ pipe = [{ exec = ["grep", "x"], timeout = "500ms" }, { exec = ["sort"] }] }]"#,
