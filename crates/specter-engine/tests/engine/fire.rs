@@ -101,11 +101,9 @@ fn a_run_carries_its_watch_its_actions_and_its_anchor() {
     let fired = harness.conclude("test");
 
     let [effect] = &fired.effects[..] else { panic!("one Effect: {:?}", fired.effects) };
-    let ReactionAccount::Spawn { parameters, .. } = harness.watch("test").reaction() else {
-        panic!("a watch runs its actions")
-    };
+    let actions = &harness.watch("test").request().parameters.spawn.actions;
     assert_eq!(&*effect.watch_name, "test");
-    assert!(Arc::ptr_eq(&effect.actions, &parameters.spawn.actions), "the watch's actions");
+    assert!(Arc::ptr_eq(&effect.actions, actions), "the watch's actions");
     assert!(!effect.forced, "its window closed short of its deadline");
     assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);
     assert_eq!((&*effect.anchor_path, effect.anchor_kind), (Path::new("/src"), ResourceKind::Dir));

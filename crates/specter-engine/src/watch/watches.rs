@@ -14,10 +14,11 @@ use crate::watch::{Watch, WatchOrigin};
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, EffectOutcome, MintEntry, ResourceId, ResourceKind, SettleSpec, StateLabel,
-    WatchId, WatchName, WatchParameters, WatchRequest,
+    WantedWatch, WatchId, WatchName, WatchRequest,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
@@ -87,27 +88,26 @@ pub(crate) struct Watches {
 }
 
 impl Watches {
-    /// The watch `request` asks for ([`Watch::requested`]) is founded and filed ([`Self::insert`]):
-    /// at the slot of its target's path, a pattern's prefix, each slot on the way made where the
-    /// Tree holds none. Hands back its number.
+    /// The watch `wanted` ([`Watch::requested`]) is founded and filed ([`Self::insert`]): at its
+    /// anchor's slot, each slot on the way made where the Tree holds none. Hands back its number.
     ///
-    /// No path is refused: the target's is one the Tree holds, by its type
-    /// ([`specter_core::AttachPath`]).
-    pub(crate) fn attach(&mut self, tree: &mut Tree, request: &WatchRequest) -> WatchId {
-        let anchor = tree.ensure_path(request.target.path());
+    /// No anchor is refused: it is a path the Tree holds, by its type ([`specter_core::AttachPath`]).
+    pub(crate) fn attach(&mut self, tree: &mut Tree, wanted: &WantedWatch) -> WatchId {
+        let anchor = tree.ensure_path(&wanted.anchor);
         let path = tree.path_of(anchor).expect("the slot was just made");
-        self.insert(tree, Watch::requested(anchor, path, request))
+        self.insert(tree, Watch::requested(anchor, path, &wanted.request))
     }
 
     /// The match the dynamic watch `template` mints at `terminus`, entering its set as `entry`
     /// ([`Watch::minted`]), is founded on that slot's path and filed ([`Self::insert`]). Hands back
-    /// its number; `None`, and nothing founded, where the registry holds no dynamic watch under the
-    /// number, or the Tree no such slot.
+    /// its number; `None`, and nothing founded, where the registry holds no watch under the number,
+    /// or the Tree no such slot.
     pub(crate) fn mint(
         &mut self, tree: &mut Tree, template: WatchId, terminus: ResourceId, entry: MintEntry,
     ) -> Option<WatchId> {
         let path = tree.path_of(terminus)?;
-        let minted = Watch::minted(template, self.get(template)?, terminus, path, entry)?;
+        let request = self.request(self.get(template)?);
+        let minted = Watch::minted(template, request, terminus, path, entry);
         Some(self.insert(tree, minted))
     }
 
@@ -132,12 +132,12 @@ impl Watches {
         );
         self.by_name.insert(watch.seat.name.clone(), id);
         if let Some(template) = watch.origin.minted_by() {
-            // Both facts a match's read stands on ([`Self::parameters`]): its dynamic watch is held,
+            // Both facts a match's read stands on ([`Self::request`]): its dynamic watch is held,
             // and is one, so a request's.
             debug_assert!(
                 self.by_number
                     .get(template)
-                    .is_some_and(|dynamic| matches!(dynamic.state.reaction, Reaction::Mint { .. })),
+                    .is_some_and(|dynamic| matches!(dynamic.state.reaction, Reaction::Mint(_))),
                 "a match of no dynamic watch the registry holds (template = {template:?})",
             );
             let shadowed = self.minted.entry(template).or_default().insert(watch.seat.anchor, id);
@@ -154,9 +154,9 @@ impl Watches {
     /// whose slot goes on listing the number; anything else of it is dropped, and its slot forgets
     /// it and is reaped where nothing else holds it ([`Tree::try_reap`]).
     ///
-    /// A dynamic watch leaves after its matches, which read their parameters through it
-    /// ([`Self::parameters`]): one that still holds a match is kept, in every build, a breach of
-    /// its one caller's order ([`crate::Engine::detach`]) loud in a debug one.
+    /// A dynamic watch leaves after its matches, which read their request through it
+    /// ([`Self::request`]): one that still holds a match is kept, in every build, a breach of its
+    /// one caller's order ([`crate::Engine::detach`]) loud in a debug one.
     ///
     /// The caller cancels its read and lets go of its claims first: a claim under a number the
     /// registry lacks is a kernel watch nothing lets go.
@@ -297,51 +297,51 @@ impl Watches {
             .map(|&id| (id, self.by_number.get(id).expect("draining and by_number move in step")))
     }
 
-    /// The parameters `watch` runs, or, a dynamic watch's, its matches run: its own, or, a match's,
+    /// The request `watch` runs, or, a dynamic watch's, its matches run: its own, or, a match's,
     /// its dynamic watch's own. That one is held from the match's filing to its removal
     /// ([`Self::insert`], [`Self::remove`]), and is a request's, no match minting any
     /// ([`Watch::minted`]): so the read through it is one deep, and cannot miss.
     #[must_use]
-    pub(crate) fn parameters<'a>(&'a self, watch: &'a Watch) -> &'a WatchParameters {
+    pub(crate) fn request<'a>(&'a self, watch: &'a Watch) -> &'a WatchRequest {
         match &watch.origin {
-            WatchOrigin::Declared(parameters) => parameters,
+            WatchOrigin::Declared(request) => request,
             WatchOrigin::Minted { template } => {
-                let Some(WatchOrigin::Declared(parameters)) =
+                let Some(WatchOrigin::Declared(request)) =
                     self.by_number.get(*template).map(|dynamic| &dynamic.origin)
                 else {
                     unreachable!(
                         "a match's dynamic watch is held, and a request's (template = {template:?})"
                     );
                 };
-                parameters
+                request
             }
         }
     }
 
-    /// What `watch`'s bursts are timed by: the settle of the parameters it runs
-    /// ([`Self::parameters`]), or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]). Read where
-    /// an instant or a window is written, so an edit moves the next one and leaves one written as
-    /// it is.
+    /// What `watch`'s bursts are timed by: the settle of the request it runs ([`Self::request`]),
+    /// or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]). Read where an instant or a window
+    /// is written, so an edit moves the next one and leaves one written as it is.
     #[must_use]
     pub(super) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
-        // The kind first: a dynamic watch has parameters too, its matches' to run.
+        // The kind first: a dynamic watch's request times its matches.
         match watch.state.reaction {
-            Reaction::Mint { .. } => DISCOVERY_SETTLE,
-            Reaction::Spawn(_) => self.parameters(watch).settle,
+            Reaction::Mint(_) => DISCOVERY_SETTLE,
+            Reaction::Spawn(_) => self.request(watch).parameters.settle,
         }
     }
 
-    /// An edit has `id`, a watch a request made, run `parameters`, or, a dynamic watch, each of its
-    /// matches, which reads them through it ([`Self::parameters`]). Returns whether that moved any:
-    /// none where they are its own already, or the registry lacks the number.
+    /// An edit that `id`, a watch a request made, sits through ([`Watch::sits_as`]) has it run
+    /// `request`, or, a dynamic watch, each of its matches, which reads it through that watch
+    /// ([`Self::request`]). Returns whether any of its parameters moved: not where `request` says
+    /// the same ones, whatever it moves of the path's text, nor where the registry lacks the number.
     ///
     /// Nothing else of it moves: neither its seat, so each match a dynamic watch holds reads its
     /// tree as it did, nor its state, so what its runs left stands through a swap of its actions,
     /// and so does what a dynamic watch has read: a match that appears after the edit is still an
     /// appearance.
     #[must_use]
-    pub(crate) fn rebind(&mut self, id: WatchId, parameters: &WatchParameters) -> bool {
-        self.by_number.get_mut(id).is_some_and(|watch| watch.origin.rebind(parameters))
+    pub(crate) fn rebind(&mut self, id: WatchId, request: &Arc<WatchRequest>) -> bool {
+        self.by_number.get_mut(id).is_some_and(|watch| watch.origin.rebind(request))
     }
 
     /// The watches anchored at `resource`, in their filing's order: no run kept past its watch among
@@ -412,11 +412,11 @@ mod tests {
         MintNarration, NoteOrigin, PathFinding, PendingPath, Reach, Reaction, Run, RunEnd,
     };
     use crate::watch::tests::{reason, requested, run, walk};
-    use crate::watch::{Watch, WatchOrigin, WatchState};
-    use specter_core::testkit::watch_name;
+    use crate::watch::{Watch, WatchState};
+    use specter_core::testkit::{exec_actions, watch_name};
     use specter_core::{
         CorrelationId, EffectOutcome, EffectScope, Failures, MintEntry, PathWitness, ResourceId,
-        ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
+        ResourceKind, SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters, WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -433,7 +433,7 @@ mod tests {
 
     /// The watch `name` a request declared at `resource`, as it is founded.
     fn declared(name: &str, resource: ResourceId) -> Watch {
-        requested(resource, &anchor_request(name, "/w"))
+        requested(resource, anchor_request(name, "/w"))
     }
 
     /// [`declared`]'s watch, at rest holding its anchor as `kind`, none of it read.
@@ -444,16 +444,15 @@ mod tests {
 
     /// The dynamic watch `name` at `resource`, as it is founded.
     fn dynamic(name: &str, resource: ResourceId) -> Watch {
-        requested(resource, &discovery_request(name, "/srv/*"))
+        requested(resource, discovery_request(name, "/srv/*"))
     }
 
     /// The match the dynamic watch `template`, which `watches` holds, mints at `resource`, the slot
     /// of `path`.
     fn minted(watches: &Watches, template: WatchId, resource: ResourceId, path: &str) -> Watch {
-        let dynamic = watches.get(template).expect("a filed dynamic watch");
+        let request = watches.request(watches.get(template).expect("a filed dynamic watch"));
         let path = Arc::from(Path::new(path));
-        Watch::minted(template, dynamic, resource, path, MintEntry::Enumerated)
-            .expect("a dynamic watch mints")
+        Watch::minted(template, request, resource, path, MintEntry::Enumerated)
     }
 
     /// What `watch` holds of its anchor, written by `write` as a turn writes it ([`Watches::lend`]).
@@ -813,14 +812,23 @@ mod tests {
     fn record_fired(watches: &mut Watches, watch: WatchId, count: NonZeroU32, at: SystemTime) {
         watches.lend(watch, |watch, _| match &mut watch.state.reaction {
             Reaction::Spawn(state) => state.record_fired(count, at),
-            Reaction::Mint { .. } => panic!("a watch that runs"),
+            Reaction::Mint(_) => panic!("a watch that runs"),
         });
     }
 
-    /// A rebind replaces the parameters and keeps what the watch's runs left: a swap of actions
-    /// changes *what runs*, not what ran.
+    /// `request`, edited to run other parameters: its settle and its ceiling doubled, `/bin/new`
+    /// for its actions, a file at a time.
+    fn edited(request: WatchRequest) -> Arc<WatchRequest> {
+        let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
+        let actions = exec_actions([["/bin/new"]]);
+        let spawn = SpawnSpec { actions, scope: EffectScope::PerStableFile };
+        Arc::new(WatchRequest { parameters: WatchParameters { settle, spawn }, ..request })
+    }
+
+    /// A rebind has the watch run the request it is handed, and keeps what the watch's runs left: a
+    /// swap of actions changes *what runs*, not what ran.
     #[test]
-    fn rebind_replaces_the_parameters_and_preserves_the_run_history() {
+    fn rebind_replaces_the_request_and_preserves_the_run_history() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let mut watches = Watches::default();
@@ -828,26 +836,17 @@ mod tests {
         let fired_at = SystemTime::UNIX_EPOCH;
         record_fired(&mut watches, watch, NonZeroU32::new(7).expect("seven"), fired_at);
 
-        let actions = anchor_request("w", "/w").parameters.spawn.actions;
-        let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
-        let spawn = SpawnSpec { actions: Arc::clone(&actions), scope: EffectScope::PerStableFile };
-        assert!(watches.rebind(watch, &WatchParameters { settle, spawn }), "the parameters moved");
+        let request = edited(anchor_request("w", "/w"));
+        assert!(watches.rebind(watch, &request), "the parameters moved");
         let rebound = watches.get(watch).expect("filed");
 
         assert_eq!(history(rebound).last_fired_at, Some(fired_at), "last_fired_at preserved");
         assert_eq!(history(rebound).fire_count, 7, "fire_count preserved across rebind");
-        assert_eq!(&*rebound.seat.name, "w", "name preserved");
-        let WatchOrigin::Declared(parameters) = &rebound.origin else {
-            panic!("the rebound watch runs its own parameters");
-        };
-        let spec = &parameters.spawn;
-        assert_eq!(spec.scope, EffectScope::PerStableFile, "scope replaced");
-        assert_eq!(parameters.settle, settle, "settle and max_settle replaced");
-        assert!(Arc::ptr_eq(&spec.actions, &actions), "actions replaced, by their handle");
+        assert_eq!(watches.request(rebound), &*request, "it runs the request, whole");
     }
 
-    /// A rebind to the parameters a watch runs moves nothing, its actions read again equal by what
-    /// they hold.
+    /// A rebind to a request of the parameters a watch runs moves none, its actions read again equal
+    /// by what they hold.
     #[test]
     fn rebind_of_the_parameters_it_runs_moves_nothing() {
         let mut tree = Tree::default();
@@ -855,14 +854,13 @@ mod tests {
         let mut watches = Watches::default();
         let watch = watches.insert(&mut tree, declared("w", resource));
         // A request's actions are made anew each time, their `Arc` another.
-        let read_again = anchor_request("w", "/w").parameters;
+        let read_again = Arc::new(anchor_request("w", "/w"));
         assert!(!watches.rebind(watch, &read_again), "the parameters it runs");
     }
 
-    /// A dynamic watch's rebind writes the parameters each of its matches runs, through it, and moves
+    /// A dynamic watch's rebind writes the request each of its matches runs, through it, and moves
     /// no other watch — an operator's, or another dynamic watch's match at one of its paths; what
-    /// the dynamic watch reads its tree under, what its own walk is timed by and the lines it has
-    /// made stand, as does each match's history.
+    /// its own walk is timed by and the lines it has made stand, as does each match's history.
     #[test]
     fn a_dynamic_watchs_rebind_reaches_its_matches_and_nothing_beside() {
         let (mut tree, resource) = tree_with("srv");
@@ -879,38 +877,29 @@ mod tests {
         // Whether `disc` makes a line it makes once: now, where it has not.
         let makes_its_line = |watches: &mut Watches| {
             watches.lend(disc, |watch, _| match &mut watch.state.reaction {
-                Reaction::Mint { state, .. } => state.narrate_once(MintNarration::FanoutThreshold),
+                Reaction::Mint(state) => state.narrate_once(MintNarration::FanoutThreshold),
                 Reaction::Spawn(_) => panic!("a dynamic watch mints"),
             })
         };
         assert_eq!(makes_its_line(&mut watches), Some(true));
 
-        let actions = anchor_request("w", "/w").parameters.spawn.actions;
-        let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
-        let spawn = SpawnSpec { actions: Arc::clone(&actions), scope: EffectScope::SubtreeRoot };
-        let rebound = watches.rebind(disc, &WatchParameters { settle, spawn });
+        let request = edited(discovery_request("disc", "/srv/*"));
+        assert!(watches.rebind(disc, &request), "the dynamic watch is rebound");
 
-        assert!(rebound, "the dynamic watch is rebound");
         // Read as the engine reads it: a match's, through its dynamic watch.
-        let runs = |watch| {
-            let filed = watches.get(watch).expect("filed");
-            Arc::ptr_eq(&watches.parameters(filed).spawn.actions, &actions)
-        };
-        assert!(runs(a) && runs(b), "each match runs the new actions");
+        let runs = |watch| watches.request(watches.get(watch).expect("filed")) == &*request;
+        assert!(runs(a) && runs(b), "each match runs the new request");
         assert_eq!(
             [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle_spec(filed))),
-            [Some(settle); 2],
-            "and the new settle and ceiling",
+            [Some(request.parameters.settle); 2],
+            "and is timed by its settle and ceiling",
         );
         assert!(!beside.into_iter().any(runs), "no other watch moves");
-        let dynamic = watches.get(disc).expect("filed");
         assert_eq!(
-            watches.settle_spec(dynamic),
+            watches.settle_spec(watches.get(disc).expect("filed")),
             DISCOVERY_SETTLE,
             "its own walk is timed as a walk"
         );
-        let request = discovery_request("disc", "/srv/*");
-        assert!(dynamic.sits_as(&request), "what it reads its tree under and stamps stands");
         let filed = watches.get(a).expect("filed");
         assert_eq!(filed.origin.minted_by(), Some(disc), "a match runs through it still");
         assert_eq!(history(filed).fire_count, 1, "a match's history stands");

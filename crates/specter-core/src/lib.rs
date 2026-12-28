@@ -47,7 +47,8 @@ pub use prober::{
     ProofAuthority, ProofObligation, SubtreeWalk,
 };
 pub use request::{
-    EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    EffectScope, SettleSpec, SpawnSpec, WantedWatch, WatchParameters, WatchRequest, WatchSet,
+    WatchTarget,
 };
 pub use scan::{Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan};
 pub use sink::SendError;

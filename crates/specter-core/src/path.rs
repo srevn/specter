@@ -1,4 +1,4 @@
-//! Where a request attaches, and where an entry lies under a base: each path its segments alone,
+//! The path a watch attaches by, and where an entry lies under a base: each its segments alone,
 //! spelled once.
 
 use compact_str::CompactString;
@@ -7,8 +7,8 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::path::Path;
 
-/// Where a request attaches, an anchor's own path or a pattern's prefix: absolute, its segments
-/// alone, spelled `/a/b`.
+/// The path a watch attaches by: a request's, as it writes it ([`crate::WatchTarget::written_path`]),
+/// or where one leads ([`crate::WantedWatch::anchor`]). Absolute, its segments alone, spelled `/a/b`.
 ///
 /// [`Self::parse`] is its one door, so a reader takes each segment as a slot's name without checking
 /// it again: not empty, holding no `/`, never `.` or `..`. `/` itself holds none.

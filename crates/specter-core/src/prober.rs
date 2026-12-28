@@ -109,7 +109,7 @@ pub struct SubtreeWalk {
     /// that one's departure.
     pub root: EntryPath,
     /// The scan the walk honours, its watch's own.
-    pub scan_config: Arc<ScanConfig>,
+    pub scan_config: ScanConfig,
     /// The watch's listing of `root`, matched to each directory's earlier self by name and identity
     /// ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh read and for one
     /// it could not read, and is itself the answer for one the walk reads and finds as it holds it.

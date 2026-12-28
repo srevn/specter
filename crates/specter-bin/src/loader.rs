@@ -10,7 +10,7 @@ use path::PathRefusal;
 use specter_config::{Config, WatchBlock};
 use specter_core::{
     AttachPath, ClassSet, ConfigRefusal, EffectScope, ReloadTrigger, SettleSpec, SpawnSpec,
-    SubtreeScan, WatchName, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    SubtreeScan, WantedWatch, WatchName, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -55,8 +55,8 @@ pub(crate) struct Loader {
 pub(crate) enum ConfigWatch {
     /// `--no-config-watch`: no take asks for one.
     Off,
-    /// The request that asks for it, where the file's path last led.
-    Wanted(Arc<WatchRequest>),
+    /// Wanted where the file's path last led.
+    Wanted(WantedWatch),
     /// Why the disk refused the file's path, in words; the next take looks it up again. Unlike a
     /// `[[watch]]`, the file's own is not left where its path last led: the daemon may read another
     /// file by now, and `status` would call it watched.
@@ -167,23 +167,21 @@ impl Loader {
         }
     }
 
-    /// The watches the daemon wants: each block that is on, where its path leads, and the file's
-    /// own watch where one is wanted.
+    /// The watches the daemon wants: each block that is on, whole, beside where its path leads, and
+    /// the file's own watch where one is wanted.
     #[must_use]
     pub(crate) fn wanted(&self) -> WatchSet {
         let config_watch = match &self.config_watch {
-            ConfigWatch::Wanted(request) => Some(request),
+            ConfigWatch::Wanted(watch) => Some(watch),
             ConfigWatch::Off | ConfigWatch::Unresolved(_) => None,
         };
         self.current_config
             .blocks()
             .values()
             .filter(|block| self.disabled_source(block).is_none())
-            .map(|block| {
-                let mut request = block.request.clone();
-                let path = request.target.path_mut();
-                *path = self.anchors[path].clone();
-                Arc::new(request)
+            .map(|WatchBlock { request, .. }| WantedWatch {
+                request: Arc::clone(request),
+                anchor: self.anchors[request.target.written_path()].clone(),
             })
             .chain(config_watch.cloned())
             .collect()
@@ -240,7 +238,7 @@ fn resolve_paths(
     config
         .enabled()
         .map(|request| {
-            let written = request.target.path();
+            let written = request.target.written_path();
             let anchor = match path::resolve(written.as_path()) {
                 Ok(anchor) => anchor,
                 Err(PathRefusal { at, source, anchor }) => {
@@ -272,21 +270,10 @@ impl ConfigWatch {
     /// between the two waits for the file's next change, a SIGHUP or `specter reload`.
     pub(crate) fn resolve(path: &Path) -> Self {
         match path::resolve(path) {
-            Ok(anchor) => Self::Wanted(Arc::new(WatchRequest {
-                name: WatchName::reserved(CONFIG_WATCH),
-                target: WatchTarget::Path(anchor),
-                // One level deep: a directory put at the file's name is listed, and not walked.
-                scan: SubtreeScan { max_depth: Some(NonZeroU32::MIN), ..SubtreeScan::default() },
-                // Its metadata too: a `chmod` that lets a locked-out file back in is heard, and reads
-                // it again, the refused run having kept its edit out of the baseline. A mode is no
-                // part of a read, so a `chmod` alone runs nothing.
-                events: ClassSet::CONTENT | ClassSet::METADATA,
-                parameters: WatchParameters {
-                    settle: CONFIG_SETTLE,
-                    // No command: the driver performs the run, a reload (`EngineDriver::forward`).
-                    spawn: SpawnSpec { actions: Arc::default(), scope: EffectScope::SubtreeRoot },
-                },
-            })),
+            Ok(anchor) => Self::Wanted(WantedWatch {
+                request: Arc::new(config_request(anchor.clone())),
+                anchor,
+            }),
             Err(PathRefusal { at, source, .. }) => {
                 let why = format!("{}: {source}", at.display());
                 tracing::warn!(
@@ -297,6 +284,26 @@ impl ConfigWatch {
                 Self::Unresolved(why)
             }
         }
+    }
+}
+
+/// What the config file's own watch is asked to be. It writes `anchor`, where the file's path leads,
+/// for its path: the operator's may be a relative one.
+fn config_request(anchor: AttachPath) -> WatchRequest {
+    WatchRequest {
+        name: WatchName::reserved(CONFIG_WATCH),
+        target: WatchTarget::Path(anchor),
+        // One level deep: a directory put at the file's name is listed, and not walked.
+        scan: SubtreeScan { max_depth: Some(NonZeroU32::MIN), ..SubtreeScan::default() },
+        // Its metadata too: a `chmod` that lets a locked-out file back in is heard, and reads it
+        // again, the refused run having kept its edit out of the baseline. A mode is no part of a
+        // read, so a `chmod` alone runs nothing.
+        events: ClassSet::CONTENT | ClassSet::METADATA,
+        parameters: WatchParameters {
+            settle: CONFIG_SETTLE,
+            // No command: the driver performs the run, a reload (`EngineDriver::forward`).
+            spawn: SpawnSpec { actions: Arc::default(), scope: EffectScope::SubtreeRoot },
+        },
     }
 }
 
@@ -333,13 +340,14 @@ mod tests {
     use crate::testkit::{MockLog, config_from_watches, fresh_loader};
     use specter_config::Config;
     use specter_core::testkit::watch_name;
-    use specter_core::{PatternSpec, ReloadTrigger, WatchTarget};
+    use specter_core::{PatternSpec, ReloadTrigger, WantedWatch, WatchTarget};
     use specter_sensor::testkit::ModeGuard;
     use std::fs::{self, File};
     use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::symlink;
     use std::path::Path;
+    use std::sync::Arc;
     use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
     use tracing::Level;
@@ -375,12 +383,14 @@ mod tests {
             [("a", None), ("held", toml), ("later", runtime), ("logs", None), ("twice", runtime)],
         );
         let wanted = loader.wanted();
-        assert!(wanted.iter().map(|request| &*request.name).eq(["a", "logs"]), "{wanted:?}");
-        assert_eq!(
-            wanted.get("a").map(|request| &**request),
-            Some(&loader.current_config().blocks()["a"].request),
-            "a step hands the request the file makes, its path here leading to itself",
-        );
+        assert!(wanted.iter().map(|watch| &*watch.request.name).eq(["a", "logs"]), "{wanted:?}");
+        for WantedWatch { request, .. } in wanted.iter() {
+            let block = &loader.current_config().blocks()[&*request.name];
+            assert!(
+                Arc::ptr_eq(request, &block.request),
+                "a step hands the file's own: {request:?}"
+            );
+        }
     }
 
     /// `loader` takes `config`, whatever asks for it and whenever.
@@ -393,9 +403,8 @@ mod tests {
         loader
             .wanted()
             .iter()
-            .map(|request| {
-                let anchor = request.target.path().as_path();
-                let below = anchor.strip_prefix(root).expect("below the root");
+            .map(|WantedWatch { request, anchor }| {
+                let below = anchor.as_path().strip_prefix(root).expect("below the root");
                 format!("{} at {}", request.name, below.display())
             })
             .collect()
@@ -489,7 +498,7 @@ mod tests {
 
     /// A pattern's prefix leads where a static path does, so the two over one tree through a link
     /// anchor at one slot. It is a path, never read as a pattern: a directory it leads to that is
-    /// named `weird[x]` cuts nothing off the anchor, and the chain is the one written.
+    /// named `weird[x]` cuts nothing off the anchor, and the pattern stays the one written.
     #[test]
     fn a_pattern_and_a_path_through_one_link_anchor_at_one_slot() {
         let temp_dir = TempDir::new().unwrap();
@@ -504,13 +513,12 @@ mod tests {
         ]));
 
         let wanted = loader.wanted();
-        let target = |name| &wanted.get(name).expect("the file enables both").target;
-        assert_eq!(target("static").path().as_path(), weird);
-        assert_eq!(target("dynamic").path(), target("static").path());
-        let WatchTarget::Pattern(pattern) = target("dynamic") else {
-            panic!("a glob path is a dynamic target");
-        };
-        assert_eq!(pattern.chain, PatternSpec::parse("/*.log").expect("a pattern").chain);
+        let [dynamic, fixed] =
+            ["dynamic", "static"].map(|name| wanted.get(name).expect("the file enables both"));
+        assert_eq!(fixed.anchor.as_path(), weird);
+        assert_eq!(dynamic.anchor, fixed.anchor);
+        let written = PatternSpec::parse(&format!("{link}/*.log")).expect("a pattern");
+        assert_eq!(dynamic.request.target, WatchTarget::Pattern(written));
     }
 
     /// A loader that wants its file's own watch hands it beside the file's blocks, at the path the
@@ -530,11 +538,11 @@ mod tests {
         let watched = |loader: &Loader| {
             let wanted = loader.wanted();
             assert!(
-                wanted.iter().map(|request| &*request.name).eq([CONFIG_WATCH, "x"]),
+                wanted.iter().map(|watch| &*watch.request.name).eq([CONFIG_WATCH, "x"]),
                 "{wanted:?}"
             );
             let own = wanted.get(CONFIG_WATCH).expect("the file's own watch");
-            own.target.path().as_path().to_owned()
+            own.anchor.as_path().to_owned()
         };
         assert_eq!(watched(&loader), fs::canonicalize(&one).unwrap(), "at the start's target");
 
@@ -583,7 +591,7 @@ mod tests {
 
         let wanted = loader.wanted();
         let file = wanted.get(CONFIG_WATCH).expect("the take resolves the path");
-        assert_eq!(file.target.path().as_path(), config_path);
+        assert_eq!(file.anchor.as_path(), config_path);
     }
 
     /// A take lets go of the override whose block has left the file, and the block declared again

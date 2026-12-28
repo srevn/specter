@@ -210,13 +210,14 @@ mod tests {
     /// The climb's rules over a place and the watches filed above it.
     mod chain_reaches {
         use super::*;
+        use specter_core::testkit::wanted_watch;
         use specter_core::{AttachPath, WatchId};
 
         /// The number of the watch `name` on `path`, attached to read its tree under `scan`: the
         /// climb reads a watch's place and its scan, and nothing it holds.
         fn attach(engine: &mut Engine, name: &str, path: &str, scan: SubtreeScan) -> WatchId {
             let Engine { tree, watches, .. } = engine;
-            watches.attach(tree, &WatchRequest { scan, ..anchor_request(name, path) })
+            watches.attach(tree, &wanted_watch(WatchRequest { scan, ..anchor_request(name, path) }))
         }
 
         /// Whether the watch `ancestor` is on the chain of a holder of the directory `path`.

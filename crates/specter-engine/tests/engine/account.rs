@@ -222,11 +222,11 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
     );
 }
 
-/// A watch says what its mask wakes it for and what holds no kernel watch on its tree: on a mask
-/// that hears both classes, each entry whose watch was refused; on one without `content`, the class
-/// no event announces at any entry, and still each directory whose watch was refused.
+/// A watch says what of its tree holds no kernel watch: on a mask that hears both classes, each entry
+/// whose watch was refused; on one without `content`, the class no event announces at any entry,
+/// and still each directory whose watch was refused.
 #[test]
-fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
+fn a_watch_says_what_of_its_tree_holds_no_kernel_watch() {
     let mut harness = Harness::new(["/both/a", "/dirs/d/"]);
     for (name, events, entry) in
         [("both", ClassSet::SUBTREE_CHANGES, "/both/a"), ("dirs", ClassSet::STRUCTURE, "/dirs/d")]
@@ -236,21 +236,14 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
         harness.read(name);
     }
 
-    let mask = |name| {
-        let watch = harness.watch(name);
-        match watch.reaction() {
-            ReactionAccount::Spawn { events, .. } => (events, watch.unwatched()),
-            other @ ReactionAccount::Mint { .. } => panic!("a watch runs its actions: {other:?}"),
-        }
-    };
-    let holds_none = |unannounced, entry| UnwatchedAccount {
+    let unwatched = |unannounced, entry| UnwatchedAccount {
         unannounced,
         entries: Sample { count: 1, first: vec![path(entry)] },
     };
-    assert_eq!(mask("both"), (ClassSet::SUBTREE_CHANGES, holds_none(ClassSet::EMPTY, "/both/a")));
+    assert_eq!(harness.watch("both").unwatched(), unwatched(ClassSet::EMPTY, "/both/a"));
     assert_eq!(
-        mask("dirs"),
-        (ClassSet::STRUCTURE, holds_none(ClassSet::CONTENT, "/dirs/d")),
+        harness.watch("dirs").unwatched(),
+        unwatched(ClassSet::CONTENT, "/dirs/d"),
         "the class no event announces, and the directory a whole read reads anyway",
     );
 }

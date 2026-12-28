@@ -8,7 +8,7 @@ use crate::tree::Tree;
 use crate::watch::Watches;
 use smallvec::SmallVec;
 use specter_core::{
-    CorrelationId, DetachReason, MintEntry, ProbeCorrelation, ResourceId, WatchId, WatchRequest,
+    CorrelationId, DetachReason, MintEntry, ProbeCorrelation, ResourceId, WantedWatch, WatchId,
     Watcher,
 };
 use std::time::Instant;
@@ -53,11 +53,11 @@ impl Engine {
         step.into_output()
     }
 
-    /// The watch `request` asks for is filed ([`Watches::attach`]), and arrives
+    /// The watch `wanted` is filed ([`Watches::attach`]), and arrives
     /// ([`crate::watch::WatchState::arrive`]). Nothing but intent stands behind a request, so an
     /// anchor its first look finds may have been there all along, and its Seed pins cold.
-    pub(crate) fn attach(&mut self, request: &WatchRequest, step: &mut Step) {
-        let id = self.watches.attach(&mut self.tree, request);
+    pub(crate) fn attach(&mut self, wanted: &WantedWatch, step: &mut Step) {
+        let id = self.watches.attach(&mut self.tree, wanted);
         self.lend(id, step, |state, turn| state.arrive(None, turn));
     }
 
@@ -88,8 +88,8 @@ impl Engine {
     ///
     /// **A dynamic watch's matches leave with it**, for its `reason`: each after it, so that their
     /// lines read as what its own caused, and before the registry lets go of it, for they read their
-    /// parameters through it to the end. No other watch leaves, so a caller may collect the watches
-    /// it detaches before the first.
+    /// request through it to the end. No other watch leaves, so a caller may collect the watches it
+    /// detaches before the first.
     pub(crate) fn detach(&mut self, id: WatchId, reason: DetachReason, step: &mut Step) {
         if self.lend(id, step, |state, turn| state.leave(reason, turn)).is_none() {
             debug_assert!(false, "a detach is handed a watch the registry holds (watch = {id:?})");

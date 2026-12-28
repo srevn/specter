@@ -1115,7 +1115,7 @@ fn a_match_reads_under_its_blocks_scan_and_its_run_is_told_the_excludes() {
     let ProbeRead::Subtree(walk) = &harness.request("disc@/srv/a").read else {
         panic!("a match that is a directory is walked")
     };
-    assert_eq!(*walk.scan_config, ScanConfig::Subtree(scan.clone()));
+    assert_eq!(walk.scan_config, ScanConfig::Subtree(scan.clone()));
     harness.read("disc@/srv/a");
 
     harness.edit(|disk| disk.write("/srv/a/x.log", 1));

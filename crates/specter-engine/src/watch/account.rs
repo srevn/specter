@@ -9,8 +9,8 @@ use crate::watch::state::{
     ViewDebt, WindowOpening,
 };
 use specter_core::{
-    AbsorbAccount, BurstAccount, ClassSet, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount,
-    SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchName, WatchParameters,
+    AbsorbAccount, BurstAccount, LossyPath, ResourceId, Sample, ScanConfig, ScopeAccount,
+    SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchName, WatchRequest,
     WindowAccount, millis,
 };
 use std::convert::identity;
@@ -66,6 +66,12 @@ impl<'e> WatchAccount<'e> {
     #[must_use]
     pub fn anchor(self) -> Arc<Path> {
         Arc::clone(&self.watch.seat.path)
+    }
+
+    /// The request it runs, or, a dynamic watch's, its matches run: a match's is its dynamic watch's.
+    #[must_use]
+    pub fn request(self) -> &'e WatchRequest {
+        self.engine.watches.request(self.watch)
     }
 
     /// What its bursts are timed by: a match's is its dynamic watch's, and a dynamic watch's its
@@ -171,20 +177,15 @@ impl<'e> WatchAccount<'e> {
     /// What it does when its tree settles, and what that has left.
     #[must_use]
     pub fn reaction(self) -> ReactionAccount<'e> {
-        let parameters = self.engine.watches.parameters(self.watch);
         match &self.watch.state.reaction {
             Reaction::Spawn(state) => ReactionAccount::Spawn {
-                parameters,
-                events: self.watch.seat.events,
                 history: state.history(),
                 suppressed_count: state.suppressed_count(),
                 absorb_count: state.absorb_count(),
             },
-            Reaction::Mint { spec, .. } => ReactionAccount::Mint {
-                parameters,
-                events: spec.events(),
-                minted_count: self.engine.watches.minted(self.id).len(),
-            },
+            Reaction::Mint(_) => {
+                ReactionAccount::Mint { minted_count: self.engine.watches.minted(self.id).len() }
+            }
         }
     }
 
@@ -226,7 +227,7 @@ impl<'e> WatchAccount<'e> {
 
     /// The scan its tree is read under.
     #[must_use]
-    pub const fn scan_config(self) -> &'e Arc<ScanConfig> {
+    pub const fn scan_config(self) -> &'e ScanConfig {
         &self.watch.seat.scan_config
     }
 
@@ -250,19 +251,13 @@ impl std::fmt::Debug for WatchAccount<'_> {
 /// What a watch does when its tree settles, and what that has left.
 #[derive(Debug)]
 pub enum ReactionAccount<'e> {
-    /// It runs `parameters` over a tree heard by `events`. `history` is what its own runs left;
-    /// `suppressed_count` counts the bursts that woke and owed no run, and `absorb_count` those an
-    /// `absorb` folded, both its watch's.
-    Spawn {
-        parameters: &'e WatchParameters,
-        events: ClassSet,
-        history: &'e FireHistory,
-        suppressed_count: u64,
-        absorb_count: u64,
-    },
-    /// A dynamic watch: it mints a watch a match, each running `parameters` over a tree heard by
-    /// `events`, and holds `minted_count` of them.
-    Mint { parameters: &'e WatchParameters, events: ClassSet, minted_count: usize },
+    /// It runs its request's actions. `history` is what its own runs left; `suppressed_count` counts
+    /// the bursts that woke and owed no run, and `absorb_count` those an `absorb` folded, both its
+    /// watch's.
+    Spawn { history: &'e FireHistory, suppressed_count: u64, absorb_count: u64 },
+    /// A dynamic watch: it mints a watch a match, each running its request, and holds `minted_count`
+    /// of them.
+    Mint { minted_count: usize },
 }
 
 /// What [`WatchAccount::state`] says where there is no path to say: the directory of `/`, which is

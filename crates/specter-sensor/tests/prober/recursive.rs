@@ -25,10 +25,7 @@ fn relative_paths(
         owner: watch,
         correlation: ProbeCorrelation::from(1),
         anchor_path: Arc::from(anchor),
-        read: ProbeRead::Subtree(SubtreeWalk {
-            scan_config: Arc::new(scan_config),
-            ..subtree_walk()
-        }),
+        read: ProbeRead::Subtree(SubtreeWalk { scan_config, ..subtree_walk() }),
     });
     let response = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     let ProbeOutcome::SubtreeProven { snapshot, .. } = response.outcome else {

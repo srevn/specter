@@ -56,7 +56,7 @@ use crossbeam::channel::{Receiver, unbounded};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{exec, root_path, subtree_walk, watch_name};
+use specter_core::testkit::{exec, root_path, subtree_walk, wanted_watch, watch_name};
 use specter_core::{
     Action, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, ExecAction, Line, LookOutcome, PatternSpec, ProbeCorrelation,
@@ -287,7 +287,7 @@ impl World {
         let (attaches, initial): (Vec<Watch>, Vec<Watch>) =
             watches.into_iter().partition(|watch| watch.attached.is_some());
         // The start: the first watches, one set stepped once, as the daemon's.
-        let wanted = initial.iter().map(|watch| Arc::new(world.request(watch))).collect();
+        let wanted = initial.iter().map(|watch| wanted_watch(world.request(watch))).collect();
         world.step("the start", Input::Watches(wanted));
         let mut ahead = Schedule { changes, attaches, detaches, overflows, looks };
         while let Some(due) = world.next(&ahead, until) {
@@ -557,27 +557,28 @@ impl World {
         }
     }
 
-    /// Attach `watch`, as the reload of a config that adds it steps it: the set with its request
-    /// more.
+    /// Attach `watch`, as the reload of a config that adds it steps it: the set with it more.
     fn attach(&mut self, watch: &Watch) {
-        let wanted = self.wanted.iter().cloned().chain([Arc::new(self.request(watch))]).collect();
+        let wanted =
+            self.wanted.iter().cloned().chain([wanted_watch(self.request(watch))]).collect();
         self.step(&format!("attach {}", watch.name), Input::Watches(wanted));
     }
 
     /// Detach the watch named `name`, as the reload of a config that no longer holds it steps it:
-    /// the set less its request.
+    /// the set less it.
     fn detach(&mut self, name: &str) {
-        let wanted = self.wanted.iter().filter(|request| &*request.name != name).cloned().collect();
+        let wanted =
+            self.wanted.iter().filter(|wanted| &*wanted.request.name != name).cloned().collect();
         self.step(&format!("detach {name}"), Input::Watches(wanted));
     }
 
     /// Step `input`, lent the world's watcher, assert what every step leaves true of the engine
     /// ([`assert_invariants`]), which the driver does not, and take what the step hands on where
     /// the driver's forward would. A set of watches it steps is the one each later attach and detach
-    /// steps one request off.
+    /// steps one watch off.
     fn step(&mut self, what: &str, input: Input) {
-        if let Input::Watches(wanted) = &input {
-            self.wanted = wanted.clone();
+        if let Input::Watches(set) = &input {
+            self.wanted = set.clone();
         }
         let now = moment(self.clock.at(self.clock.now));
         let mut asks =
@@ -802,7 +803,7 @@ impl World {
                 anchor_path: watch.anchor(),
                 read: match tree {
                     TreeSnapshot::Dir(_) => ProbeRead::Subtree(SubtreeWalk {
-                        scan_config: Arc::clone(watch.scan_config()),
+                        scan_config: watch.scan_config().clone(),
                         ..subtree_walk()
                     }),
                     TreeSnapshot::File(_) => ProbeRead::AnchorFile,

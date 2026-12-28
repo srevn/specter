@@ -4,7 +4,7 @@
 use std::cmp::max_by_key;
 use std::time::Instant;
 
-use specter_core::{SettleSpec, millis};
+use specter_core::{SettleSpec, WatchParameters, millis};
 use specter_engine::{ReactionAccount, WatchAccount};
 
 use crate::ipc::protocol::{WatchDetails, WireLastRun, WireMintedAbsorbing, WireReaction};
@@ -14,26 +14,26 @@ use crate::ipc::wire::WireTime;
 /// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — a time
 /// as the wire writes it, and what it runs in the config's keys.
 pub(crate) fn details(watch: WatchAccount<'_>, now: Instant) -> WatchDetails {
+    let request = watch.request();
+    let WatchParameters { settle, spawn } = &request.parameters;
     let reaction = match watch.reaction() {
-        ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
-            WireReaction::Spawn {
-                scope: parameters.spawn.scope,
-                events,
-                program: action_lines(&parameters.spawn.actions),
-                last_fired_at: history.last_fired_at.map(WireTime::from),
-                last_run: history.last_run.map(WireLastRun::from),
-                fire_count: history.fire_count,
-                dedup_suppressed_count: suppressed_count,
-                absorb: watch.absorb_windows(now).next(),
-                absorb_count,
-            }
-        }
-        ReactionAccount::Mint { parameters, events, minted_count } => WireReaction::Mint {
-            minted_settle_ms: millis(parameters.settle.settle),
-            minted_max_settle_ms: millis(parameters.settle.max_settle),
-            minted_scope: parameters.spawn.scope,
-            minted_events: events,
-            minted_program: action_lines(&parameters.spawn.actions),
+        ReactionAccount::Spawn { history, suppressed_count, absorb_count } => WireReaction::Spawn {
+            scope: spawn.scope,
+            events: request.events,
+            program: action_lines(&spawn.actions),
+            last_fired_at: history.last_fired_at.map(WireTime::from),
+            last_run: history.last_run.map(WireLastRun::from),
+            fire_count: history.fire_count,
+            dedup_suppressed_count: suppressed_count,
+            absorb: watch.absorb_windows(now).next(),
+            absorb_count,
+        },
+        ReactionAccount::Mint { minted_count } => WireReaction::Mint {
+            minted_settle_ms: millis(settle.settle),
+            minted_max_settle_ms: millis(settle.max_settle),
+            minted_scope: spawn.scope,
+            minted_events: request.events,
+            minted_program: action_lines(&spawn.actions),
             minted_live: minted_count,
             minted_absorbing: minted_absorbing(watch, now),
         },

@@ -62,7 +62,7 @@ impl Engine {
             Input::ProbeResponse(response) => self.on_probe_response(response, &mut step),
             Input::Due => self.on_due(&mut step),
             Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
-            Input::Watches(wanted) => self.on_watches(&wanted, &mut step),
+            Input::Watches(set) => self.on_watches(&set, &mut step),
             Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(&watch, duration, &mut step),
             Input::LookAgain => self.on_look_again(&mut step),
         }

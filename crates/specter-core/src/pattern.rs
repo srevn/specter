@@ -1,5 +1,5 @@
 //! A dynamic watch's path, parted where the segment holding its first glob character begins: the
-//! path its template attaches at, and the chain of names and globs it matches below.
+//! prefix before it, and the chain of names and globs it matches below.
 
 use crate::path::{AttachPath, AttachPathError};
 use crate::scan::{GlobError, GlobPattern};
@@ -11,13 +11,12 @@ use std::sync::Arc;
 /// The characters that make a segment a glob, and a path that holds one a pattern.
 const GLOB_CHARACTERS: [char; 4] = ['*', '?', '[', '{'];
 
-/// A dynamic watch's path: where its template attaches, and what it matches below.
+/// A dynamic watch's path: its prefix, and what it matches below where that leads.
 ///
 /// Any prefix beside any chain is a pattern: [`Self::parse`] parts one written whole.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PatternSpec {
-    /// Where a template of this pattern attaches: the segments before the first glob, read as a
-    /// static path is.
+    /// The segments before the first glob, read as a static path is.
     pub prefix: AttachPath,
     /// Shared with the scan of the watch that walks it.
     pub chain: Arc<MatchChain>,

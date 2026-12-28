@@ -1,23 +1,25 @@
 //! The watches wanted, stepped whole: a watch the set no longer names is removed, and one it names
 //! at another seat replaced, every leaver before any arrival; one it names with other parameters is
-//! rebound in place, a dynamic watch with each watch it minted. A removal lets its tree go at once,
-//! and keeps nothing of it but a run it started.
+//! rebound in place, a dynamic watch with each watch it minted, and one it names by another path to
+//! where it stands runs on unsaid. A removal lets its tree go at once, and keeps nothing of it but
+//! a run it started.
 
 use super::detached;
 use proptest::prelude::*;
 use proptest::sample::select;
 use specter_core::testkit::{exec_actions, line};
 use specter_core::{
-    ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, Line, MintEntry,
-    PatternSpec, ScanConfig, SettleSpec, StateAccount, StateLabel, SubtreeScan, Termination,
-    WatchParameters, WatchRequest, WatchTarget,
+    AttachPath, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
+    Line, MintEntry, PatternSpec, SettleSpec, StateAccount, StateLabel, SubtreeScan, Termination,
+    WantedWatch, WatchParameters, WatchRequest,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
     discovery_request, one_level, probe_response, watches,
 };
-use specter_engine::{Input, ProbeOp, ReactionAccount, WatchAccount};
+use specter_engine::{Input, ProbeOp, WatchAccount};
 use std::collections::BTreeMap;
+use std::iter;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -154,6 +156,45 @@ fn a_run_refused_its_anchor_is_kept_past_its_watch_and_ends_once() {
         Diagnostic::EffectCompleteUnawaited { correlation: effect.correlation, outcome };
     assert_eq!(again.lines[..], [Line { watch: None, diagnostic: unawaited }], "its line alone");
     assert_eq!(harness.engine().active_count(), 0);
+}
+
+/// The one watch wanted, as `request` asks for it, its path leading to `anchor`.
+fn leading_to(anchor: &str, request: &WatchRequest) -> Input {
+    let anchor = AttachPath::parse(anchor).expect("a test path");
+    let wanted = WantedWatch { request: Arc::new(request.clone()), anchor };
+    Input::Watches(iter::once(wanted).collect())
+}
+
+/// A path written anew that leads where it did is an edit its watch sits through: nothing is said
+/// of it and nothing asked for it, and the watch, its number standing, says its path as last written.
+#[test]
+fn a_path_written_anew_that_leads_where_it_did_keeps_its_watch_unsaid() {
+    let mut harness = Harness::new(["/src/a"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let (watch, asked) = (harness.watch("A").id(), harness.watcher().asks().len());
+    let rewritten = request("A", "/link");
+
+    let edit = harness.step(leading_to("/src", &rewritten));
+
+    assert!(edit.lines.is_empty() && edit.probe_ops.is_empty(), "{edit:?}");
+    assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
+    assert_eq!((harness.watch("A").id(), harness.watch("A").request()), (watch, &rewritten));
+}
+
+/// A path that comes to lead elsewhere, its block standing as it was written, replaces its watch: a
+/// link retargeted between two loads.
+#[test]
+fn a_path_that_comes_to_lead_elsewhere_replaces_its_watch() {
+    let mut harness = Harness::new(["/src/", "/next/"]);
+    let linked = request("A", "/link");
+    harness.step(leading_to("/src", &linked));
+    harness.read("A");
+
+    let edit = harness.step(leading_to("/next", &linked));
+
+    assert_eq!(detached(&edit), [("A", DetachReason::Replaced, None)]);
+    assert_eq!(&*harness.watch("A").anchor(), Path::new("/next"));
 }
 
 /// An edit of a watch's seat at the same path replaces it in one step: the watch removed, its tree
@@ -450,9 +491,9 @@ fn read_all(harness: &mut Harness) {
 
 proptest! {
     /// A set stepped over an engine another set brought, at rest or with its reads in flight, leaves
-    /// the watches requests declared the set's, name for name, each sitting as asked, read through
-    /// the door; and the set stepped again says nothing, sends no read, and asks no watch and lets
-    /// none go.
+    /// the watches requests declared the set's, name for name, each standing where it is wanted and
+    /// running its request, read through the door; and the set stepped again says nothing, sends no
+    /// read, and asks no watch and lets none go.
     #[test]
     fn a_set_holds_each_watch_as_asked_and_a_second_step_of_it_is_silent(
         before in any_set(),
@@ -480,20 +521,8 @@ proptest! {
         prop_assert_eq!(declared, named);
         for request in &wanted {
             let watch = harness.watch(&request.name);
-            // A path's watch reads its tree under its scan, and a pattern's the chain; a pattern's
-            // scan is its matches', which the door does not say.
-            let scan_config = match &request.target {
-                WatchTarget::Path(_) => ScanConfig::Subtree(request.scan.clone()),
-                WatchTarget::Pattern(pattern) => {
-                    ScanConfig::MatchChain(Arc::clone(&pattern.chain))
-                }
-            };
-            let (ReactionAccount::Spawn { parameters, events, .. }
-            | ReactionAccount::Mint { parameters, events, .. }) = watch.reaction();
-            prop_assert_eq!(&*watch.anchor(), request.target.path().as_path());
-            prop_assert_eq!(&**watch.scan_config(), &scan_config);
-            prop_assert_eq!(parameters, &request.parameters);
-            prop_assert_eq!(events, request.events);
+            prop_assert_eq!(&*watch.anchor(), request.target.written_path().as_path());
+            prop_assert_eq!(watch.request(), request);
         }
 
         let asked = harness.watcher().asks().len();

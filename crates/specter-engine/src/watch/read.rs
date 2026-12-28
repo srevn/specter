@@ -296,7 +296,7 @@ mod tests {
         use specter_core::{ClassSet, ResourceId, WatchRequest};
 
         /// What no kernel watch speaks for at any entry of the tree of the watch `request` founds.
-        fn unannounced(request: &WatchRequest) -> ClassSet {
+        fn unannounced(request: WatchRequest) -> ClassSet {
             requested(ResourceId::default(), request).seat.unannounced()
         }
 
@@ -305,7 +305,7 @@ mod tests {
         #[test]
         fn is_what_a_subtrees_proof_holds_beyond_the_mask() {
             let unannounced =
-                |events| unannounced(&WatchRequest { events, ..anchor_request("w", "/w") });
+                |events| unannounced(WatchRequest { events, ..anchor_request("w", "/w") });
 
             assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "none announced");
             assert_eq!(
@@ -330,7 +330,7 @@ mod tests {
         /// watch on it speaks for the set.
         #[test]
         fn is_nothing_over_a_chain() {
-            assert_eq!(unannounced(&discovery_request("disc", "/srv/*/log")), ClassSet::EMPTY);
+            assert_eq!(unannounced(discovery_request("disc", "/srv/*/log")), ClassSet::EMPTY);
         }
     }
 

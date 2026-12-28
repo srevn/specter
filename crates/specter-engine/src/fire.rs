@@ -8,7 +8,7 @@ use crate::watch::{Run, StableReason, Watch, WatchState};
 use smallvec::SmallVec;
 use specter_core::{
     Action, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind, EntryPath,
-    ResourceKind, SpawnSpec, WatchId,
+    ResourceKind, SpawnSpec, WatchId, WatchRequest,
 };
 use std::cell::LazyCell;
 use std::sync::Arc;
@@ -35,9 +35,9 @@ impl Engine {
         if !held.is_deadline_reached() && self.holds_back(watch) {
             self.lend(id, step, |state, turn| state.drain_burst(turn));
         } else {
-            let spawn = &self.watches.parameters(watch).spawn;
+            let request = self.watches.request(watch);
             let correlations = &mut self.effect_correlations;
-            let run = emit(id, watch, held.kind(), spawn, reason, correlations, step);
+            let run = emit(id, watch, held.kind(), request, reason, correlations, step);
             self.lend(id, step, |state, turn| match run {
                 Some(run) => state.fire_burst(run, reason, turn),
                 None => state.pin_burst(reason, turn),
@@ -70,7 +70,7 @@ impl Engine {
 }
 
 /// Hand `watch`, numbered `id`, its view's difference from its baseline ([`WatchState::net_diff`]),
-/// by the scope of `spawn`, what it runs: a subtree's one Effect at the anchor, an object of
+/// by the scope of `request`, which it runs: a subtree's one Effect at the anchor, an object of
 /// `anchor_kind`, carrying the diff where an action names it; a per-file run's one Effect for each
 /// file [`stable_files`] gives, each taking the next of `correlations` in their order. The diff is
 /// built where an Effect first reads it and shared through one `Arc`. Where the deadline forced the
@@ -80,11 +80,10 @@ impl Engine {
 /// to hand.
 #[must_use = "a fire that emitted Effects owes the wait for their run"]
 fn emit(
-    id: WatchId, watch: &Watch, anchor_kind: ResourceKind, spawn: &SpawnSpec,
+    id: WatchId, watch: &Watch, anchor_kind: ResourceKind, request: &WatchRequest,
     reason: &StableReason, correlations: &mut MonotonicCounter<CorrelationId>, step: &mut Step,
 ) -> Option<Run> {
-    // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
-    let exclude = watch.seat.scan_config.subtree().map_or_default(|scan| Arc::clone(&scan.exclude));
+    let SpawnSpec { actions, scope } = &request.parameters.spawn;
     let diff = LazyCell::new(|| Arc::new(watch.state.net_diff()));
     // Each Effect takes the next correlation, in its run's order, so the run's nth is `first` plus n.
     let first = correlations.upcoming();
@@ -93,15 +92,15 @@ fn emit(
         correlation,
         forced: reason.forced().is_some(),
         watch_name: watch.seat.name.clone(),
-        actions: Arc::clone(&spawn.actions),
+        actions: Arc::clone(actions),
         anchor_path: Arc::clone(&watch.seat.path),
         anchor_kind,
-        exclude: Arc::clone(&exclude),
+        exclude: Arc::clone(&request.scan.exclude),
         target,
     };
-    match spawn.scope {
+    match scope {
         EffectScope::SubtreeRoot => {
-            let named = spawn.actions.iter().any(Action::names_diff);
+            let named = actions.iter().any(Action::names_diff);
             step.push_effect(effect(
                 correlations.next(),
                 EffectTarget::Subtree { diff: named.then(|| Arc::clone(&*diff)) },

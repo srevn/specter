@@ -246,7 +246,7 @@ impl<'s> Turn<'s> {
                     ResourceKind::File => ProbeRead::AnchorFile,
                     ResourceKind::Dir => ProbeRead::Subtree(SubtreeWalk {
                         root: walk.root.clone(),
-                        scan_config: Arc::clone(&self.seat.scan_config),
+                        scan_config: self.seat.scan_config.clone(),
                         prior,
                         obligation,
                     }),

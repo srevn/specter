@@ -26,7 +26,7 @@ pub fn anchor_file_request(owner: WatchId, anchor_path: &Path, correlation: u64)
 pub fn subtree_walk() -> SubtreeWalk {
     SubtreeWalk {
         root: EntryPath::BASE,
-        scan_config: Arc::new(ScanConfig::Subtree(SubtreeScan::default())),
+        scan_config: ScanConfig::Subtree(SubtreeScan::default()),
         prior: None,
         obligation: ProofObligation::Whole,
     }

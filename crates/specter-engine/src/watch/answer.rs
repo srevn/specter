@@ -198,7 +198,7 @@ impl HeldAnchor {
                 };
                 let state = match reaction {
                     Reaction::Spawn(state) => state,
-                    Reaction::Mint { .. } => {
+                    Reaction::Mint(_) => {
                         return self.match_view(origin, &unread, baseline, turn);
                     }
                 };

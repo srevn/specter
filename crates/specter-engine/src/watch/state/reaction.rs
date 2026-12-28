@@ -1,11 +1,10 @@
 //! What a watch does when its tree settles, and what that keeps: a watch that runs a command keeps
 //! what its runs left and its `absorb` window, and a dynamic watch, which holds a watch a match of
-//! its chain, keeps what it stamps on each and which lines it has made.
+//! its chain, keeps which lines it has made.
 
 use crate::watch::state::burst::RunEnd;
-use specter_core::{AbsorbMode, ClassSet, ScanConfig, SettleSpec, SubtreeScan};
+use specter_core::{AbsorbMode, SettleSpec};
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// What a dynamic watch's own bursts, its walk's, are timed by.
@@ -23,7 +22,7 @@ pub(in crate::watch) enum Reaction {
     /// It runs a command where its view differs from its baseline.
     Spawn(SpawnState),
     /// A dynamic watch: it holds a watch a match of its chain, and runs nothing.
-    Mint { spec: MintSpec, state: MintState },
+    Mint(MintState),
 }
 
 /// What a watch that runs keeps at rest: what its runs left, its `absorb` window, and the bursts it
@@ -104,9 +103,8 @@ impl SpawnState {
 /// What a watch's own runs leave for the operator to read; `Default` is "never run". Whether a burst
 /// runs is its watch's to decide, by the baseline: nothing here decides.
 ///
-/// Kept apart from [`specter_core::WatchParameters`]: parameters are what an edit replaces, and a
-/// dynamic watch's are what each of its matches runs, while each watch keeps its own history through
-/// both.
+/// Kept apart from the request the watch runs: an edit replaces that, and a dynamic watch's is what
+/// each of its matches runs, while each watch keeps its own history through both.
 #[derive(Debug, Default)]
 pub struct FireHistory {
     /// When the watch last emitted an Effect, by the wall clock; `None` until the first.
@@ -131,40 +129,6 @@ pub(in crate::watch) struct AbsorbWindow {
     pub(in crate::watch) mode: AbsorbMode,
 }
 
-/// What a dynamic watch stamps on each match: the scan its tree is read under, and the mask it hears
-/// it by. Written at its founding alone, and copied by each match at its own. What a match runs is
-/// no part of it: an edit moves that, and a match reads it through its dynamic watch
-/// ([`crate::watch::Watches::parameters`]).
-///
-/// Built from a request's knobs ([`Self::new`]): its scan is a subtree's, so no match sits on a
-/// chain.
-#[derive(Debug)]
-pub(in crate::watch) struct MintSpec {
-    /// Behind its sharing handle: each match takes it as a refcount bump.
-    scan_config: Arc<ScanConfig>,
-    events: ClassSet,
-}
-
-impl MintSpec {
-    /// What a dynamic watch stamps from its request's knobs: `scan` and `events`.
-    #[must_use]
-    pub(in crate::watch) fn new(scan: SubtreeScan, events: ClassSet) -> Self {
-        Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), events }
-    }
-
-    /// The scan each match's tree is read under.
-    #[must_use]
-    pub(in crate::watch) const fn scan_config(&self) -> &Arc<ScanConfig> {
-        &self.scan_config
-    }
-
-    /// The mask each match hears its tree by.
-    #[must_use]
-    pub(in crate::watch) const fn events(&self) -> ClassSet {
-        self.events
-    }
-}
-
 /// A line a dynamic watch makes once in its lifetime ([`MintState::narrate_once`]).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::watch) enum MintNarration {
@@ -183,8 +147,8 @@ impl MintNarration {
     }
 }
 
-/// What a dynamic watch keeps beside its [`MintSpec`]: which lines it has made, none at its founding.
-/// It lives as long as the watch, and changes through its own edge alone.
+/// What a dynamic watch keeps: which lines it has made, none at its founding. It lives as long as
+/// the watch, and changes through its own edge alone.
 #[derive(Debug, Default)]
 pub(in crate::watch) struct MintState {
     /// The [`MintNarration`]s made, one bit each.

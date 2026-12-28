@@ -101,10 +101,9 @@ pub struct SubtreeScan {
 ///
 /// A consumer reads a shape's fields through the named predicates ([`Self::accepts`],
 /// [`Self::accepts_structural`], [`Self::accepts_kinded`], [`Self::descends_into`],
-/// [`Self::proof_classes`], [`Self::denial`], [`Self::subtree`], [`Self::match_chain`]), never a
-/// destructure, so a field a shape gains is a compile error here and nowhere else. It may match the
-/// variants to decide by the shape what it does, binding no field: a new shape is then a compile
-/// error at that match too.
+/// [`Self::proof_classes`], [`Self::denial`], [`Self::match_chain`]), never a destructure, so a field
+/// a shape gains is a compile error here and nowhere else. It may match the variants to decide by
+/// the shape what it does, binding no field: a new shape is then a compile error at that match too.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
@@ -115,7 +114,7 @@ pub enum ScanConfig {
     /// (`DirChild::Uncovered`) and matched files are ordinary leaves — the pruned walk observes chain
     /// membership, not subtree content.
     ///
-    /// `Arc`: one parsed chain travels from a dynamic watch's target into its identity, each hop a
+    /// `Arc`: one parsed chain travels from a dynamic watch's target into its scan, each hop a
     /// refcount bump instead of a copy of the components and their matchers.
     MatchChain(Arc<MatchChain>),
 }
@@ -214,15 +213,6 @@ impl ScanConfig {
                 max_depth.is_none_or(|max| child_depth < max.get()) && same_device
             }
             Self::MatchChain(chain) => child_depth < chain.terminus_depth(),
-        }
-    }
-
-    /// The scan iff this is the `Subtree` shape: what a firing watch's identity was built from.
-    #[must_use]
-    pub const fn subtree(&self) -> Option<&SubtreeScan> {
-        match self {
-            Self::Subtree(scan) => Some(scan),
-            Self::MatchChain(_) => None,
         }
     }
 

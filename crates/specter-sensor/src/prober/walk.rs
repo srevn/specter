@@ -658,7 +658,7 @@ mod tests {
     fn first_walk(scan_config: ScanConfig) -> SubtreeWalk {
         SubtreeWalk {
             root: EntryPath::BASE,
-            scan_config: Arc::new(scan_config),
+            scan_config,
             prior: None,
             obligation: chain_elsewhere(),
         }

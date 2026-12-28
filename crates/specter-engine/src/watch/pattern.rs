@@ -83,7 +83,7 @@ impl WatchState {
     pub(crate) fn close_pass(
         &mut self, minted_count: usize, unsupported: Option<UnsupportedMatch>, turn: &mut Turn<'_>,
     ) {
-        let Reaction::Mint { state, .. } = &mut self.reaction else {
+        let Reaction::Mint(state) = &mut self.reaction else {
             debug_assert!(false, "close_pass: a watch with no pass (watch = {:?})", turn.id());
             return;
         };

@@ -3,10 +3,14 @@
 use crate::Engine;
 use crate::tree::{ClaimKey, Resource};
 use crate::watch::HeldAnchor;
-use specter_core::{ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, ResourceId, WatchId};
+use specter_core::{
+    ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, ResourceId, ScanConfig, WatchId,
+    WatchTarget,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Panics, naming the breach, as a step left `engine` with:
 /// - a claim on a slot's kernel watch that is not where its watch says:
@@ -18,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// - a watch that holds its anchor and claims no kernel watch there, or, but past its fire, one the
 ///   kernel put on no object (`Tree::is_bound`): no kernel watch speaks for the tree it goes on
 ///   reading;
+/// - a watch that reads its tree under another scan than its request's (`Watches::request`), or
+///   claims its anchor for other classes, a dynamic watch's own being its pattern's chain and the
+///   classes that witness a match set: its account would say what the watch does not do;
 /// - a watch whose claims on entries are not those its view takes (`entry_claims`): one on an entry
 ///   the view does not list, an entry it lists left unclaimed, or one claimed for other classes;
 /// - a draining watch whose burst runs nothing (`WatchState::holds_ancestors_as`): what drains has
@@ -74,6 +81,27 @@ pub fn assert_invariants(engine: &Engine) {
         assert!(
             !watch.state.holds_anchor() || mask.is_some(),
             "a watch holds its anchor and claims no watch there: {id:?} on {}",
+            watch.seat.path.display(),
+        );
+        let request = watches.request(watch);
+        let (scan_config, events) = match &request.target {
+            // The dynamic watch itself, and none of its matches, each under a name of its own.
+            WatchTarget::Pattern(pattern) if watch.seat.name == request.name => {
+                (ScanConfig::MatchChain(Arc::clone(&pattern.chain)), ClassSet::MEMBERSHIP_CHANGES)
+            }
+            WatchTarget::Path(_) | WatchTarget::Pattern(_) => {
+                (ScanConfig::Subtree(request.scan.clone()), request.events)
+            }
+        };
+        assert_eq!(
+            watch.seat.scan_config,
+            scan_config,
+            "a watch reads its tree under another scan than its request's: {id:?} on {}",
+            watch.seat.path.display(),
+        );
+        assert!(
+            mask.is_none_or(|&mask| mask == events),
+            "a watch hears its anchor by other classes than its request's: {id:?} on {}",
             watch.seat.path.display(),
         );
         // A run keeps a hold whose anchor is away or refused, until its read has answered.
@@ -192,14 +220,19 @@ mod tests {
     use crate::tree::ClaimKey;
     use crate::{Engine, Input};
     use specter_core::testkit::watch_name;
-    use specter_core::{ClassSet, ResourceId, WatchId, WatchRequest};
+    use specter_core::{ClassSet, ResourceId, SubtreeScan, WatchId, WatchRequest};
+    use std::sync::Arc;
     use std::time::Instant;
 
-    /// `w` on `/d/w`, hearing its listings, at rest over the directory `a` it lists.
+    /// `w` on `/d/w`, hearing its listings.
+    fn request() -> WatchRequest {
+        WatchRequest { events: ClassSet::STRUCTURE, ..anchor_request("w", "/d/w") }
+    }
+
+    /// [`request`]'s watch, at rest over the directory `a` it lists.
     fn resting() -> Harness {
         let mut harness = Harness::new(["/d/w/a/"]);
-        let request = anchor_request("w", "/d/w");
-        harness.attach(WatchRequest { events: ClassSet::STRUCTURE, ..request });
+        harness.attach(request());
         harness.read("w");
         harness
     }
@@ -316,6 +349,26 @@ mod tests {
     fn a_held_anchor_its_watch_does_not_claim() {
         let (mut engine, watch, _, w) = engine_of(resting());
         let _ = engine.tree.release(w, ClaimKey::Anchor(watch));
+        assert_invariants(&engine);
+    }
+
+    /// A watch rebound to a request it does not sit as, its scan another.
+    #[test]
+    #[should_panic(expected = "a watch reads its tree under another scan than its request's: ")]
+    fn a_scan_other_than_its_requests() {
+        let (mut engine, watch, ..) = engine_of(resting());
+        let scan = SubtreeScan { hidden: true, ..SubtreeScan::default() };
+        let _ = engine.watches.rebind(watch, &Arc::new(WatchRequest { scan, ..request() }));
+        assert_invariants(&engine);
+    }
+
+    /// A watch rebound to a request it does not sit as, its mask another.
+    #[test]
+    #[should_panic(expected = "a watch hears its anchor by other classes than its request's: ")]
+    fn a_mask_other_than_its_requests() {
+        let (mut engine, watch, ..) = engine_of(resting());
+        let events = ClassSet::CONTENT;
+        let _ = engine.watches.rebind(watch, &Arc::new(WatchRequest { events, ..request() }));
         assert_invariants(&engine);
     }
 

@@ -95,14 +95,13 @@ mod tests {
     use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader};
     use specter_config::Config;
-    use specter_core::testkit::watch_name;
+    use specter_core::testkit::{wanted_watch, watch_name};
     use specter_core::{LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
     use specter_engine::testkit::{Harness, anchor_request};
     use specter_engine::{Engine, Input, Moment};
     use specter_sensor::WatchCount;
     use std::path::Path;
     use std::str::FromStr;
-    use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// What a watcher that holds no watch and keeps no share says.
@@ -216,7 +215,7 @@ mod tests {
         );
 
         let request = anchor_request(CONFIG_WATCH, "/etc/specter.toml");
-        let watching = loader(ConfigWatch::Wanted(Arc::new(request)));
+        let watching = loader(ConfigWatch::Wanted(wanted_watch(request)));
         let mut harness = Harness::new(["/etc/"]);
         harness.step(Input::Watches(watching.wanted()));
         assert_eq!(

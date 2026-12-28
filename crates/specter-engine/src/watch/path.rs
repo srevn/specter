@@ -187,7 +187,7 @@ impl WatchState {
                 turn.doubt_anchor();
                 // A dynamic watch's tree is paths too: a directory of its chain opened, or a volume
                 // mounted on one, is told by no kernel either.
-                if matches!(self.reaction, Reaction::Mint { .. }) {
+                if matches!(self.reaction, Reaction::Mint(_)) {
                     held.read_whole_subtree(None, turn);
                 }
             }

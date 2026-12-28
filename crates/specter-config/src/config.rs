@@ -47,7 +47,7 @@ pub struct WatchBlock {
     /// The file's word alone: `specter disable` may hold off a block the file enables.
     pub enabled: bool,
     /// What it asks for, its path as the file writes it.
-    pub request: WatchRequest,
+    pub request: Arc<WatchRequest>,
 }
 
 /// What the file's `[log]` says of the daemon's log, a key it leaves out at its default. The command
@@ -80,7 +80,7 @@ impl Config {
     }
 
     /// The request of each block the file enables, in the names' order.
-    pub fn enabled(&self) -> impl Iterator<Item = &WatchRequest> {
+    pub fn enabled(&self) -> impl Iterator<Item = &Arc<WatchRequest>> {
         self.blocks.values().filter(|block| block.enabled).map(|block| &block.request)
     }
 
@@ -173,7 +173,7 @@ fn validate_block<'t>(
     let spawn = SpawnSpec { actions: actions?, scope };
     let parameters = WatchParameters { settle: settle?, spawn };
     let request = WatchRequest { name: name?, target: target?, scan: scan?, events, parameters };
-    Ok(WatchBlock { enabled: enabled?.unwrap_or(true), request })
+    Ok(WatchBlock { enabled: enabled?.unwrap_or(true), request: Arc::new(request) })
 }
 
 /// A watch's name, by one rule whatever its path's kind, and taken from then on.
@@ -418,6 +418,7 @@ mod tests {
     };
     use std::num::NonZeroU32;
     use std::str::FromStr;
+    use std::sync::Arc;
     use std::time::Duration;
 
     const ROOT: &str = "/";
@@ -429,11 +430,11 @@ mod tests {
     }
 
     /// The request the one `[[watch]]` of `toml` lowers to.
-    fn lowered(toml: &str) -> WatchRequest {
+    fn lowered(toml: &str) -> Arc<WatchRequest> {
         let config = Config::from_str(toml).expect("a valid config");
         let requests: Vec<_> = config.enabled().collect();
         let [request] = requests[..] else { panic!("one block, enabled: {config:?}") };
-        request.clone()
+        Arc::clone(request)
     }
 
     #[test]

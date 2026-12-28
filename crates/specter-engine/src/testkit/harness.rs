@@ -2,7 +2,7 @@
 
 use crate::testkit::{assert_invariants, moment};
 use crate::{Engine, Input, Moment, ProbeOp, StepOutput, WatchAccount};
-use specter_core::testkit::{Disk, DiskWatcher};
+use specter_core::testkit::{Disk, DiskWatcher, wanted_watch};
 use specter_core::{
     Effect, EffectCompletion, EffectOutcome, ProbeOutcome, ProbeRequest, ProbeResponse, StateLabel,
     WatchFailure, WatchId, WatchOutcome, WatchRequest, WatchSet,
@@ -10,7 +10,6 @@ use specter_core::{
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The engine over one stated disk, driven through its edge and read through its door.
@@ -35,7 +34,7 @@ pub struct Harness {
     /// The Effects whose commands have not ended, in the order the steps ran them.
     effects: Vec<Effect>,
     /// The watches last stepped as wanted: what [`Self::attach`] and [`Self::detach`] each step one
-    /// request off.
+    /// watch off.
     wanted: WatchSet,
     now: Moment,
 }
@@ -139,7 +138,7 @@ impl Harness {
     /// flight: the actuator tells a run by its watch, and gives its commands one diff file.
     pub fn step(&mut self, input: Input) -> StepOutput {
         match &input {
-            Input::Watches(wanted) => self.wanted = wanted.clone(),
+            Input::Watches(set) => self.wanted = set.clone(),
             // Taken out before the step: a read its answer sends for the owner is held in its place.
             Input::ProbeResponse(response) => {
                 if let Entry::Occupied(read) = self.reads.entry(response.owner)
@@ -202,7 +201,7 @@ impl Harness {
     pub fn attach(&mut self, request: WatchRequest) -> StepOutput {
         let name = &request.name;
         assert!(self.wanted.get(name).is_none(), "a watch named {name} is wanted already");
-        let wanted = self.wanted.iter().cloned().chain([Arc::new(request)]).collect();
+        let wanted = self.wanted.iter().cloned().chain([wanted_watch(request)]).collect();
         self.step(Input::Watches(wanted))
     }
 
@@ -211,7 +210,7 @@ impl Harness {
     pub fn detach(&mut self, watch: &str) -> StepOutput {
         assert!(self.wanted.get(watch).is_some(), "no watch named {watch} is wanted");
         let wanted =
-            self.wanted.iter().filter(|request| &*request.name != watch).cloned().collect();
+            self.wanted.iter().filter(|wanted| &*wanted.request.name != watch).cloned().collect();
         self.step(Input::Watches(wanted))
     }
 
@@ -326,11 +325,11 @@ pub const fn probe_response(request: &ProbeRequest, outcome: ProbeOutcome) -> In
     Input::ProbeResponse(response)
 }
 
-/// The watches `requests` say, as the input that hands them whole: a set a test states, where
-/// [`Harness::attach`] and [`Harness::detach`] step one request off the last.
+/// The watches `requests` ask for, as the input that hands them whole: a set a test states, where
+/// [`Harness::attach`] and [`Harness::detach`] step one watch off the last.
 #[must_use]
 pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
-    Input::Watches(requests.into_iter().map(Arc::new).collect())
+    Input::Watches(requests.into_iter().map(wanted_watch).collect())
 }
 
 #[cfg(test)]

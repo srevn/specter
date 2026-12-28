@@ -1204,31 +1204,6 @@ actions = [{{ exec = ["true"] }}]
             rig.driver.engine.watch(name).unwrap_or_else(|| panic!("no watch is named {name}"))
         }
 
-        /// The watch's `scope`.
-        fn scope(watch: WatchAccount<'_>) -> EffectScope {
-            match watch.reaction() {
-                ReactionAccount::Spawn { parameters, .. }
-                | ReactionAccount::Mint { parameters, .. } => parameters.spawn.scope,
-            }
-        }
-
-        /// The watch's `max_settle`.
-        fn max_settle(watch: WatchAccount<'_>) -> Duration {
-            match watch.reaction() {
-                ReactionAccount::Spawn { parameters, .. }
-                | ReactionAccount::Mint { parameters, .. } => parameters.settle.max_settle,
-            }
-        }
-
-        /// The watch's `events`.
-        fn events(watch: WatchAccount<'_>) -> ClassSet {
-            match watch.reaction() {
-                ReactionAccount::Spawn { events, .. } | ReactionAccount::Mint { events, .. } => {
-                    events
-                }
-            }
-        }
-
         /// An edit of what a watch runs applies in place, the watch keeping its number: its `settle`,
         /// and its `scope` where `events` are written, the mask the scope would move.
         #[test]
@@ -1242,7 +1217,7 @@ actions = [{{ exec = ["true"] }}]
             reload_to(&mut rig, &block("w", "/w", &[written, r#"settle = "2s""#]));
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id(), w.settle_spec().settle),
+                (w.id(), w.request().parameters.settle.settle),
                 (held, Duration::from_secs(2)),
                 "a settle edit"
             );
@@ -1251,7 +1226,7 @@ actions = [{{ exec = ["true"] }}]
             reload_to(&mut rig, &block("w", "/w", &per_file));
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id(), scope(w)),
+                (w.id(), w.request().parameters.spawn.scope),
                 (held, EffectScope::PerStableFile),
                 "a scope edit, events written"
             );
@@ -1294,7 +1269,7 @@ actions = [{{ exec = ["true"] }}]
             reload_to(&mut rig, &block("w", "/w", &[r#"scope = "per-stable-file""#]));
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id() == held, events(w)),
+                (w.id() == held, w.request().events),
                 (false, ClassSet::DEFAULT_PER_FILE),
                 "the mask moved with the scope, and the watch was replaced"
             );
@@ -1313,7 +1288,7 @@ actions = [{{ exec = ["true"] }}]
             reload_to(&mut rig, &block("w", "/w", &[r#"settle = "20m""#]));
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id(), max_settle(w)),
+                (w.id(), w.request().parameters.settle.max_settle),
                 (held, Duration::from_mins(80)),
                 "the ceiling is four settle, and the watch keeps its number"
             );
@@ -1365,7 +1340,7 @@ actions = [{{ exec = ["true"] }}]
 
             reload_to(&mut rig, &block("w", "/w", &[r#"settle = "2s""#]));
             assert_eq!(
-                watch(&rig, "w").settle_spec().settle,
+                watch(&rig, "w").request().parameters.settle.settle,
                 Duration::from_secs(2),
                 "it attaches as edited"
             );
@@ -1393,14 +1368,14 @@ actions = [{{ exec = ["true"] }}]
             assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id() == held, w.settle_spec().settle),
+                (w.id() == held, w.request().parameters.settle.settle),
                 (false, Duration::from_secs(2)),
                 "enable attaches it anew, as edited"
             );
         }
 
         /// An edit of what a dynamic watch runs applies in place: the watch and each match it minted
-        /// keep their numbers, and each match runs the new actions, which the watch stamps on it.
+        /// keep their numbers, and each match runs the new actions.
         #[test]
         fn an_edit_of_a_dynamic_watchs_command_rebinds_it_and_each_match() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1440,14 +1415,9 @@ actions = [{{ exec = ["{exec}"] }}]
             assert_eq!(matches(engine), minted, "and so does every match it minted");
             let edited = Config::from_str(&runs("echo")).expect("the edit parses");
             let new_actions = &edited.blocks()["logs"].request.parameters.spawn.actions;
-            // What a match runs, and what its template stamps on each.
-            let runs_new = |watch: WatchAccount<'_>| match watch.reaction() {
-                ReactionAccount::Spawn { parameters, .. }
-                | ReactionAccount::Mint { parameters, .. } => {
-                    parameters.spawn.actions == *new_actions
-                }
-            };
-            assert!(runs_new(logs), "the template stamps the new actions");
+            let runs_new =
+                |watch: WatchAccount<'_>| watch.request().parameters.spawn.actions == *new_actions;
+            assert!(runs_new(logs), "the template has each match run the new actions");
             assert!(
                 engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
                 "and each match runs it",
@@ -1843,7 +1813,7 @@ actions = [{{ exec = ["{exec}"] }}]
         rig.driver.loader = Loader::new(config_path, config, config_watch);
         let wanted = rig.driver.loader.wanted();
         let file = wanted.get(CONFIG_WATCH).expect("the file's own watch is wanted");
-        let file = file.target.path().as_str().to_owned();
+        let file = file.anchor.as_str().to_owned();
         let mut harness = Harness::new([file.as_str()]);
         harness.step(Input::Watches(wanted));
         harness.read(CONFIG_WATCH);

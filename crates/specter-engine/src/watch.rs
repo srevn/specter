@@ -1,5 +1,5 @@
-//! The unit: one watch — what the operator asked of a tree, and where; whose parameters it runs;
-//! and what the daemon knows of that tree, and is doing about it.
+//! The unit: one watch — where it stands, and what of its tree it reads and hears; whose request it
+//! runs; and what the daemon knows of that tree, and is doing about it.
 //!
 //! A watch is founded at the slot of its path, and filed under its number, by the registry
 //! ([`Watches::attach`], [`Watches::mint`]). The values it moves through stand one module deeper
@@ -29,10 +29,11 @@ pub(crate) use watches::{OrphanRun, OrphanVerdict, Watches};
 
 use path::Prefix;
 use specter_core::{
-    ClassSet, Diff, MintEntry, PathWitness, ResourceId, ResourceKind, ScanConfig, WatchId,
-    WatchName, WatchParameters, WatchRequest, WatchTarget,
+    ClassSet, Diff, MintEntry, PathWitness, ResourceId, ResourceKind, ScanConfig, WantedWatch,
+    WatchId, WatchName, WatchRequest, WatchTarget,
 };
-use state::{ActiveBurst, AnchorState, MintSpec, MintState, PendingPath, Reaction, SpawnState};
+use state::{ActiveBurst, AnchorState, MintState, PendingPath, Reaction, SpawnState};
+use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -48,8 +49,8 @@ pub(crate) struct Watch {
     pub(crate) state: WatchState,
 }
 
-/// What was asked of a watch, and the slot it was founded at. Written at its founding alone: an edit
-/// of any of it replaces the watch ([`Watch::sits_as`]).
+/// Where a watch stands and under which name, and what of its tree it reads and hears. Written at
+/// its founding alone: an edit of any of it replaces the watch ([`Watch::sits_as`]).
 #[derive(Debug)]
 pub(crate) struct Seat {
     pub(crate) name: WatchName,
@@ -57,25 +58,24 @@ pub(crate) struct Seat {
     pub(crate) path: Arc<Path>,
     /// The Tree's slot of that path, which records the watch ([`crate::tree::Tree::anchored`]).
     pub(crate) anchor: ResourceId,
-    /// The scan its tree is read under, a subtree's where it runs, a chain's where it mints: behind
-    /// its sharing handle, which a walk's request takes across threads.
-    pub(crate) scan_config: Arc<ScanConfig>,
+    /// The scan its tree is read under: a subtree's where it runs, a chain's where it mints.
+    pub(crate) scan_config: ScanConfig,
     /// The classes of event it hears its tree by.
     events: ClassSet,
 }
 
-/// Who made a watch, and so whose parameters it runs, or, a dynamic watch's, its matches run
-/// ([`Watches::parameters`]).
+/// Who made a watch, and so whose request it runs, or, a dynamic watch's, its matches run
+/// ([`Watches::request`]).
 #[derive(Debug)]
 enum WatchOrigin {
-    /// A request, whose parameters are the watch's own. An edit replaces them in place
-    /// ([`Watches::rebind`]).
-    Declared(WatchParameters),
-    /// The dynamic watch numbered `template`, whose parameters it runs, read through it.
+    /// A request, the watch's own, as the operator's set last handed it: an edit the watch sits
+    /// through takes its place ([`Watches::rebind`]).
+    Declared(Arc<WatchRequest>),
+    /// The dynamic watch numbered `template`, whose request it runs, read through it.
     Minted { template: WatchId },
 }
 
-/// What a step moves of a watch, beside its kind and what that stamps, which its founding wrote.
+/// What a step moves of a watch, beside its kind, which its founding wrote.
 ///
 /// Its fields are this module's alone: outside it a watch is moved in its turn, by what a step tells
 /// it ([`crate::Engine::lend`]).
@@ -97,103 +97,74 @@ impl Watch {
     /// ([`Self::minted`]), its own walk heard by the classes that witness a match set, whatever the
     /// request says, so settle-window silence witnesses its matches. Nothing but intent stands behind
     /// a request, so it has seen nothing of its path.
-    ///
-    /// The request is borrowed, a set keeping it: what the watch keeps of it is cloned.
     #[must_use]
-    fn requested(anchor: ResourceId, path: Arc<Path>, request: &WatchRequest) -> Self {
-        let WatchRequest { name, target, scan, events, parameters } = request;
-        let (scan_config, events, reaction) = match target {
-            WatchTarget::Path(_) => {
-                (ScanConfig::Subtree(scan.clone()), *events, Reaction::Spawn(SpawnState::default()))
-            }
+    fn requested(anchor: ResourceId, path: Arc<Path>, request: &Arc<WatchRequest>) -> Self {
+        let (scan_config, events, reaction) = match &request.target {
+            WatchTarget::Path(_) => (
+                ScanConfig::Subtree(request.scan.clone()),
+                request.events,
+                Reaction::Spawn(SpawnState::default()),
+            ),
             WatchTarget::Pattern(pattern) => (
                 ScanConfig::MatchChain(Arc::clone(&pattern.chain)),
                 ClassSet::MEMBERSHIP_CHANGES,
-                Reaction::Mint {
-                    spec: MintSpec::new(scan.clone(), *events),
-                    state: MintState::default(),
-                },
+                Reaction::Mint(MintState::default()),
             ),
         };
         Self {
-            seat: Seat {
-                name: name.clone(),
-                path,
-                anchor,
-                scan_config: Arc::new(scan_config),
-                events,
-            },
-            origin: WatchOrigin::Declared(parameters.clone()),
+            seat: Seat { name: request.name.clone(), path, anchor, scan_config, events },
+            origin: WatchOrigin::Declared(Arc::clone(request)),
             state: WatchState::new(reaction, PathWitness::Unobserved),
         }
     }
 
-    /// The match `dynamic`, the dynamic watch numbered `template`, mints at `anchor`, the slot of
-    /// `path`: named for `dynamic` and `path`, holding the scan and the mask `dynamic` stamps, and
-    /// running its parameters, through it. It has seen of its path what its `entry` into the set
-    /// says: an enumeration pins cold, and an appearance is measured against absence, and runs.
-    /// `None` where `dynamic` mints nothing.
+    /// The match at `anchor`, the slot of `path`, that the dynamic watch numbered `template` mints
+    /// by `request`, its own: named for the request and the path, its tree read under the request's
+    /// scan and heard by its mask, and running the request through `template`. It has seen of its
+    /// path what its `entry` into the set says: an enumeration pins cold, and an appearance is
+    /// measured against absence, and runs.
     ///
     /// The one constructor that names a dynamic watch, so a watch's origin is the engine's to write,
     /// never a request's; and what it founds runs, so no match mints, and a removal's cascade is
     /// one deep.
     #[must_use]
     fn minted(
-        template: WatchId, dynamic: &Self, anchor: ResourceId, path: Arc<Path>, entry: MintEntry,
-    ) -> Option<Self> {
-        let Reaction::Mint { spec, .. } = &dynamic.state.reaction else {
-            return None;
-        };
+        template: WatchId, request: &WatchRequest, anchor: ResourceId, path: Arc<Path>,
+        entry: MintEntry,
+    ) -> Self {
         let witness = match entry {
             MintEntry::Enumerated => PathWitness::Unobserved,
             MintEntry::Appeared => PathWitness::Appeared,
         };
-        Some(Self {
+        Self {
             seat: Seat {
-                name: dynamic.seat.name.match_at(&path),
+                name: request.name.match_at(&path),
                 path,
                 anchor,
-                scan_config: Arc::clone(spec.scan_config()),
-                events: spec.events(),
+                scan_config: ScanConfig::Subtree(request.scan.clone()),
+                events: request.events,
             },
             origin: WatchOrigin::Minted { template },
             state: WatchState::new(Reaction::Spawn(SpawnState::default()), witness),
-        })
+        }
     }
 
-    /// Whether it sits where `request` asks: at its path, and on the seat [`Self::requested`] founds
-    /// from `request` — its kind of watch, and the scan its tree is read under and the mask it hears
-    /// it by, or, a dynamic watch's, its chain and the scan and the mask it stamps. Neither its name
-    /// nor its parameters are compared: its caller found it by its name, and an edit of its
-    /// parameters rebinds it ([`Watches::rebind`]).
+    /// Whether it sits as the one wanted does: at its anchor, their requests of one chain, or of
+    /// none, one scan and one mask. Nothing else of the two is compared: its caller found the watch
+    /// by its name, and an edit of its parameters, or of the text of a path that leads where it did,
+    /// is one it sits through ([`Watches::rebind`]). A match sits as none: no request asks for one.
     #[must_use]
-    pub(crate) fn sits_as(&self, request: &WatchRequest) -> bool {
+    pub(crate) fn sits_as(&self, WantedWatch { request, anchor }: &WantedWatch) -> bool {
         // Whole, so a field a request gains is sorted before it compiles.
-        let WatchRequest { name: _, target, scan, events, parameters: _ } = request;
-        let Self { seat, origin, state } = self;
-        // The slot joins its names as `AttachPath` does, so the bytes compare.
-        if seat.path.as_os_str() != target.path().as_str() {
+        let WatchRequest { name: _, target, scan, events, parameters: _ } = &**request;
+        let WatchOrigin::Declared(own) = &self.origin else {
             return false;
-        }
-        match (target, origin, &state.reaction) {
-            (WatchTarget::Path(_), WatchOrigin::Declared(_), Reaction::Spawn(_)) => {
-                seat.scan_config.subtree() == Some(scan) && seat.events == *events
-            }
-            (
-                WatchTarget::Pattern(pattern),
-                WatchOrigin::Declared(_),
-                Reaction::Mint { spec, .. },
-            ) => {
-                seat.scan_config.match_chain() == Some(&pattern.chain)
-                    && spec.scan_config().subtree() == Some(scan)
-                    && spec.events() == *events
-            }
-            // A request names no dynamic watch, so it asks for no match; and it edits no watch's
-            // kind in place.
-            (_, WatchOrigin::Minted { .. }, _)
-            | (WatchTarget::Path(_), _, Reaction::Mint { .. })
-            | (WatchTarget::Pattern(_), _, Reaction::Spawn(_)) => false,
-        }
+        };
+        // The slot joins its names as `AttachPath` does, so the bytes compare.
+        self.seat.path.as_os_str() == anchor.as_str()
+            && own.target.chain() == target.chain()
+            && own.scan == *scan
+            && own.events == *events
     }
 
     /// What is kept of the watch as it leaves: the run it awaits ([`HeldAnchor::into_run`]), under
@@ -218,21 +189,17 @@ impl WatchOrigin {
         }
     }
 
-    /// [`Watches::rebind`]'s write: the watch's own parameters are `parameters` from now on; returns
-    /// whether they moved. A match has none of its own: one asked here is a breach, loud in a debug
+    /// [`Watches::rebind`]'s write: the watch's own request is `request` from now on; returns whether
+    /// its parameters moved. A match has none of its own: one asked here is a breach, loud in a debug
     /// build, and moves nothing.
     #[must_use]
-    fn rebind(&mut self, parameters: &WatchParameters) -> bool {
+    fn rebind(&mut self, request: &Arc<WatchRequest>) -> bool {
         let Self::Declared(own) = self else {
             debug_assert!(false, "a rebind is handed a match, which runs its dynamic watch's");
             return false;
         };
         // By value: actions read again are equal by what they hold, and shared ones by their pointer.
-        if *own == *parameters {
-            return false;
-        }
-        own.clone_from(parameters);
-        true
+        mem::replace(own, Arc::clone(request)).parameters != request.parameters
     }
 }
 
@@ -308,7 +275,7 @@ impl WatchState {
             (ActiveBurst::PreFire(_), Reaction::Spawn(state)) => {
                 (held.is_asked() || held.differs(&self.baseline)) && !held.folds(state)
             }
-            (ActiveBurst::PreFire(_), Reaction::Mint { .. }) => false,
+            (ActiveBurst::PreFire(_), Reaction::Mint(_)) => false,
         };
         holds.then(|| held.kind())
     }
@@ -320,16 +287,16 @@ mod tests {
     //! or a run holds — and a watch as a request founds it, for the tests of this module's files;
     //! then the unit's own.
 
-    use super::{Watch, WatchOrigin, WatchState};
+    use super::{Watch, WatchState};
     use crate::testkit::{MAX_SETTLE, SETTLE_SPEC, anchor_request, discovery_request};
     use crate::watch::state::{
         AnchorState, Baseline, HeldAnchor, PathScope, PathSet, Reach, Reaction, Run, SpawnState,
         StableReason, TreeSnapshot, Walk,
     };
-    use specter_core::testkit::dir_snapshot;
+    use specter_core::testkit::{dir_snapshot, wanted_watch};
     use specter_core::{
         AbsorbMode, ClassSet, CorrelationId, EntryKind, EntryPath, ProbeCorrelation, ResourceId,
-        ResourceKind, ScanConfig, SubtreeScan, WatchRequest, WindowOrigin, WindowTrigger,
+        ResourceKind, SubtreeScan, WantedWatch, WatchRequest, WindowOrigin, WindowTrigger,
     };
     use std::path::Path;
     use std::sync::Arc;
@@ -382,15 +349,16 @@ mod tests {
             .expect("an answer at the bound concludes")
     }
 
-    /// The watch `request` founds at `anchor`, taken for the slot of the path the request names.
+    /// The watch `request` founds at `anchor`, taken for the slot of the path the request writes.
     #[must_use]
-    pub(super) fn requested(anchor: ResourceId, request: &WatchRequest) -> Watch {
-        Watch::requested(anchor, Arc::from(request.target.path().as_path()), request)
+    pub(super) fn requested(anchor: ResourceId, request: WatchRequest) -> Watch {
+        let path = Arc::from(request.target.written_path().as_path());
+        Watch::requested(anchor, path, &Arc::new(request))
     }
 
     /// The fixtures' watch on `/anchor`, at `resource`, as it is founded: holding no anchor.
     fn founded(resource: ResourceId) -> Watch {
-        requested(resource, &anchor_request("w", "/anchor"))
+        requested(resource, anchor_request("w", "/anchor"))
     }
 
     /// What `watch`, one a request declared, keeps as a watch that runs.
@@ -473,7 +441,7 @@ mod tests {
         };
         let chain = || {
             let request = discovery_request("disc", "/srv/*/log");
-            holding(requested(resource, &request), ResourceKind::Dir)
+            holding(requested(resource, request), ResourceKind::Dir)
         };
         let holds = |mut watch: Watch, asked| {
             start(&mut watch, asked, Instant::now());
@@ -494,75 +462,33 @@ mod tests {
         assert_eq!(fired.state.holds_ancestors_as(), file, "a run in flight holds, on a file too");
     }
 
-    /// A watch sits as the request that founded it, and as no request with one of its axes moved: a
-    /// declared watch's path, kind, scan and mask, and a dynamic watch's prefix, kind, chain and
-    /// the scan and mask it stamps.
+    /// A watch sits where it is wanted as it was founded, whatever an edit moves of its parameters
+    /// and of the text of its path, and not where one moves its anchor, its chain, its scan or its
+    /// mask, or asks for the other kind.
     #[test]
     fn sits_as_discriminates_every_axis() {
-        let hidden = || SubtreeScan { hidden: true, ..SubtreeScan::default() };
-        let declared = WatchRequest {
-            events: ClassSet::CONTENT | ClassSet::METADATA,
-            ..anchor_request("w", "/w")
+        let events = ClassSet::CONTENT | ClassSet::METADATA;
+        let founding = || WatchRequest { events, ..discovery_request("w", "/w/*") };
+        let watch = requested(ResourceId::default(), founding());
+        let WantedWatch { anchor, .. } = wanted_watch(founding());
+        let sits = |request| {
+            watch.sits_as(&WantedWatch { request: Arc::new(request), anchor: anchor.clone() })
         };
-        let watch = requested(ResourceId::default(), &declared);
-        assert!(watch.sits_as(&declared), "the request that founded it");
-        let request = WatchRequest { target: anchor_request("w", "/v").target, ..declared.clone() };
-        assert!(!watch.sits_as(&request), "the path must discriminate");
-        let request = WatchRequest { scan: hidden(), ..declared.clone() };
-        assert!(!watch.sits_as(&request), "the scan must discriminate");
-        let request = WatchRequest { events: ClassSet::CONTENT, ..declared.clone() };
-        assert!(!watch.sits_as(&request), "events must discriminate");
-        let request = WatchRequest { target: discovery_request("w", "/w/*").target, ..declared };
-        assert!(!watch.sits_as(&request), "the kind must discriminate");
+        let addressed = |WatchRequest { target, .. }| WatchRequest { target, ..founding() };
 
-        let dynamic = discovery_request("d", "/srv/*");
-        let watch = requested(ResourceId::default(), &dynamic);
-        assert!(watch.sits_as(&dynamic), "the request that founded the dynamic watch");
-        let request =
-            WatchRequest { target: discovery_request("d", "/opt/*").target, ..dynamic.clone() };
-        assert!(!watch.sits_as(&request), "the prefix must discriminate");
-        let request =
-            WatchRequest { target: discovery_request("d", "/srv/*/log").target, ..dynamic.clone() };
-        assert!(!watch.sits_as(&request), "the chain must discriminate");
-        let request = WatchRequest { scan: hidden(), ..dynamic.clone() };
-        assert!(!watch.sits_as(&request), "the scan it stamps must discriminate");
-        let request = WatchRequest { events: ClassSet::CONTENT, ..dynamic.clone() };
-        assert!(!watch.sits_as(&request), "the mask it stamps must discriminate");
-        let request = WatchRequest { target: anchor_request("d", "/srv").target, ..dynamic };
-        assert!(!watch.sits_as(&request), "the dynamic watch's kind must discriminate");
-    }
+        assert!(sits(founding()), "as it was founded");
+        let mut slower = founding();
+        slower.parameters.settle.settle *= 2;
+        assert!(sits(slower), "its parameters");
+        assert!(sits(addressed(discovery_request("w", "/link/*"))), "the text of its path");
 
-    /// A dynamic watch reads its chain alone, under STRUCTURE, the classes that witness a match set,
-    /// whatever the request says; the request's mask it stamps, and its parameters its matches run.
-    #[test]
-    fn a_dynamic_watch_reads_its_chain_under_its_own_mask() {
-        let request = discovery_request("disc", "/srv/*/log");
-        let watch = requested(ResourceId::default(), &request);
-        let specter_core::WatchTarget::Pattern(pattern) = &request.target else {
-            panic!("a pattern's request");
-        };
-        assert_eq!(*watch.seat.scan_config, ScanConfig::MatchChain(Arc::clone(&pattern.chain)));
-        assert_eq!(watch.seat.events, ClassSet::STRUCTURE);
-        let (WatchOrigin::Declared(parameters), Reaction::Mint { spec, .. }) =
-            (&watch.origin, &watch.state.reaction)
-        else {
-            panic!("a pattern's watch is a dynamic watch, its parameters its own");
-        };
-        assert_eq!((spec.events(), parameters), (request.events, &request.parameters));
-    }
-
-    /// A watch a request declared holds the request's actions as they are: their handle passes
-    /// through its founding without a new allocation.
-    #[test]
-    fn requested_shares_the_requests_actions() {
-        let request = anchor_request("w", "/w");
-        let watch = requested(ResourceId::default(), &request);
-        let WatchOrigin::Declared(parameters) = &watch.origin else {
-            panic!("a declared watch runs its own parameters");
-        };
-        assert!(
-            Arc::ptr_eq(&parameters.spawn.actions, &request.parameters.spawn.actions),
-            "Watch::requested must not allocate its actions anew",
-        );
+        assert!(!sits(addressed(discovery_request("w", "/w/*/log"))), "its chain");
+        assert!(!sits(addressed(anchor_request("w", "/w"))), "its kind");
+        let scan = SubtreeScan { hidden: true, ..SubtreeScan::default() };
+        assert!(!sits(WatchRequest { scan, ..founding() }), "its scan");
+        assert!(!sits(WatchRequest { events: ClassSet::CONTENT, ..founding() }), "its mask");
+        let WantedWatch { anchor, .. } = wanted_watch(discovery_request("w", "/v/*"));
+        let elsewhere = WantedWatch { request: Arc::new(founding()), anchor };
+        assert!(!watch.sits_as(&elsewhere), "its anchor");
     }
 }
