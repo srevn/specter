@@ -360,17 +360,21 @@ specter wait my-watch --timeout 30s            # bounded wait
 specter wait my-watch --kind detach            # block until detach
 ```
 
-On a dynamic watch, `wait` returns at the first fire of any of its matches.
-Only the watch's own detach decides: `--kind fire` exits `2` when the watch
-itself leaves, not when a match is reaped, and `--kind detach` waits for
-the watch. A match's own name waits on that match alone.
+On a dynamic watch, `wait` returns at the first fire of any of its matches,
+and only the watch's own detach decides, never a match's. A match's own
+name waits on that match alone.
+
+It goes on across an edit that replaces the watch, and returns at the new
+one's first run; `--kind detach` returns at such an edit. An edit whose
+pattern leaves a match out leaves a `wait` on that match standing: bound it
+with `--timeout`.
 
 Exit codes:
 - `0` — matched the requested kind
 - `1` — connect / subscribe failure (including `unknown_watch`), or the
   daemon closed the stream before a match
-- `2` — `--kind fire` but the watch detached before firing (no fire is
-  coming)
+- `2` — `--kind fire` but the watch left before it fired: disabled, its
+  block taken out of the file, or, a match, gone
 - `124` — timeout elapsed (POSIX `timeout(1)` convention)
 
 ## States
@@ -527,16 +531,16 @@ its answer on, the daemon writes each line the subscription takes to the
 connection, until the client closes it or shuts its write side. A
 connection subscribes once: a second subscribe on it answers
 `already_subscribed`. A subscribe may name a watch (`name`) and tags
-(`tags`); its answer carries the watch's number where it named one
-(`{"kind":"subscribe_ack","id":<id>}`).
+(`tags`); it is answered `{"kind":"ok"}`.
 
 A subscription that names a watch receives the lines about that watch
 and, for a dynamic watch, about each of its matches; a line that names
 no watch reaches only a subscription that names none. One that names
 tags receives the lines under those tags alone; with none, every tag.
 `wait` names its watch and the tags it returns at, `watch_fired` and
-`watch_detached`. A subscription keeps the watch it named: an edit that
-replaces the watch leaves it quiet.
+`watch_detached`. A subscription keeps the name it asked for: it goes on
+across an edit that replaces the watch, a `disable` and an `enable`, and a
+match gone and made again.
 
 No line is lost to the subscribe itself: the subscription is in place
 before its answer is written, so every line after the answer reaches it,

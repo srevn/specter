@@ -15,7 +15,7 @@ use crate::ipc::protocol::ResponsePayload;
 use crate::ipc::wire::{WireLine, WireTime};
 use mio::net::UnixStream;
 use mio::{Interest, Registry, Token};
-use specter_core::{Diagnostic, DiagnosticTag, WatchId};
+use specter_core::{Diagnostic, DiagnosticTag, WatchName};
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -25,11 +25,14 @@ use std::io::{self, Read, Write};
 const WRITE_QUEUE_HIGH_WATER: usize = 256 * 1024;
 
 /// What a subscription takes of the stream: the lines about the watch it names, and about each match
-/// that watch minted, or every line where it names none; under the tags it names, or under every
-/// tag where it names none.
+/// of it, or every line where it names none; under the tags it names, or under every tag where it
+/// names none.
+///
+/// It goes by the name alone, whichever watch has it: past an edit that replaces the watch, or a
+/// `disable` and an `enable`, the stream has the next one's lines.
 #[derive(Debug)]
 pub(super) struct StreamFilter {
-    pub(super) watch: Option<WatchId>,
+    pub(super) watch: Option<WatchName>,
     pub(super) tags: Vec<DiagnosticTag>,
 }
 
@@ -37,10 +40,10 @@ impl StreamFilter {
     /// Whether the stream takes `diagnostic`'s line.
     fn accepts(&self, diagnostic: &Diagnostic) -> bool {
         (self.tags.is_empty() || self.tags.contains(&diagnostic.tag()))
-            && self.watch.is_none_or(|watch| {
+            && self.watch.as_ref().is_none_or(|asked| {
                 diagnostic
                     .watch()
-                    .is_some_and(|about| about.id == watch || about.minted_by == Some(watch))
+                    .is_some_and(|about| about.name == *asked || *asked == *about.name.block())
             })
     }
 }
@@ -272,10 +275,10 @@ mod tests {
         (conn, client, poll)
     }
 
-    /// A rebind's line about the watch `id`, which `minted_by` minted where it is a match: the one
-    /// line that carries a watch's reference alone.
-    fn rebound(id: WatchId, minted_by: Option<WatchId>) -> Diagnostic {
-        Diagnostic::WatchRebound { watch: WatchRef { id, name: watch_name("build"), minted_by } }
+    /// A rebind's line about the watch `name`: the one line that carries a watch's reference alone.
+    fn rebound(name: &str) -> Diagnostic {
+        let watch = WatchRef { id: key(1), name: watch_name(name), minted_by: None };
+        Diagnostic::WatchRebound { watch }
     }
 
     /// A connection whose client subscribed to the lines `filter` takes, and the client's end.
@@ -395,10 +398,10 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', WRITE_QUEUE_HIGH_WATER));
         conn.push_line(&WireLine::new(at(100), &Diagnostic::SensorOverflow), &OnceCell::new());
 
-        let second = StreamFilter { watch: Some(key(0x42)), tags: Vec::new() };
+        let second = StreamFilter { watch: Some(watch_name("build")), tags: Vec::new() };
         let refused = conn.subscribe(second).expect_err("a connection subscribes once");
 
-        assert_eq!(refused.watch, Some(key(0x42)), "handed back");
+        assert_eq!(refused.watch, Some(watch_name("build")), "handed back");
         conn.push_line(&WireLine::new(at(200), &Diagnostic::SensorOverflow), &OnceCell::new());
         assert_eq!(*window(&conn), MissedWindow::Open { count: 2, since: at(100) });
     }
@@ -411,33 +414,31 @@ mod tests {
         assert!(conn.write_queue.is_empty());
     }
 
-    /// `push_line` skips a line about another watch than the filter's, and leaves it unencoded. The
-    /// unfiltered path is covered by `push_line_pushes_on_an_unfiltered_subscription`.
+    /// A stream takes the lines about the watch it names, and about each match of it: one that names
+    /// a match that match's alone, and one that names none every line, those about no watch among
+    /// them. A line it skips is no drop, and one no connection takes is never encoded.
     #[test]
-    fn push_line_skips_on_filter_mismatch() {
-        let (mut conn, _client) =
-            subscribed(StreamFilter { watch: Some(key(0x42)), tags: Vec::new() });
-        let other = rebound(key(0x99), None);
-        let bytes = OnceCell::new();
-        conn.push_line(&WireLine::new(at(0), &other), &bytes);
-        assert!(conn.write_queue.is_empty());
-        assert_eq!(*window(&conn), MissedWindow::Closed, "a skip is no drop");
-        assert_eq!(bytes.get(), None, "a line no conn takes is never encoded");
-    }
-
-    /// A conn filtered on a template takes a line about a match it minted — the dynamic watch's
-    /// stream — and skips one about a match another template minted.
-    #[test]
-    fn push_line_filtered_on_a_template_takes_what_it_minted() {
-        let template = key(0x42);
-        let (mut conn, _client) =
-            subscribed(StreamFilter { watch: Some(template), tags: Vec::new() });
-        let minted = rebound(key(0x43), Some(template));
-        let foreign = rebound(key(0x44), Some(key(0x99)));
-        let line = WireLine::new(at(0), &minted);
-        conn.push_line(&line, &OnceCell::new());
-        conn.push_line(&WireLine::new(at(0), &foreign), &OnceCell::new());
-        assert_eq!(queued(&conn), encode_line(&line), "the match's line alone is queued");
+    fn push_line_takes_what_is_about_the_name_asked_for_or_a_match_of_it() {
+        let [logs, a, other, config] =
+            ["logs", "logs@/srv/a", "logs2@/srv/a", "@config"].map(rebound);
+        let lines = [logs, a, other, config, Diagnostic::SensorOverflow];
+        for (asked, takes) in [
+            (None, [true, true, true, true, true]),
+            (Some("logs"), [true, true, false, false, false]),
+            (Some("logs@/srv/a"), [false, true, false, false, false]),
+            (Some("logs2"), [false, false, true, false, false]),
+        ] {
+            for (diagnostic, taken) in lines.iter().zip(takes) {
+                let filter = StreamFilter { watch: asked.map(watch_name), tags: Vec::new() };
+                let (mut conn, _client) = subscribed(filter);
+                let (line, bytes) = (WireLine::new(at(0), diagnostic), OnceCell::new());
+                conn.push_line(&line, &bytes);
+                let sent = if taken { encode_line(&line) } else { Vec::new() };
+                assert_eq!(queued(&conn), sent, "{asked:?}: {diagnostic:?}");
+                assert_eq!(bytes.get().is_some(), taken, "{asked:?}: {diagnostic:?}");
+                assert_eq!(*window(&conn), MissedWindow::Closed, "a skip is no drop");
+            }
+        }
     }
 
     /// A conn filtered on a tag takes a line under it, and skips a line under another.
@@ -445,7 +446,7 @@ mod tests {
     fn push_line_filtered_on_a_tag_takes_its_lines_alone() {
         let (mut conn, _client) =
             subscribed(StreamFilter { watch: None, tags: vec![DiagnosticTag::WatchRebound] });
-        let rebound = rebound(key(0x42), None);
+        let rebound = rebound("build");
         let line = WireLine::new(at(0), &rebound);
         conn.push_line(&line, &OnceCell::new());
         conn.push_line(&WireLine::new(at(0), &Diagnostic::SensorOverflow), &OnceCell::new());

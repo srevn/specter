@@ -139,19 +139,18 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         }
     }
 
-    /// Subscribe the client of `token` to the lines about the watch `name`, or to every line where
-    /// it names none, under `tags` ([`StreamFilter`]). Its ack carries the watch's number.
+    /// Subscribe the client of `token` to the lines about the watch `name`, one the engine holds
+    /// now, or to every line where it names none, under `tags` ([`StreamFilter`]).
     fn on_subscribe(
         &mut self, token: Token, name: Option<&str>, tags: Vec<DiagnosticTag>,
     ) -> Result<ResponsePayload, RequestRefusal> {
-        let watch = name.map(|name| self.find_watch(name).map(WatchAccount::id)).transpose()?;
-        self.ipc.conn_mut(token).subscribe(StreamFilter { watch, tags }).map_err(|_| {
-            RequestRefusal {
-                code: WireErrorCode::AlreadySubscribed,
-                error: "conn already in subscribe mode".into(),
-            }
+        let watch = name.map(|name| self.find_watch(name)).transpose()?;
+        let filter = StreamFilter { watch: watch.map(|watch| watch.name().clone()), tags };
+        self.ipc.conn_mut(token).subscribe(filter).map_err(|_| RequestRefusal {
+            code: WireErrorCode::AlreadySubscribed,
+            error: "conn already in subscribe mode".into(),
         })?;
-        Ok(ResponsePayload::SubscribeAck { id: watch })
+        Ok(ResponsePayload::Ok)
     }
 
     /// Reload the config file, for an operator ([`Self::reload`]).

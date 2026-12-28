@@ -1,9 +1,10 @@
 //! `specter wait <name>` client handler.
 //!
 //! Subscribes to the watch's stream by name, under the tags its `--kind` returns at ([`tags`]): the
-//! daemon resolves the name as the connection subscribes, and an unknown name fails the Subscribe
+//! daemon looks the name up as the connection subscribes, and an unknown name fails the Subscribe
 //! at once with `WireErrorCode::UnknownWatch`. It then reads streamed lines until one's diagnostic
-//! matches the requested `--kind` (or the deadline fires, or the stream ends without a match).
+//! matches the requested `--kind` (or the deadline fires, or the stream ends without a match). The
+//! stream goes by the name, so a wait goes on across an edit that replaces the watch.
 //!
 //! # Exit codes
 //!
@@ -13,8 +14,8 @@
 //!   `WireErrorCode::UnknownWatch` error response), or the stream ended without a match (daemon
 //!   shutdown closed the conn, peer terminated mid-stream, etc.).
 //! - `2` — precondition violated mid-wait: `--kind fire` observed the watch's own
-//!   [`Diagnostic::WatchDetached`] before the requested fire. The watch is gone; no fire is coming,
-//!   an indefinite wait would hang for an event that will never arrive.
+//!   [`Diagnostic::WatchDetached`] before the requested fire, and not as replaced. The watch is gone;
+//!   no fire is coming, an indefinite wait would hang for an event that will never arrive.
 //! - `124` — deadline elapsed (POSIX `timeout(1)` convention).
 //!
 //! # Deadline mechanics
@@ -45,7 +46,7 @@
 
 use compact_str::CompactString;
 use specter_config::{WaitArgs, WaitKind};
-use specter_core::{Diagnostic, DiagnosticTag, WatchId};
+use specter_core::{DetachReason, Diagnostic, DiagnosticTag};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -61,11 +62,10 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     let deadline = args.timeout.map(|d| Instant::now() + d);
 
     let name = CompactString::from(args.name.as_str());
-    let (mut subscription, target) =
-        match subscribe::open_watch(verb, name, tags(args.kind).to_vec()) {
-            Ok(opened) => opened,
-            Err(code) => return code,
-        };
+    let mut subscription = match subscribe::open(verb, Some(name), tags(args.kind).to_vec()) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
 
     // Indefinite wait: clear the connect-time 5s deadline once. Re-clearing on every iteration would
     // waste a syscall per event with no observable effect.
@@ -92,10 +92,11 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         }
 
         match subscription.read_next() {
-            Ok(Some(line)) => match classify(args.kind, line.body().diagnostic(), target) {
+            Ok(Some(line)) => match classify(args.kind, line.body().diagnostic(), &args.name) {
                 Match::Matched => return emit_matched(verb, &line),
-                Match::DetachBeforeFire => {
-                    verb.emit_error(format_args!("target detached before fire"));
+                Match::DetachBeforeFire(reason) => {
+                    let name = &args.name;
+                    verb.emit_error(format_args!("{name} detached before it fired ({reason})"));
                     return ExitCode::from(2);
                 }
                 Match::Skip => {}
@@ -115,13 +116,15 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
 }
 
 /// Classification outcome for one streamed event against the requested `--kind`.
+#[derive(Debug, Eq, PartialEq)]
 enum Match {
     /// The event is the one the operator was waiting for. Render + exit `0`.
     Matched,
-    /// `--kind fire` observed the watch's own [`Diagnostic::WatchDetached`]. The watch is gone; no
-    /// fire is coming. Exit `2`.
-    DetachBeforeFire,
-    /// Not an event this wait decides on — keep reading: a match's own detach, the stream's marker.
+    /// `--kind fire` observed the watch's own [`Diagnostic::WatchDetached`], for this reason. The
+    /// watch is gone; no fire is coming. Exit `2`.
+    DetachBeforeFire(DetachReason),
+    /// Not an event this wait decides on — keep reading: a match's own detach, a replaced watch's
+    /// under a wait for a fire, the stream's marker.
     Skip,
 }
 
@@ -134,21 +137,26 @@ const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
     }
 }
 
-/// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the number
-/// the daemon resolved the watch's name to: any fire on the stream is the watch's, its own or a
-/// match's, but only the target's own detach decides — on a dynamic watch's stream a match's reap
-/// is not the watch leaving.
+/// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the name of
+/// the watch waited on: any fire on the stream is that watch's, its own or a match's, but only the
+/// target's own detach decides — on a dynamic watch's stream a match's reap is not the watch leaving.
 ///
 /// The stream carries the lines under the kind's [`tags`], and the marker, which is skipped as any
 /// other line is.
-fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) -> Match {
+fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: &str) -> Match {
     match (kind, diagnostic) {
         (WaitKind::Fire, Some(Diagnostic::WatchFired { .. })) => Match::Matched,
-        (WaitKind::Detach, Some(Diagnostic::WatchDetached { watch, .. })) if watch.id == target => {
+        (WaitKind::Detach, Some(Diagnostic::WatchDetached { watch, .. }))
+            if watch.name == *target =>
+        {
             Match::Matched
         }
-        (WaitKind::Fire, Some(Diagnostic::WatchDetached { watch, .. })) if watch.id == target => {
-            Match::DetachBeforeFire
+        // One replaced leaves its name to another, whose fire is waited for: a declared watch's in
+        // the same step, a match's once its new dynamic watch lists it, if it does.
+        (WaitKind::Fire, Some(Diagnostic::WatchDetached { watch, reason, .. }))
+            if watch.name == *target && *reason != DetachReason::Replaced =>
+        {
+            Match::DetachBeforeFire(*reason)
         }
         _ => Match::Skip,
     }
@@ -186,73 +194,47 @@ mod tests {
     use specter_core::{DetachReason, Diagnostic, WatchRef};
     use std::num::NonZeroU32;
 
-    /// The slot whose first key is the number the daemon resolved the waited watch's name to.
-    const TARGET: u64 = 1;
+    /// The watch waited on, a dynamic one, and a match of it, whose lines its stream carries too.
+    const TARGET: &str = "logs";
+    const MATCH: &str = "logs@/srv/a";
 
-    /// The waited watch, as a line about it names it.
-    fn target() -> WatchRef {
-        WatchRef { id: key(TARGET), name: watch_name("build"), minted_by: None }
+    /// The watch `name`, as a line about it says it.
+    fn about(name: &str) -> WatchRef {
+        WatchRef { id: key(1), name: watch_name(name), minted_by: None }
     }
 
-    fn watch_fired() -> Diagnostic {
-        Diagnostic::WatchFired { watch: target(), count: NonZeroU32::MIN, forced: None }
-    }
-
-    fn watch_detached(reason: DetachReason) -> Diagnostic {
-        Diagnostic::WatchDetached { watch: target(), reason, running: None }
-    }
-
-    /// `--kind fire` against `WatchFired` matches — the happy path.
     #[test]
-    fn classify_fire_matches_subfired() {
-        assert!(matches!(
-            classify(WaitKind::Fire, Some(&watch_fired()), key(TARGET)),
-            Match::Matched
-        ));
-        assert!(tags(WaitKind::Fire).contains(&watch_fired().tag()), "the stream carries it");
-    }
-
-    /// `--kind detach` against the target's `WatchDetached` matches regardless of reason. Operators
-    /// waiting for "this watch left" don't differentiate the cause.
-    #[test]
-    fn classify_detach_matches_subdetached_any_reason() {
-        for reason in DetachReason::ALL {
-            assert!(matches!(
-                classify(WaitKind::Detach, Some(&watch_detached(reason)), key(TARGET)),
-                Match::Matched,
-            ));
-            assert!(tags(WaitKind::Detach).contains(&watch_detached(reason).tag()));
+    fn a_wait_for_a_fire_ends_at_one_of_the_watch_or_of_a_match_of_it() {
+        for name in [TARGET, MATCH] {
+            let fired =
+                Diagnostic::WatchFired { watch: about(name), count: NonZeroU32::MIN, forced: None };
+            assert!(tags(WaitKind::Fire).contains(&fired.tag()), "the stream carries it");
+            assert_eq!(classify(WaitKind::Fire, Some(&fired), TARGET), Match::Matched, "{name}");
         }
+        assert_eq!(classify(WaitKind::Fire, None, TARGET), Match::Skip, "the stream's marker");
     }
 
-    /// `--kind fire` observing the target's detach is a precondition violation — the watch is gone,
-    /// no fire is coming. The handler exits `2`. Distinct from `124` (timeout) and `1` (subscribe
-    /// failure) so scripts can branch on the cause.
+    /// The watch's own detach ends a wait for one, whatever the reason, and a wait for a fire, which
+    /// is then not to come, but where another watch is to have its name. A match's, on the same
+    /// stream, ends neither.
     #[test]
-    fn classify_fire_observes_detach_returns_detach_before_fire() {
-        let detached = watch_detached(DetachReason::Removed);
-        assert!(matches!(
-            classify(WaitKind::Fire, Some(&detached), key(TARGET)),
-            Match::DetachBeforeFire,
-        ));
-        assert!(tags(WaitKind::Fire).contains(&detached.tag()), "the stream carries it");
-    }
-
-    /// On a dynamic watch's stream a match's detach is not the watch leaving: both kinds skip it
-    /// and read on, where the target's own detach decides.
-    #[test]
-    fn classify_skips_a_match_detach_for_both_kinds() {
-        let reaped = Diagnostic::WatchDetached {
-            watch: WatchRef {
-                id: key(7),
-                name: watch_name("build@/srv/a"),
-                minted_by: Some(key(TARGET)),
-            },
-            reason: DetachReason::MatchVanished,
-            running: None,
-        };
-        for kind in [WaitKind::Fire, WaitKind::Detach] {
-            assert!(matches!(classify(kind, Some(&reaped), key(TARGET)), Match::Skip));
+    fn the_watchs_own_detach_ends_a_wait_but_as_replaced_under_a_wait_for_a_fire() {
+        let detached =
+            |name, reason| Diagnostic::WatchDetached { watch: about(name), reason, running: None };
+        for reason in DetachReason::ALL {
+            let before_a_fire = match reason {
+                DetachReason::Removed | DetachReason::MatchVanished => {
+                    Match::DetachBeforeFire(reason)
+                }
+                DetachReason::Replaced => Match::Skip,
+            };
+            for (kind, own) in [(WaitKind::Fire, before_a_fire), (WaitKind::Detach, Match::Matched)]
+            {
+                let lines = [TARGET, MATCH].map(|name| detached(name, reason));
+                assert!(tags(kind).contains(&lines[0].tag()), "the stream carries it");
+                let ends = lines.map(|line| classify(kind, Some(&line), TARGET));
+                assert_eq!(ends, [own, Match::Skip], "--kind {kind:?}, {reason}");
+            }
         }
     }
 }

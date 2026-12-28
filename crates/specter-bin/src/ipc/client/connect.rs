@@ -227,7 +227,7 @@ impl<'a> Verb<'a> {
 
     /// The single resolve-and-connect seam both client verb families route through — the one-shot
     /// family ([`Self::round_trip`]) and the streaming family
-    /// ([`crate::ipc::client::subscribe::open`], [`crate::ipc::client::subscribe::open_watch`]).
+    /// ([`crate::ipc::client::subscribe::open`]).
     ///
     /// Resolve the socket-path policy ([`resolve::resolve`], reading `--socket` then `$SPECTER_SOCK`
     /// then the per-platform convention through the one [`resolve::env_os`] touchpoint the daemon

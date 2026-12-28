@@ -117,7 +117,7 @@ actions = [{{ pipe = [
     stream.set_read_timeout(Some(PATIENCE)).expect("set_read_timeout");
     writeln!(stream, r#"{{"op":"subscribe","tags":["run_failed"]}}"#).expect("subscribe");
     let mut lines = BufReader::new(stream).lines().map(|line| line.expect("a line"));
-    assert!(lines.next().is_some_and(|ack| ack.contains("subscribe_ack")), "subscribed");
+    assert_eq!(lines.next().as_deref(), Some(r#"{"kind":"ok"}"#), "subscribed");
 
     fs::write(anchor.join("change"), "x").expect("write into the tree");
     // One a watch, each said once its command was refused.

@@ -1,10 +1,9 @@
 //! Subscribe-arm scaffold shared by `specter tail` and `specter wait`.
 //!
-//! Both verbs open a connection, write a [`WireRequest::Subscribe`], read + validate the
-//! [`ResponsePayload::SubscribeAck`] line, and then loop reading line-delimited [`WireLine`]s. The
-//! pre-loop work is identical; this module owns it: `tail` opens the stream under the tags its
-//! filters name ([`open`]), `wait` one watch's under the tags it returns at ([`open_watch`]), which
-//! also hands back the number the daemon resolved the watch's name to.
+//! Both verbs open a connection, write a [`WireRequest::Subscribe`], read + validate its answer,
+//! and then loop reading line-delimited [`WireLine`]s. The pre-loop work is identical; this module
+//! owns it ([`open`]): `tail` opens the stream under the tags its filters name, `wait` one watch's
+//! under the tags it returns at.
 //!
 //! The post-ack stream loop diverges between the two verbs:
 //!
@@ -18,7 +17,7 @@
 //! surface here.
 
 use compact_str::CompactString;
-use specter_core::{DiagnosticTag, WatchId};
+use specter_core::DiagnosticTag;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
@@ -41,35 +40,19 @@ pub(crate) struct Subscription {
     line_buf: String,
 }
 
-/// Open the stream under `tags`: the lines the daemon narrates under them, every line where they
-/// are none (the `tail` shape).
-pub(crate) fn open(verb: Verb<'_>, tags: Vec<DiagnosticTag>) -> Result<Subscription, ExitCode> {
-    handshake(verb, None, tags).map(|(subscription, _)| subscription)
-}
-
-/// Open the stream of the watch `name` under `tags`, and the number the daemon resolved the name
-/// to. The name is resolved inside the Subscribe handler, so a `disable` either lands before it,
-/// answered `WireErrorCode::UnknownWatch`, or after, said as `WatchDetached` on the stream. An ack
-/// that names no watch answers no named subscribe: it fails here, where a wait reading it would never
-/// see its watch's own detach.
-pub(crate) fn open_watch(
-    verb: Verb<'_>, name: CompactString, tags: Vec<DiagnosticTag>,
-) -> Result<(Subscription, WatchId), ExitCode> {
-    match handshake(verb, Some(name), tags)? {
-        (subscription, Some(target)) => Ok((subscription, target)),
-        (_, None) => Err(verb.fail(format_args!("subscribe ack named no watch"))),
-    }
-}
-
-/// Open a daemon connection, ship the Subscribe request, validate the ack, and return a
-/// [`Subscription`] ready for the stream loop beside the watch the ack names.
+/// Open the stream of the lines about the watch `name`, of every line where it names none, under
+/// `tags`, under every tag where they are none: a daemon connection, its Subscribe acked, ready for
+/// the stream loop.
+///
+/// The daemon looks the name up as it subscribes the connection, so a `disable` either lands before
+/// that, answered `WireErrorCode::UnknownWatch`, or after, said as `WatchDetached` on the stream.
 ///
 /// Every failure path fails `verb` (`tail` / `wait`) under its prefix: the connect stage through
 /// [`Verb::dial`] (the seam shared with the one-shot verbs), the remaining transport stages through
 /// [`Verb::fail`], the ack tail through [`Verb::fail_response`]. Call sites `return code` directly.
-fn handshake(
+pub(crate) fn open(
     verb: Verb<'_>, name: Option<CompactString>, tags: Vec<DiagnosticTag>,
-) -> Result<(Subscription, Option<WatchId>), ExitCode> {
+) -> Result<Subscription, ExitCode> {
     let mut stream = verb.dial()?;
 
     // Ship the Subscribe through the same write helper status/list/show use — JSON line + LF in one
@@ -91,9 +74,7 @@ fn handshake(
     let payload: ResponsePayload = parse_strict(line.trim_end_matches('\n').as_bytes())
         .map_err(|error| verb.fail(format_args!("parse ack failed: {error}")))?;
     match payload {
-        ResponsePayload::SubscribeAck { id } => {
-            Ok((Subscription { reader, line_buf: String::new() }, id))
-        }
+        ResponsePayload::Ok => Ok(Subscription { reader, line_buf: String::new() }),
         other => Err(verb.fail_response(other)),
     }
 }
@@ -140,8 +121,6 @@ impl Subscription {
 
 #[cfg(test)]
 mod tests {
-    use super::open_watch;
-    use crate::ipc::client::connect::Verb;
     use crate::ipc::client::{tail, wait};
     use serde_json::{Value, json};
     use specter_config::{ClientArgs, ColorWhen, OutputFormat, TailArgs, WaitArgs, WaitKind};
@@ -152,7 +131,7 @@ mod tests {
     use std::thread::JoinHandle;
 
     /// A daemon standing in at `socket` for `clients` connections in turn, each closed once its
-    /// request is read and answered an ack that names no watch. Hands back the requests.
+    /// request is read and acked. Hands back the requests.
     fn stand_in(socket: &Path, clients: usize) -> JoinHandle<Vec<Value>> {
         let listener = UnixListener::bind(socket).expect("bind the stand-in daemon");
         std::thread::spawn(move || {
@@ -162,26 +141,11 @@ mod tests {
                     let mut reader = BufReader::new(stream);
                     let mut request = String::new();
                     reader.read_line(&mut request).expect("read the subscribe");
-                    reader
-                        .get_mut()
-                        .write_all(b"{\"kind\":\"subscribe_ack\",\"id\":null}\n")
-                        .expect("write the ack");
+                    reader.get_mut().write_all(b"{\"kind\":\"ok\"}\n").expect("write the ack");
                     serde_json::from_str(&request).expect("a request is JSON")
                 })
                 .collect()
         })
-    }
-
-    /// A named subscribe whose ack names no watch fails at the handshake: a wait holding no target
-    /// would read past its watch's own detach to the timeout.
-    #[test]
-    fn open_watch_refuses_an_ack_that_names_no_watch() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let socket = dir.path().join("specter.sock");
-        let daemon = stand_in(&socket, 1);
-        let client = ClientArgs { socket: Some(socket), color: ColorWhen::Never };
-        assert!(open_watch(Verb::new(&client, "wait"), "logs".into(), Vec::new()).is_err());
-        daemon.join().expect("the stand-in daemon answered");
     }
 
     /// Each streaming verb subscribes under the tags it takes, which the daemon selects its stream

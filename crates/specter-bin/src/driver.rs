@@ -554,7 +554,7 @@ settle    = "50ms"
         let mut client = ipc_connect(rig);
         let name = name.map(CompactString::from);
         let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name, tags });
-        assert!(matches!(ack, ResponsePayload::SubscribeAck { .. }), "got {ack:?}");
+        assert!(matches!(ack, ResponsePayload::Ok), "got {ack:?}");
         client
     }
 
@@ -774,10 +774,7 @@ settle    = "50ms"
             &mut client,
             &WireRequest::Subscribe { name: None, tags: Vec::new() },
         );
-        match reply {
-            ResponsePayload::SubscribeAck { id: None } => {}
-            other => panic!("expected SubscribeAck(None) mid-shutdown, got {other:?}"),
-        }
+        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
     }
 
     /// The actuator's end once a termination has begun the stop is the stop asked for: the tick
@@ -1165,7 +1162,7 @@ settle    = "50ms"
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
             assert_eq!(read_kinds(&mut other), ["ok"], "both are answered in the one tick");
-            assert_eq!(read_kinds(&mut subscriber), ["subscribe_ack", "watch_detached"]);
+            assert_eq!(read_kinds(&mut subscriber), ["ok", "watch_detached"]);
         }
 
         /// A line said to a subscriber goes before the answer to what it asks: a request that stands
@@ -1178,7 +1175,7 @@ settle    = "50ms"
             let subscribe = WireRequest::Subscribe { name: None, tags: Vec::new() };
             let mut client = ask(&rig, &[subscribe, WireRequest::Status]);
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
-            assert_eq!(read_kinds(&mut client), ["subscribe_ack"]);
+            assert_eq!(read_kinds(&mut client), ["ok"]);
 
             rig.driver.reactor.watcher_mut().inject_overflow();
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
@@ -1795,6 +1792,33 @@ actions = [{{ exec = ["{exec}"] }}]
             assert_eq!(watch(&rig, "b").label(), StateLabel::Verifying, "b reads afresh");
         }
 
+        /// A stream that names a watch goes on under its name: across an edit that replaces the
+        /// watch, and across a `disable` and an `enable`, it is sent the line of the one that leaves
+        /// and the line of the one that comes, and none of a watch the same edit replaces beside it.
+        #[test]
+        fn a_stream_that_names_a_watch_goes_on_under_its_name() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let both = |knobs: &[&str]| block("v", "/v", knobs) + &block("w", "/w", knobs);
+            let mut rig = rig_over(["/v/", "/w/"], &both(&[]), config_path);
+            let mut stream = subscribe(&mut rig, Some("w"), Vec::new());
+
+            reload_to(&mut rig, &both(&["hidden = true"]));
+            let name = CompactString::const_new("w");
+            for verb in [WireRequest::Disable { name: name.clone() }, WireRequest::Enable { name }]
+            {
+                let mut client = ipc_connect(&rig);
+                let reply = ipc_round_trip(&mut rig, &mut client, &verb);
+                assert!(matches!(reply, ResponsePayload::Ok), "{verb:?}: got {reply:?}");
+            }
+
+            assert_eq!(
+                watch_lines(&mut rig, &mut stream, &["watch_attached", "watch_detached"], 4),
+                ["watch_detached", "watch_attached", "watch_detached", "watch_attached"]
+                    .map(|kind| (kind.to_owned(), "w".to_owned())),
+            );
+        }
+
         /// A reload of a file whose blocks moved but not changed, and a `disable` then an `enable`
         /// of a watch beside another on its tree, leave every other watch as it was: it keeps its
         /// number, and the stream says nothing of it. A second `disable` bounds the silence: its
@@ -2137,25 +2161,6 @@ actions = [{{ exec = ["{exec}"] }}]
         }
     }
 
-    /// A subscribe's ack carries the number of the watch it names, and none where it names none.
-    #[test]
-    fn a_subscribes_ack_carries_the_number_of_the_watch_it_names() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
-        let build = rig.driver.engine.watch("build").expect("build attached").id();
-
-        for (name, number) in [(None, None), (Some("build"), Some(build))] {
-            let mut client = ipc_connect(&rig);
-            let request =
-                WireRequest::Subscribe { name: name.map(CompactString::from), tags: Vec::new() };
-            match ipc_round_trip(&mut rig, &mut client, &request) {
-                ResponsePayload::SubscribeAck { id } => assert_eq!(id, number, "{name:?}"),
-                other => panic!("expected SubscribeAck for {name:?}, got {other:?}"),
-            }
-        }
-    }
-
     /// A subscribe to a name no watch holds is refused, and subscribes its connection to nothing:
     /// the client subscribes again on it, and is acked.
     #[test]
@@ -2180,7 +2185,7 @@ actions = [{{ exec = ["{exec}"] }}]
 
         let unnamed = WireRequest::Subscribe { name: None, tags: Vec::new() };
         let reply = ipc_round_trip(&mut rig, &mut client, &unnamed);
-        assert!(matches!(reply, ResponsePayload::SubscribeAck { id: None }), "got {reply:?}");
+        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
     }
 
     /// A subscription that names a watch is sent every line about it: the arm of an `absorb`, which

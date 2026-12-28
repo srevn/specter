@@ -40,7 +40,7 @@ use crate::ipc::wire::WireLine;
 /// Run the `specter tail` stream loop.
 pub(crate) fn run(args: &TailArgs) -> ExitCode {
     let verb = Verb::new(&args.client, "tail");
-    let mut subscription = match subscribe::open(verb, args.filter.clone()) {
+    let mut subscription = match subscribe::open(verb, None, args.filter.clone()) {
         Ok(s) => s,
         Err(code) => return code,
     };

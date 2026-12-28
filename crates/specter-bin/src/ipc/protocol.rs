@@ -62,8 +62,9 @@ pub(crate) enum WireRequest {
     },
     Reload,
     /// Subscribe to the diagnostic stream: to the lines about the watch `name` names, and about each
-    /// match it minted, or to every line where it names none. The name is resolved as the connection
-    /// subscribes, so no line about the watch falls between the two.
+    /// match of it, or to every line where it names none. The name is looked up as the connection
+    /// subscribes, so no line about the watch falls between the two, and kept: the stream goes on
+    /// under it whichever watch has it.
     Subscribe {
         #[serde(default)]
         name: Option<CompactString>,
@@ -77,8 +78,7 @@ pub(crate) enum WireRequest {
 ///
 /// Internally tagged on `kind`, `snake_case`. Every variant serializes as a flat JSON object —
 /// newtype-around-struct variants (`Status`, `List`, `Show`) inline their carrier's fields next to
-/// `"kind"`; struct variants (`SubscribeAck`, `Err`) carry their own fields; unit variants (`Ok`)
-/// carry only the tag.
+/// `"kind"`; the struct variant (`Err`) carries its own fields; the unit variant (`Ok`) only the tag.
 ///
 /// `Deserialize` is symmetric with `Serialize` so client code can parse responses back from the wire
 /// — every variant payload carries `Deserialize`. The wire schema is one canonical shape; the same
@@ -91,16 +91,12 @@ pub(crate) enum WireRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResponsePayload {
+    /// What was asked is done: a verb that moves something, or a subscribe, whose lines follow.
     Ok,
     /// Boxed, as [`ShowResponse::Active`] is: it outweighs every other many times over.
     Status(Box<StatusResponse>),
     List(ListResponse),
     Show(ShowResponse),
-    /// Ack for a Subscribe; `id` carries the resolved number when the request named a watch, `None`
-    /// for the unfiltered tail.
-    SubscribeAck {
-        id: Option<WatchId>,
-    },
     /// Structured error: `code` is a closed-set [`WireErrorCode`] vocabulary the daemon emits —
     /// clients branch on it. `error` is the human-readable amplification.
     Err {
@@ -1164,14 +1160,6 @@ mod tests {
             (
                 ResponsePayload::Show(ShowResponse::Unknown { name: "foo".to_string() }),
                 json!({"kind": "show", "status": "unknown", "name": "foo"}),
-            ),
-            (
-                ResponsePayload::SubscribeAck { id: None },
-                json!({"kind": "subscribe_ack", "id": null}),
-            ),
-            (
-                ResponsePayload::SubscribeAck { id: Some(key(7)) },
-                json!({"kind": "subscribe_ack", "id": id(7)}),
             ),
             (
                 ResponsePayload::Err {

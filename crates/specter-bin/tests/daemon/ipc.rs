@@ -2,15 +2,15 @@
 //! `UnixStream` pairs, or through the `specter` client verbs as subprocesses.
 
 use super::{
-    DisabledSourceSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
-    ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config, poll_list_until,
-    poll_status_until, spawn_specter, status, terminate, wait_for_idle, wait_for_socket,
-    watched_anchor,
+    DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
+    ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config,
+    poll_list_until, poll_status_until, spawn_specter, status, terminate, wait_for_idle,
+    wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -332,9 +332,9 @@ fn show_round_trip_unknown_exit_code() {
 // 2. Reload-driven watch removal — one trigger for `WatchDetached` in the wait-detach tests; an IPC
 //    `disable` is the other.
 
-/// Spawn a `specter <verb> [args...]` client with stdout/stderr piped. Returns the [`Child`] plus
-/// an [`mpsc::Receiver`] that yields each line of stdout (one [`String`] per line, with trailing LF
-/// stripped) as it arrives.
+/// Spawn a `specter <verb> [args...]` client with stdout/stderr piped. Returns the [`Child`], whose
+/// stderr is the test's to read, plus an [`mpsc::Receiver`] that yields each line of stdout (one
+/// [`String`] per line, with trailing LF stripped) as it arrives.
 ///
 /// A background reader thread pumps the child's stdout into the channel; the test's main thread reads
 /// via `recv_timeout`. The thread exits cleanly on child stdout EOF, which happens on the child's
@@ -349,7 +349,7 @@ fn spawn_client_stream(
         .arg(&sb.socket)
         .args(extra)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| panic!("spawn specter {verb}: {e}"));
 
@@ -599,11 +599,11 @@ fn tail_json_output_round_trips_via_serde() {
     assert!(exit.success(), "clean daemon exit; got {exit:?}");
 }
 
-// ---------- ack-ordering: subscribe_ack precedes every diagnostic ----
+// ---------- ack-ordering: a subscribe's ack precedes every diagnostic ----
 
-/// `subscribe_ack` MUST be the first JSON line on the wire after a Subscribe verb, even when a
-/// fire-triggering touch races concurrently with the subscribe write: the ack is queued before
-/// anything says a line (`EngineDriver::serve_clients`).
+/// A subscribe's ack MUST be the first JSON line on the wire after it, even when a fire-triggering
+/// touch races concurrently with the subscribe write: the ack is queued before anything says a line
+/// (`EngineDriver::serve_clients`).
 ///
 /// **Fence, not fuzzer.** One thread queues both, so no race can turn them; the test bounds that
 /// against a refactor that queues a response later than the work behind it.
@@ -618,7 +618,7 @@ fn tail_json_output_round_trips_via_serde() {
 /// subscribed, under contention — the diagnostic is then dispatched to no one and the post-ack
 /// assertion below would fail, masking the ack-ordering fence the test is meant to express.
 #[test]
-fn subscribe_ack_precedes_first_diagnostic_on_wire() {
+fn a_subscribes_ack_precedes_the_first_diagnostic_on_the_wire() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
     fs::write(&sb.config, one_watch_config("orderwatch", &anchor, 300)).expect("write config");
@@ -646,8 +646,8 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
         serde_json::from_str(first.trim_end()).expect("first line is valid JSON");
     assert_eq!(
         first_value.get("kind").and_then(serde_json::Value::as_str),
-        Some("subscribe_ack"),
-        "ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
+        Some("ok"),
+        "ack-ordering: first line on the wire MUST be the subscribe's ack; got {first}",
     );
 
     // Next line MUST be WatchFired: the subscription takes no other line. A back-pressure `_missed`
@@ -724,7 +724,7 @@ fn wait_kind_fire_timeout_exits_124() {
 // ---------- wait <unknown> exits 1 -----------------------------------
 
 /// `wait <ghost>` against a daemon that has no such watch exits `1` (the subscribe's
-/// `unknown_watch`). The daemon resolves the name as the connection subscribes, so the wait client
+/// `unknown_watch`). The daemon looks the name up as the connection subscribes, so the wait client
 /// cannot silently wait forever on a typo.
 #[test]
 fn wait_unknown_watch_exits_one() {
@@ -747,7 +747,7 @@ fn wait_unknown_watch_exits_one() {
 /// `specter wait <name>` invoked AFTER an IPC reload that drops the watch from the TOML exits `1`
 /// immediately. Server-side name resolution sees the empty registry and returns `unknown_watch`; no
 /// event window can keep the client waiting. The same structural guarantee covers the disable
-/// race-window — a name resolves to its number on the driver thread as the connection subscribes.
+/// race-window — a name is looked up on the driver thread as the connection subscribes.
 #[test]
 fn wait_race_window_closed_via_reload() {
     let sb = Sandbox::new();
@@ -775,11 +775,10 @@ fn wait_race_window_closed_via_reload() {
 // ---------- wait --kind fire observes WatchDetached exits 2 -----------
 
 /// `wait <name> --kind fire` that observes a `WatchDetached` for the target before any fire exits
-/// `2` ("target detached before fire"). Distinct from `124` (timeout) and `1` (subscribe error).
+/// `2`, and says which watch left and why. Distinct from `124` (timeout) and `1` (subscribe error).
 ///
-/// The detach is reached here via an IPC reload that drops the watch from the TOML — the classify
-/// arm doesn't care WHICH reason the engine attached to the detach; an IPC `disable` would land the
-/// same outcome.
+/// The detach is reached here via an IPC reload that drops the watch from the TOML; an IPC `disable`
+/// would land the same outcome.
 #[test]
 fn wait_fire_observing_detach_exits_two() {
     let sb = Sandbox::new();
@@ -809,18 +808,22 @@ fn wait_fire_observing_detach_exits_two() {
         "wait --kind fire on WatchDetached must exit 2; got {exit:?}\n--- daemon log ---\n{}",
         sb.log_contents(),
     );
+    let mut said = String::new();
+    wait_child.stderr.take().expect("piped stderr").read_to_string(&mut said).expect("read stderr");
+    assert_eq!(said, "specter wait: victim detached before it fired (removed)\n");
 
     let daemon_exit = terminate(daemon);
     assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
 }
 
-// ---------- wait on a dynamic watch returns at a minted fire --------
+// ---------- wait goes on across an edit, to a minted fire ------------
 
-/// `wait <dynamic> --kind fire` returns at the first fire of a match the watch minted: a line about
-/// a match belongs to its template's stream. Ready once the match's row reads `idle` — minted, its
-/// Seed pinned, its anchor watched: a write landing before then becomes its baseline and never fires.
+/// `wait <dynamic> --kind fire` goes on across an edit that replaces the watch, and returns at the
+/// first fire of a match the new one minted: a line about a match belongs to its template's stream.
+/// Ready, before the edit and after it, once the match's row reads `idle` — minted, its Seed pinned,
+/// its anchor watched: a write landing before then becomes its baseline and never fires.
 #[test]
-fn wait_on_a_dynamic_watch_exits_zero_at_a_minted_fire() {
+fn wait_on_a_dynamic_watch_goes_on_across_an_edit_to_a_minted_fire() {
     let sb = Sandbox::new();
     let tree = sb.dir.join("tree");
     fs::create_dir_all(tree.join("a")).expect("mkdir the match");
@@ -834,25 +837,31 @@ actions = [{{ exec = ["true"] }}]
 "#,
         tree = tree.display(),
     );
-    fs::write(&sb.config, config).expect("write config");
+    fs::write(&sb.config, &config).expect("write config");
+    let settled = || {
+        let is_settled = |rows: &[ListRowSnapshot]| {
+            rows.iter().any(|r| r.name.starts_with("logs@") && r.state.as_deref() == Some("idle"))
+        };
+        assert!(
+            poll_list_until(&sb.socket, is_settled, PATIENCE).is_some(),
+            "the match was never minted and settled",
+        );
+    };
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE));
-    assert!(
-        poll_list_until(
-            &sb.socket,
-            |rows| rows
-                .iter()
-                .any(|r| r.name.starts_with("logs@") && r.state.as_deref() == Some("idle")),
-            PATIENCE,
-        )
-        .is_some(),
-        "the match was never minted and settled",
-    );
+    settled();
 
     let (mut wait_child, _rx) =
         spawn_client_stream(&sb, "wait", &["logs", "--kind", "fire", "--timeout", "5s"]);
     thread::sleep(Duration::from_millis(400));
+
+    // The edit replaces the dynamic watch, and its match with it, inside the reload's answer.
+    fs::write(&sb.config, config + "exclude = [\"*.tmp\"]\n").expect("edit the scan");
+    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
+    settled();
     touch_unique(&tree.join("a"), "minted");
 
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(8))
@@ -1310,8 +1319,8 @@ fn shutdown_with_wedged_subscribers_is_bounded() {
         writer
             .write_all(b"{\"op\":\"subscribe\"}\n")
             .unwrap_or_else(|e| panic!("send subscribe {index}: {e}"));
-        // Read exactly the SubscribeAck line on a cloned reader; the original stream stays in
-        // `wedged` for the rest of the test without ever consuming another byte off the socket.
+        // Read exactly the ack's line on a cloned reader; the original stream stays in `wedged` for
+        // the rest of the test without ever consuming another byte off the socket.
         let mut reader = BufReader::new(stream.try_clone().expect("try_clone for reader"));
         let mut ack = String::new();
         reader.read_line(&mut ack).unwrap_or_else(|e| panic!("read ack {index}: {e}"));
@@ -1319,8 +1328,8 @@ fn shutdown_with_wedged_subscribers_is_bounded() {
             serde_json::from_str(ack.trim_end()).expect("ack is valid JSON");
         assert_eq!(
             value.get("kind").and_then(serde_json::Value::as_str),
-            Some("subscribe_ack"),
-            "subscriber {index} expected SubscribeAck; got {ack}",
+            Some("ok"),
+            "subscriber {index} expected its ack; got {ack}",
         );
         wedged.push(stream);
     }
