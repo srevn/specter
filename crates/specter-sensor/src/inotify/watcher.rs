@@ -1,10 +1,9 @@
 //! `InotifyWatcher` — inotify-backed `Watcher` and `FsWatcher` impl.
 //!
 //! Single-threaded: one thread owns the [`InotifyWatcher`] value and drives every [`Watcher::watch`]
-//! / [`Watcher::unwatch`] / [`Watcher::look`] / [`FsWatcher::drain_ready`] call. The inotify fd is
-//! exposed via [`AsFd`] so a reactor can register it for edge-triggered readiness; `drain_ready`
-//! waits for no record, and reads all that was queued as it was called, the edge-triggered contract's
-//! part of it.
+//! / [`Watcher::unwatch`] / [`Watcher::look`] / [`FsWatcher::drain_ready`] call, and waits on the
+//! inotify fd ([`AsFd`]) for a record; `drain_ready` waits for none, and reads all that was queued
+//! as it was called.
 //!
 //! # Drop semantics
 //!
@@ -58,9 +57,8 @@ const READ_BUF_BYTES: usize = 16 * 1024;
 #[derive(Debug)]
 pub struct InotifyWatcher {
     /// Single inotify fd for all watches. Owned exclusively by the watcher; close ⇒ kernel
-    /// auto-removes every per-watch descriptor (per `inotify(7)`). Exposed through [`AsFd`] so a
-    /// reactor can register it for edge-triggered readiness; drop closes the fd and kernel-reaps
-    /// every queued event.
+    /// auto-removes every per-watch descriptor (per `inotify(7)`) and reaps every queued event. Ready
+    /// while a record is queued ([`AsFd`]).
     inotify_fd: OwnedFd,
 
     watches: Watches,
@@ -275,7 +273,7 @@ impl FsWatcher for InotifyWatcher {
     const PACE: Duration = Duration::from_millis(1);
 
     /// The records a read inside a call took off the queue wait for a drain, with none left there
-    /// to wake a poll for them.
+    /// to end a wait for them.
     fn owes(&self) -> bool {
         self.read > 0
     }

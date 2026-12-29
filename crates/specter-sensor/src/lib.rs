@@ -67,60 +67,24 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
     }
 }
 
-/// What the reactor asks of a watcher the engine puts its watches through ([`Watcher`]): its
+/// What the driver asks of a watcher the engine puts its watches through ([`Watcher`]): its
 /// descriptor, its pace, and the drain of what the watches told.
 ///
 /// Its calls are the whole of its protocol: no call silences a standing watch, and whether an event
 /// counts is the engine's to decide.
 ///
-/// One thread owns the watcher and makes every call, the engine's and the reactor's: the watcher
-/// keeps no synchronization. No call waits for a record: a reactor (`mio::Poll`) registers
-/// [`AsFd::as_fd`] in edge-triggered mode to wake for one, and `drain_ready` on a watcher with
-/// nothing queued returns nothing, so a reactor may drain at every wake. A call can still wait, and
-/// that thread with it, for the file system of a name it looks at, and on Linux for the lock of a
-/// directory other programs work in. Cross-thread coordination lives in the reactor (e.g.
-/// `mio::Waker`), not on the watcher.
+/// One thread owns the watcher and makes every call, the engine's and the driver's: the watcher keeps
+/// no synchronization. No call waits for a record: that thread waits for one on [`AsFd::as_fd`],
+/// and [`drain_ready`](Self::drain_ready) with nothing queued returns nothing, so it may drain
+/// whatever ended the wait. A call can still wait, and the thread with it, for the file system of a
+/// name it looks at, and on Linux for the lock of a directory other programs work in.
 ///
 /// # `AsFd` contract
 ///
-/// `as_fd()` is the load-bearing surface for reactor integration. The implementor's obligations:
-///
-/// - **Long-lived FD.** Return a [`std::os::fd::BorrowedFd`] backed by an owned kernel resource
-///   (kqueue / `inotify_init1` / equivalent) acquired in the watcher's constructor and held until
-///   drop. Re-acquiring the resource per call would invalidate any external mio / epoll registration
-///   the reactor took out against the returned `RawFd`.
-/// - **Readability ⇒ events queued.** The kernel must mark the fd readable iff at least one record
-///   is queued for delivery via [`drain_ready`](FsWatcher::drain_ready). A spurious wake (readable,
-///   drain returns no events) is permitted but should be rare; a missed wake (events queued, fd stays
-///   non-readable) silently strands the records. A record the watcher reads off its queue inside a
-///   call leaves none there: [`owes`](FsWatcher::owes) says one is held.
-/// - **Edge-triggered support.** Reactors register with edge semantics (`Interest::READABLE`): a
-///   record wakes one as the kernel queues it, and never again. So a drain leaves queued only what
-///   wakes the reactor once it is over ([`drain_ready`](FsWatcher::drain_ready)).
-/// - **`BorrowedFd` lifetime.** The returned borrow is the call expression's scope; reactors capture
-///   the underlying `RawFd` (`as_fd().as_raw_fd()` is `Copy`) before the borrow ends. Holding the
-///   `BorrowedFd` across `&mut self` calls is unnecessary.
-///
-/// # Caller pattern (illustrative)
-///
-/// ```ignore
-/// poll.registry().register(
-///     &mut SourceFd(&watcher.as_fd().as_raw_fd()),
-///     WATCHER_TOKEN,
-///     Interest::READABLE,
-/// )?;
-/// loop {
-///     poll.poll(&mut mio_events, Some(timeout))?;
-///     for event in &mio_events {
-///         if event.token() == WATCHER_TOKEN {
-///             let mut events: Vec<WatcherEvent> = Vec::new();
-///             watcher.drain_ready(&mut events)?;
-///             // Step them as one input: the engine asks this watcher for watches once it is told
-///             // the last, on the same thread.
-///         }
-///     }
-/// }
-/// ```
+/// The descriptor is the kernel's queue, the same one for as long as the watcher lives, and it reads
+/// ready for as long as a record is queued: from the first that comes to the drain that takes the
+/// last. A record the watcher reads off its queue inside a call leaves none there:
+/// [`owes`](Self::owes) says one is held.
 pub trait FsWatcher: Watcher + AsFd {
     /// How long a reader may leave this watcher's queue unread while records keep arriving, and lose
     /// none: a busy watcher is read once a pace, not at every record it raises. Zero: at every
@@ -141,14 +105,11 @@ pub trait FsWatcher: Watcher + AsFd {
     ///
     /// # What it leaves queued
     ///
-    /// Nothing that was there as it began: an edge-triggered reactor is woken by a record as it is
-    /// queued, and one left behind would wait for another's edge, which may never come. What comes
-    /// while it reads it may leave, where that raises an edge of its own: a drain that had to come
-    /// to an empty queue would never come back under writers that refill it as fast as it reads.
-    /// inotify raises one at every record it queues (`fs/notify/notification.c
-    /// fsnotify_insert_event`), as FreeBSD's kqueue does; macOS's raises one only as a note lands
-    /// in an empty queue (xnu `bsd/kern/kern_event.c knote_enqueue`), so a kqueue is read until the
-    /// kernel has no more to give.
+    /// Nothing that was there as it began: whoever drains has read a command's end or a walk's answer
+    /// first, and takes what the records tell for older than that; one left behind would be taken
+    /// for newer. What comes while it reads it may leave, for the descriptor stays ready by it: a
+    /// drain that had to come to an empty queue would never come back under writers that refill it
+    /// as fast as it reads.
     ///
     /// # One event a slot
     ///

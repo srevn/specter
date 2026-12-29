@@ -1,9 +1,8 @@
 //! `KqueueWatcher` — kqueue-backed `Watcher` and `FsWatcher` impl.
 //!
 //! Single-threaded: one thread owns the `KqueueWatcher` value and drives every `watch` / `unwatch`
-//! / `look` / `drain_ready` call. The kqueue fd is exposed via [`AsFd`] so a reactor can register
-//! it for edge-triggered readiness; `drain_ready` waits for no note, and reads until the kernel has
-//! no more to give, the edge-triggered contract's part of it.
+//! / `look` / `drain_ready` call, and waits on the kqueue fd ([`AsFd`]) for a note; `drain_ready`
+//! waits for none, and reads until the kernel has no more to give.
 //!
 //! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a slot whose
 //! object is renamed away holds its descriptor until it is let go of or bound to another. So a bind
@@ -59,8 +58,8 @@ pub struct KqueueWatcher {
     share: usize,
     pressure_warning: PressureWarning,
     notes: Notes,
-    /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
-    /// readiness; drop closes the fd and kernel-reaps any queued events.
+    /// The kqueue fd, ready while a note is queued ([`AsFd`]); drop closes the fd and kernel-reaps
+    /// any queued events.
     kqueue: OwnedFd,
 }
 
@@ -210,12 +209,9 @@ impl FsWatcher for KqueueWatcher {
     }
 
     /// Reads with `ffi::kevent_drain` (zero `timespec`) until a call returns fewer notes than it
-    /// had room for: the queue held no more when the kernel answered, and a note queued after it
-    /// makes the kqueue readable again. xnu wakes the kqueue's readers when a note lands in its empty
-    /// queue, and queues once more, as the call ends, a note that fired while the call read it
-    /// (`bsd/kern/kern_event.c knote_enqueue`, `kqfile_end_processing`); FreeBSD wakes them at every
-    /// note it queues (`sys/kern/kern_event.c knote_enqueue`). Read on until a call returned none,
-    /// a drain would chase a file written as fast as it reads, its note queued again at every call.
+    /// had room for: the queue held no more when the kernel answered, and a note queued after it is
+    /// the next drain's. Read on until a call returned none, a drain would chase a file written as
+    /// fast as it reads, its note queued again at every call.
     ///
     /// Notes past a full call wait for the next, so one drain can read several notes of one watch:
     /// they are gathered by watch. kqueue never emits [`WatcherEvent::Overflow`] — `EV_CLEAR`

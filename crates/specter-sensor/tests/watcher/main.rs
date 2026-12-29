@@ -5,6 +5,7 @@
 mod asks;
 mod departures;
 mod names;
+mod wait;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod kqueue {
