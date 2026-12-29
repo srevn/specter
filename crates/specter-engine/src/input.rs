@@ -37,11 +37,11 @@ pub enum Input {
     /// raised at the last close, by whoever holds the descriptor; and a writer the command left
     /// behind.
     WatcherEvents(Vec<WatcherEvent>),
-    /// A walk's answer, judged by what stood as the walk read.
+    /// A walk's answer, judged by what stands as it is stepped, though its walk read earlier.
     ///
-    /// - Before a completion: a command that ran then may have written, behind the read, what no
-    ///   watch speaks for. A watch its run holds back is held back still, and reads again once that
-    ///   run is over.
+    /// - Before a completion: a command that ran as the walk read may have written, behind the read,
+    ///   what no watch speaks for. A watch its run holds back is held back still, and reads again
+    ///   once that run is over. An answer that comes a tick behind that run's end meets no hold.
     /// - Before what is due: its burst's deadline is armed still, though it fell before the tick.
     ///   An answer that finds its window open rests the burst, and the deadline's own closing read
     ///   is the last.
