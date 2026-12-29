@@ -14,7 +14,6 @@ use crate::ipc::framing::parse_strict;
 use crate::ipc::protocol::{
     DisabledSource, ErrorCode, RequestRefusal, ResponsePayload, WireRequest,
 };
-use mio::Token;
 use specter_config::WatchBlock;
 use specter_core::{DiagnosticTag, ReloadTrigger};
 use specter_engine::{Input, Moment, WatchAccount};
@@ -43,20 +42,23 @@ impl From<ReloadRefusal<'_>> for RequestRefusal {
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Serve the clients for this tick: answer the next request of each, where one is due, then write
-    /// what the tick queued for each, its steps' lines and the responses ([`super::Hub::flush`]).
+    /// Serve the clients for this tick: take one more in ([`super::Hub::accept`]), answer the next
+    /// request of each, where one is due, and write what the tick queued for each, its steps' lines
+    /// and the responses ([`super::Hub::flush`]).
     pub(in crate::driver) fn serve_clients(&mut self, now: Moment) {
-        for (token, request) in self.ipc.take_requests() {
+        // First: a request that came with its client is answered in this very tick.
+        self.hub.accept(now.instant);
+        for (client, request) in self.hub.take_requests() {
             let response =
-                self.on_request(token, &request, now).unwrap_or_else(ResponsePayload::Err);
+                self.on_request(client, &request, now).unwrap_or_else(ResponsePayload::Err);
             // Queued before anything more is said: a client this request subscribed is sent its ack
             // first.
-            self.ipc.conn_mut(token).respond(&response);
+            self.hub.conn_mut(client).respond(&response);
         }
-        self.ipc.flush();
+        self.hub.flush();
     }
 
-    /// Do what the client of `token` asks in `request`, and hand its response back.
+    /// Do what `client` asks in `request`, and hand its response back.
     ///
     /// The parse is strict ([`parse_strict`]): a misspelt key (`{"op":"subscribe","names":"build"}`)
     /// is refused as a line that is no JSON is.
@@ -66,7 +68,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// actuator. The verbs that read, and a subscribe, which moves nothing of the engine's, are
     /// answered still, so a client can follow the stop.
     fn on_request(
-        &mut self, token: Token, request: &[u8], now: Moment,
+        &mut self, client: usize, request: &[u8], now: Moment,
     ) -> Result<ResponsePayload, RequestRefusal> {
         let request = parse_strict(request).map_err(|error| RequestRefusal {
             code: ErrorCode::Malformed,
@@ -88,7 +90,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 &self.loader,
                 self.start_wall,
                 &self.socket_path,
-                self.reactor.watcher().count(),
+                self.watcher.lend().count(),
                 now,
             )))),
             WireRequest::List => {
@@ -96,7 +98,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             }
             WireRequest::Show { name } => self.on_show(&name, now),
             WireRequest::Subscribe { name, tags } => {
-                self.on_subscribe(token, name.as_deref(), tags)
+                self.on_subscribe(client, name.as_deref(), tags)
             }
             WireRequest::Reload => self.on_reload(now),
             WireRequest::Disable { name } => self.on_disable(&name, now),
@@ -152,14 +154,14 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         Ok(ResponsePayload::Show(show))
     }
 
-    /// Subscribe the client of `token` to the lines about the watch `name`, one the engine holds
-    /// now, or to every line where it names none, under `tags` ([`StreamFilter`]).
+    /// Subscribe `client` to the lines about the watch `name`, one the engine holds now, or to every
+    /// line where it names none, under `tags` ([`StreamFilter`]).
     fn on_subscribe(
-        &mut self, token: Token, name: Option<&str>, tags: Vec<DiagnosticTag>,
+        &mut self, client: usize, name: Option<&str>, tags: Vec<DiagnosticTag>,
     ) -> Result<ResponsePayload, RequestRefusal> {
         let watch = name.map(|name| self.find_watch(name)).transpose()?;
         let filter = StreamFilter { watch: watch.map(|watch| watch.name().clone()), tags };
-        self.ipc.conn_mut(token).subscribe(filter).map_err(|_| RequestRefusal {
+        self.hub.conn_mut(client).subscribe(filter).map_err(|_| RequestRefusal {
             code: ErrorCode::AlreadySubscribed,
             error: "conn already in subscribe mode".into(),
         })?;

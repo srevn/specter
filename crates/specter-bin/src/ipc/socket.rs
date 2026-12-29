@@ -1,5 +1,6 @@
-//! The UNIX socket's bind: its parent's pre-check, atomic-rename binding, stale-socket recovery,
-//! and the drop-guard that unlinks the socket on graceful shutdown or panic.
+//! The UNIX socket's bind and its accepts: its parent's pre-check, atomic-rename binding,
+//! stale-socket recovery, the next client taken off it, and the drop-guard that unlinks the socket
+//! on graceful shutdown or panic.
 //!
 //! # Atomic-rename binding
 //!
@@ -14,9 +15,7 @@
 //!
 //! # Visibility
 //!
-//! Every export is `pub(crate)`. `app::try_run` wires every one (parent pre-check, stale-or-remove
-//! check, atomic bind, disarm at graceful shutdown). The committed path itself comes from
-//! [`super::resolve`].
+//! Every export is `pub(crate)`. The committed path itself comes from [`super::resolve`].
 
 use std::fmt;
 use std::fs;
@@ -32,7 +31,8 @@ use super::resolve::{SocketCandidate, SocketSource};
 const SOCKET_MODE: u32 = 0o600;
 
 /// Bind a [`UnixListener`] at `path` with `0o600` permissions using atomic-rename: bind to a private
-/// staging name, chmod, then POSIX-`rename(2)` onto the well-known path.
+/// staging name, chmod, then POSIX-`rename(2)` onto the well-known path. Its accepts wait for nobody
+/// ([`accept`]).
 ///
 /// The well-known name is never observable at a more-permissive mode — the operator-facing path
 /// appears only after the chmod has already run on the staging entry. A guard wraps the staging file
@@ -67,17 +67,40 @@ pub(crate) fn bind_socket_atomic(path: &Path) -> io::Result<(UnixListener, Unlin
     })
 }
 
-/// Run the chmod-then-rename tail of [`bind_socket_atomic`]. Split out so the caller can attach
-/// uniform staging-file cleanup via [`Result::map_err`] without duplicating the cleanup at each `?`
-/// site.
+/// The tail of [`bind_socket_atomic`]: the chmod, the flag by which the listener's accepts wait for
+/// nobody, then the rename. Split out so the caller can attach uniform staging-file cleanup via
+/// [`Result::map_err`] without duplicating the cleanup at each `?` site.
 fn finalize_atomic_rename(
     listener: UnixListener, temp: &Path, path: &Path,
 ) -> io::Result<(UnixListener, UnlinkGuard)> {
     let mut permissions = fs::metadata(temp)?.permissions();
     permissions.set_mode(SOCKET_MODE);
     fs::set_permissions(temp, permissions)?;
+    listener.set_nonblocking(true)?;
     fs::rename(temp, path)?;
     Ok((listener, UnlinkGuard::new(path.to_owned())))
+}
+
+/// The next client that waits at `listener`, where one does. Its reads and writes wait for nobody,
+/// as the listener's accepts do: Linux and FreeBSD hand over a stream that blocks, whatever its
+/// listener is.
+///
+/// # Errors
+///
+/// One that stands, the client left waiting: no descriptor free, `ENOMEM`, `ENOBUFS`. macOS alone
+/// closes the client it had no descriptor for (xnu `bsd/kern/uipc_syscalls.c` `accept_nocancel`).
+pub(crate) fn accept(listener: &UnixListener) -> io::Result<Option<UnixStream>> {
+    match listener.accept() {
+        Ok((stream, _)) => {
+            stream.set_nonblocking(true)?;
+            Ok(Some(stream))
+        }
+        Err(error) => match error.kind() {
+            // Nobody waits, or who did has gone.
+            ErrorKind::WouldBlock | ErrorKind::ConnectionAborted => Ok(None),
+            _ => Err(error),
+        },
+    }
 }
 
 /// Fixed prefix of the staging suffix [`temp_sibling`] appends, ahead of the PID. Single-sourced

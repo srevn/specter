@@ -7,18 +7,19 @@
 //! of a stream alone may be lost, and it is counted ([`Conn::push_line`]).
 //!
 //! What a connection waits for is worked out from what it holds, and kept nowhere
-//! ([`Conn::waits_for`]): more of its client's asking, until that has ended; room, while bytes are
-//! queued. Where it waits for neither and no request is due, it is over.
+//! ([`Conn::waits_for`]): the next tick, while a request is due; else more of its client's asking,
+//! until that has ended, and room, while bytes are queued. Where it waits for nothing it is over.
 
+use crate::driver::reactor::{Interest, Wake};
 use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
 use crate::ipc::protocol::ResponsePayload;
 use crate::ipc::wire::{WireLine, WireTime};
-use mio::net::UnixStream;
-use mio::{Interest, Registry, Token};
 use specter_core::{DiagnosticTag, Line, WatchName};
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 
 /// The most bytes that may stand queued for a client as a line of its stream joins them: past it
 /// the line is missed ([`Conn::push_line`]). A response is held to no such bound.
@@ -46,9 +47,9 @@ impl StreamFilter {
     }
 }
 
-/// One client's connection, in [`super::hub::Hub`]'s map from its accept to its end.
+/// One client's connection, [`super::hub::Hub`]'s from its accept to its end.
 pub(super) struct Conn {
-    /// The accepted stream, which mio's accept made non-blocking.
+    /// Its reads and writes wait for nobody ([`crate::ipc::socket::accept`]).
     stream: UnixStream,
     /// What the client has sent and nothing has taken yet: a request a line, the last as far as it
     /// has come.
@@ -94,18 +95,15 @@ impl MissedWindow {
 }
 
 impl Conn {
-    /// A connection over an accepted `stream`, registered as `token` for its client's first request.
-    pub(super) fn new(
-        mut stream: UnixStream, token: Token, registry: &Registry,
-    ) -> io::Result<Self> {
-        registry.register(&mut stream, token, Interest::READABLE)?;
-        Ok(Self {
+    /// A connection over the accepted, non-blocking `stream`.
+    pub(super) const fn new(stream: UnixStream) -> Self {
+        Self {
             stream,
             read_queue: Vec::new(),
             read_closed: false,
             write_queue: VecDeque::new(),
             subscription: None,
-        })
+        }
     }
 
     /// Read what the client has sent, as far as [`MAX_REQUEST_BYTES`] of it may stand untaken. A
@@ -148,11 +146,6 @@ impl Conn {
         (line.ends_with(b"\n") || self.read_closed).then_some(line)
     }
 
-    /// Whether a request is due, for the next tick to take: no wake will announce it.
-    pub(super) fn is_due(&self) -> bool {
-        self.due_request().is_some()
-    }
-
     /// The client's next request, its newline off, where one is due ([`Self::due_request`]). What
     /// the client sends is read whether one is or not: one that writes a batch before it reads any
     /// answer would else block for good, once each side's socket is full.
@@ -164,37 +157,32 @@ impl Conn {
         Some(request)
     }
 
-    /// What the connection waits for: more of its client's asking, until that has ended or as much
-    /// of it stands untaken as may; room, while anything is queued.
-    fn waits_for(&self) -> Option<Interest> {
+    /// What brings the thread back to it: at once where a request is due, which no descriptor tells
+    /// of; else more of its client's asking, until that has ended or as much of it stands untaken
+    /// as may, and room, while anything is queued. None where nothing does: it is over.
+    pub(super) fn waits_for(&self) -> Option<Wake<'_>> {
+        if self.due_request().is_some() {
+            return Some(Wake::Now);
+        }
         let more = (!self.read_closed && self.read_queue.len() < MAX_REQUEST_BYTES)
             .then_some(Interest::READABLE);
         let room = (!self.write_queue.is_empty()).then_some(Interest::WRITABLE);
-        [more, room].into_iter().flatten().reduce(Interest::add)
+        let interest = [more, room].into_iter().flatten().reduce(Interest::add)?;
+        Some(Wake::Ready(self.stream.as_fd(), interest))
     }
 
-    /// Write what is queued ([`Self::write`]), then have the poll wake the connection for what it
-    /// waits for from here, and for what of that is there already: every kernel looks as it registers
-    /// (Linux `fs/eventpoll.c ep_modify`, xnu `bsd/kern/kern_event.c kevent_register`, FreeBSD
-    /// `sys/kern/kern_event.c kqueue_register`). So an edge that a tick met and did not follow up
-    /// is raised again, and none has to be remembered.
+    /// Write what is queued ([`Self::write`]).
     ///
-    /// An error is the connection's end: its client is gone, or it is over, for it waits for nothing
-    /// and no request is due. That is `UnexpectedEof` where its client has asked its last,
-    /// `InvalidData` where what stands read is longer than a request may be.
-    pub(super) fn flush(&mut self, token: Token, registry: &Registry) -> io::Result<()> {
+    /// An error is the connection's end: its client is gone, or it is over ([`Self::waits_for`]).
+    /// That is `UnexpectedEof` where its client has asked its last, `InvalidData` where what stands
+    /// read is longer than a request may be.
+    pub(super) fn flush(&mut self) -> io::Result<()> {
         self.write()?;
         match self.waits_for() {
-            Some(interest) => registry.reregister(&mut self.stream, token, interest),
-            None if self.is_due() => Ok(()),
+            Some(_) => Ok(()),
             None if self.read_closed => Err(io::ErrorKind::UnexpectedEof.into()),
             None => Err(io::ErrorKind::InvalidData.into()),
         }
-    }
-
-    /// Take it out of the poll, as mio asks before a source is dropped.
-    pub(super) fn deregister(&mut self, registry: &Registry) {
-        let _ = registry.deregister(&mut self.stream);
     }
 
     /// Queue `response`, whatever its length.
@@ -250,7 +238,6 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mio::Poll;
     use specter_core::Diagnostic;
     use specter_core::testkit::{line, watch_name};
     use std::net::Shutdown;
@@ -261,16 +248,14 @@ mod tests {
         WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
     }
 
-    /// The token each fixture's connection is registered as.
-    const TOKEN: Token = Token(0x100);
-
-    /// A connection waiting for its client's first request, its client's end of the socket, which
-    /// blocks no more than the connection's does, and the poll it is registered in.
-    fn fresh_conn() -> (Conn, UnixStream, Poll) {
-        let poll = Poll::new().expect("a poll");
+    /// A connection waiting for its client's first request, and its client's end of the socket, which
+    /// blocks no more than the connection's does.
+    fn fresh_conn() -> (Conn, UnixStream) {
         let (stream, client) = UnixStream::pair().expect("a pair of sockets");
-        let conn = Conn::new(stream, TOKEN, poll.registry()).expect("the stream registers");
-        (conn, client, poll)
+        for end in [&stream, &client] {
+            end.set_nonblocking(true).expect("set nonblocking");
+        }
+        (Conn::new(stream), client)
     }
 
     /// A line about no watch.
@@ -278,7 +263,7 @@ mod tests {
 
     /// A connection whose client subscribed to the lines `filter` takes, and the client's end.
     fn subscribed(filter: StreamFilter) -> (Conn, UnixStream) {
-        let (mut conn, client, _) = fresh_conn();
+        let (mut conn, client) = fresh_conn();
         conn.subscribe(filter).expect("its first subscribe");
         (conn, client)
     }
@@ -296,45 +281,53 @@ mod tests {
         &conn.subscription.as_ref().expect("a subscription").missed
     }
 
-    /// What a connection waits for, by what it holds and whatever brought it there: more of its
-    /// client's asking, until that has ended or as much of it stands untaken as may; room, while
-    /// anything is queued. One that waits for neither is due, or over: its client has asked its last,
-    /// or has sent a line longer than a request may be.
+    /// What a connection waits for, by what it holds and whatever brought it there: the next tick,
+    /// where a request is due; else more of its client's asking, until that has ended or as much of
+    /// it stands untaken as may, and room, while anything is queued. One that waits for nothing is
+    /// over: its client has asked its last, or has sent a line longer than a request may be.
     #[test]
-    fn a_connection_that_waits_for_neither_more_nor_room_is_due_or_over() {
-        const MORE: Option<Interest> = Some(Interest::READABLE);
-        const ROOM: Option<Interest> = Some(Interest::WRITABLE);
-        const BOTH: Option<Interest> = Some(Interest::READABLE.add(Interest::WRITABLE));
+    fn a_connection_that_waits_for_nothing_is_over() {
+        /// What the descriptor is waited for by, none where the next tick is due at once; or the end.
+        type Waits = Result<Option<Interest>, io::ErrorKind>;
+        const NEXT_TICK: Waits = Ok(None);
+        const MORE: Waits = Ok(Some(Interest::READABLE));
+        const ROOM: Waits = Ok(Some(Interest::WRITABLE));
+        const BOTH: Waits = Ok(Some(Interest::READABLE.add(Interest::WRITABLE)));
         // More than any socket holds: some of it stays queued past a write.
         const UNREAD: usize = 1 << 20;
         let line = |len: usize| [vec![b'x'; len - 1], vec![b'\n']].concat();
         let too_long = vec![b'x'; MAX_REQUEST_BYTES];
 
-        let (mut conn, _client, poll) = fresh_conn();
-        for (closed, read, queued, waits_for, due, end) in [
+        let (mut conn, _client) = fresh_conn();
+        for (closed, read, queued, waits_for) in [
             // Its client may ask on.
-            (false, Vec::new(), 0, MORE, false, None),
-            (false, b"a".to_vec(), 0, MORE, false, None),
-            (false, line(2), 0, MORE, true, None),
-            (false, line(2), UNREAD, BOTH, false, None),
-            (false, line(MAX_REQUEST_BYTES), 0, None, true, None),
-            (false, line(MAX_REQUEST_BYTES), UNREAD, ROOM, false, None),
-            (false, too_long.clone(), 0, None, false, Some(io::ErrorKind::InvalidData)),
-            (false, too_long, UNREAD, ROOM, false, None),
+            (false, Vec::new(), 0, MORE),
+            (false, b"a".to_vec(), 0, MORE),
+            (false, line(2), 0, NEXT_TICK),
+            (false, line(2), UNREAD, BOTH),
+            (false, line(MAX_REQUEST_BYTES), 0, NEXT_TICK),
+            (false, line(MAX_REQUEST_BYTES), UNREAD, ROOM),
+            (false, too_long.clone(), 0, Err(io::ErrorKind::InvalidData)),
+            (false, too_long, UNREAD, ROOM),
             // Its client asks no more.
-            (true, Vec::new(), UNREAD, ROOM, false, None),
-            (true, line(2), UNREAD, ROOM, false, None),
-            (true, line(2), 0, None, true, None),
-            (true, b"a".to_vec(), 0, None, true, None),
-            (true, Vec::new(), 0, None, false, Some(io::ErrorKind::UnexpectedEof)),
+            (true, Vec::new(), UNREAD, ROOM),
+            (true, line(2), UNREAD, ROOM),
+            (true, line(2), 0, NEXT_TICK),
+            (true, b"a".to_vec(), 0, NEXT_TICK),
+            (true, Vec::new(), 0, Err(io::ErrorKind::UnexpectedEof)),
         ] {
             let row = format!("closed: {closed}, {} bytes read, {queued} queued", read.len());
             conn.read_closed = closed;
             conn.read_queue = read;
             conn.write_queue = vec![b'x'; queued].into();
-            assert_eq!((conn.waits_for(), conn.is_due()), (waits_for, due), "{row}");
-            let flushed = conn.flush(TOKEN, poll.registry());
-            assert_eq!(flushed.err().map(|error| error.kind()), end, "{row}");
+            let asked = conn.waits_for().map(|wake| match wake {
+                Wake::Now => None,
+                Wake::Ready(_, interest) => Some(interest),
+                Wake::Due(at) => panic!("{row}: a connection is due at no instant, {at:?}"),
+            });
+            assert_eq!(asked, waits_for.ok(), "{row}");
+            let flushed = conn.flush().map_err(|error| error.kind());
+            assert_eq!(flushed, waits_for.map(|_| ()), "{row}");
         }
     }
 
@@ -343,7 +336,7 @@ mod tests {
     /// and what the client sends meanwhile is read all the same.
     #[test]
     fn requests_are_taken_in_turn_each_once_the_response_before_it_is_written() {
-        let (mut conn, mut client, _poll) = fresh_conn();
+        let (mut conn, mut client) = fresh_conn();
         let taken = |conn: &mut Conn| {
             conn.take_request().map(|request| String::from_utf8(request).unwrap())
         };
@@ -375,7 +368,7 @@ mod tests {
     /// waits.
     #[test]
     fn a_client_is_read_ahead_as_far_as_a_request_may_be_long() {
-        let (mut conn, mut client, _poll) = fresh_conn();
+        let (mut conn, mut client) = fresh_conn();
         let mut sent = 0;
         while let Ok(count) = client.write(&[b'x'; 1024]) {
             sent += count;
@@ -404,7 +397,7 @@ mod tests {
     /// `push_line` skips a line where the client has not subscribed.
     #[test]
     fn push_line_skips_without_a_subscription() {
-        let (mut conn, _client, _poll) = fresh_conn();
+        let (mut conn, _client) = fresh_conn();
         conn.push_line(&WireLine::new(at(0), &OVERFLOW), &OnceCell::new());
         assert!(conn.write_queue.is_empty());
     }

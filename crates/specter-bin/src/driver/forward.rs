@@ -21,7 +21,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Step `input` at `now`, lent the watcher the driver thread owns — no channel between them
     /// ([`specter_engine::Engine::step`]) — and hand on what the step hands back ([`Self::forward`]).
     pub(super) fn step(&mut self, input: Input, now: Moment) {
-        let out = self.engine.step(input, now, self.reactor.watcher_mut());
+        let out = self.engine.step(input, now, self.watcher.lend());
         self.forward(out, now);
     }
 
@@ -102,11 +102,11 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         if lines.is_empty() {
             return;
         }
-        let at = self.ipc.has_any_subscriber().then(|| WireTime::from(at));
+        let at = self.hub.has_any_subscriber().then(|| WireTime::from(at));
         for line in lines {
             log(line);
             if let Some(at) = &at {
-                self.ipc.dispatch_to_subscribers(&WireLine::new(at.clone(), line));
+                self.hub.dispatch_to_subscribers(&WireLine::new(at.clone(), line));
             }
         }
     }

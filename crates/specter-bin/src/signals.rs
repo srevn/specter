@@ -3,16 +3,15 @@
 //! [`register_signal_handlers`] runs at `app::try_run`'s prologue, *before* any other production
 //! action. [`SignalPipe::new`] installs `sa_sigaction` for each of [`HANDLED_SIGNALS`] on
 //! construction — any signal arriving during the rest of init is captured by the signal-pipeline's
-//! internal pipe (owned by the returned [`SignalPipe`]) and surfaces on the first reactor tick's
-//! `TOKEN_SIGNAL` drain. Without this lift, SIGTERM during config load would fall through to the
-//! kernel default (immediate process death) and bypass orderly shutdown.
+//! internal pipe (owned by the returned [`SignalPipe`]), and ends the driver's first wait. Without
+//! this lift, SIGTERM during config load would fall through to the kernel default (immediate process
+//! death) and bypass orderly shutdown.
 //!
-//! [`SignalPipe`] exists for one reason: expose the signal pipe's read end via [`AsFd`] so
-//! [`crate::driver::Reactor`] registers it through [`mio::unix::SourceFd`] as it does the watcher.
-//! Holding one [`SignalPipe`] live for the daemon's lifetime closes the registration-tear-down gap
-//! an intermediate drop-then-recreate dance during boot would have opened (signal-hook unregisters
-//! our handler chain entries on [`SignalPipe`] drop; a gap window would leak signals to the kernel
-//! default).
+//! [`SignalPipe`] exists for one reason: expose the signal pipe's read end via [`AsFd`], for the
+//! driver to wait on. Holding one live for the daemon's lifetime closes the registration-tear-down
+//! gap an intermediate drop-then-recreate dance during boot would have opened (signal-hook
+//! unregisters our handler chain entries on [`SignalPipe`] drop; a gap window would leak signals to
+//! the kernel default).
 //!
 //! The double-tap shutdown vocabulary ([`HARD_EXIT_WINDOW`], [`HARD_EXIT_CODE`],
 //! [`HARD_SHUTDOWN_CONFIRM_TIMEOUT`]) lives here so the registration site and the dispatch consumer
@@ -47,20 +46,15 @@ pub(crate) const HARD_EXIT_CODE: i32 = 130;
 /// bound accepts.
 pub(crate) const HARD_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// Owner of the signal-pipeline's reactor-visible surface.
+/// The signals caught and not read yet, and the pipe whose byte says there are some.
 ///
 /// Built on [`SignalDelivery`] directly (not `signal_hook::iterator::Signals`) because the latter's
-/// inner delivery field is module-private — there is no path through it to the read-end fd needed
-/// for mio [`SourceFd`](mio::unix::SourceFd) registration. The `backend` module is signal-hook's
-/// documented substrate for async-runtime adapter crates; using it here matches that contract.
+/// inner delivery field is module-private — there is no path through it to the read-end fd the driver
+/// waits on. The `backend` module is signal-hook's documented substrate for async-runtime adapter
+/// crates; using it here matches that contract.
 ///
-/// The inner pipe is a [`std::os::unix::net::UnixStream`] pair (not mio's flavor): the only read
-/// site is `SignalDelivery::flush` which uses `MSG_DONTWAIT` on every `recv`, syscall-level
-/// non-blocking regardless of FD-level `O_NONBLOCK`. The looser FD default is preferable — any future
-/// plain-read code path blocks visibly rather than silently `EAGAIN`-ing.
-///
-/// Exists for one reason: expose the signal pipe's read end via [`AsFd`] so the Reactor registers
-/// it through [`SourceFd`](mio::unix::SourceFd) as it does the watcher.
+/// The inner pipe blocks: the only read site is `SignalDelivery::flush`, which uses `MSG_DONTWAIT`
+/// on every `recv`.
 #[derive(Debug)]
 pub(crate) struct SignalPipe {
     delivery: SignalDelivery<UnixStream, SignalOnly>,
@@ -80,14 +74,10 @@ impl SignalPipe {
         Ok(Self { delivery })
     }
 
-    /// Drain queued signals from the pipe.
-    ///
-    /// Non-blocking by construction: `SignalDelivery::pending` calls an internal `flush` that uses
-    /// `MSG_DONTWAIT` on every `recv`, then walks a 128-entry exfiltrator slot array pure-cpu.
-    /// Signals are returned in ascending signal-number order; duplicates within one drain window
-    /// coalesce to one entry per signal.
-    pub(crate) fn pending(&mut self) -> impl Iterator<Item = i32> + '_ {
-        self.delivery.pending()
+    /// The signals caught since the last read, each once, in the order of their numbers. Waits for
+    /// none.
+    pub(crate) fn read(&mut self) -> Vec<i32> {
+        self.delivery.pending().collect()
     }
 }
 
@@ -97,21 +87,11 @@ impl AsFd for SignalPipe {
     }
 }
 
-/// Register `sa_sigaction` handlers for [`HANDLED_SIGNALS`] and return the reactor-visible
-/// [`SignalPipe`].
+/// Register `sa_sigaction` handlers for [`HANDLED_SIGNALS`] and return their [`SignalPipe`], which
+/// the driver holds for as long as the daemon runs: the handlers go with it.
 ///
-/// Called from `app::try_run`'s prologue — *before* config load, log init, and channel allocation.
-/// The kernel installs the handlers synchronously: any signal arriving in the initialisation window
-/// after this call is captured by the signal-pipeline's internal pipe (owned by the returned
-/// [`SignalPipe`]) and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain once the Reactor
-/// has registered the pipe fd against [`mio::Poll`]. Registered any later, a SIGTERM during init
-/// would take the kernel default, immediate process death: [`crate::app`]'s init order holds the
-/// longer rationale.
-///
-/// The returned value is consumed by [`crate::driver::Reactor::new`] which registers the pipe fd as
-/// the reactor's `TOKEN_SIGNAL` source. Holding one [`SignalPipe`] for the daemon's lifetime means
-/// `sa_sigaction` stays installed from the moment this call returns until process exit — no
-/// drop-then-recreate gap where signals could leak to the kernel default.
+/// Called from `app::try_run`'s prologue — *before* config load, log init, and channel allocation:
+/// [`crate::app`]'s init order says why.
 pub(crate) fn register_signal_handlers() -> io::Result<SignalPipe> {
     SignalPipe::new()
 }

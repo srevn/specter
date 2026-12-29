@@ -401,11 +401,11 @@ impl World {
         }
     }
 
-    /// Whether the watcher holds what no drain has read, as the driver's poll wakes for it: its
+    /// Whether the watcher holds what no drain has read, as the driver's wait ends for it: its
     /// descriptor reads ready, or it owes what a call read off its queue ([`FsWatcher::owes`]).
     fn is_woken(&self) -> bool {
-        // Registered anew each time: a registration says whether the descriptor is ready as it is
-        // made, and one that stands says only that it became so since it was last asked.
+        // Registered anew each time, as [`crate::driver::Reactor::wait`] does: a registration looks
+        // at what stands there.
         let mut poll = Poll::new().expect("a poll opens");
         let watcher = self.watcher.as_fd().as_raw_fd();
         poll.registry()

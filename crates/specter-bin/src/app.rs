@@ -1,8 +1,7 @@
 //! [`run`] — the bin's lifecycle entry point.
 //!
-//! Builds the reactor surface, spawns the one surviving worker thread (the actuator), constructs
-//! the [`EngineDriver`] on the main thread and runs it ([`EngineDriver::run`]), then runs the
-//! shutdown sequence.
+//! Builds what the driver's thread holds, spawns the actors' threads, constructs the [`EngineDriver`]
+//! on the main thread and runs it ([`EngineDriver::run`]), then runs the shutdown sequence.
 //!
 //! # Init order
 //!
@@ -11,46 +10,31 @@
 //! 1. **Signal handlers first** — [`signals::register_signal_handlers`] installs `sa_sigaction` for
 //!    SIGHUP / SIGINT / SIGTERM before any other production action runs. The returned
 //!    [`signals::SignalPipe`] owns the signal-pipeline's internal pipe; every signal arriving during
-//!    init lands in that pipe and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain. Without
-//!    this lift, SIGTERM during config load would fall through to the kernel default (immediate
-//!    process death) and bypass orderly shutdown.
+//!    init lands in that pipe, and ends the driver's first wait. Without this lift, SIGTERM during
+//!    config load would fall through to the kernel default (immediate process death) and bypass
+//!    orderly shutdown.
 //! 2. **Config + log** — a config that does not parse, or a log file that does not open, fails the
 //!    start; the subscriber installed here takes every later step's lines through `tracing::*` rather
 //!    than `eprintln!`. Once the log stands, to say what is refused, the disk is asked where the
 //!    config's paths lead: the file's own ([`ConfigWatch::resolve`]) and its watches'
 //!    ([`Loader::new`]).
-//! 3. **Sensor watcher** — a kernel fd handle that will register against the reactor's [`mio::Poll`];
-//!    constructed before the [`Reactor`] takes ownership.
+//! 3. **Sensor watcher** — over what the rest of the daemon leaves it of the open-file limit
+//!    ([`DESCRIPTORS_AT_REST`]).
 //! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and
 //!    `socket::precheck_bind_parent` checks its parent dir before `socket::bind_socket_atomic` writes
 //!    the socket file with the correct permissions; the returned [`UnlinkGuard`](socket::UnlinkGuard)
 //!    cleans up on graceful shutdown or panic.
-//! 5. **Channels** — [`ActuatorIO::pair`] for the actuator seam, plus two unbounded channels: the
-//!    prober's answers and the actuator's completions.
-//! 6. **Reactor construction** — [`Reactor::new`] consumes the watcher, the [`signals::SignalPipe`],
-//!    and the two channel receivers; the Reactor anchors the canonical
-//!    [`WakeHandle`](crate::driver::WakeHandle) internally and emits clones via
-//!    [`Reactor::wake_handle`]. The Hub's [`mio::Registry::try_clone()`] handle is minted by a
-//!    follow-up [`Reactor::registry_clone`] call against the same selector.
-//! 7. **Hub construction** — [`Hub::new`] consumes the bound listener and the Registry clone;
-//!    registers the listener against the shared selector and owns the per-conn map for every accepted
-//!    client.
-//! 8. **Waking sinks + worker spawns** — a [`WakingSink`] over each channel's sender holds a
-//!    [`WakeHandle`](crate::driver::WakeHandle) clone minted via [`Reactor::wake_handle`]; the prober
-//!    pool and the actuator thread spawn after the Reactor is built, so their sinks hold a clone of
-//!    the one Waker the Reactor anchors.
-//! 9. **Engine driver** — [`EngineDriver::new`] takes ownership of every preceding piece; runs on
-//!    the main thread.
+//! 5. **Reactor and channels** — [`ActuatorIO::pair`] for the actuator seam, and the two the actors
+//!    answer the driver on ([`Reactor::channel`]).
+//! 6. **Worker spawns** — the prober pool and the actuator thread, each with its channel's sink.
+//! 7. **Engine driver** — [`EngineDriver::new`] takes ownership of what is left; runs on the main
+//!    thread.
 //!
 //! # Single-threaded reactor
 //!
 //! At idle the daemon's threads are the driver (main), the actuator's controller, the prober's
 //! workers, and a log file's writer. No watcher thread, no signal thread, no IPC server thread, no
-//! per-conn worker threads. Every kernel-event source the daemon cares about (watcher fd, signal
-//! pipe, listener fd, per-conn streams, and the [`mio::Waker`] the worker threads pulse) is
-//! registered against ONE [`mio::Poll`] owned by [`Reactor`] — the [`Hub`] registers against the
-//! same selector via a [`mio::Registry::try_clone()`] handle. The driver's `tick` body is one drain
-//! pass over the partitioned ready set.
+//! per-conn worker threads: the driver waits for all of them in one call ([`Reactor`]).
 
 use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, Stop, WakingSink};
@@ -61,7 +45,6 @@ use crate::signals;
 use specter_actuator::{RunWiring, SubprocessActuator};
 use specter_config::DaemonArgs;
 use specter_core::EffectCompletion;
-use specter_engine::Engine;
 use specter_sensor::{Descriptors, WorkerProber, default_watcher};
 use std::collections::BTreeSet;
 use std::io;
@@ -70,22 +53,20 @@ use std::process::ExitCode;
 use std::thread::{self, JoinHandle};
 
 /// What the daemon holds beside its watches, the config file's own among them, its walks, its spawn
-/// and its clients: its stdio, its log, its socket, its signal pipe's two ends, its poll, the waker
-/// and the hub's handle on the poll, and the watcher's queue — eleven at most — and two it opens
-/// for a moment, which can meet in a reload: the driver thread's, a rebind's new descriptor before
-/// the old one goes or a reload's read of the config, and the log file's writer's, the next file
-/// before the old one goes. A descriptor the daemon comes to hold beside them is counted here, or
-/// the watcher's share takes it.
-const DESCRIPTORS_AT_REST: usize = 13;
+/// and its clients: its stdio, its log, its socket, its signal pipe's two ends, its poll and the
+/// waker, and the watcher's queue — ten at most — and two it opens for a moment, which can meet in
+/// a reload: the driver thread's, a rebind's new descriptor before the old one goes or a reload's
+/// read of the config, and the log file's writer's, the next file before the old one goes. A
+/// descriptor the daemon comes to hold beside them is counted here, or the watcher's share takes it.
+const DESCRIPTORS_AT_REST: usize = 12;
 
 /// Run the bin against the parsed daemon arguments.
 ///
-/// Loads + validates the config, starts the log, builds the reactor + the one surviving worker thread
-/// (the actuator), drives the engine to completion, and runs the shutdown sequence. Returns
+/// Loads + validates the config, starts the log, builds what the driver's thread holds and the
+/// actors' threads, drives the engine to completion, and runs the shutdown sequence. Returns
 /// `ExitCode::SUCCESS` where the daemon stopped as asked and its actuator's thread ended well
-/// ([`answer_stop`]); `ExitCode::from(1)` on startup failure (config / watcher / prober / thread
-/// spawn / reactor / IPC server / listener bind), a stop nobody asked for, or an actuator that
-/// panicked.
+/// ([`answer_stop`]); `ExitCode::from(1)` where a step refused the start, a stop nobody asked for,
+/// or an actuator that panicked.
 pub(crate) fn run(args: DaemonArgs) -> ExitCode {
     match try_run(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -107,9 +88,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
 
     // Register signal handlers BEFORE any other production action. `SignalPipe::new` installs
     // `sa_sigaction` for HANDLED_SIGNALS synchronously on construction; any signal arriving in the
-    // rest of init is captured by the signal-pipeline's internal pipe and surfaces on the first
-    // reactor tick's `TOKEN_SIGNAL` drain. `eprintln!` (not `tracing::error!`): the subscriber isn't
-    // installed yet.
+    // rest of init is captured by the signal-pipeline's internal pipe and ends the driver's first
+    // wait. `eprintln!` (not `tracing::error!`): the subscriber isn't installed yet.
     let signals = signals::register_signal_handlers()
         .map_err(|error| eprintln!("specter: signal-hook init failed: {error}"))?;
 
@@ -145,10 +125,9 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     };
     let loader = Loader::new(config, initial_config, config_watch);
 
-    // Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
-    // registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
-    // to what the rest of the daemon leaves of the open-file limit: what it holds at rest, a walk's
-    // a prober worker, a spawn's and the clients'.
+    // Kqueue on macOS / FreeBSD, inotify on Linux. Where a watch holds a descriptor, the watcher
+    // keeps to what the rest of the daemon leaves of the open-file limit: what it holds at rest, a
+    // walk's a prober worker, a spawn's and the clients'.
     let probe_concurrency = probe_concurrency.unwrap_or_else(specter_sensor::default_concurrency);
     let reserve = DESCRIPTORS_AT_REST
         + probe_concurrency.get() * specter_sensor::WALK_DESCRIPTORS
@@ -212,69 +191,38 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // `SocketSource` is a startup-log detail, not state the running daemon carries.
     let socket_path = bind.path;
 
-    // Channel allocation. Two wake'd channels for the prober pool and the actuator's completion
-    // stream; one bundle-pair for the actuator's effects + shutdown legs.
-    //
-    // The wake'd channels are `unbounded` because the wake edge is the back-pressure surface — a
-    // bounded channel would require a `try_send` arm in the sinks, which adds a drop path nothing
-    // recovers: a dropped `ProbeResponse` would leave its walk, and a dropped completion its run,
-    // awaited for good.
+    // One bundle-pair for the actuator's effects + shutdown legs, and a channel for each actor's
+    // answers.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
-    let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
-    let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
+    let reactor =
+        Reactor::new().map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
+    let (answer_sink, answers) = reactor.channel();
+    let (completion_sink, completions) = reactor.channel();
 
-    // Build the Reactor first. It mints the Poll, registers every static fd source (watcher, signal
-    // pipe), and anchors the canonical [`WakeHandle`] as the `waker` field — downstream consumers
-    // receive clones through [`Reactor::wake_handle`]. Every static Source is registered against
-    // the Reactor's [`mio::Poll`] before this call returns — a signal arriving during the rest of
-    // init will fire the reactor's `TOKEN_SIGNAL` on the first poll.
-    let reactor = Reactor::new(watcher, signals, prober_response_rx, effect_complete_rx)
-        .map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
-
-    // Mint the [`mio::Registry::try_clone()`] handle for the [`Hub`]. Fallible: the only failure
-    // surface is kernel pressure (selector clone OOM); the call is structurally a `try_clone` syscall
-    // against the Reactor's selector. Surfaced as a distinct error message (not folded under "Reactor
-    // construction failed") so operators see exactly which step of startup the kernel refused.
-    let registry = reactor
-        .registry_clone()
-        .map_err(|error| tracing::error!(?error, "Registry clone for Hub failed"))?;
-
-    // Build the Hub with the Registry clone. The listener registers against the same underlying
-    // selector as the Reactor's Poll; the per-conn map starts empty and grows through
-    // [`Hub::drain_accept`] as clients connect.
-    let ipc = Hub::new(listener, registry)
-        .map_err(|error| tracing::error!(?error, "Hub construction failed"))?;
-
-    // The two sinks, each over a clone of the Reactor's one [`WakeHandle`]: mio allows a Poll one
-    // Waker, and the Reactor's own handle keeps it alive as long as the Poll ([`Reactor`]'s module
-    // rustdoc, "Lifetime anchoring").
-    let prober_sink = WakingSink::new(prober_response_tx, reactor.wake_handle());
-    let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
-
-    // Spawn the prober pool, whose workers share its sink: each probe response wakes the Reactor.
-    let prober = WorkerProber::new(prober_sink, probe_concurrency)
+    let prober = WorkerProber::new(answer_sink, probe_concurrency)
         .map_err(|error| tracing::error!(?error, "prober init failed"))?;
 
-    // Spawn the actuator thread, which owns its sink: each completion wakes the Reactor, and so does
-    // the sink's drop as the thread ends.
     let actuator_concurrency = concurrency.unwrap_or_else(specter_actuator::default_concurrency);
     let actuator_handle = spawn_actuator_thread(
         actuator_concurrency,
         descriptors.and_then(Descriptors::raised_from),
         actuator_wiring,
-        effect_sink,
+        completion_sink,
     )
     .map_err(|error| tracing::error!(?error, "failed to spawn actuator thread"))?;
 
     // Engine driver — main thread.
     let mut driver = EngineDriver::new(
-        Engine::new(),
         loader,
-        socket_path,
         log_handle,
+        signals,
+        watcher,
         prober,
+        answers,
         actuator_io,
-        ipc,
+        completions,
+        Hub::new(listener),
+        socket_path,
         reactor,
     );
 
@@ -283,20 +231,11 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let stop = driver.run();
     tracing::info!("engine driver exited");
 
-    // Shutdown sequence. `drop(driver)` drops the driver's fields in order: `prober` (its queue
-    // closes, and nobody waits for a walk in flight) → `actuator_io` → `ipc` (Hub's Drop deregisters
-    // listener + conns from the still-live Poll selector) → `reactor` (deregisters watcher / signal
-    // pipe; closes the Poll; drops the prober's receiver). Where the actuator's end stopped the loop,
-    // its thread has exited; where the reactor failed, the close of `effects_tx` starts the
-    // actuator's stop, which the join below waits out. The waker drop decrements the `Arc<Waker>`
-    // refcount; the prober's sink still holds its clone, but it's inert once Poll is gone (mio's
-    // `wake()` returns Err on a destroyed Poll, which the sink ignores).
+    // Before the join: where the loop failed nobody has told the actuator to stop, and the close of
+    // its channels, which go with the driver, is all that does.
     drop(driver);
 
-    // Unlink the bound socket path. Safe to do now: the listener fd closed when the Hub dropped (as
-    // part of the driver's field-order drop above). An operator reconnecting sees ENOENT, which is
-    // structurally correct (the daemon is gone). On panic anywhere between bind and here,
-    // `unlink_guard`'s Drop runs and cleans up.
+    // On a panic anywhere between the bind and here, `unlink_guard`'s own drop does it.
     unlink_guard.unlink_now();
 
     answer_stop(stop, actuator_handle.join())

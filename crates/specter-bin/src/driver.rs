@@ -1,36 +1,22 @@
-//! Engine driver — the bin's main-thread loop, split across focused submodules with the spine here.
-//!
-//! [`EngineDriver`] owns the [`Engine`], the [`Loader`], the actuator-coordination channels, the
-//! prober, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC sources) and
-//! [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct and its
-//! lifecycle ([`EngineDriver::new`], [`EngineDriver::run`]). The load-bearing work lives next to it:
-//!
-//! - [`tick`] — one pass of the drain order. The hot loop; new inbound-path work lands there.
-//! - [`reload`] — the config read again and taken, whatever asked for it, and each watch's path
-//!   looked at again where an operator did.
-//! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; logs
-//!   each line, fans it out to live IPC subscribers via [`ipc::Hub::dispatch_to_subscribers`], and
-//!   performs the config file's own watch's run.
-//! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
-//!   signal pipe, waker, channel receivers).
-//! - [`ipc`] — the daemon-side IPC concern: kernel-fd owner ([`ipc::Hub`]), each client's connection
-//!   ([`ipc::conns`]), verb dispatch ([`ipc::dispatch`]), and engine-state projection
-//!   ([`ipc::project`]) — all registered against the same Poll selector as the Reactor via a
-//!   [`mio::Registry::try_clone()`] handle.
-//!
-//! All file I/O is on this thread — no Mutex.
+//! The daemon's one thread ([`EngineDriver`]): a wait on all that can bring it back ([`reactor`]),
+//! then a tick ([`tick`]), which reads every source, steps the engine through what they held, sends
+//! on what each step hands it ([`forward`]), reloads where one was asked for ([`reload`]) and serves
+//! the clients ([`ipc`]).
 
 mod forward;
 mod ipc;
+mod pace;
 mod reactor;
 mod reload;
 mod tick;
-mod wake;
 
 use crate::actuator::ActuatorIO;
 use crate::loader::Loader;
 use crate::log::LogHandle;
-use specter_core::ReloadTrigger;
+use crate::signals::SignalPipe;
+use pace::PacedWatcher;
+use reactor::WakingSource;
+use specter_core::{EffectCompletion, ProbeResponse, ReloadTrigger};
 use specter_engine::{Engine, Input, Moment};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WorkerProber};
 use std::ops::ControlFlow;
@@ -38,46 +24,35 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 pub(crate) use ipc::Hub;
-pub(crate) use reactor::Reactor;
-pub(crate) use wake::{WakeHandle, WakingSink};
+pub(crate) use reactor::{Reactor, WakingSink};
 
-/// Engine driver — see module rustdoc.
+/// The daemon's thread: the engine, what feeds it and what it feeds, each owned here for as long as
+/// the daemon runs, so nothing is shared and nothing locked.
 ///
-/// **Generic over the sensor's two halves**, its watcher and its prober, so tests can substitute
-/// the sensor crate's `MockFsWatcher` (whose socketpair-backed `AsFd` surface lets
-/// reactor-integration tests run against a real `mio::Poll`) and `MockProber`. Production uses the
-/// platform [`DefaultWatcher`] and [`WorkerProber`]; the type parameters' defaults keep `app.rs`
-/// and call sites free of naming them (inference fills the types from what [`Self::new`] is passed).
-///
-/// **The fields drop in their order.** [`ipc::Hub`] drops BEFORE [`reactor::Reactor`] so its explicit
-/// `Drop` impl can deregister the listener + every live conn stream against the still-live Poll
-/// selector; [`reactor::Reactor`] drops LAST so the mio reactor fds (watcher, signal pipe, waker)
-/// outlive every channel-sender clone the driver holds — a stray send-to-disconnected from a midway
-/// drop can't fire on a partially-torn-down reactor.
+/// Generic over the sensor's two halves, its watcher and its prober, for a test to stand its own in.
 ///
 /// **Shutdown is co-owned with the actuator.** [`Self::run`] returns once a tick stops, with whether
-/// the stop was asked ([`Stop`]): where `effect_complete_rx` observes
-/// [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator thread exited — clean or crashed
-/// — and its [`wake::WakingSink`] dropped, closing the channel before it pulsed the wake), or where
-/// the reactor fails. A second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] exits the
-/// process ([`resolve_signal`]). The first SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms
-/// `first_termination`, and the driver keeps ticking: a mutating verb is refused with
+/// the stop was asked ([`Stop`]): where the actuator's thread has ended, cleanly or not, or where
+/// the wait or the watcher fails. A second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`]
+/// exits the process ([`resolve_signal`]). The first SIGINT/SIGTERM pulses `shutdown_actuator_tx`
+/// and arms `first_termination`, and the driver keeps ticking: a mutating verb is refused with
 /// [`crate::ipc::protocol::ErrorCode::ShuttingDown`], a reload takes nothing and no walk's answer
 /// is stepped, so no run starts, while effect completions arriving during the actuator's SIGTERM →
 /// grace → SIGKILL → reap-drain pipeline continue to flow through [`EngineDriver::forward`].
-/// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
-/// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
-/// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = WorkerProber> {
     engine: Engine,
     loader: Loader,
     log_handle: LogHandle,
     /// When the daemon started, by the wall clock: what `status` counts the uptime from.
     start_wall: SystemTime,
-    /// The path the IPC socket is bound at, as `status` says it.
-    socket_path: PathBuf,
+    signals: SignalPipe,
+    watcher: PacedWatcher<W>,
     prober: P,
+    /// The prober's.
+    answers: WakingSource<ProbeResponse>,
     actuator_io: ActuatorIO,
+    /// The actuator's, closed as its thread ends.
+    completions: WakingSource<EffectCompletion>,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
     /// the hard-exit path. Outside the window, the field re-arms with the new timestamp.
@@ -85,70 +60,34 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     /// **Dual role.** `Some` from the first termination on, never `None` again: it is the one record
     /// that a stop has begun ([`Self::is_stopping`]), and no flag beside it repeats it.
     first_termination: Option<Instant>,
-    /// The operator-IPC kernel surface — bound listener + per-conn map + per-conn Token allocator +
-    /// a [`mio::Registry::try_clone()`] handle pointing at the [`reactor::Reactor`]'s Poll selector.
-    /// Owned by the driver for the lifetime of the daemon; constructed once in `app::try_run` from
-    /// the registry clone the Reactor handed back.
-    ///
-    /// Field-order BEFORE `reactor` so the explicit `Drop` impl on [`ipc::Hub`] can deregister the
-    /// listener + every live conn stream against the still-live Poll selector; once the Hub is gone,
-    /// its Registry clone drops, leaving the Reactor's own Poll holding the last Arc-reference to
-    /// the underlying selector. See [`ipc::hub`]'s module rustdoc for the Hub-internal field drop
-    /// order.
-    ipc: Hub,
-    /// The mio reactor surface for kernel-driven non-IPC sources — kqueue/inotify watcher, signal
-    /// pipe, and the `Arc<Waker>` shared with the prober + actuator wake-bearing senders. Owned by
-    /// the driver for the lifetime of the daemon; constructed once in `app::try_run` and threaded
-    /// through [`Self::new`].
-    ///
-    /// Field-order LAST so the static-source fds (watcher, signal pipe, waker) outlive every
-    /// channel-sender clone the driver holds — a stray send-to-disconnected from a midway drop can't
-    /// fire on a partially-torn-down Reactor. See [`reactor::Reactor`]'s module rustdoc for the
-    /// Reactor-internal field drop order.
-    reactor: Reactor<W>,
-}
-
-impl<W: FsWatcher, P: Prober> std::fmt::Debug for EngineDriver<W, P> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EngineDriver")
-            .field("loader", &self.loader)
-            .field("log_handle", &self.log_handle)
-            .field("start_wall", &self.start_wall)
-            .field("socket_path", &self.socket_path)
-            .field("ipc", &self.ipc)
-            .field("reactor", &self.reactor)
-            .finish_non_exhaustive()
-    }
+    hub: Hub,
+    /// The path the IPC socket is bound at, as `status` says it.
+    socket_path: PathBuf,
+    reactor: Reactor,
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Build the driver from preconstructed pieces.
-    ///
-    /// The [`Reactor`] is constructed first, in `app::try_run`, because it anchors the canonical
-    /// [`mio::Waker`] (via its `waker` field, reached through [`Reactor::wake_handle`]) that the
-    /// prober + actuator wrappers clone before the driver gets built. The [`Hub`]'s
-    /// [`mio::Registry::try_clone()`] handle is minted by a follow-up [`Reactor::registry_clone`]
-    /// call — the boot order is therefore Reactor → `registry_clone` → Hub → `wake_handle` clones →
-    /// wrappers → `EngineDriver`. Passing both halves in here keeps the construction order honest.
-    ///
-    /// **Argument order matches drop order.** `ipc` precedes `reactor` in the parameter list as a
-    /// syntactic mirror of the field order (which IS the drop order); a future contributor wiring a
-    /// new driver would write the constructor call in the same syntactic shape as the struct.
     #[must_use]
     pub(crate) fn new(
-        engine: Engine, loader: Loader, socket_path: PathBuf, log_handle: LogHandle, prober: P,
-        actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
+        loader: Loader, log_handle: LogHandle, signals: SignalPipe, watcher: W, prober: P,
+        answers: WakingSource<ProbeResponse>, actuator_io: ActuatorIO,
+        completions: WakingSource<EffectCompletion>, hub: Hub, socket_path: PathBuf,
+        reactor: Reactor,
     ) -> Self {
         Self {
-            engine,
+            engine: Engine::new(),
             loader,
             log_handle,
             start_wall: now().wall,
-            socket_path,
+            signals,
+            watcher: PacedWatcher::new(watcher),
             prober,
+            answers,
             actuator_io,
+            completions,
             first_termination: None,
-            ipc,
+            hub,
+            socket_path,
             reactor,
         }
     }
@@ -163,20 +102,25 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
         self.step(Input::Watches(self.loader.wanted()), now);
     }
 
-    /// The driver's life: the engine stepped to the watches the loader wants, then a tick at a time
-    /// until one stops, and how.
+    /// The driver's life: the engine stepped to the watches the loader wants, then a wait and a tick
+    /// at a time until one stops, and how.
     pub(crate) fn run(&mut self) -> Stop {
         self.step_watches(now());
         loop {
-            if let ControlFlow::Break(stop) = self.tick() {
-                break stop;
+            match self.wait().and_then(|()| self.tick()) {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(stop)) => return stop,
+                Err(error) => {
+                    tracing::error!(?error, "the reactor failed; shutting down");
+                    return Stop::Unasked;
+                }
             }
         }
     }
 
-    /// One signal the reactor read off its pipe: a SIGHUP reloads the config, a first SIGINT or
-    /// SIGTERM starts the actuator's stop, and a second within [`crate::signals::HARD_EXIT_WINDOW`]
-    /// exits the process ([`resolve_signal`]).
+    /// One signal read off its pipe: a SIGHUP reloads the config, a first SIGINT or SIGTERM starts
+    /// the actuator's stop, and a second within [`crate::signals::HARD_EXIT_WINDOW`] exits the
+    /// process ([`resolve_signal`]).
     fn dispatch_signal(&mut self, signal: i32, now: Moment) {
         match resolve_signal(signal, now.instant, &mut self.first_termination, &self.actuator_io) {
             SignalAction::None | SignalAction::Shutdown => {}
@@ -200,7 +144,8 @@ fn now() -> Moment {
 pub(crate) enum Stop {
     /// The actuator ended after a SIGINT or a SIGTERM told it to.
     Asked,
-    /// The reactor failed, or the actuator ended with no stop asked: said where it was met.
+    /// The wait or the watcher failed, or the actuator ended with no stop asked: said where it was
+    /// met.
     Unasked,
 }
 
@@ -214,7 +159,7 @@ enum SignalAction {
     Reload,
     /// A first SIGINT or SIGTERM, or a first since the last left
     /// [`crate::signals::HARD_EXIT_WINDOW`]: `first_termination` armed and the actuator told to stop.
-    /// The driver ticks on until the actuator's end ([`reactor::DrainedTick::actuator_gone`]).
+    /// The driver ticks on until the actuator's end ([`WakingSource::is_closed`]).
     Shutdown,
     /// A second SIGINT or SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`]: the actuator told to
     /// kill its children and its answer waited on. The driver exits the process, with
@@ -272,38 +217,38 @@ fn resolve_signal(
 
 #[cfg(test)]
 mod tests {
-    //! Engine-driver unit tests — single-tick drive of [`EngineDriver`] over the [`TestRig`]
-    //! mio-integrated harness.
+    //! Engine-driver unit tests — [`EngineDriver`] driven over the [`TestRig`], a tick at a time,
+    //! or a wait and a tick ([`wait_and_tick`]) where the wait is what a test is about.
     //!
-    //! The rig constructs a real [`mio::Poll`] via [`Reactor::new`] and mints the Hub's [`Registry`]
-    //! clone through [`Reactor::registry_clone`]; it runs against the sensor crate's
-    //! [`MockFsWatcher`] (whose socketpair-backed `AsFd` surface lets reactor-integration tests run
-    //! against a real reactor without any platform watcher backend). Tests inject `FsEvent`s through
-    //! `reactor.watcher_mut().inject(...)`, drive signals through [`EngineDriver::dispatch_signal`]
-    //! directly (real signals would race nextest's process-wide handlers), and exercise IPC through
-    //! a real bound socket on a tempdir path.
+    //! The rig's watcher is the sensor crate's [`MockFsWatcher`], whose descriptor is a socket pair's
+    //! end and needs no platform watcher backend. Tests inject `FsEvent`s through
+    //! `watcher.lend().inject(...)`, drive signals through [`EngineDriver::dispatch_signal`], and
+    //! exercise IPC through a real bound socket on a tempdir path.
 
-    use super::WakingSink;
     use super::ipc::hub::MAX_IPC_CONNS;
-    use super::{EngineDriver, Hub, Reactor, Stop, now};
+    use super::reactor::Wake;
+    use super::{EngineDriver, Hub, Reactor, Stop, WakingSink, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
         DisabledSource, ErrorCode, ListRow, RequestRefusal, ResponsePayload, ShowResponse,
         WatchStatus, WireRequest,
     };
+    use crate::ipc::socket::{UnlinkGuard, bind_socket_atomic};
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
     use crate::testkit::{MockLog, attached, config_from_watches, idle};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
+    use nix::sys::signal::{Signal, raise};
     use serde_json::{Value, json};
     use specter_actuator::RunWiring;
     use specter_config::{Config, LogArgs, LogConfig};
     use specter_core::testkit::{key, line};
     use specter_core::{
-        ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
-        EffectScope, EntryStat, FsEvent, LossyPath, ProbeRead, ProbeRequest, ProbeResponse,
-        ReloadTrigger, ResourceId, SettleSpec, StateLabel, Termination, WatchFailure, WatchId,
-        WatchOutcome, WatchParameters, WatchRequest, WatcherEvent,
+        ClassSet, CorrelationId, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion,
+        EffectOutcome, EffectScope, EntryStat, FsEvent, LookOutcome, LossyPath, ProbeCorrelation,
+        ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ReloadTrigger, ResourceId,
+        SettleSpec, StateLabel, Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters,
+        WatchRequest, WatcherEvent,
     };
     use specter_engine::testkit::{
         DEFAULT_EVENTS, Harness, SETTLE_SPEC, anchor_request, probe_response,
@@ -312,9 +257,10 @@ mod tests {
         Engine, Input, Moment, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount,
     };
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher, UNSERVED_STAT};
-    use specter_sensor::{FsWatcher, Watcher};
+    use specter_sensor::{FsWatcher, WatchCount, Watcher};
     use std::io::{Read, Write};
     use std::ops::ControlFlow;
+    use std::os::fd::{AsFd, BorrowedFd};
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
@@ -327,26 +273,21 @@ mod tests {
 
     /// Bundle of handles a test holds to drive [`EngineDriver`] without the [`crate::app`]
     /// orchestration layer.
-    ///
-    /// Field order is the drop order — the driver (owning the Hub and Reactor) drops before
-    /// `_temp_dir`, so the listener fd closes before the tempdir reaps the socket file.
     struct TestRig<W: FsWatcher = MockFsWatcher> {
         driver: EngineDriver<W, MockProber>,
         /// Held so the actuator-thread side of the bundle survives — `ActuatorIO::pair` returns the
         /// consumer halves here; without holding them, the driver's `effects_tx` senders would
         /// observe Disconnected on the first `try_send`.
         actuator_side: RunWiring,
-        /// The prober's sink, as the pool holds it: a send lands on the channel the reactor drains,
-        /// then wakes it.
-        prober_sink: WakingSink<ProbeResponse>,
-        /// The actuator's sink, as its thread holds it, until [`TestRig::drop_effect_sink`] drops
+        /// The prober's sink, as the pool holds it.
+        answer_sink: WakingSink<ProbeResponse>,
+        /// The actuator's sink, as its thread holds it, until [`TestRig::drop_completion_sink`] drops
         /// it as the thread's end does.
-        effect_sink: Option<WakingSink<EffectCompletion>>,
+        completion_sink: Option<WakingSink<EffectCompletion>>,
         /// Bound socket path. Tests may [`UnixStream::connect`] here to drive IPC clients. Lives
         /// through the rig's lifetime so the socket file survives until `_temp_dir` drops.
         socket_path: PathBuf,
-        /// Tempdir guard — last field so the driver (and its Hub's listener fd) drops before the
-        /// tempdir reaps the socket file.
+        _unlink_guard: UnlinkGuard,
         _temp_dir: tempfile::TempDir,
     }
 
@@ -382,25 +323,16 @@ mod tests {
 
     /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`, its loader asking
     /// for no watch on the file. Every other kernel-side resource is freshly allocated per call: a
-    /// bound `UnixListener`, a fresh `mio::Poll` (via [`Reactor::new`]), the Hub's `Registry` clone
-    /// (via [`Reactor::registry_clone`]), a fresh `Signals` iterator, and the two channels the actors
-    /// answer on, each behind a [`WakingSink`] over a [`Reactor::wake_handle`] clone.
+    /// bound socket, a signal pipe, a poll, and the two channels the actors answer on.
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
         let socket_path = temp_dir.path().join("specter-test.sock");
-        let listener =
-            std::os::unix::net::UnixListener::bind(&socket_path).expect("bind tmp ipc socket");
+        let (listener, unlink_guard) =
+            bind_socket_atomic(&socket_path).expect("bind the rig's socket");
         let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
-        let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
-        let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
-        let reactor = Reactor::new(watcher, signals, prober_response_rx, effect_complete_rx)
-            .expect("reactor init");
-        // Mint the Registry clone + the sinks BEFORE the reactor moves into the driver constructor
-        // — once moved, the borrows are no longer reachable.
-        let registry_for_ipc = reactor.registry_clone().expect("registry clone");
-        let prober_sink = WakingSink::new(prober_response_tx, reactor.wake_handle());
-        let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
-        let ipc = Hub::new(listener, registry_for_ipc).expect("ipc server init");
+        let reactor = Reactor::new().expect("reactor init");
+        let (answer_sink, answers) = reactor.channel();
+        let (completion_sink, completions) = reactor.channel();
         let (actuator_io, actuator_side) = ActuatorIO::pair();
 
         // Stderr's log whatever the config names: a file's would open the path and start a writer
@@ -411,38 +343,39 @@ mod tests {
         let loader = Loader::new(config_path, config, ConfigWatch::Off);
 
         let driver = EngineDriver::new(
-            Engine::new(),
             loader,
-            socket_path.clone(),
             log_handle,
+            signals,
+            watcher,
             MockProber::new(),
+            answers,
             actuator_io,
-            ipc,
+            completions,
+            Hub::new(listener),
+            socket_path.clone(),
             reactor,
         );
 
         TestRig {
             driver,
             actuator_side,
-            prober_sink,
-            effect_sink: Some(effect_sink),
+            answer_sink,
+            completion_sink: Some(completion_sink),
             socket_path,
+            _unlink_guard: unlink_guard,
             _temp_dir: temp_dir,
         }
     }
 
     impl<W: FsWatcher> TestRig<W> {
-        /// The actuator's sink. Panics once [`Self::drop_effect_sink`] has dropped it.
-        fn effect_sink(&self) -> &WakingSink<EffectCompletion> {
-            self.effect_sink.as_ref().expect("the actuator's sink was dropped")
+        /// The actuator's sink. Panics once [`Self::drop_completion_sink`] has dropped it.
+        fn completion_sink(&self) -> &WakingSink<EffectCompletion> {
+            self.completion_sink.as_ref().expect("the actuator's sink was dropped")
         }
 
-        /// End the actuator as its thread's exit does: drop its sink, which closes the channel and
-        /// wakes the reactor. The Reactor's `effect_complete_rx` observes
-        /// [`crossbeam::channel::TryRecvError::Disconnected`] on the next `try_recv`, surfacing as
-        /// [`super::reactor::DrainedTick::actuator_gone`] `== true`. Panics if already dropped.
-        fn drop_effect_sink(&mut self) {
-            self.effect_sink.take().expect("the actuator's sink was dropped");
+        /// End the actuator as its thread's exit does: drop its sink. Panics if already dropped.
+        fn drop_completion_sink(&mut self) {
+            self.completion_sink.take().expect("the actuator's sink was dropped");
         }
     }
 
@@ -493,22 +426,27 @@ actions = [{{ exec = ["true"] }}]
         client
     }
 
-    /// Wake the rig's reactor as an actor's send does, with nothing sent: the next tick's poll ends
-    /// at once.
-    fn wake_reactor(rig: &TestRig) {
-        rig.driver.reactor.wake_handle().wake().expect("the reactor wakes");
+    /// One tick of the rig's, whatever its sources hold: the daemon lives past it.
+    fn tick<W: FsWatcher>(rig: &mut TestRig<W>) {
+        let flow = rig.driver.tick().expect("the watcher drains");
+        assert_eq!(flow, ControlFlow::Continue(()), "the daemon lives");
+    }
+
+    /// The driver's wait, for as long as nothing brings it back, then a [`tick`]: a pass of its loop
+    /// ([`EngineDriver::run`]).
+    fn wait_and_tick<W: FsWatcher>(rig: &mut TestRig<W>) {
+        rig.driver.wait().expect("the wait");
+        tick(rig);
     }
 
     /// Drive the rig's tick to the deadline, polling for a complete LF-delimited JSON response on
     /// `client`. Returns the parsed [`ResponsePayload`] or `None` on timeout. Each loop iteration
-    /// wakes the reactor (so `tick` returns promptly) and reads whatever bytes the kernel has
-    /// buffered.
+    /// reads whatever bytes the kernel has buffered.
     fn run_until_response(rig: &mut TestRig, client: &mut UnixStream) -> Option<ResponsePayload> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut buf: Vec<u8> = Vec::new();
         while Instant::now() < deadline {
-            wake_reactor(rig);
-            let _ = rig.driver.tick();
+            tick(rig);
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
                 Ok(0) => return None,
@@ -565,8 +503,7 @@ actions = [{{ exec = ["true"] }}]
         let mut bytes = Vec::new();
         let mut said = Vec::new();
         while said.len() < count && Instant::now() < deadline {
-            wake_reactor(rig);
-            let _ = rig.driver.tick();
+            tick(rig);
             let mut chunk = [0u8; 4096];
             match stream.read(&mut chunk) {
                 Ok(read) => bytes.extend_from_slice(&chunk[..read]),
@@ -604,8 +541,8 @@ actions = [{{ exec = ["true"] }}]
     /// The first SIGINT keeps the loop running. After [`EngineDriver::dispatch_signal`] arms
     /// `first_termination` and pulses `shutdown_actuator_tx`, a subsequent [`EngineDriver::tick`]
     /// goes on — the driver stays alive through the actuator's grace pipeline. The shutdown only
-    /// closes the loop via the actuator-gone signal ([`super::reactor::DrainedTick::actuator_gone`]),
-    /// exercised by [`the_actuators_end_after_a_termination_stops_the_tick_asked`].
+    /// closes the loop via the actuator's end, exercised by
+    /// [`the_actuators_end_after_a_termination_stops_the_tick_asked`].
     #[test]
     fn first_sigint_does_not_close_tick_loop() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -616,18 +553,13 @@ actions = [{{ exec = ["true"] }}]
         rig.driver.dispatch_signal(signal_hook::consts::SIGINT, now());
         assert!(rig.driver.first_termination.is_some(), "first SIGINT arms first_termination");
 
-        wake_reactor(&rig);
-        assert_eq!(
-            rig.driver.tick(),
-            ControlFlow::Continue(()),
-            "post-SIGINT tick continues — the actuator-gone signal has not landed",
-        );
+        tick(&mut rig);
     }
 
     /// Once a stop has begun a walk's answer starts no run, which the actuator would drop: none is
     /// handed over, and none is said. What falls due is taken still, here the deadline of the burst
-    /// that waits: left, it would have every poll of the grace wait for nothing. With no stop begun
-    /// the answer runs.
+    /// that waits: left, it would end every wait of the grace at once. With no stop begun the answer
+    /// runs.
     #[test]
     fn a_walks_answer_runs_nothing_once_a_stop_has_begun() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -652,21 +584,19 @@ actions = [{{ exec = ["true"] }}]
             if stopping {
                 rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
             }
-            rig.prober_sink
+            rig.answer_sink
                 .send(ProbeResponse { owner, correlation, outcome })
-                .expect("send into wake'd channel");
+                .expect("the driver holds its end");
             // The harness's clock starts at the wall's: the deadline falls inside the sleep.
             std::thread::sleep(ms(10));
 
             let log = MockLog::default();
-            let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
+            tracing::subscriber::with_default(log.clone(), || tick(&mut rig));
 
-            assert_eq!(flow, ControlFlow::Continue(()), "stopping = {stopping}");
             let said =
                 log.take_lines().iter().filter(|(_, l)| l.starts_with("watch_fired")).count();
             assert_eq!((take_effects(&rig).len(), said), (runs, runs), "stopping = {stopping}");
-            let timeout = rig.driver.block_timeout(Instant::now());
-            assert_eq!(timeout, None, "nothing is left due, stopping = {stopping}");
+            assert_eq!(rig.driver.engine.next_due(), None, "left due, stopping = {stopping}");
         }
     }
 
@@ -729,52 +659,48 @@ actions = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, config_path);
         rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
 
-        rig.drop_effect_sink();
+        rig.drop_completion_sink();
 
-        wake_reactor(&rig);
         let log = MockLog::default();
         let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
-        assert_eq!(flow, ControlFlow::Break(Stop::Asked));
+        assert_eq!(flow.expect("the watcher drains"), ControlFlow::Break(Stop::Asked));
         assert!(log.take_lines().is_empty(), "the tick says nothing of a stop asked for");
     }
 
-    /// The actuator-gone signal: dropping the actuator's sink, which closes its channel and then
-    /// pulses the wake as the actuator thread's exit does, surfaces as
-    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which stops. With
-    /// no termination signalled the stop is unasked, and the log says so.
+    /// The actuator's end ends the driver's wait, though nothing else comes, and its loop. With no
+    /// termination signalled the stop is unasked, and the log says so.
     #[test]
-    fn the_actuators_end_with_no_termination_stops_the_tick_unasked() {
+    fn the_actuators_end_with_no_termination_stops_the_driver_unasked() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.drop_effect_sink();
+        rig.drop_completion_sink();
 
-        wake_reactor(&rig);
         let log = MockLog::default();
-        let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
-        assert_eq!(flow, ControlFlow::Break(Stop::Unasked));
+        let stop = tracing::subscriber::with_default(log.clone(), || rig.driver.run());
+        assert_eq!(stop, Stop::Unasked);
         assert_eq!(
             log.take_lines(),
             [(tracing::Level::ERROR, "the actuator ended unasked; shutting down".to_owned())],
         );
     }
 
-    /// A watcher whose drain fails stops the tick, unasked, and the log says the reactor failed.
+    /// A watcher whose drain fails stops the driver, unasked, and the log says the reactor failed.
     #[test]
-    fn a_watcher_whose_drain_fails_stops_the_tick() {
+    fn a_watcher_whose_drain_fails_stops_the_driver() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.driver.reactor.watcher_mut().fail_next_drain(std::io::Error::other("unreadable"));
+        rig.driver.watcher.lend().inject_overflow();
+        rig.driver.watcher.lend().fail_next_drain(std::io::Error::other("unreadable"));
 
-        wake_reactor(&rig);
         let log = MockLog::default();
-        let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
-        assert_eq!(flow, ControlFlow::Break(Stop::Unasked));
+        let stop = tracing::subscriber::with_default(log.clone(), || rig.driver.run());
+        assert_eq!(stop, Stop::Unasked);
         assert_eq!(
             log.take_lines(),
             [(tracing::Level::ERROR, "the reactor failed; shutting down".to_owned())],
@@ -786,7 +712,6 @@ actions = [{{ exec = ["true"] }}]
 
         use super::*;
         use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
-        use crossbeam::channel::TryRecvError;
         use std::net::Shutdown;
 
         /// How long a client waits on the daemon before it calls it deaf.
@@ -833,18 +758,19 @@ actions = [{{ exec = ["true"] }}]
         /// the wake that ends it, where the daemon is at rest.
         fn ticks_within(rig: &mut TestRig, span: Duration) -> usize {
             let start = Instant::now();
-            let waker = rig.driver.reactor.wake_handle();
-            let bound = std::thread::spawn(move || {
-                std::thread::sleep(span);
-                waker.wake().expect("the reactor wakes");
-            });
-            let mut ticks = 0;
-            while start.elapsed() < span {
-                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
-                ticks += 1;
-            }
-            bound.join().expect("the bound's thread ends");
-            ticks
+            let (bound, _source) = rig.driver.reactor.channel::<()>();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(span);
+                    drop(bound);
+                });
+                let mut ticks = 0;
+                while start.elapsed() < span {
+                    wait_and_tick(rig);
+                    ticks += 1;
+                }
+                ticks
+            })
         }
 
         /// Run `act`, a client's part, on a thread of its own, the rig ticking meanwhile by the wakes
@@ -853,16 +779,14 @@ actions = [{{ exec = ["true"] }}]
         fn play<T: Send + 'static>(
             rig: &mut TestRig, act: impl FnOnce() -> T + Send + 'static,
         ) -> T {
-            let (tx, rx) = crossbeam::channel::bounded(1);
-            let sink = WakingSink::new(tx, rig.driver.reactor.wake_handle());
+            let (sink, mut source) = rig.driver.reactor.channel();
             std::thread::spawn(move || sink.send(act()));
             loop {
-                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
-                match rx.try_recv() {
-                    Ok(answer) => return answer,
-                    Err(TryRecvError::Empty) => {}
-                    Err(TryRecvError::Disconnected) => panic!("the client's thread has panicked"),
+                wait_and_tick(rig);
+                if let Some(answer) = source.read().pop() {
+                    return answer;
                 }
+                assert!(!source.is_closed(), "the client's thread has panicked");
             }
         }
 
@@ -884,54 +808,40 @@ actions = [{{ exec = ["true"] }}]
             config_from_watches(&held_off.chain([("w", "/w", true)]).collect::<Vec<_>>())
         }
 
-        /// A burst of clients past the accepts of one tick is drained across ticks, though no client
-        /// connects after it to report the listener again: the cap's worth are answered, and each
-        /// past it is told it is refused. Once they have gone, as many more are answered.
+        /// Clients that connect at once are taken one a tick, in the order they came, though none
+        /// connects after them: whoever is left at the listener ends the next wait. The cap's worth
+        /// are answered, and each past it is told it is refused. Once a tick has read that they have
+        /// gone, as many more are answered.
         #[test]
-        fn a_burst_of_clients_past_a_ticks_accepts_is_drained_across_ticks() {
-            // The first tick takes the cap's worth and refuses as many, its bound; the listener it
-            // registers again brings the rest, who are refused.
+        fn clients_that_connect_at_once_are_taken_one_a_tick() {
             const CLIENTS: usize = 3 * MAX_IPC_CONNS;
+            const SPAN: Duration = Duration::from_millis(300);
 
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let config = Config::from_str("").expect("empty config parses");
             let mut rig = rig_for(config, config_path);
-            let mut clients: Vec<_> = (0..CLIENTS).map(|_| ipc_connect(&rig)).collect();
+            let dial = |rig: &TestRig, count| -> Vec<_> {
+                (0..count).map(|_| ask(rig, &[WireRequest::Status])).collect()
+            };
+            let mut clients = dial(&rig, CLIENTS);
 
+            let ticks = ticks_within(&mut rig, SPAN);
+            assert!((CLIENTS..=CLIENTS + AT_REST).contains(&ticks), "{ticks} ticks");
             // A listener queues its clients first in, first out (xnu `bsd/kern/uipc_socket2.c` and
             // FreeBSD `sys/kern/uipc_socket.c` `soisconnected`, Linux `net/unix/af_unix.c`
             // `unix_stream_connect`), so the first to connect are the ones taken.
-            let (taken, refused) = clients.split_at_mut(MAX_IPC_CONNS);
-            for client in taken {
-                let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
-                assert!(
-                    matches!(reply, ResponsePayload::Status(_)),
-                    "one taken is answered: {reply:?}"
-                );
-            }
-            for client in refused {
-                let reply = run_until_response(&mut rig, client);
-                assert!(
-                    matches!(
-                        reply,
-                        Some(ResponsePayload::Err(RequestRefusal { code: ErrorCode::Busy, .. }))
-                    ),
-                    "a client past the cap is refused busy: {reply:?}",
-                );
+            for (place, client) in clients.iter_mut().enumerate() {
+                let kind = if place < MAX_IPC_CONNS { "status" } else { "err" };
+                assert_eq!(read_kinds(client), [kind], "the client in place {place}");
             }
 
-            // A tick reads that they have gone, after its accepts.
             drop(clients);
-            wake_reactor(&rig);
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
-            let mut clients: Vec<_> = (0..MAX_IPC_CONNS).map(|_| ipc_connect(&rig)).collect();
+            tick(&mut rig);
+            let mut clients = dial(&rig, MAX_IPC_CONNS);
+            ticks_within(&mut rig, SPAN);
             for client in &mut clients {
-                let reply = ipc_round_trip(&mut rig, client, &WireRequest::Status);
-                assert!(
-                    matches!(reply, ResponsePayload::Status(_)),
-                    "each place is free: {reply:?}"
-                );
+                assert_eq!(read_kinds(client), ["status"], "each place is free");
             }
         }
 
@@ -948,9 +858,11 @@ actions = [{{ exec = ["true"] }}]
             set_open_file_limit(256);
             let held: Vec<std::fs::File> =
                 std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
-            wake_reactor(&rig);
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
-            assert!(rig.driver.ipc.paused_until().is_some(), "the accept found no descriptor");
+            tick(&mut rig);
+            assert!(
+                matches!(rig.driver.hub.waits_for().collect::<Vec<_>>()[..], [Wake::Due(_)]),
+                "no client is taken, and the listener waits out its pause",
+            );
 
             drop(held);
             let mut next = ipc_connect(&rig);
@@ -958,6 +870,10 @@ actions = [{{ exec = ["true"] }}]
             assert!(
                 matches!(reply, ResponsePayload::Status(_)),
                 "the next client is answered: {reply:?}"
+            );
+            assert!(
+                matches!(rig.driver.hub.waits_for().next(), Some(Wake::Ready(..))),
+                "the listener is back in the wait",
             );
         }
 
@@ -998,7 +914,6 @@ actions = [{{ exec = ["true"] }}]
             let mut client = ipc_connect(&rig);
             client.write_all(br#"{"op":"list"}"#).expect("write the request");
             client.shutdown(Shutdown::Write).expect("ask no more");
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
             assert!(ticks_within(&mut rig, Duration::from_millis(300)) <= AT_REST);
 
@@ -1050,20 +965,19 @@ actions = [{{ exec = ["true"] }}]
             assert_eq!(kinds(&sent), vec!["status"; REQUESTS]);
         }
 
-        /// Requests that come in one write are answered one a tick, the next tick at once while one
-        /// stands read, though nothing more comes to wake it; once the last is answered nothing is
-        /// due.
+        /// Requests that come in one write are answered one a tick, though nothing more comes to
+        /// end the wait between them; once the last is answered the daemon rests.
         #[test]
         fn requests_of_one_write_are_answered_one_a_tick() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config = Config::from_str("").expect("empty config parses");
             let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
             let mut client = ask(&rig, &[WireRequest::Status, WireRequest::List]);
-            for (answer, due) in [("status", Some(Duration::ZERO)), ("list", None)] {
-                assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            for answer in ["status", "list"] {
+                wait_and_tick(&mut rig);
                 assert_eq!(read_kinds(&mut client), [answer]);
-                assert_eq!(rig.driver.block_timeout(Instant::now()), due, "past the {answer}");
             }
+            assert!(ticks_within(&mut rig, Duration::from_millis(300)) <= AT_REST);
         }
 
         /// What a client asked behind a response it never read is not done once it has gone: of two
@@ -1089,18 +1003,22 @@ actions = [{{ exec = ["true"] }}]
             let config = config_from_watches(&[("w", "/w", true)]);
             let mut rig = rig_started(config, temp_dir.path().join("specter.toml"));
             let subscribe = WireRequest::Subscribe { name: None, tags: Vec::new() };
-            let mut subscriber = ask(&rig, &[subscribe]);
             let disable = WireRequest::Disable { name: CompactString::const_new("w") };
-            let mut other = ask(&rig, &[disable]);
+            let [mut subscriber, mut other] = [(); 2].map(|()| ipc_connect(&rig));
+            for _ in 0..2 {
+                tick(&mut rig);
+            }
+            write_request(&mut subscriber, &subscribe);
+            write_request(&mut other, &disable);
 
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            tick(&mut rig);
 
             assert_eq!(read_kinds(&mut other), ["ok"], "both are answered in the one tick");
             assert_eq!(read_kinds(&mut subscriber), ["ok", "watch_detached"]);
         }
 
         /// A line said to a subscriber goes before the answer to what it asks: a request that stands
-        /// read is answered by the next tick, which comes at once for it.
+        /// read is answered by the next tick, which comes though nothing more does.
         #[test]
         fn a_line_said_to_a_subscriber_goes_before_its_answer() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1108,15 +1026,14 @@ actions = [{{ exec = ["true"] }}]
             let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
             let subscribe = WireRequest::Subscribe { name: None, tags: Vec::new() };
             let mut client = ask(&rig, &[subscribe, WireRequest::Status]);
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            tick(&mut rig);
             assert_eq!(read_kinds(&mut client), ["ok"]);
 
-            rig.driver.reactor.watcher_mut().inject_overflow();
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            rig.driver.watcher.lend().inject_overflow();
+            tick(&mut rig);
             assert_eq!(read_kinds(&mut client), ["sensor_overflow"]);
 
-            assert_eq!(rig.driver.block_timeout(Instant::now()), Some(Duration::ZERO));
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            wait_and_tick(&mut rig);
             assert_eq!(read_kinds(&mut client), ["status"]);
         }
 
@@ -1139,11 +1056,12 @@ actions = [{{ exec = ["true"] }}]
 
             rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
             let stopped = EffectOutcome::Failed(Termination::Stopped);
-            rig.effect_sink()
+            rig.completion_sink()
                 .send(EffectCompletion::new(effect, stopped))
-                .expect("send into wake'd channel");
-            rig.drop_effect_sink();
-            assert_eq!(rig.driver.tick(), ControlFlow::Break(Stop::Asked));
+                .expect("the driver holds its end");
+            rig.drop_completion_sink();
+            let flow = rig.driver.tick().expect("the watcher drains");
+            assert_eq!(flow, ControlFlow::Break(Stop::Asked));
 
             assert_eq!(read_kinds(&mut stream), ["run_failed"]);
             assert_eq!(read_kinds(&mut client), ["status"]);
@@ -1164,17 +1082,17 @@ actions = [{{ exec = ["true"] }}]
                 let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
                 let mut client = ipc_connect(&rig);
                 client.set_nonblocking(true).expect("set nonblocking");
+                tick(&mut rig);
                 let log = MockLog::default();
                 tracing::subscriber::with_default(log.clone(), || {
                     // A socket holds a part of it, and each tick reads what it holds.
                     let mut left = sent.as_slice();
                     while !left.is_empty() {
                         left = &left[client.write(left).expect("the last tick read it empty")..];
-                        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                        tick(&mut rig);
                     }
                     let _ = client.shutdown(Shutdown::Write);
-                    wake_reactor(&rig);
-                    assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                    tick(&mut rig);
                 });
                 assert_eq!(log.take_lines(), warned, "{} bytes", sent.len());
             }
@@ -1571,7 +1489,7 @@ actions = [{{ exec = ["{exec}"] }}]
                 let temp_dir = tempfile::TempDir::new().unwrap();
                 let config_path = temp_dir.path().join("specter.toml");
                 let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
-                rig.driver.reactor.watcher_mut().serve("/w", UNSERVED_STAT);
+                rig.driver.watcher.lend().serve("/w", UNSERVED_STAT);
 
                 rig.driver.reload(trigger, now()).expect("the reload is taken");
 
@@ -1587,7 +1505,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let mut rig = rig_over(["/w/"], &block("w", "/w", &[]), config_path);
-            rig.driver.reactor.watcher_mut().serve("/w", UNSERVED_STAT);
+            rig.driver.watcher.lend().serve("/w", UNSERVED_STAT);
 
             reload_to(&mut rig, "");
 
@@ -1965,13 +1883,12 @@ actions = [{{ exec = ["{exec}"] }}]
         harness.read("a");
         let watch = harness.watch("a").id();
         rig.driver.engine = harness.into_engine();
-        let watcher = rig.driver.reactor.watcher_mut();
+        let watcher = rig.driver.watcher.lend();
         watcher.answer_next_watch(WatchOutcome::Placed(UNSERVED_STAT));
         watcher.fail_next_watch(WatchFailure::Pressure { errno: 24 });
         watcher.inject_overflow();
 
-        wake_reactor(&rig);
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        tick(&mut rig);
 
         assert!(
             rig.driver.prober.take_submitted().is_empty(),
@@ -2143,8 +2060,7 @@ actions = [{{ exec = ["{exec}"] }}]
             assert!(build.absorb_windows(Instant::now()).next().is_none(), "no window is armed");
         }
 
-        /// `status` says the socket the driver answers at, and the kernel watches the reactor's
-        /// watcher holds.
+        /// `status` says the socket the driver answers at, and the kernel watches its watcher holds.
         #[test]
         fn status_says_where_it_answers_and_what_the_watcher_holds() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2154,8 +2070,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let expected_socket = rig.socket_path.clone();
             let watched: Arc<Path> = Arc::from(temp_dir.path());
             let resource = key(1);
-            let placed =
-                rig.driver.reactor.watcher_mut().watch(resource, &watched, ClassSet::STRUCTURE);
+            let placed = rig.driver.watcher.lend().watch(resource, &watched, ClassSet::STRUCTURE);
             assert!(
                 matches!(placed, WatchOutcome::Placed(_)),
                 "fixture: the watcher holds one watch"
@@ -2170,7 +2085,7 @@ actions = [{{ exec = ["{exec}"] }}]
                     assert_eq!(
                         (status.kernel_watch_held, status.kernel_watch_share),
                         (1, None),
-                        "what the reactor's watcher holds",
+                        "what the driver's watcher holds",
                     );
                 }
                 other => panic!("expected Status, got {other:?}"),
@@ -2259,7 +2174,7 @@ actions = [{{ exec = ["{exec}"] }}]
 
         /// A `reload` routes through the driver-side reload pipeline, and is recorded `via` `Ipc`
         /// at the time it came: asked of a driver that waits, no earlier than it was asked, however
-        /// long the tick that takes it had been waiting.
+        /// long it had been waiting.
         #[test]
         fn a_reload_is_recorded_by_its_trigger_and_when_it_came() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2277,7 +2192,7 @@ actions = [{{ exec = ["{exec}"] }}]
                     asked_at
                 });
                 while rig.driver.loader.reloads().taken == 0 {
-                    assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+                    wait_and_tick(&mut rig);
                 }
                 asks.join().expect("the client asks")
             });
@@ -2400,7 +2315,7 @@ actions = [{{ exec = ["{exec}"] }}]
         harness
     }
 
-    /// The watcher's drain is stepped before the answers its poll took: a write heard in the tick
+    /// The watcher's drain is stepped before the answers its tick took: a write heard in the tick
     /// that takes a closing read's answer opens the window that answer finds, and nothing runs. Taken
     /// first, the answer runs a command on the tree as it was before the write, as it does where
     /// none is heard.
@@ -2426,17 +2341,17 @@ actions = [{{ exec = ["{exec}"] }}]
                 queue(&mut rig, written);
             }
             let ProbeRequest { owner, correlation, .. } = read;
-            rig.prober_sink
+            rig.answer_sink
                 .send(ProbeResponse { owner, correlation, outcome })
-                .expect("send into wake'd channel");
+                .expect("the driver holds its end");
 
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            tick(&mut rig);
 
             assert_eq!(take_effects(&rig).len(), runs, "a write heard: {heard}");
         }
     }
 
-    /// The watcher's drain is stepped before the completions its poll took: what a command wrote,
+    /// The watcher's drain is stepped before the completions its tick took: what a command wrote,
     /// heard in the tick that takes its end, is the run's, and the read after the run takes it in.
     /// Taken first, the end leaves nothing to read, and the write opens a burst that runs again.
     #[test]
@@ -2454,11 +2369,11 @@ actions = [{{ exec = ["{exec}"] }}]
         let made = harness.watcher_mut().drain();
         rig.driver.engine = harness.into_engine();
         queue(&mut rig, made);
-        rig.effect_sink()
+        rig.completion_sink()
             .send(EffectCompletion::new(effect, EffectOutcome::Ok))
-            .expect("send into wake'd channel");
+            .expect("the driver holds its end");
 
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        tick(&mut rig);
 
         assert_eq!(
             rig.driver.engine.watch("w").map(WatchAccount::label),
@@ -2486,11 +2401,11 @@ actions = [{{ exec = ["{exec}"] }}]
         // inside the sleep.
         std::thread::sleep(ms(10));
         rig.driver.engine = harness.into_engine();
-        rig.prober_sink
+        rig.answer_sink
             .send(ProbeResponse { owner: watch, correlation, outcome })
-            .expect("send into wake'd channel");
+            .expect("the driver holds its end");
 
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        tick(&mut rig);
 
         assert!(take_effects(&rig).is_empty(), "nothing runs");
         let reads = rig.driver.prober.take_submitted();
@@ -2515,12 +2430,11 @@ actions = [{{ exec = ["{exec}"] }}]
         let Some(TreeSnapshot::Dir(listing)) = w.view() else { panic!("w read its listing") };
         // The overflow asks again for the watch the harness's watcher placed on `/w`, which the rig's
         // never did: it finds there the object `w` read.
-        rig.driver.reactor.watcher_mut().serve("/w", EntryStat::Dir(listing.root_metadata()));
+        rig.driver.watcher.lend().serve("/w", EntryStat::Dir(listing.root_metadata()));
         rig.driver.engine = harness.into_engine();
-        rig.driver.reactor.watcher_mut().inject_overflow();
+        rig.driver.watcher.lend().inject_overflow();
 
-        wake_reactor(&rig);
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        tick(&mut rig);
 
         let walks = rig.driver.prober.take_submitted();
         assert!(
@@ -2535,7 +2449,7 @@ actions = [{{ exec = ["{exec}"] }}]
     /// `drained`, a drain of the watcher of the harness whose engine the rig was given, queued on
     /// the rig's own.
     fn queue(rig: &mut TestRig, drained: Vec<WatcherEvent>) {
-        let watcher = rig.driver.reactor.watcher_mut();
+        let watcher = rig.driver.watcher.lend();
         for event in drained {
             match event {
                 WatcherEvent::Fs { resource, event } => watcher.inject(resource, event),
@@ -2562,67 +2476,165 @@ actions = [{{ exec = ["{exec}"] }}]
         rig.driver.engine = harness.into_engine();
         queue(&mut rig, drained);
 
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+        tick(&mut rig);
 
         let reads = rig.driver.prober.take_submitted();
         assert_eq!(reads.len(), 1, "one read: {reads:?}");
     }
 
+    /// A watcher that is drained as a walk and a command end: each drain has both actors answer,
+    /// once it holds their sinks.
+    struct DrainedAsActorsAnswer {
+        inner: MockFsWatcher,
+        actors: Option<(WakingSink<ProbeResponse>, WakingSink<EffectCompletion>)>,
+    }
+
+    impl Watcher for DrainedAsActorsAnswer {
+        fn watch(
+            &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
+        ) -> WatchOutcome {
+            self.inner.watch(resource, path, events)
+        }
+
+        fn unwatch(&mut self, resource: ResourceId) {
+            self.inner.unwatch(resource);
+        }
+
+        fn look(&mut self, path: &Path) -> LookOutcome {
+            self.inner.look(path)
+        }
+    }
+
+    impl FsWatcher for DrainedAsActorsAnswer {
+        const PACE: Duration = MockFsWatcher::PACE;
+
+        fn owes(&self) -> bool {
+            self.inner.owes()
+        }
+
+        fn count(&self) -> WatchCount {
+            self.inner.count()
+        }
+
+        fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> std::io::Result<usize> {
+            if let Some((answer_sink, completion_sink)) = &self.actors {
+                let answer = ProbeResponse {
+                    owner: WatchId::default(),
+                    correlation: ProbeCorrelation::default(),
+                    outcome: ProbeOutcome::Vanished,
+                };
+                answer_sink.send(answer).expect("the driver holds its end");
+                let completion = EffectCompletion {
+                    watch: WatchId::default(),
+                    correlation: CorrelationId::default(),
+                    outcome: EffectOutcome::Ok,
+                };
+                completion_sink.send(completion).expect("the driver holds its end");
+            }
+            self.inner.drain_ready(out)
+        }
+    }
+
+    impl AsFd for DrainedAsActorsAnswer {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.inner.as_fd()
+        }
+    }
+
+    /// The watcher is read after the channels: what an actor sends once it is being read is the next
+    /// tick's, so nothing is stepped before a note that was queued ahead of it.
+    #[test]
+    fn a_tick_reads_the_watcher_after_the_channels() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = Config::from_str("").expect("empty config parses");
+        let watcher = DrainedAsActorsAnswer { inner: MockFsWatcher::new(), actors: None };
+        let mut rig = rig_with(watcher, config, temp_dir.path().join("specter.toml"));
+        let completion_sink = rig.completion_sink.take().expect("the actuator's sink");
+        rig.driver.watcher.lend().actors = Some((rig.answer_sink, completion_sink));
+
+        let flow = rig.driver.tick().expect("the watcher drains");
+
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!((rig.driver.answers.read().len(), rig.driver.completions.read().len()), (1, 1));
+    }
+
     // ============================================================
-    // A drain the watcher is due bounds the poll
+    // What ends the driver's wait
     // ============================================================
 
-    /// A watcher whose records come within a pace of one another bounds the driver's poll by its
-    /// pace, though nothing else is due: the tick reads it at the bound.
+    /// A watcher whose records come within a pace of one another ends the driver's wait as its pace
+    /// does, though nothing else is due and a record is queued before.
     #[test]
-    fn a_busy_watcher_bounds_the_drivers_poll_by_its_pace() {
+    fn a_busy_watcher_ends_the_drivers_wait_by_its_pace() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = Config::from_str("").expect("empty config parses");
         let mut rig =
             rig_with(PacedMockFsWatcher::default(), config, temp_dir.path().join("specter.toml"));
-        assert_eq!(rig.driver.block_timeout(Instant::now()), None, "nothing is due");
-        for _ in 0..2 {
+        let inject = |rig: &mut TestRig<PacedMockFsWatcher>| {
             let content = FsEvent::Changed(ClassSet::CONTENT);
-            rig.driver.reactor.watcher_mut().0.inject(ResourceId::default(), content);
-            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
+            rig.driver.watcher.lend().0.inject(ResourceId::default(), content);
+        };
+        for _ in 0..2 {
+            inject(&mut rig);
+            wait_and_tick(&mut rig);
         }
-        let timeout = rig.driver.block_timeout(Instant::now());
-        assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
+        let Wake::Due(due) = rig.driver.watcher.waits_for() else {
+            panic!("the second record is within a pace of the first");
+        };
+        inject(&mut rig);
+        wait_and_tick(&mut rig);
+        assert!(Instant::now() >= due, "the third ended the wait before the pace did");
     }
 
-    /// A watch past its fire waits on its run alone, which bounds no poll: the deadline its burst
-    /// held up to the fire is due at nothing past it.
+    /// A watcher that owes an event no queued record announces ends the driver's wait at once, and
+    /// the tick hands the event over.
     #[test]
-    fn a_watch_past_its_fire_bounds_no_poll() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
-        harness.read("w");
-        harness.edit(|disk| disk.create("/w/a"));
-        let fired = harness.conclude("w");
-        assert_eq!(fired.effects.len(), 1, "the watch fires");
-        let fired_at = harness.now();
-        rig.driver.engine = harness.into_engine();
-        rig.driver.forward(fired, now());
-        assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
-    }
-
-    /// A watcher that owes an event no queued record announces is due at once: the driver's poll
-    /// does not wait, and the tick's drain hands the event over.
-    #[test]
-    fn a_watcher_that_owes_an_event_bounds_the_drivers_poll_at_once() {
+    fn a_watcher_that_owes_an_event_ends_the_drivers_wait_at_once() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-        let now = Instant::now();
-        assert_eq!(rig.driver.block_timeout(now), None, "nothing is due");
         let departure = FsEvent::Gone(Departure::Renamed);
-        rig.driver.reactor.watcher_mut().owe(ResourceId::default(), departure);
-        assert_eq!(rig.driver.block_timeout(now), Some(Duration::ZERO));
-        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
-        assert_eq!(rig.driver.block_timeout(Instant::now()), None, "the tick handed it over");
+        rig.driver.watcher.lend().owe(ResourceId::default(), departure);
+        wait_and_tick(&mut rig);
+        assert!(!rig.driver.watcher.lend().owes(), "the tick handed it over");
+    }
+
+    /// A signal caught before the driver waits ends the wait, by its byte in the pipe, and the tick
+    /// takes it: a SIGHUP reloads. One caught during a wait interrupts it besides, which hides
+    /// whether the pipe is waited for.
+    #[test]
+    fn a_signal_caught_before_the_drivers_wait_ends_it() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, "").expect("write the config");
+        let mut rig = rig_for(Config::from_str("").expect("empty config parses"), config_path);
+        raise(Signal::SIGHUP).expect("the rig's handler takes it");
+        wait_and_tick(&mut rig);
+        assert_eq!(rig.driver.loader.reloads().taken, 1, "the tick reloads");
+    }
+
+    /// What the engine is due at ends the driver's wait, though nothing comes: a burst at rest sends
+    /// its closing read.
+    #[test]
+    fn a_deadline_of_the_engines_ends_the_drivers_wait() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let mut rig =
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
+        let request = request("w", "/w");
+        let ms = Duration::from_millis;
+        let settle = SettleSpec { settle: ms(20), max_settle: ms(60_000) };
+        let mut harness = Harness::new(["/w/a"]);
+        harness.attach(WatchRequest {
+            parameters: WatchParameters { settle, ..request.parameters },
+            ..request
+        });
+        harness.read("w");
+        harness.edit(|disk| disk.write("/w/a", 1));
+        rig.driver.engine = harness.into_engine();
+
+        wait_and_tick(&mut rig);
+
+        assert_eq!(rig.driver.prober.take_submitted().len(), 1, "the closing read");
     }
 
     // ============================================================

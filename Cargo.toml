@@ -27,7 +27,7 @@ siphasher   = "1"
 
 # sensor / actuator
 nix       = { version = "0.32", features = ["fs", "process", "resource", "sched", "signal"] }
-mio       = { version = "1", default-features = false, features = ["net", "os-ext", "os-poll"] }
+mio       = { version = "1", default-features = false, features = ["os-ext", "os-poll"] }
 libc      = "0.2"
 crossbeam = "0.8"
 

@@ -1,12 +1,11 @@
 //! Driver-actuator channel topology.
 //!
-//! The driver thread owns every kernel-side fd directly via [`crate::driver::Reactor`], so
-//! cross-thread coordination is limited to the two seams where blocking syscalls cannot collapse
-//! onto the reactor: the engine ↔ actuator seam (this module — the actuator thread spawns
-//! subprocesses and waits on `waitpid` synchronously) and the engine ↔ prober seam (see below — the
-//! prober pool's workers block on `lstat` / `readdir` during the directory walk). Each seam pulses
-//! the Reactor's [`crate::driver::WakeHandle`] (the bin's sole [`mio::Waker`]) to lift the reactor
-//! out of `Poll::poll` when a response is ready.
+//! The driver thread owns what it waits for directly, so cross-thread coordination is limited to
+//! the two seams where blocking syscalls cannot collapse onto it: the engine ↔ actuator seam (this
+//! module — the actuator's threads spawn subprocesses and wait on `waitpid`) and the engine ↔ prober
+//! seam (the prober pool's workers block on `lstat` / `readdir` during the directory walk). Each
+//! seam's answers come over a channel that ends the driver's wait
+//! ([`crate::driver::Reactor::channel`]).
 //!
 //! Two channel-bundle types pair through one [`ActuatorIO::pair`] call:
 //!
@@ -18,14 +17,9 @@
 //!   [`specter_actuator::SubprocessActuator::run`] for the lifetime of the call. There is no bin-side
 //!   mirror name: the actuator's own contract is the one struct that crosses the seam.
 //!
-//! `effect_complete_tx` is NOT in either struct — `app::try_run` puts it in a
-//! [`crate::driver::WakingSink`], the actuator's [`specter_actuator::EffectCompletionSender`], which
-//! is passed alongside the [`RunWiring`] into the actuator-thread spawn.
-//!
-//! Prober traffic does NOT live here. The prober's response channel pairs the driver's
-//! [`crate::driver::Reactor`] `prober_response_rx` with a [`crate::driver::WakingSink`] — the pair
-//! is allocated inline in `app::try_run`, where the sender is put in its sink before it crosses any
-//! constructor boundary.
+//! The completions' sink is NOT in either struct: it is the actuator's
+//! [`specter_actuator::EffectCompletionSender`], passed alongside the [`RunWiring`] into the
+//! actuator-thread spawn. Prober traffic does NOT live here.
 //!
 //! # Capacities
 //!
