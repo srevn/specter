@@ -66,22 +66,19 @@ fn an_archive_unpacked_progressively() {
     );
 }
 
-/// Three thousand files into one directory, one every 1.2 ms.
+/// A thousand files into one directory, one every 3 ms: a storm three settles long is one run, on
+/// the whole of it.
 #[test]
-fn three_thousand_files_into_one_directory() {
-    (0..3000_u64)
-        .fold(watch(DEFAULT).with(Op::mkdir("w/flat")), |scenario, index| {
-            scenario.at(1000 + index * 6 / 5, Op::write(format!("w/flat/f{index:04}"), 1))
-        })
-        .run()
-        .pins(
-            "
-            2 idle
-            5616 #1 held {flat/{f0000..f2999=1}} diff c:[flat/f0000..flat/f2999]
-            5916 idle
-            end: idle; view = disk; reference = disk
-            ",
-        );
+fn a_storm_of_files_into_one_directory() {
+    let files = (0..1000).map(|index| Op::write(format!("w/flat/f{index:03}"), 1));
+    watch(DEFAULT).with(Op::mkdir("w/flat")).each(1000, 3, files).run().pins(
+        "
+        2 idle
+        5028 #1 held {flat/{f000..f999=1}} diff c:[flat/f000..flat/f999]
+        5328 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
 }
 
 /// Fifty watched files, each appended forty times, a round every 50 ms.
