@@ -1,7 +1,7 @@
 //! `specter` binary entry point — clap parse + delegate to [`specter_bin::run`].
 //!
-//! All lifecycle logic lives in the library (`src/lib.rs` + sibling modules) so integration tests
-//! can exercise it in-process without shelling out to the binary.
+//! The rest is the library's: an integration test can link no binary, and the oracle takes its
+//! stepped world from there.
 
 use clap::Parser;
 use specter_config::Cli;

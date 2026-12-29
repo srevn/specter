@@ -119,8 +119,7 @@ that long.
 
 - `$$` — a literal `$`. Use `$$$$` to pass `$$` through to a shell that
   wants to expand its PID.
-- `${specter.<unknown>}` and `${env.<INVALID>}` — typo guards fire
-  (fail-loud) only inside the explicit namespaces. `${specter.PATH}`,
-  `${specter.}`, `${env.1FOO}` (digit-first), and unterminated
-  `${specter.path` error during config validation. `${specter}`, with no
-  dot, is no placeholder, and passes through.
+- `${specter.<unknown>}` and `${env.<INVALID>}` — the config is refused
+  for a mistake inside either namespace: `${specter.PATH}`, `${specter.}`,
+  `${env.1FOO}` (digit-first), or an unterminated `${specter.path`.
+  `${specter}`, with no dot, is no placeholder, and passes through.

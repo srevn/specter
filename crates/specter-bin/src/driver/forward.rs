@@ -1,12 +1,6 @@
-//! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`], and where every line is
-//! said, a step's or the driver's own: logged as `tail` prints it after its time and level, and sent
-//! to operator-IPC subscribers.
-//!
-//! [`EngineDriver::step`] steps the engine lent the owned watcher ([`specter_engine::Engine::step`]),
-//! and [`EngineDriver::forward`] ships what the step hands on: `lines` → [`log`], each at its level,
-//! and, where an IPC subscriber stands, a [`WireLine`] each, which
-//! [`crate::driver::Hub::dispatch_to_subscribers`] sends; `probe_ops` → `prober.submit` / `cancel`;
-//! `effects` → `actuator_io.effects`, the config file's own watch's to the driver's reload.
+//! What a step hands on ([`StepOutput`]), and where each thing goes: its lines into the log and the
+//! queues of the clients subscribed, its reads to the prober, and its Effects to the actuator, but
+//! for the config file's own watch's: a reload, which the driver performs.
 
 use super::EngineDriver;
 use crate::ipc::render::diagnostic::message;
@@ -18,36 +12,26 @@ use specter_sensor::{FsWatcher, Prober};
 use std::time::SystemTime;
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Step `input` at `now`, lent the watcher the driver thread owns — no channel between them
-    /// ([`specter_engine::Engine::step`]) — and hand on what the step hands back ([`Self::forward`]).
+    /// Step the engine through `input` at `now`, lent the watcher ([`specter_engine::Engine::step`]),
+    /// and send on what the step hands on ([`Self::forward`]).
     pub(super) fn step(&mut self, input: Input, now: Moment) {
         let out = self.engine.step(input, now, self.watcher.lend());
         self.forward(out, now);
     }
 
-    /// Push a [`StepOutput`] to its downstream consumers: its lines, then its reads, then its runs.
+    /// Send on what a step hands on: its lines, then its reads, then its Effects, which are one
+    /// fire's.
     ///
-    /// **The step's lines are said first**, whatever its sends then meet: a line the prober or the
-    /// actuator says, on its own thread, of a read or a run the step sent follows them, and so do
-    /// the lines of the daemon's own run, said here.
-    ///
-    /// **Probe ops dispatch directly.** [`StepOutput::probe_ops`] is an owner-keyed map (at most
-    /// one op per owner by construction), the producer-side image of the prober's own `expected`
-    /// map. So the prober's non-commuting `submit` / `cancel` never see a superseded same-owner pair:
-    /// the shape collapses it before the wire. Probe *correctness* is the engine's — a stale or
-    /// superseded response folds to `StaleProbeResponse` at its response gate, never this drain's.
-    ///
-    /// **Every Effect reaches the actuator, in the step's order, until a send fails**, but the config
-    /// file's own watch's ([`CONFIG_WATCH`]): the driver performs that run itself, a reload at `now`,
-    /// and steps its completion before the next Effect is met. So an edit's reload goes ahead of
-    /// what its tick steps behind the answer, where one that is asked for goes last ([`Input`]).
-    /// The watch's baseline moves at its own runs alone, so an edit a SIGHUP or `specter reload`
-    /// took inside its settle is reloaded once more by the run, which moves no watch. The channel
-    /// has no bound ([`crate::actuator::ActuatorIO`]), so a send never blocks and never drops: it
-    /// fails only once the actuator's run is over.
+    /// A fire of the config file's own watch ([`CONFIG_WATCH`]) is the driver's to run: a reload at
+    /// `now`. So an edit's reload goes ahead of what its tick steps behind the answer, where one
+    /// that is asked for goes last ([`Input`]). The watch's baseline moves at its own runs alone,
+    /// so an edit a SIGHUP or `specter reload` took inside its settle is reloaded once more by the
+    /// run, which moves no watch.
     pub(super) fn forward(&mut self, out: StepOutput, now: Moment) {
         let StepOutput { probe_ops, effects, lines } = out;
 
+        // First: a line said of what the step sends, by the prober or the actuator on a thread of
+        // its own or by the reload below, comes behind the step's.
         self.forward_lines(&lines, now.wall);
 
         for op in probe_ops.into_values() {
@@ -59,45 +43,29 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
 
         for effect in effects {
             if &*effect.watch_name == CONFIG_WATCH {
-                // The config file settled on a change. A refusal keeps the watch's baseline, so the
-                // next change heard of the file reads it again.
+                // A refusal fails the run, which keeps the watch's baseline: the next change heard
+                // of the file reads it again.
                 let outcome = match self.reload(ReloadTrigger::Auto, now) {
                     Ok(()) => EffectOutcome::Ok,
                     Err(_) => EffectOutcome::Failed(Termination::Internal),
                 };
-                // Completed in the forward that met it: no drain is stepped while the run is awaited,
-                // so no event is taken as the run's own. What the reload's own asks find of the file
-                // is, for it may attach another watch there.
+                // Completed here, before another drain is stepped: an event told while the run is
+                // awaited is taken as its own. So is what the reload's own asks find of the file,
+                // for it may attach another watch there.
                 self.step(Input::EffectComplete(EffectCompletion::new(&effect, outcome)), now);
             } else if self.actuator_io.effects.send(effect).is_err() {
                 // Each later send fails too: the actuator's run is over. Its sink drops next, closing
-                // the completions' channel, and the loop ends once a tick reads that. The daemon's
-                // own run goes unperformed with them: a reload taken now would attach watches no
-                // one runs.
+                // the completions' channel, and the loop ends once a tick reads that.
                 break;
             }
         }
     }
 
-    /// Say `lines`, a step's or a reload's ([`Self::reload`]): log each as `tail` prints it after
-    /// its time and level, and send it to live IPC subscribers through
-    /// [`crate::driver::Hub::dispatch_to_subscribers`].
+    /// Say `lines`, a step's or a reload's ([`Self::reload`]): each in the log, and queued for each
+    /// client whose subscription takes it ([`super::Hub::dispatch_to_subscribers`]).
     ///
-    /// **Nothing is built for the log.** The log formats a line only where it takes its level; the
-    /// stream lends each to one [`WireLine`], serialized once for the subscribers that take it.
-    ///
-    /// **One time a step, or a reload**: `at`, by which what the step's runs leave and what the
-    /// reload came to is kept, so `tail`, `list`, `show` and `status` tell each by one time. It is
-    /// rendered once: every line carries a clone of one `Arc<str>`, whatever each subscriber's
-    /// delivery cadence.
-    ///
-    /// **Empty-slice short-circuit.** Most ticks say no line; the early return keeps the conn-map
-    /// walk and the time's rendering off the common path.
-    ///
-    /// **Subscriber-empty short-circuit.** When no operator is subscribed
-    /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), no time is rendered, and no
-    /// [`WireLine`] is built nor dispatched. For a `StepOutput` carrying N lines on a quiet daemon
-    /// this collapses to N tracing emits plus one conn-map walk, rather than N walks of the dispatch.
+    /// `at` is their one time. What the step's runs leave, and what the reload came to, is kept by
+    /// it too, so `tail`, `list`, `show` and `status` tell of each by one time.
     pub(super) fn forward_lines(&mut self, lines: &[Line], at: SystemTime) {
         if lines.is_empty() {
             return;

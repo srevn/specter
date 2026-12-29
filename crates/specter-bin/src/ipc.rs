@@ -1,35 +1,10 @@
-//! Operator IPC vocabulary — request/response shapes, the diagnostic stream's line, socket lifecycle,
-//! client verbs, human rendering.
+//! The socket between an operator and the daemon: where it is, and the daemon's bind of it
+//! ([`resolve`], [`socket`]); the requests, the answers and the lines that cross it ([`protocol`],
+//! [`wire`], [`framing`]); the verbs, which ask over it ([`client`]); and what they print, a line
+//! in the words the daemon's log has for it too ([`render`]).
 //!
-//! True leaf: nothing here imports [`crate::driver`]. The wire surface lives here so an external
-//! CLI (today's in-bin client, a hypothetical out-of-process tool tomorrow) could reuse the same
-//! vocabulary without dragging in the daemon's runtime.
-//!
-//! Daemon-side IPC code — the kernel-fd owner ([`crate::driver::Hub`]), each client's connection,
-//! verb dispatch, and engine-state projection — lives under `crate::driver::ipc`. Direction is
-//! one-way: `driver::ipc` consumes this module, never the reverse.
-//!
-//! # Submodules
-//!
-//! - [`protocol`] — the request (`WireRequest`) and every answer (`ResponsePayload`), with each type
-//!   an answer holds that no line does.
-//! - [`wire`] — `WireLine` (a line of the diagnostic stream: its time, its level, and the
-//!   `specter_core::Line` it says or the stream's own marker) and `WireTime`, which a line and an
-//!   answer both carry.
-//! - [`framing`] — `encode_line`, which writes a line of the socket, and `parse_strict`, which reads
-//!   a request or an answer and refuses a key it does not know.
-//! - [`resolve`] — where the daemon's socket is: one policy, which the daemon binds by and a client
-//!   dials by.
-//! - [`socket`] — the daemon's socket: bound over what nobody answers at, or refused in a sentence,
-//!   and its file unlinked as it drops.
-//! - [`client`] — operator-facing client verbs.
-//! - [`render`] — human-readable rendering for `-o human` output.
-//!
-//! # Visibility
-//!
-//! Every export is `pub(crate)`. Nothing here is `pub` — operator clients ship inside the same
-//! binary, so the wire surface is an implementation detail of the bin, not a published library
-//! interface.
+//! The driver serves its clients ([`crate::driver`]), and uses this module; nothing here uses the
+//! driver.
 
 pub(crate) mod client;
 pub(crate) mod framing;

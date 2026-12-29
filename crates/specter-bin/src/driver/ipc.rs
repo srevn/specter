@@ -1,25 +1,6 @@
-//! Daemon-side operator-IPC concern — transport, each client's connection, verb dispatch, and
-//! engine-state projection.
-//!
-//! Three siblings own the runtime split; one sub-tree holds the pure projections:
-//!
-//! - [`hub`] — the socket and the live connections, and the fan-out that ships lines to live
-//!   subscribers.
-//! - [`conns`] — one client's connection: what it has sent, what is queued for it, what it waits for.
-//! - [`dispatch`] — serves the clients for a tick: the next request of each parsed and answered.
-//! - [`project`] — pure free-function projections of [`specter_engine::Engine`] and
-//!   [`crate::loader::Loader`] into the wire response carriers (`StatusResponse`, `ListResponse`,
-//!   `ShowResponse`). No I/O, no engine mutation; called from [`dispatch`].
-//!
-//! Lives at `crate::driver::ipc` (next to `reactor`, `tick`, `forward`) because every concern here
-//! holds or reaches what the driver owns. The wire vocabulary itself (`framing`, `protocol`, `wire`,
-//! `socket`) is a true leaf under [`crate::ipc`]; the direction is one-way (`driver::ipc` consumes
-//! `crate::ipc`, never the reverse).
-//!
-//! # Visibility
-//!
-//! `pub(super)` for the submodules. [`hub::Hub`] is re-exported from [`super`] (`crate::driver`) so
-//! `app.rs` can name the type without threading the full path.
+//! The daemon's end of the socket ([`crate::ipc`]): the clients it serves and what each connection
+//! holds ([`hub`], [`conns`]), what each asks and is answered ([`dispatch`]), and what an answer
+//! tells of the engine and the loader ([`project`]).
 
 pub(super) mod conns;
 pub(super) mod dispatch;

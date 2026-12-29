@@ -56,8 +56,8 @@ error code) rather than silently ignored. The `specter` client's own verbs
 are the reference consumer.
 
 A connection may ask more than once. Its requests are done and answered in
-turn, each once the response before it is written, so read what you ask
-for: a client that does not read waits, and keeps its place, one of eight,
+turn, each once the response before it is written, so a client reads what
+it asks for: one that does not waits, and keeps its place, one of eight,
 until it reads or closes. It may send 256 KiB of requests ahead of what it
 reads, and its own write blocks past that. One that closes before it has
 read may leave every request behind its first undone. A client that has
@@ -392,7 +392,7 @@ line stands where they are missing
 (`{"at":"...","level":"warn","diag":"_missed","count":N}`), its time the
 first lost line's. It counts lines this reader asked for, and `tail` prints
 it under any `--filter`. The lines at `trace` come as fast as a tree
-changes under its watch's command, so name the tags you act on.
+changes under its watch's command, so name the tags the reader acts on.
 
 Exit codes:
 - `0` — graceful EOF (daemon shutdown or downstream pipe closed)
@@ -571,8 +571,8 @@ wire it is answered:
 | `already_subscribed` | A connection that had subscribed asked to subscribe again.      |
 | `shutting_down`      | `disable`, `enable`, `absorb` or `reload` once the daemon has begun to stop. |
 
-The other verbs go on answering while the daemon stops, so you can follow
-its exit.
+The other verbs go on answering while the daemon stops, so its exit can be
+followed.
 
 ## Subscribe semantics
 
@@ -592,6 +592,5 @@ tags receives the lines under those tags alone; with none, every tag.
 across an edit that replaces the watch, a `disable` and an `enable`, and a
 match gone and made again.
 
-No line is lost to the subscribe itself: the subscription is in place
-before its answer is written, so every line after the answer reaches it,
-in order.
+No line is lost to the subscribe itself: every line after its answer
+reaches the subscription, in order.

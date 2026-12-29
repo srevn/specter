@@ -5,10 +5,6 @@
 //!
 //! Pure functions: each carrier owns what it holds, written to a client after the borrow ends. No
 //! I/O, no `Arc<Mutex>`, no engine mutation.
-//!
-//! Lives on the daemon side ([`crate::driver::ipc::project`]) because the source data
-//! ([`specter_engine::Engine`] and [`crate::loader::Loader`]) is driver-owned: the wire-side
-//! vocabulary at [`crate::ipc`] stays a true leaf with no `crate::driver` import.
 
 mod list;
 mod show;

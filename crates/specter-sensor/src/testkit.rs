@@ -219,8 +219,8 @@ impl Watcher for MockFsWatcher {
 }
 
 impl FsWatcher for MockFsWatcher {
-    /// Read at every record: a reactor steps each injection as it comes ([`PacedMockFsWatcher`] paces
-    /// one).
+    /// Read at every record: the driver steps each injection as it comes ([`PacedMockFsWatcher`]
+    /// paces one).
     const PACE: Duration = Duration::ZERO;
 
     fn owes(&self) -> bool {

@@ -81,13 +81,13 @@ directory it is in. Some things move a path and wake no watch:
   sits in it.
 
 The watch goes on reading `idle`, `pending` or `parked` until a change it
-still hears has it look at its path, or until you ask: `specter reload`, or
-a SIGHUP, looks at every watched path again, and a watch runs on what
-changed there, by its own command too. The reload an edit of the config
-file brings does not look. One that reads `idle` or `pending` looks as well
-where another watch finds that path, or a directory on the way, gone from
-its own tree. Where a path is on a volume mounted at boot, start specter
-after it (systemd: `RequiresMountsFor=`).
+still hears has it look at its path, or until it is told to: `specter
+reload`, or a SIGHUP, looks at every watched path again, and a watch runs
+on what changed there, by its own command too. The reload an edit of the
+config file brings does not look. One that reads `idle` or `pending` looks
+as well where another watch finds that path, or a directory on the way,
+gone from its own tree. Where a path is on a volume mounted at boot, start
+specter after it (systemd: `RequiresMountsFor=`).
 
 **A share whose server is gone** holds the daemon once it has to look at a
 path there, as it does at its start and at each reload. It waits for as
@@ -470,8 +470,8 @@ Specter runs, so its exit status is the action's.
 ## Hot reload
 
 Each of three triggers reads the file again and applies what changed. The
-first two, which you ask for, also look at every watched path again, for
-[what only a reload finds](#path).
+first two, which an operator asks for, also look at every watched path
+again, for [what only a reload finds](#path).
 
 | Trigger                   | How                                                     |
 |---------------------------|---------------------------------------------------------|
