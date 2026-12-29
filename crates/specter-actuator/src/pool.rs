@@ -4,12 +4,12 @@
 //!
 //! ```text
 //! bin --(effects, unbounded)--> Controller
-//! Controller --(EffectCompleteSender)--> Engine
+//! Controller --(EffectCompletionSender)--> Engine
 //! Controller <--(reap_rx, bounded(N))-- WaitThread × N
 //! bin --(shutdown, bounded(1) broadcast)--> Controller
 //! ```
 //!
-//! The engine-bound completion edge is a trait ([`crate::EffectCompleteSender`]), which the bin
+//! The engine-bound completion edge is a trait ([`crate::EffectCompletionSender`]), which the bin
 //! implements, rather than a concrete channel; the pool builds each [`crate::EffectCompletion`] from
 //! its Effect when the Effect's plan ends.
 //!
@@ -17,7 +17,7 @@
 //! reaps.
 
 mod state;
-use crate::EffectCompleteSender;
+use crate::EffectCompletionSender;
 use crate::env::EnvSnapshot;
 use crate::lifecycle::STOP_GRACE;
 use crate::os::OsSpawner;
@@ -127,7 +127,7 @@ impl SubprocessActuator {
     }
 
     /// Block until shutdown. Drains [`Effect`]s off `wiring.effects_rx` into the pool, reaps wait
-    /// threads, propagates [`crate::EffectCompletion`] envelopes through `engine_in`. Returns when
+    /// threads, propagates [`crate::EffectCompletion`] envelopes through `sink`. Returns when
     /// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` signals; performs the SIGTERM → 5s
     /// grace → SIGKILL sequence on the way out. If `wiring.hard_shutdown_rx` fires (operator pressed
     /// Ctrl-C twice within `HARD_EXIT_WINDOW`), there is no grace, or no more of it: the SIGTERM
@@ -140,21 +140,21 @@ impl SubprocessActuator {
     /// sender-drop that follows thread exit) before `process::exit(130)`, so the parent never aborts
     /// mid-fanout and leaves orphans on PID 1.
     ///
-    /// `engine_in` is borrowed for the call; its owner keeps it past the call's end. Only the
-    /// controller calls `engine_in.send(...)`, so a single-threaded `&dyn` is sufficient.
-    pub fn run(&self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender) {
-        self.run_with(wiring, engine_in, &OsSpawner { open_file_limit: self.open_file_limit });
+    /// `sink` is borrowed for the call; its owner keeps it past the call's end. Only the controller
+    /// calls `sink.send(...)`, so a single-threaded `&dyn` is sufficient.
+    pub fn run(&self, wiring: RunWiring, sink: &dyn EffectCompletionSender) {
+        self.run_with(wiring, sink, &OsSpawner { open_file_limit: self.open_file_limit });
     }
 
     /// [`Self::run`] over `spawner` — the entry the pool's tests reach with their mock.
     pub(crate) fn run_with(
-        &self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender, spawner: &dyn Spawner,
+        &self, wiring: RunWiring, sink: &dyn EffectCompletionSender, spawner: &dyn Spawner,
     ) {
         let RunWiring { effects_rx, shutdown_rx, hard_shutdown_rx, hard_shutdown_done_tx } = wiring;
         let (reap_tx, reap_rx) = reap_channel(self.concurrency);
         // Declared after `reap_rx`, so it drops first: a panic unwinding `run` signals the jobs still
         // running while their wait threads' reports can still be sent.
-        let mut state = ActuatorState::new(self, spawner, engine_in, reap_tx);
+        let mut state = ActuatorState::new(self, spawner, sink, reap_tx);
         let grace = loop {
             crossbeam::select! {
                 recv(effects_rx) -> message => match message {
@@ -277,7 +277,7 @@ mod tests {
         shutdown_tx: Sender<()>,
         hard_shutdown_tx: Sender<()>,
         hard_shutdown_done_rx: Receiver<()>,
-        engine_in: Receiver<EffectCompletion>,
+        completions: Receiver<EffectCompletion>,
         spawner: Arc<MockSpawner>,
         join: Option<thread::JoinHandle<()>>,
     }
@@ -296,13 +296,13 @@ mod tests {
         /// the controller at each until the test takes it.
         fn with_engine(
             actuator: SubprocessActuator,
-            (engine_tx, engine_rx): (Sender<EffectCompletion>, Receiver<EffectCompletion>),
+            (tx, completions): (Sender<EffectCompletion>, Receiver<EffectCompletion>),
         ) -> Self {
             let (effects_tx, effects_rx) = unbounded::<Effect>();
             let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
-            let engine_in = EngineIn(engine_tx);
+            let sink = EngineIn(tx);
             let spawner = Arc::new(MockSpawner::new());
             let spawner_clone = Arc::clone(&spawner);
             let join = thread::Builder::new()
@@ -314,7 +314,7 @@ mod tests {
                         hard_shutdown_rx,
                         hard_shutdown_done_tx,
                     };
-                    actuator.run_with(wiring, &engine_in, spawner_clone.as_ref());
+                    actuator.run_with(wiring, &sink, spawner_clone.as_ref());
                 })
                 .expect("spawn controller");
             Self {
@@ -322,7 +322,7 @@ mod tests {
                 shutdown_tx,
                 hard_shutdown_tx,
                 hard_shutdown_done_rx,
-                engine_in: engine_rx,
+                completions,
                 spawner,
                 join: Some(join),
             }
@@ -373,7 +373,7 @@ mod tests {
             let deadline = Instant::now() + duration;
             let mut received = Vec::new();
             while received.len() < count {
-                match self.engine_in.recv_deadline(deadline) {
+                match self.completions.recv_deadline(deadline) {
                     Ok(completion) => received.push(completion),
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                         panic!("expected {count} EffectCompletes; saw {}", received.len())
@@ -639,7 +639,7 @@ mod tests {
 
         // Only the running effect's EffectComplete should arrive — pending is silently dropped on
         // shutdown.
-        assert_eq!(harness.engine_in.try_iter().count(), 1, "only running's reap was emitted");
+        assert_eq!(harness.completions.try_iter().count(), 1, "only running's reap was emitted");
         // Total spawns: 1 (pending was never spawned).
         assert_eq!(harness.spawner.spawns().len(), 1);
     }
@@ -762,7 +762,7 @@ mod tests {
         assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
         // Verify no extra EffectCompletes are queued.
         thread::sleep(Duration::from_millis(50));
-        assert!(harness.engine_in.try_recv().is_err(), "no extra EffectComplete after terminal");
+        assert!(harness.completions.try_recv().is_err(), "no extra EffectComplete after terminal");
         harness.shutdown();
     }
 
@@ -874,7 +874,7 @@ mod tests {
         harness.join.take().unwrap().join().expect("controller join");
         waiter.join().unwrap();
 
-        let received: Vec<_> = harness.engine_in.try_iter().collect();
+        let received: Vec<_> = harness.completions.try_iter().collect();
         assert_eq!(received.len(), 1, "exactly one EffectComplete from drained step 0");
         assert_eq!(received[0].outcome, EffectOutcome::Failed(Termination::Stopped));
         assert_eq!(harness.spawner.spawns().len(), 1, "no later step spawns");

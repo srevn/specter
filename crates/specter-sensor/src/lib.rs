@@ -15,7 +15,7 @@ use std::time::Duration;
 
 // Re-exported alongside the traits so a caller names what a watch and a read meet (`WatchFailure`,
 // `ProbeFailure`) via one crate path. The `pub use` doubles as the in-module import the definitions
-// below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries, and
+// below need. `ProbeResponse` is the payload [`ProbeResponseSender::send`] carries, and
 // `WatcherEvent` what [`FsWatcher::drain_ready`] fills — re-exported so implementors don't have to
 // reach across the `specter_core` crate boundary to name the type. [`SendError`] is the
 // workspace-shared sender error — re-exported so `sensor::SendError` is a stable path for callers.
@@ -169,7 +169,7 @@ pub trait FsWatcher: Watcher + AsFd {
 
 /// Multi-threaded probe worker pool.
 ///
-/// `submit` is fire-and-forget; the response goes to the prober's [`ProberResponseSender`]. `cancel`
+/// `submit` is fire-and-forget; the response goes to the prober's [`ProbeResponseSender`]. `cancel`
 /// is best-effort: queued probes whose `(owner, correlation)` pair no longer matches the prober's
 /// per-owner expectation are skipped silently at worker-recv time. In-flight probes complete; the
 /// engine discards their responses via stale-correlation discipline.
@@ -178,8 +178,7 @@ pub trait FsWatcher: Watcher + AsFd {
 /// same owner do not commute (reordering loses the cancel and runs the stale correlation).
 pub trait Prober {
     /// Queue a probe request. Returns immediately. The work item runs on a worker thread; the
-    /// resulting [`ProbeResponse`] ships to the [`ProberResponseSender`] wired in at constructor
-    /// time.
+    /// resulting [`ProbeResponse`] ships to the [`ProbeResponseSender`] wired in at constructor time.
     fn submit(&mut self, request: ProbeRequest);
 
     /// Best-effort cancel of any *queued* probe for `owner`. In-flight probes are not interrupted;
@@ -207,7 +206,7 @@ pub trait Prober {
 /// and the calling worker should exit its loop. The trait does not carry the rejected payload back
 /// on error — workers do not retry, the bin owns shutdown-cause logging at the appropriate severity,
 /// and dropping the response on the floor is the documented contract once the receiver disappears.
-pub trait ProberResponseSender: Send + Sync + 'static {
+pub trait ProbeResponseSender: Send + Sync + 'static {
     /// Deliver one probe response. Returns `Ok(())` on enqueue; `Err(SendError)` if the consumer is
     /// gone — at which point the caller (a worker) exits its loop.
     fn send(&self, response: ProbeResponse) -> Result<(), SendError>;

@@ -3,9 +3,9 @@
 
 use crossbeam::channel::Sender;
 use mio::{Registry, Token, Waker};
-use specter_actuator::EffectCompleteSender;
+use specter_actuator::EffectCompletionSender;
 use specter_core::{EffectCompletion, ProbeResponse, SendError};
-use specter_sensor::ProberResponseSender;
+use specter_sensor::ProbeResponseSender;
 use std::io;
 use std::sync::Arc;
 
@@ -83,13 +83,13 @@ impl Drop for WakeGuard {
     }
 }
 
-impl ProberResponseSender for WakingSink<ProbeResponse> {
+impl ProbeResponseSender for WakingSink<ProbeResponse> {
     fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
         Self::send(self, response)
     }
 }
 
-impl EffectCompleteSender for WakingSink<EffectCompletion> {
+impl EffectCompletionSender for WakingSink<EffectCompletion> {
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
         Self::send(self, completion)
     }
@@ -100,12 +100,12 @@ mod tests {
     use super::{WakeHandle, WakingSink};
     use crossbeam::channel::{TryRecvError, unbounded};
     use mio::{Events, Poll, Token};
-    use specter_actuator::EffectCompleteSender;
+    use specter_actuator::EffectCompletionSender;
     use specter_core::{
         CorrelationId, EffectCompletion, EffectOutcome, ProbeCorrelation, ProbeOutcome,
         ProbeResponse, WatchId,
     };
-    use specter_sensor::ProberResponseSender;
+    use specter_sensor::ProbeResponseSender;
     use std::time::{Duration, Instant};
 
     /// What either actor sends through its trait lands on its sink's channel, and the send pulses
@@ -122,7 +122,7 @@ mod tests {
         let effect_sink = WakingSink::new(completion_tx, wake);
 
         // Through each trait: on the concrete type, `send` is the sink's own.
-        let prober: &dyn ProberResponseSender = &prober_sink;
+        let prober: &dyn ProbeResponseSender = &prober_sink;
         prober
             .send(ProbeResponse {
                 owner: WatchId::default(),
@@ -130,7 +130,7 @@ mod tests {
                 outcome: ProbeOutcome::Vanished,
             })
             .expect("send a response");
-        let actuator: &dyn EffectCompleteSender = &effect_sink;
+        let actuator: &dyn EffectCompletionSender = &effect_sink;
         actuator
             .send(EffectCompletion {
                 watch: WatchId::default(),

@@ -19,7 +19,7 @@
 //!   mirror name: the actuator's own contract is the one struct that crosses the seam.
 //!
 //! `effect_complete_tx` is NOT in either struct — `app::try_run` puts it in a
-//! [`crate::driver::WakingSink`], the actuator's [`specter_actuator::EffectCompleteSender`], which
+//! [`crate::driver::WakingSink`], the actuator's [`specter_actuator::EffectCompletionSender`], which
 //! is passed alongside the [`RunWiring`] into the actuator-thread spawn.
 //!
 //! Prober traffic does NOT live here. The prober's response channel pairs the driver's

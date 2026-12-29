@@ -306,8 +306,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
 /// the open-file limit its commands start with, runs the controller blocking until either
 /// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` fires.
 ///
-/// `engine_in` is the actuator's sink, which the thread owns: its drop as the thread ends, cleanly
-/// or by a panic's unwind, closes the completions' channel and wakes the driver.
+/// The thread owns `sink`: its drop as the thread ends, cleanly or by a panic's unwind, closes the
+/// completions' channel and wakes the driver.
 ///
 /// `wiring.hard_shutdown_done_tx` is the back-channel the actuator pulses after phase 3 SIGKILL
 /// fanout; the driver's hard-exit path (running inside the reactor thread) waits on its paired
@@ -317,7 +317,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
 /// init failure in [`try_run`] does.
 fn spawn_actuator_thread(
     concurrency: NonZeroUsize, open_file_limit: Option<usize>, wiring: RunWiring,
-    engine_in: WakingSink<EffectCompletion>,
+    sink: WakingSink<EffectCompletion>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("act-pool".into()).spawn(move || {
         let actuator = SubprocessActuator::new(concurrency, open_file_limit);
@@ -326,7 +326,7 @@ fn spawn_actuator_thread(
         // intact. The caller's `actuator_handle.join()` becomes the load-bearing observation point
         // — its `Err(payload)` arm extracts the panic message for operator logs (see `run`'s
         // teardown).
-        actuator.run(wiring, &engine_in);
+        actuator.run(wiring, &sink);
     })
 }
 

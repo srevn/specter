@@ -2,7 +2,7 @@
 //!
 //! # Lifecycle
 //!
-//! 1. [`WorkerProber::new(out, concurrency)`](WorkerProber::new) spawns `concurrency.get()` threads
+//! 1. [`WorkerProber::new(sink, concurrency)`](WorkerProber::new) spawns `concurrency.get()` threads
 //!    named `sp-prober-{i}`. The prefix is abbreviated (not the full `specter-prober-`) so the name
 //!    fits Linux's `TASK_COMM_LEN` (15 visible bytes + null) at every legal `--probe-concurrency`
 //!    value — preserving the index in `/proc/<pid>/task/<tid>/comm`. Each worker holds clones of
@@ -45,11 +45,11 @@
 //!   surviving worker continues dispatching probes against it.
 //!
 //! There is no outer `catch_unwind` around the worker loop body: with the two primitives above, the
-//! only remaining panic surface is `out.send` (which returns `SendError`, never panics) and the
+//! only remaining panic surface is `sink.send` (which returns `SendError`, never panics) and the
 //! channel-disconnect path (the clean-shutdown signal).
 
 use crate::prober::walk::{probe_anchor_file, probe_subtree};
-use crate::{Prober, ProberResponseSender};
+use crate::{ProbeResponseSender, Prober};
 use crossbeam::channel::{Receiver, SendError, Sender};
 use specter_core::{
     ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, WatchId,
@@ -126,21 +126,21 @@ pub struct WorkerProber {
 const PROBER_WORKER_STACK: usize = 32 << 20;
 
 impl WorkerProber {
-    /// Spawn the worker pool: `concurrency` workers, which share `out` to send their answers.
+    /// Spawn the worker pool: `concurrency` workers, which share `sink` to send their answers.
     ///
     /// # Errors
     ///
     /// A worker that cannot be spawned (typically `EAGAIN` from the process-wide thread limit). Those
     /// spawned before it end with the queue, which closes here.
-    pub fn new(out: impl ProberResponseSender, concurrency: NonZeroUsize) -> io::Result<Self> {
+    pub fn new(sink: impl ProbeResponseSender, concurrency: NonZeroUsize) -> io::Result<Self> {
         let (queue_tx, queue_rx) = crossbeam::channel::unbounded();
-        let (out, expected) = (Arc::new(out), ExpectedMap::default());
+        let (sink, expected) = (Arc::new(sink), ExpectedMap::default());
         for index in 0..concurrency.get() {
-            let (rx, out, expected) = (queue_rx.clone(), Arc::clone(&out), Arc::clone(&expected));
+            let (rx, sink, expected) = (queue_rx.clone(), Arc::clone(&sink), Arc::clone(&expected));
             thread::Builder::new()
                 .name(format!("sp-prober-{index}"))
                 .stack_size(PROBER_WORKER_STACK)
-                .spawn(move || run_worker(&rx, &*out, &expected, run_probe))?;
+                .spawn(move || run_worker(&rx, &*sink, &expected, run_probe))?;
         }
         Ok(Self { queue_tx, expected })
     }
@@ -185,7 +185,7 @@ fn run_probe(request: &ProbeRequest) -> ProbeOutcome {
 /// `catch_unwind(AssertUnwindSafe(...))`, so a test-injected panic is recovered exactly as a
 /// production panic would be.
 fn run_worker<F>(
-    rx: &Receiver<ProbeRequest>, out: &dyn ProberResponseSender, expected: &ExpectedMap, probe: F,
+    rx: &Receiver<ProbeRequest>, sink: &dyn ProbeResponseSender, expected: &ExpectedMap, probe: F,
 ) where
     F: Fn(&ProbeRequest) -> ProbeOutcome,
 {
@@ -222,7 +222,7 @@ fn run_worker<F>(
         }
 
         let response = ProbeResponse { owner, correlation, outcome };
-        if out.send(response).is_err() {
+        if sink.send(response).is_err() {
             tracing::debug!("prober response sink disconnected; worker exiting");
             return;
         }
@@ -430,7 +430,7 @@ mod tests {
 
     // ---------------------------------------------------------------- run_worker sink disconnect
     //
-    // The `out.send` failure path is a single branch — log at `debug!` and unwind the worker loop.
+    // The `sink.send` failure path is a single branch — log at `debug!` and unwind the worker loop.
     // The bin owns whatever shutdown-cause logging the operator needs (signal, panic, IPC error) at
     // the appropriate severity, on its own thread; the prober's exit is a structural consequence,
     // not a place that decides severity.
@@ -439,16 +439,16 @@ mod tests {
     fn run_worker_exits_cleanly_when_sink_disconnects() {
         let watch = key(1);
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded();
+        let (tx, responses) = unbounded();
         let expected = fresh_expected();
         seed(&expected, watch, 1);
 
         in_tx.send(anchor_file_request(watch, Path::new("/dev/null"), 1)).unwrap();
         drop(in_tx);
         // Close the receiver before the worker tries to ship its response.
-        drop(out_rx);
+        drop(responses);
 
-        let sink = EngineIn(out_tx);
+        let sink = EngineIn(tx);
         run_worker(&in_rx, &sink, &expected, |_| ProbeOutcome::Vanished);
         // Clean return from `run_worker` is the assertion — the worker observed sink disconnect and
         // exited.
@@ -495,13 +495,13 @@ mod tests {
         let path = temp_dir.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
 
-        let (out_tx, out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let (tx, responses) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
         prober.submit(anchor_file_request(watch, &path, 42));
 
         let response =
-            out_rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout");
+            responses.recv_timeout(Duration::from_secs(2)).expect("response within timeout");
         assert_eq!(response.owner, watch);
         assert_eq!(response.correlation, ProbeCorrelation::from(42));
         assert!(matches!(response.outcome, ProbeOutcome::AnchorOk(_)));
@@ -513,8 +513,8 @@ mod tests {
     #[test]
     fn worker_prober_cancel_removes_expectation() {
         let watch = key(1);
-        let (out_tx, _out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let (tx, _responses) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
         // Cancel without submit is a no-op — verify no panic.
         prober.cancel(watch);
@@ -528,8 +528,8 @@ mod tests {
         let path = temp_dir.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
 
-        let (out_tx, out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let (tx, responses) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
@@ -542,7 +542,7 @@ mod tests {
         let mut total = 0;
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < deadline && !got_c2 {
-            if let Ok(response) = out_rx.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(response) = responses.recv_timeout(Duration::from_millis(200)) {
                 total += 1;
                 if response.correlation == ProbeCorrelation::from(2) {
                     got_c2 = true;
@@ -588,8 +588,8 @@ mod tests {
             "fixture must be deep enough to exercise the recursion (got depth {depth})",
         );
 
-        let (out_tx, out_rx) = unbounded();
-        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
+        let (tx, responses) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
         let watch = key(1);
         prober.submit(ProbeRequest {
             owner: watch,
@@ -598,7 +598,7 @@ mod tests {
             read: ProbeRead::Subtree(subtree_walk()),
         });
 
-        let recv_result = out_rx.recv_timeout(Duration::from_secs(20));
+        let recv_result = responses.recv_timeout(Duration::from_secs(20));
         // Tear the deep chain down bottom-up (iteratively) so neither TempDir's drop nor std's
         // recursive remove_dir_all recurses PATH_MAX levels on this modest test-thread stack.
         while path.as_path() != temp_dir.path() {

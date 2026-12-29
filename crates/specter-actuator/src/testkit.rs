@@ -7,7 +7,7 @@
 //! are tested against it without forking real children.
 
 use crate::spawner::{Child, SpawnRefusal, Spawner, StageSpec};
-use crate::{EffectCompleteSender, SendError};
+use crate::{EffectCompletionSender, SendError};
 use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::testkit::{effect, entry_path, exec, key};
 use specter_core::{
@@ -200,7 +200,7 @@ impl Child for MockChild {
 #[derive(Debug)]
 pub struct EngineIn(pub Sender<EffectCompletion>);
 
-impl EffectCompleteSender for EngineIn {
+impl EffectCompletionSender for EngineIn {
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
         self.0.send(completion).map_err(|_| SendError)
     }

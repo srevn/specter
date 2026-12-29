@@ -28,7 +28,7 @@
 //!   the engine counts Effects, not steps.
 
 use super::SubprocessActuator;
-use crate::EffectCompleteSender;
+use crate::EffectCompletionSender;
 use crate::cursor::ActionCursor;
 use crate::lifecycle::{Stage, Step, kill_unwaited};
 use crate::permits::{Permit, Permits};
@@ -127,7 +127,7 @@ struct Slot {
 pub(crate) struct ActuatorState<'a> {
     actuator: &'a SubprocessActuator,
     spawner: &'a dyn Spawner,
-    engine: &'a dyn EffectCompleteSender,
+    sink: &'a dyn EffectCompletionSender,
     reap_tx: Sender<ReapedStep>,
     slots: BTreeMap<WatchId, Slot>,
     /// The watches whose slot runs nothing and has an Effect waiting, in the order their turns came.
@@ -138,12 +138,12 @@ pub(crate) struct ActuatorState<'a> {
 impl<'a> ActuatorState<'a> {
     pub(super) fn new(
         actuator: &'a SubprocessActuator, spawner: &'a dyn Spawner,
-        engine: &'a dyn EffectCompleteSender, reap_tx: Sender<ReapedStep>,
+        sink: &'a dyn EffectCompletionSender, reap_tx: Sender<ReapedStep>,
     ) -> Self {
         Self {
             actuator,
             spawner,
-            engine,
+            sink,
             reap_tx,
             slots: BTreeMap::new(),
             ready_queue: VecDeque::new(),
@@ -244,7 +244,7 @@ impl<'a> ActuatorState<'a> {
             self.ready_queue.push_back(effect.watch);
         }
         // A closed sink means the engine is gone; the controller sees it through its own exits.
-        let _ = self.engine.send(EffectCompletion::new(&effect, outcome));
+        let _ = self.sink.send(EffectCompletion::new(&effect, outcome));
         unanswered.disarm();
         drop(permit);
     }
@@ -437,7 +437,7 @@ mod tests {
         EngineIn, MockSpawner, SignalRecord, actuator, conditional_actions, file_effect,
         per_file_effect,
     };
-    use crate::{EffectCompleteSender, SendError};
+    use crate::{EffectCompletionSender, SendError};
     use crossbeam::channel::{Receiver, bounded, unbounded};
     use specter_core::testkit::{exec, exec_actions, key, non_zero, true_actions};
     use specter_core::{EffectCompletion, EffectOutcome, Termination, WatchId};
@@ -450,7 +450,7 @@ mod tests {
     struct Rig {
         actuator: SubprocessActuator,
         spawner: MockSpawner,
-        engine: EngineIn,
+        sink: EngineIn,
         completions: Receiver<EffectCompletion>,
     }
 
@@ -460,7 +460,7 @@ mod tests {
             Self {
                 actuator: actuator(non_zero(concurrency)),
                 spawner: MockSpawner::new(),
-                engine: EngineIn(tx),
+                sink: EngineIn(tx),
                 completions,
             }
         }
@@ -468,7 +468,7 @@ mod tests {
         /// A state over the rig, and the receiver its wait threads report on.
         fn state(&self) -> (ActuatorState<'_>, Receiver<ReapedStep>) {
             let (reap_tx, reap_rx) = bounded(64);
-            (ActuatorState::new(&self.actuator, &self.spawner, &self.engine, reap_tx), reap_rx)
+            (ActuatorState::new(&self.actuator, &self.spawner, &self.sink, reap_tx), reap_rx)
         }
 
         /// The pid of the process spawned at `index`, counting from 0.
@@ -625,7 +625,7 @@ mod tests {
             dir: PathBuf,
             held_a_file: Mutex<Vec<bool>>,
         }
-        impl EffectCompleteSender for TempDirProbe {
+        impl EffectCompletionSender for TempDirProbe {
             fn send(&self, _: EffectCompletion) -> Result<(), SendError> {
                 let held = std::fs::read_dir(&self.dir).expect("the temp dir").next().is_some();
                 self.held_a_file.lock().unwrap().push(held);

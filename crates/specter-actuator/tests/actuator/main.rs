@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 struct Harness {
     effects_tx: Sender<Effect>,
     shutdown_tx: Sender<()>,
-    engine_in: Receiver<EffectCompletion>,
+    completions: Receiver<EffectCompletion>,
     join: Option<thread::JoinHandle<()>>,
 }
 
@@ -29,8 +29,8 @@ impl Harness {
         // No test stops the actuator hard: its hard stop is `never()`, not a channel whose sender
         // is dropped, which `run` reads as a hard stop. So the pulse that ends one has no reader.
         let (hard_shutdown_done_tx, _) = bounded::<()>(1);
-        let (engine_tx, engine_rx) = unbounded();
-        let engine_in = EngineIn(engine_tx);
+        let (tx, completions) = unbounded();
+        let sink = EngineIn(tx);
         let join = thread::Builder::new()
             .name("test-actuator-controller".into())
             .spawn(move || {
@@ -42,11 +42,11 @@ impl Harness {
                         hard_shutdown_rx: never(),
                         hard_shutdown_done_tx,
                     },
-                    &engine_in,
+                    &sink,
                 );
             })
             .expect("spawn controller");
-        Self { effects_tx, shutdown_tx, engine_in: engine_rx, join: Some(join) }
+        Self { effects_tx, shutdown_tx, completions, join: Some(join) }
     }
 
     fn submit(&self, effect: Effect) {
@@ -64,7 +64,7 @@ impl Harness {
         let deadline = Instant::now() + duration;
         let mut received = Vec::new();
         while received.len() < count {
-            match self.engine_in.recv_deadline(deadline) {
+            match self.completions.recv_deadline(deadline) {
                 Ok(completion) => received.push(completion),
                 Err(RecvTimeoutError::Timeout) => {
                     panic!("expected {count} EffectCompletes; saw {}", received.len())

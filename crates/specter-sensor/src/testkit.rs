@@ -13,7 +13,7 @@
 pub mod kernel;
 
 use crate::{
-    FsWatcher, Prober, ProberResponseSender, SendError, WatchCount, WatchFailure, Watcher,
+    FsWatcher, ProbeResponseSender, Prober, SendError, WatchCount, WatchFailure, Watcher,
     WatcherEvent, uninterrupted,
 };
 use crossbeam::channel::Sender;
@@ -359,7 +359,7 @@ impl Prober for MockProber {
 #[derive(Debug)]
 pub struct EngineIn(pub Sender<ProbeResponse>);
 
-impl ProberResponseSender for EngineIn {
+impl ProbeResponseSender for EngineIn {
     fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
         self.0.send(response).map_err(|_| SendError)
     }

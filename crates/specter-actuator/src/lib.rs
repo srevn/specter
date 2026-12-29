@@ -5,7 +5,7 @@
 //! arrive, the watches taking turns for a global count of permits (default `2 × num_cpus`), spawns
 //! children via `std::process::Command`, writes the file a run's commands read their
 //! [`specter_core::Diff`] from, reaps children in per-process wait threads, and ships effect
-//! completions back to the engine through the [`EffectCompleteSender`] its run is lent
+//! completions back to the engine through the [`EffectCompletionSender`] its run is lent
 //! ([`SubprocessActuator::run`]).
 //!
 //! A non-zero exit, a signal or a failed spawn all surface as
@@ -14,7 +14,7 @@
 //! Process I/O sits behind a seam of the crate's own — a spawner, and each process it hands back as
 //! one handle — so the queue, concurrency and shutdown logic is tested without forking real children,
 //! against the `testkit` Cargo feature's `testkit::MockSpawner`. The engine-facing completion sink
-//! is a trait ([`EffectCompleteSender`]) the bin implements, so the actuator names no transport.
+//! is a trait ([`EffectCompletionSender`]) the bin implements, so the actuator names no transport.
 
 // The actuator spawns, waits on and signals processes on the workspace's three targets. The crate
 // states them here, once: another unix would build it untested, and any other target stop at its
@@ -66,7 +66,7 @@ pub use specter_core::{EffectCompletion, SendError};
 /// `RunWiring::shutdown_rx`, `RunWiring::hard_shutdown_rx`) and break out shortly after. The trait
 /// does not carry the rejected envelope back on error — completions do not retry once the engine is
 /// gone.
-pub trait EffectCompleteSender: Send + Sync + 'static {
+pub trait EffectCompletionSender: Send + Sync + 'static {
     /// Deliver one effect completion. Returns `Ok(())` on enqueue; `Err(SendError)` if the
     /// engine-side consumer is gone.
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError>;
