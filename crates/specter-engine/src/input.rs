@@ -1,5 +1,5 @@
 //! What a step is handed ([`Input`]), and which watches that reaches, in what order: each event of
-//! a drain, an overflow among them, a walk's answer, what falls due, a command's end, an `absorb`
+//! a drain, an overflow among them, a walk's answer, a command's end, what falls due, an `absorb`
 //! and an operator's look, each told to a watch in its turn.
 
 use crate::Engine;
@@ -17,16 +17,47 @@ use std::time::Duration;
 ///
 /// An actor answers by its watch's number, so a late answer is never a later watch's of the name;
 /// an operator asks by the name.
+///
+/// # The order of a tick
+///
+/// What one tick takes is stepped in the order the kinds stand in: what came, then what has fallen
+/// due, then what is asked, whose kinds have no order among themselves. Each of the first four says
+/// why it goes before those below it.
 #[derive(Debug)]
 pub enum Input {
     /// What a drain of the watcher handed over, whole: one observation of the disk, which names a
     /// slot once at most and tells an overflow last.
+    ///
+    /// First, so that what was written before an answer or a completion came is told before it. A
+    /// command's notes are queued by the time its process can be reaped, so its own writes are its
+    /// run's, and so is the unlink of that run's diff file. A write made under a walk opens the
+    /// window the walk's answer meets, and the read an overflow asks for takes the walk's place. No
+    /// order places three things: another program's change between the command's exit and the tick
+    /// that takes its completion, which is taken for the run's; on inotify, a close-after-write
+    /// raised at the last close, by whoever holds the descriptor; and a writer the command left
+    /// behind.
     WatcherEvents(Vec<WatcherEvent>),
+    /// A walk's answer, judged by what stood as the walk read.
+    ///
+    /// - Before a completion: a command that ran then may have written, behind the read, what no
+    ///   watch speaks for. A watch its run holds back is held back still, and reads again once that
+    ///   run is over.
+    /// - Before what is due: its burst's deadline is armed still, though it fell before the tick.
+    ///   An answer that finds its window open rests the burst, and the deadline's own closing read
+    ///   is the last.
     ProbeResponse(ProbeResponse),
-    /// What is due is taken: each burst due at the step's `now` ([`Engine::next_due`]).
-    Due,
     /// One Effect's completion, as the actuator answers it.
+    ///
+    /// - Before what is due: a watch its run held back is due at once.
+    /// - Before what is asked: while a run is awaited, what a reload finds of its tree may be folded
+    ///   as the run's own.
     EffectComplete(EffectCompletion),
+    /// What is due is taken: each burst due by the step's `now` ([`Engine::next_due`]), and nothing
+    /// where none is.
+    ///
+    /// Before what is asked: a look may wait on the disk, and by then each read that fell due has
+    /// left.
+    Due,
     /// The watches the operator wants, whole: the engine brings the watches requests made to them.
     Watches(WatchSet),
     /// Arm the operator `absorb` window on each watch the one named `watch` fires on, its own or, a
@@ -40,10 +71,7 @@ pub enum Input {
     /// consume-on-first (a one-shot cover for a single replication); `Some(d)` ⇒ a window persisting
     /// `d` (a run of them). The engine derives each `(expiry, mode)`, so the wire carries only the
     /// raw duration.
-    ArmAbsorb {
-        watch: WatchName,
-        duration: Option<Duration>,
-    },
+    ArmAbsorb { watch: WatchName, duration: Option<Duration> },
     /// Each watch looks down its path again, as an operator asks, for what no kernel tells of a path:
     /// a directory further up swapped, a volume mounted over it, leave to search one given back.
     LookAgain,
@@ -60,8 +88,8 @@ impl Engine {
         match input {
             Input::WatcherEvents(events) => self.on_watcher_events(events, &mut step),
             Input::ProbeResponse(response) => self.on_probe_response(response, &mut step),
-            Input::Due => self.on_due(&mut step),
             Input::EffectComplete(completion) => self.on_effect_complete(completion, &mut step),
+            Input::Due => self.on_due(&mut step),
             Input::Watches(set) => self.on_watches(&set, &mut step),
             Input::ArmAbsorb { watch, duration } => self.on_arm_absorb(&watch, duration, &mut step),
             Input::LookAgain => self.on_look_again(&mut step),
@@ -124,22 +152,6 @@ impl Engine {
                 watch: None,
                 diagnostic: Diagnostic::StaleProbeResponse { correlation },
             }),
-        }
-    }
-
-    /// Each burst due by the step's instant takes what fell ([`WatchState::on_due`]), in the order
-    /// it fell. Bursts due at one instant go in their watches' order. Each take moves its burst's
-    /// due instant later, or away, and writes no other watch, so the loop ends.
-    fn on_due(&mut self, step: &mut Step) {
-        while let Some(due @ (_, watch)) =
-            self.watches.due().first().copied().filter(|&(at, _)| at <= step.now.instant)
-        {
-            self.lend(watch, step, WatchState::on_due);
-            // In every build: a take that moved nothing would be met here again, without end.
-            assert!(
-                self.watches.due().first().is_none_or(|&next| next > due),
-                "what fell is due still, or what falls next fell sooner (watch = {watch:?})",
-            );
         }
     }
 
@@ -206,6 +218,22 @@ impl Engine {
         }
 
         step.say(Line { watch: None, diagnostic: Diagnostic::SensorOverflow });
+    }
+
+    /// Each burst due by the step's instant takes what fell ([`WatchState::on_due`]), in the order
+    /// it fell. Bursts due at one instant go in their watches' order. Each take moves its burst's
+    /// due instant later, or away, and writes no other watch, so the loop ends.
+    fn on_due(&mut self, step: &mut Step) {
+        while let Some(due @ (_, watch)) =
+            self.watches.due().first().copied().filter(|&(at, _)| at <= step.now.instant)
+        {
+            self.lend(watch, step, WatchState::on_due);
+            // In every build: a take that moved nothing would be met here again, without end.
+            assert!(
+                self.watches.due().first().is_none_or(|&next| next > due),
+                "what fell is due still, or what falls next fell sooner (watch = {watch:?})",
+            );
+        }
     }
 
     /// Dispatch a [`Input::ArmAbsorb`]: each watch the one named `watch` runs on, in the order of

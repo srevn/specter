@@ -472,15 +472,15 @@ fn a_command_that_remakes_its_path_with_the_directory_it_wrote_in() {
     );
 }
 
-/// A second watch on the path, whose closing read is sent in the first's exit instant and answered
-/// before the read after the run: it finds the path made again, and what it asks for tells the first
-/// so. The first's command runs once all the same.
+/// A second watch on the path, whose closing read is sent a millisecond before the first's exit and
+/// answered before the read after the run: it finds the path made again, and what it asks for tells
+/// the first so. The first's command runs once all the same.
 #[test]
 fn a_path_its_command_remakes_found_by_another_watch_inside_the_exits_read() {
     let sub = [Op::mkdir("app/x/w/sub"), Op::write("app/x/w/sub/s", 1)];
     let watched = remaking_its_path(&sub).watch(Watch::at("app/x/w").named("second").settle(1500));
     (1..=3)
-        .fold(watched, |scenario, nth| scenario.command(nth, Command::lasting(1552)))
+        .fold(watched, |scenario, nth| scenario.command(nth, Command::lasting(1553)))
         .run()
         .pins(
             "
@@ -497,10 +497,10 @@ fn a_path_its_command_remakes_found_by_another_watch_inside_the_exits_read() {
 }
 
 /// A second watch of `w` attaches 500 ms into the run, its mask adding `metadata`: a second name
-/// made for `b/g` outside the tree half a second later moves the file's link count, which that class
-/// alone hears, and opens its burst, whose closing read is sent in the first watch's exit instant.
-/// `b/g` is saved a millisecond after the exit, so that read binds the new file while the first
-/// watch's walk is in flight.
+/// made later for `b/g`, outside the tree, moves the file's link count, which that class alone hears,
+/// and opens its burst, whose closing read is sent a millisecond before the first watch's exit. `b/g`
+/// is saved in the exit's instant, after the drain, so the save is told once the run is over, and
+/// that read binds the new file while the first watch's walk is in flight.
 #[test]
 fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
     writing_one_branch()
@@ -510,18 +510,18 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
                 .events(DEFAULT | ClassSet::METADATA)
                 .attached(At::fire(1, 500)),
         )
-        .at(At::fire(1, 1000), Op::link("w/b/g", "g.link"))
-        .at(At::exit(1, 1), Op::write("w/b/g.tmp", 3))
-        .at(At::exit(1, 1), Op::rename("w/b/g.tmp", "w/b/g"))
+        .at(At::fire(1, 999), Op::link("w/b/g", "g.link"))
+        .after_drain(At::fire(1, 2000), Op::write("w/b/g.tmp", 3))
+        .after_drain(At::fire(1, 2000), Op::rename("w/b/g.tmp", "w/b/g"))
         .run()
         .pins(
             "
             2 w idle
             2004 w #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             2506 w2 idle
-            5008 w2 #1 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
+            5007 w2 #1 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
             5010 w #2 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
-            5308 w2 idle
+            5307 w2 idle
             5310 w idle
             end w: idle; view = disk; reference = disk
             end w2: idle; view = disk; reference = disk
@@ -551,10 +551,35 @@ fn a_file_renamed_under_the_run_and_asked_for_at_the_name_it_left() {
             2004 inner #1 held {f=1 trig=1} diff c:[trig]
             3307 inner #2 held {g=2 trig=1} diff d:[f]
             3607 inner idle
-            3610 outer #1 held {a/{g=2 trig=1}} diff r:[a/f>a/g]
-            3910 outer idle
+            3609 outer #1 held {a/{g=2 trig=1}} diff r:[a/f>a/g]
+            3909 outer idle
             end inner: idle; view = disk; reference = disk
             end outer: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A watched file saved by a rename once its command has ended, after the drain of that very instant,
+/// and found by a reload's look in it: the run is over by the look, so the save is no part of it,
+/// and runs.
+#[test]
+fn a_file_saved_by_rename_at_the_exit_and_found_by_a_reload() {
+    Scenario::new()
+        .with(Op::write("f", 1))
+        .watch(Watch::at("f"))
+        .at(1000, Op::append("f", 1))
+        .after_drain(At::fire(1, 300), Op::write("f.new", 5))
+        .after_drain(At::fire(1, 300), Op::rename("f.new", "f"))
+        .look_again(At::fire(1, 300))
+        .run()
+        .pins(
+            "
+            2 idle
+            2002 #1 held file=2 diff m:[.]
+            2302 idle
+            3306 #2 held file=5 diff c:[.] d:[.]
+            3606 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -1024,8 +1049,8 @@ fn an_entry_made_just_after_the_forced_walks_read() {
         "
         2 idle
         5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
-        6307 #2 held {f01..f15=1} diff c:[f15]
-        6607 idle
+        6306 #2 held {f01..f15=1} diff c:[f15]
+        6606 idle
         end: idle; view = disk; reference = disk
         ",
     );

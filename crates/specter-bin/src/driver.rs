@@ -48,7 +48,8 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     signals: SignalPipe,
     watcher: PacedWatcher<W>,
     prober: P,
-    /// The prober's.
+    /// The prober's. It never closes: the workers hold its sink for as long as the driver holds the
+    /// prober.
     answers: WakingSource<ProbeResponse>,
     actuator_io: ActuatorIO,
     /// The actuator's, closed as its thread ends.
@@ -235,7 +236,7 @@ mod tests {
     };
     use crate::ipc::socket::{UnlinkGuard, bind_socket_atomic};
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
-    use crate::testkit::{MockLog, attached, config_from_watches, idle};
+    use crate::testkit::{MockLog, attached, config_from_watches, idle, unawaited};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use nix::sys::signal::{Signal, raise};
@@ -244,15 +245,12 @@ mod tests {
     use specter_config::{Config, LogArgs, LogConfig};
     use specter_core::testkit::{key, line};
     use specter_core::{
-        ClassSet, CorrelationId, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion,
-        EffectOutcome, EffectScope, EntryStat, FsEvent, LookOutcome, LossyPath, ProbeCorrelation,
-        ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ReloadTrigger, ResourceId,
-        SettleSpec, StateLabel, Termination, WatchFailure, WatchId, WatchOutcome, WatchParameters,
-        WatchRequest, WatcherEvent,
+        ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectOutcome,
+        EffectScope, EntryStat, FsEvent, LookOutcome, LossyPath, ProbeRead, ProbeRequest,
+        ProbeResponse, ReloadTrigger, ResourceId, SettleSpec, StateLabel, Termination,
+        WatchFailure, WatchId, WatchOutcome, WatchParameters, WatchRequest, WatcherEvent,
     };
-    use specter_engine::testkit::{
-        DEFAULT_EVENTS, Harness, SETTLE_SPEC, anchor_request, probe_response,
-    };
+    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request, probe_response};
     use specter_engine::{
         Engine, Input, Moment, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount,
     };
@@ -1838,7 +1836,11 @@ actions = [{{ exec = ["{exec}"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let harness = closing(SETTLE_SPEC);
+        let mut harness = Harness::new(["/w/a"]);
+        harness.attach(request("w", "/w"));
+        harness.read("w");
+        harness.edit(|disk| disk.write("/w/a", 1));
+        harness.advance_to_read("w");
         let read = harness.request("w");
         let concludes = probe_response(read, harness.disk().probe(read));
         let [ran, ended] = [8, 16].map(|hours| Moment {
@@ -2306,265 +2308,233 @@ actions = [{{ exec = ["{exec}"] }}]
         }
     }
 
-    // ============================================================
-    // Drain order: the watcher's drain, the walks' answers, what is due, the completions
-    // ============================================================
+    mod tick {
+        //! What a tick reads and steps, and in what order ([`Input`]).
 
-    /// `w` on `/w`, timed by `settle`, the closing read of a write to its one file in flight.
-    fn closing(settle: SettleSpec) -> Harness {
-        let request = request("w", "/w");
-        let mut harness = Harness::new(["/w/a"]);
-        harness.attach(WatchRequest {
-            parameters: WatchParameters { settle, ..request.parameters },
-            ..request
-        });
-        harness.read("w");
-        harness.edit(|disk| disk.write("/w/a", 1));
-        harness.advance_to_read("w");
-        harness
-    }
+        use super::*;
 
-    /// The watcher's drain is stepped before the answers its tick took: a write heard in the tick
-    /// that takes a closing read's answer opens the window that answer finds, and nothing runs. Taken
-    /// first, the answer runs a command on the tree as it was before the write, as it does where
-    /// none is heard.
-    #[test]
-    fn the_tick_steps_a_drain_before_a_walks_answer() {
-        let ms = Duration::from_millis;
-        for (heard, runs) in [(false, 1), (true, 0)] {
+        /// What came is stepped in the order [`Input`]'s kinds stand in, and what is asked is done
+        /// after it, by a signal and then by a client, whatever came first. No watch waits for any
+        /// of it: each is said, and moves nothing, so the log is the order.
+        #[test]
+        fn steps_what_came_and_then_does_what_is_asked() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            std::fs::write(&config_path, "").expect("write the config");
+            let mut rig = rig_for(Config::from_str("").expect("empty config"), config_path);
+            let mut client = ipc_connect(&rig);
+            tick(&mut rig);
+            // In the reverse of the order they are to be stepped in.
+            write_request(&mut client, &WireRequest::Reload);
+            raise(Signal::SIGHUP).expect("the rig's handler takes it");
+            let (answer, completion) = unawaited();
+            rig.completion_sink().send(completion).expect("the driver holds its end");
+            rig.answer_sink.send(answer).expect("the driver holds its end");
+            rig.driver.watcher.lend().inject_overflow();
+
+            let log = MockLog::default();
+            tracing::subscriber::with_default(log.clone(), || tick(&mut rig));
+
+            let said: Vec<String> = log.take_lines().into_iter().map(|(_, line)| line).collect();
+            assert_eq!(
+                said,
+                [
+                    "sensor_overflow",
+                    "stale_probe_response  correlation=0",
+                    "effect_complete_unawaited  correlation=0  outcome=ok",
+                    "SIGHUP — config reload",
+                    "config_taken  via=sighup",
+                    "config_taken  via=ipc",
+                ],
+            );
+        }
+
+        /// What is due is stepped behind the completions and ahead of what is asked: `w`, held back
+        /// by the run of the watch below it, reads again in the tick that run ends in, though a
+        /// SIGHUP in that very tick lets go of both, which the config file no longer names.
+        #[test]
+        fn takes_what_is_due_between_a_completion_and_a_signal() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            std::fs::write(&config_path, "").expect("write the config");
+            let mut rig = rig_for(Config::from_str("").expect("empty config"), config_path);
+            let ms = Duration::from_millis;
+            let settle = SettleSpec { settle: ms(1), max_settle: ms(60_000) };
+            let mut harness = Harness::new(["/w/in/a"]);
+            for (name, anchor) in [("w", "/w"), ("in", "/w/in")] {
+                let request = request(name, anchor);
+                harness.attach(WatchRequest {
+                    parameters: WatchParameters { settle, ..request.parameters },
+                    ..request
+                });
+                harness.read(name);
+            }
+            harness.edit(|disk| disk.write("/w/in/a", 1));
+            let fired = harness.conclude("in");
+            let [effect] = &fired.effects[..] else { panic!("in runs once: {:?}", fired.effects) };
+            harness.read("w");
+            let held = harness.watch("w");
+            assert_eq!(held.label(), StateLabel::Draining, "premise: the run below holds it back");
+            let watch = held.id();
+            // The harness's clock starts at the wall's, and is a millisecond on: the window closes
+            // inside the sleep.
+            std::thread::sleep(ms(10));
+            rig.driver.engine = harness.into_engine();
+            rig.completion_sink()
+                .send(EffectCompletion::new(effect, EffectOutcome::Ok))
+                .expect("the driver holds its end");
+            raise(Signal::SIGHUP).expect("the rig's handler takes it");
+
+            tick(&mut rig);
+
+            let reads = rig.driver.prober.take_submitted();
+            assert!(
+                matches!(reads.as_slice(), [ProbeRequest { owner, .. }] if *owner == watch),
+                "w reads again as the run ends: {reads:?}",
+            );
+            assert!(rig.driver.engine.watch("w").is_none(), "and is let go of behind it");
+        }
+
+        /// An overflow the watcher reads reaches the engine in the tick that drains it: the watch
+        /// it puts in doubt reads its tree again.
+        #[test]
+        fn an_overflow_the_watcher_reads_reseeds_the_watch_it_puts_in_doubt() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let mut rig = rig_for(
                 Config::from_str("").expect("empty config"),
                 temp_dir.path().join("c.toml"),
             );
-            let mut harness = closing(SettleSpec { settle: ms(1), max_settle: ms(60_000) });
-            let read = harness.request("w").clone();
-            let outcome = harness.disk().probe(&read);
-            harness.disk_mut().write("/w/a", 2);
-            let written = harness.watcher_mut().drain();
-            // The harness's clock starts at the wall's, and is a millisecond on: the window closes
-            // inside the sleep.
-            std::thread::sleep(ms(10));
+            let mut harness = Harness::new(["/w/"]);
+            harness.attach(request("w", "/w"));
+            harness.read("w");
+            let w = harness.watch("w");
+            let watch = w.id();
+            let Some(TreeSnapshot::Dir(listing)) = w.view() else { panic!("w read its listing") };
+            // The overflow asks again for the watch the harness's watcher placed on `/w`, which the
+            // rig's never did: it finds there the object `w` read.
+            rig.driver.watcher.lend().serve("/w", EntryStat::Dir(listing.root_metadata()));
             rig.driver.engine = harness.into_engine();
-            if heard {
-                queue(&mut rig, written);
-            }
-            let ProbeRequest { owner, correlation, .. } = read;
-            rig.answer_sink
-                .send(ProbeResponse { owner, correlation, outcome })
-                .expect("the driver holds its end");
+            rig.driver.watcher.lend().inject_overflow();
 
             tick(&mut rig);
 
-            assert_eq!(take_effects(&rig).len(), runs, "a write heard: {heard}");
+            let walks = rig.driver.prober.take_submitted();
+            assert!(
+                matches!(
+                    walks.as_slice(),
+                    [ProbeRequest { owner, read: ProbeRead::Subtree(_), .. }] if *owner == watch
+                ),
+                "w reads its tree again: {walks:?}",
+            );
         }
-    }
 
-    /// The watcher's drain is stepped before the completions its tick took: what a command wrote,
-    /// heard in the tick that takes its end, is the run's, and the read after the run takes it in.
-    /// Taken first, the end leaves nothing to read, and the write opens a burst that runs again.
-    #[test]
-    fn the_tick_steps_a_drain_before_a_completion() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
-        harness.read("w");
-        harness.edit(|disk| disk.create("/w/a"));
-        let fired = harness.conclude("w");
-        let [effect] = &fired.effects[..] else { panic!("w runs once: {:?}", fired.effects) };
-        harness.disk_mut().create("/w/made");
-        let made = harness.watcher_mut().drain();
-        rig.driver.engine = harness.into_engine();
-        queue(&mut rig, made);
-        rig.completion_sink()
-            .send(EffectCompletion::new(effect, EffectOutcome::Ok))
-            .expect("the driver holds its end");
-
-        tick(&mut rig);
-
-        assert_eq!(
-            rig.driver.engine.watch("w").map(WatchAccount::label),
-            Some(StateLabel::Rebasing),
-            "what the command made is read after its run"
-        );
-    }
-
-    /// A walk's answer is stepped before what is due in its tick, so it meets its burst's deadline
-    /// armed though the deadline fell before the tick: a write heard under the walk keeps the answer
-    /// from being the burst's last, the burst rests, and the deadline sends its closing read. Taken
-    /// after what is due, the answer would be the burst's last, and would run.
-    #[test]
-    fn the_tick_steps_a_walks_answer_before_what_is_due() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let ms = Duration::from_millis;
-        let mut harness = closing(SettleSpec { settle: ms(1), max_settle: ms(5) });
-        harness.edit(|disk| disk.write("/w/a", 2));
-        let read = harness.request("w");
-        let (watch, correlation) = (read.owner, read.correlation);
-        let outcome = harness.disk().probe(read);
-        // The harness's clock starts at the wall's, and is a millisecond on: the deadline falls
-        // inside the sleep.
-        std::thread::sleep(ms(10));
-        rig.driver.engine = harness.into_engine();
-        rig.answer_sink
-            .send(ProbeResponse { owner: watch, correlation, outcome })
-            .expect("the driver holds its end");
-
-        tick(&mut rig);
-
-        assert!(take_effects(&rig).is_empty(), "nothing runs");
-        let reads = rig.driver.prober.take_submitted();
-        assert!(
-            matches!(reads.as_slice(), [ProbeRequest { owner, .. }] if *owner == watch),
-            "w reads again: {reads:?}",
-        );
-    }
-
-    /// An overflow the watcher reads reaches the engine in the tick that drains it: the watch it
-    /// puts in doubt reads its tree again.
-    #[test]
-    fn an_overflow_the_watcher_reads_reseeds_the_watch_it_puts_in_doubt() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
-        harness.read("w");
-        let w = harness.watch("w");
-        let watch = w.id();
-        let Some(TreeSnapshot::Dir(listing)) = w.view() else { panic!("w read its listing") };
-        // The overflow asks again for the watch the harness's watcher placed on `/w`, which the rig's
-        // never did: it finds there the object `w` read.
-        rig.driver.watcher.lend().serve("/w", EntryStat::Dir(listing.root_metadata()));
-        rig.driver.engine = harness.into_engine();
-        rig.driver.watcher.lend().inject_overflow();
-
-        tick(&mut rig);
-
-        let walks = rig.driver.prober.take_submitted();
-        assert!(
-            matches!(
-                walks.as_slice(),
-                [ProbeRequest { owner, read: ProbeRead::Subtree(_), .. }] if *owner == watch
-            ),
-            "w reads its tree again: {walks:?}",
-        );
-    }
-
-    /// `drained`, a drain of the watcher of the harness whose engine the rig was given, queued on
-    /// the rig's own.
-    fn queue(rig: &mut TestRig, drained: Vec<WatcherEvent>) {
-        let watcher = rig.driver.watcher.lend();
-        for event in drained {
-            match event {
-                WatcherEvent::Fs { resource, event } => watcher.inject(resource, event),
-                WatcherEvent::Overflow => watcher.inject_overflow(),
+        /// `drained`, a drain of the watcher of the harness whose engine the rig was given, queued
+        /// on the rig's own.
+        fn queue(rig: &mut TestRig, drained: Vec<WatcherEvent>) {
+            let watcher = rig.driver.watcher.lend();
+            for event in drained {
+                match event {
+                    WatcherEvent::Fs { resource, event } => watcher.inject(resource, event),
+                    WatcherEvent::Overflow => watcher.inject_overflow(),
+                }
             }
         }
-    }
 
-    /// What one drain hands over is stepped as one input: a watch whose anchor is replaced in the
-    /// drain of an overflow is sent to read once, by the last word of the step, where each stepped
-    /// alone sends a read of its own.
-    #[test]
-    fn the_tick_steps_a_drain_whole() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
-        harness.read("w");
-        harness.disk_mut().remove("/w");
-        harness.disk_mut().create("/w/");
-        let mut drained = harness.watcher_mut().drain();
-        drained.push(harness.watcher_mut().overflow());
-        rig.driver.engine = harness.into_engine();
-        queue(&mut rig, drained);
+        /// What one drain hands over is stepped as one input: a watch whose anchor is replaced in
+        /// the drain of an overflow is sent to read once, by the last word of the step, where each
+        /// stepped alone sends a read of its own.
+        #[test]
+        fn steps_a_drain_whole() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let mut rig = rig_for(
+                Config::from_str("").expect("empty config"),
+                temp_dir.path().join("c.toml"),
+            );
+            let mut harness = Harness::new(["/w/"]);
+            harness.attach(request("w", "/w"));
+            harness.read("w");
+            harness.disk_mut().remove("/w");
+            harness.disk_mut().create("/w/");
+            let mut drained = harness.watcher_mut().drain();
+            drained.push(harness.watcher_mut().overflow());
+            rig.driver.engine = harness.into_engine();
+            queue(&mut rig, drained);
 
-        tick(&mut rig);
+            tick(&mut rig);
 
-        let reads = rig.driver.prober.take_submitted();
-        assert_eq!(reads.len(), 1, "one read: {reads:?}");
-    }
-
-    /// A watcher that is drained as a walk and a command end: each drain has both actors answer,
-    /// once it holds their sinks.
-    struct DrainedAsActorsAnswer {
-        inner: MockFsWatcher,
-        actors: Option<(WakingSink<ProbeResponse>, WakingSink<EffectCompletion>)>,
-    }
-
-    impl Watcher for DrainedAsActorsAnswer {
-        fn watch(
-            &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
-        ) -> WatchOutcome {
-            self.inner.watch(resource, path, events)
+            let reads = rig.driver.prober.take_submitted();
+            assert_eq!(reads.len(), 1, "one read: {reads:?}");
         }
 
-        fn unwatch(&mut self, resource: ResourceId) {
-            self.inner.unwatch(resource);
+        /// A watcher that is drained as a walk and a command end: each drain has both actors answer,
+        /// once it holds their sinks.
+        struct DrainedAsActorsAnswer {
+            inner: MockFsWatcher,
+            actors: Option<(WakingSink<ProbeResponse>, WakingSink<EffectCompletion>)>,
         }
 
-        fn look(&mut self, path: &Path) -> LookOutcome {
-            self.inner.look(path)
-        }
-    }
-
-    impl FsWatcher for DrainedAsActorsAnswer {
-        const PACE: Duration = MockFsWatcher::PACE;
-
-        fn owes(&self) -> bool {
-            self.inner.owes()
-        }
-
-        fn count(&self) -> WatchCount {
-            self.inner.count()
-        }
-
-        fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> std::io::Result<usize> {
-            if let Some((answer_sink, completion_sink)) = &self.actors {
-                let answer = ProbeResponse {
-                    owner: WatchId::default(),
-                    correlation: ProbeCorrelation::default(),
-                    outcome: ProbeOutcome::Vanished,
-                };
-                answer_sink.send(answer).expect("the driver holds its end");
-                let completion = EffectCompletion {
-                    watch: WatchId::default(),
-                    correlation: CorrelationId::default(),
-                    outcome: EffectOutcome::Ok,
-                };
-                completion_sink.send(completion).expect("the driver holds its end");
+        impl Watcher for DrainedAsActorsAnswer {
+            fn watch(
+                &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
+            ) -> WatchOutcome {
+                self.inner.watch(resource, path, events)
             }
-            self.inner.drain_ready(out)
+
+            fn unwatch(&mut self, resource: ResourceId) {
+                self.inner.unwatch(resource);
+            }
+
+            fn look(&mut self, path: &Path) -> LookOutcome {
+                self.inner.look(path)
+            }
         }
-    }
 
-    impl AsFd for DrainedAsActorsAnswer {
-        fn as_fd(&self) -> BorrowedFd<'_> {
-            self.inner.as_fd()
+        impl FsWatcher for DrainedAsActorsAnswer {
+            const PACE: Duration = MockFsWatcher::PACE;
+
+            fn owes(&self) -> bool {
+                self.inner.owes()
+            }
+
+            fn count(&self) -> WatchCount {
+                self.inner.count()
+            }
+
+            fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> std::io::Result<usize> {
+                if let Some((answer_sink, completion_sink)) = &self.actors {
+                    let (answer, completion) = unawaited();
+                    answer_sink.send(answer).expect("the driver holds its end");
+                    completion_sink.send(completion).expect("the driver holds its end");
+                }
+                self.inner.drain_ready(out)
+            }
         }
-    }
 
-    /// The watcher is read after the channels: what an actor sends once it is being read is the next
-    /// tick's, so nothing is stepped before a note that was queued ahead of it.
-    #[test]
-    fn a_tick_reads_the_watcher_after_the_channels() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config = Config::from_str("").expect("empty config parses");
-        let watcher = DrainedAsActorsAnswer { inner: MockFsWatcher::new(), actors: None };
-        let mut rig = rig_with(watcher, config, temp_dir.path().join("specter.toml"));
-        let completion_sink = rig.completion_sink.take().expect("the actuator's sink");
-        rig.driver.watcher.lend().actors = Some((rig.answer_sink, completion_sink));
+        impl AsFd for DrainedAsActorsAnswer {
+            fn as_fd(&self) -> BorrowedFd<'_> {
+                self.inner.as_fd()
+            }
+        }
 
-        let flow = rig.driver.tick().expect("the watcher drains");
+        /// The watcher is read after the channels: what an actor sends once it is being read is the
+        /// next tick's, so nothing is stepped before a note that was queued ahead of it.
+        #[test]
+        fn reads_the_watcher_after_the_channels() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = Config::from_str("").expect("empty config parses");
+            let watcher = DrainedAsActorsAnswer { inner: MockFsWatcher::new(), actors: None };
+            let mut rig = rig_with(watcher, config, temp_dir.path().join("specter.toml"));
+            let completion_sink = rig.completion_sink.take().expect("the actuator's sink");
+            rig.driver.watcher.lend().actors = Some((rig.answer_sink, completion_sink));
 
-        assert_eq!(flow, ControlFlow::Continue(()));
-        assert_eq!((rig.driver.answers.read().len(), rig.driver.completions.read().len()), (1, 1));
+            let flow = rig.driver.tick().expect("the watcher drains");
+
+            assert_eq!(flow, ControlFlow::Continue(()));
+            assert_eq!(
+                (rig.driver.answers.read().len(), rig.driver.completions.read().len()),
+                (1, 1)
+            );
+        }
     }
 
     // ============================================================

@@ -13,9 +13,10 @@ use specter_config::Config;
 use specter_core::testkit::{key, line, wanted_watch};
 use specter_core::{
     AbsorbMode, ClaimKind, ClassSet, ConfigRefusal, CorrelationId, Departure, DetachReason,
-    Diagnostic, EffectOutcome, Failures, FsEvent, Line, LossyPath, MatchEntry, PathWitness,
-    ProbeCorrelation, ProbeFailure, ReloadTrigger, ResourceKind, StateLabel, Termination,
-    UnwatchableKind, WatchFailure, WatchRefusal, WindowOrigin, WindowTrigger,
+    Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent, Line, LossyPath, MatchEntry,
+    PathWitness, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeResponse, ReloadTrigger,
+    ResourceKind, StateLabel, Termination, UnwatchableKind, WatchFailure, WatchId, WatchRefusal,
+    WindowOrigin, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, pattern_request};
@@ -121,6 +122,23 @@ pub fn matched<const N: usize>(matches: [&str; N]) -> Harness {
     harness.attach(pattern_request("disc", "/srv/*"));
     harness.read("disc");
     harness
+}
+
+/// A walk's answer and a command's end that no watch waits for: the engine takes nothing of either,
+/// and says so of each.
+#[must_use]
+pub fn unawaited() -> (ProbeResponse, EffectCompletion) {
+    let answer = ProbeResponse {
+        owner: WatchId::default(),
+        correlation: ProbeCorrelation::default(),
+        outcome: ProbeOutcome::Vanished,
+    };
+    let completion = EffectCompletion {
+        watch: WatchId::default(),
+        correlation: CorrelationId::default(),
+        outcome: EffectOutcome::Ok,
+    };
+    (answer, completion)
 }
 
 /// `styled` with every ANSI SGR sequence (`ESC [ … m`) taken out: what a styled render reads as once

@@ -125,8 +125,8 @@ fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
             2202 w/* idle
             2204 w/*@w/m idle
             6004 w/*@w/m gone
-            6007 w/*@w/m #2 held {out=1 trig=1} diff c:[out]
-            6307 w/*@w/m idle
+            6006 w/*@w/m #2 held {out=1 trig=1} diff c:[out]
+            6306 w/*@w/m idle
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
             ",

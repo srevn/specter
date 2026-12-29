@@ -356,10 +356,10 @@ impl World {
         (due <= until).then_some(due)
     }
 
-    /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
-    /// its inputs: the watcher's notes; the walks' answers; what is due; a reload's detach and
-    /// attach, and then its look; the completions. A change is made before the drain or after it,
-    /// and the walker reads between the drain and the answers.
+    /// One instant, its inputs stepped in the order [`Input`] gives, as
+    /// [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps a tick's: what is asked is a
+    /// reload, its detaches and attaches and then its look. A change is made before the drain or
+    /// after it, and the walker reads between the drain and the answers.
     fn instant(&mut self, now: u64, ahead: &mut Schedule) {
         self.clock.now = now;
         self.make_due(ahead, Placed::BeforeDrain);
@@ -370,6 +370,11 @@ impl World {
             self.unanswered.extract_if(.., |read| read.emitted + 2 == now).collect();
         for read in answers {
             self.step_answer(read);
+        }
+        let completions: Vec<Completion> =
+            self.completions.extract_if(.., |completion| completion.at == now).collect();
+        for completion in completions {
+            self.complete(completion);
         }
         if self.engine.next_due().is_some_and(|at| at <= self.clock.at(now)) {
             self.step("due", Input::Due);
@@ -393,11 +398,6 @@ impl World {
         }
         if ahead.looks.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0 {
             self.step("look again", Input::LookAgain);
-        }
-        let completions: Vec<Completion> =
-            self.completions.extract_if(.., |completion| completion.at == now).collect();
-        for completion in completions {
-            self.complete(completion);
         }
     }
 

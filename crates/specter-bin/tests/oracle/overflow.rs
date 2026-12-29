@@ -210,12 +210,12 @@ fn an_overflow_losing_a_change_under_an_inner_and_an_outer_watch() {
             2 w idle
             2004 in #1 held {trig=1} diff c:[trig]
             2304 in idle
-            2307 w #1 held {in/{trig=1}} diff c:[in/trig]
-            2607 w idle
+            2306 w #1 held {in/{trig=1}} diff c:[in/trig]
+            2606 w idle
             6004 in #2 held {trig=1 x=1} diff c:[x]
             6304 in idle
-            6307 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
-            6607 w idle
+            6306 w #2 held {in/{trig=1 x=1}} diff c:[in/x]
+            6606 w idle
             end w: idle; view = disk; reference = disk
             end in: idle; view = disk; reference = disk
             ",

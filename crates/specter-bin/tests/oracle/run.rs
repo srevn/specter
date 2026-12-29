@@ -146,10 +146,10 @@ fn a_command_saving_a_file_an_inner_watch_holds() {
         2 w idle
         2002 in #1 held {f=11} diff m:[f]
         2302 in idle
-        2305 w #1 held {in/{f=11}} diff m:[in/f]
-        3409 in #2 held {f=5} diff c:[f] d:[f]
-        3709 in idle
-        4307 w idle
+        2304 w #1 held {in/{f=11}} diff m:[in/f]
+        3408 in #2 held {f=5} diff c:[f] d:[f]
+        3708 in idle
+        4306 w idle
         end w: idle; view = disk; reference = disk
         end in: idle; view = disk; reference = disk
         ",
@@ -745,6 +745,36 @@ fn an_inner_watchs_command_writing_inside_an_outer_watchs_run() {
         );
 }
 
+/// An outer watch at `w`, a command a file, which hears no content, and an inner one at `w/in`, which
+/// settles in 500 ms. The inner's command ends in the instant the outer's closing read is answered
+/// in, and has appended to `big` since that read: its run holds the answer back, and the outer reads
+/// again once it is over, and is handed `big`.
+#[test]
+fn an_inner_watchs_command_writing_behind_an_outer_watchs_read() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/big", 1))
+        .watch(Watch::at("w").events(STRUCTURE).per_file())
+        .watch(Watch::at("w/in").named("in").settle(500))
+        .at(1000, Op::write("w/in/trig", 1))
+        .command_of("in", 1, Command::lasting(500))
+        .at(At::fire_of("in", 1, 500), Op::append("w/big", 1))
+        .run()
+        .pins(
+            "
+            2 in idle
+            2 w idle
+            1504 in #1 held {trig=1} diff c:[trig]
+            2004 in idle
+            3008 w #1 held {big=2 in/{trig=1}} per-file[big,in/trig]
+            3610 w idle
+            end w: idle; view = disk; reference = disk
+            end in: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// `f` may not be opened (mode 0200), so its watch is refused; `trig` made at 1000, and the command,
 /// lasting `lasts` ms, makes `f` readable 100 ms in and appends to it 100 ms later. A second watch
 /// of `w` attaches at `attached`: its first read binds `f`.
@@ -777,11 +807,11 @@ fn a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
 /// The bind lands while the read after the exit is in flight.
 #[test]
 fn a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
-    bound_by_a_second_watch(2000, At::fire(1, 2000)).run().pins(
+    bound_by_a_second_watch(2000, At::fire(1, 1999)).run().pins(
         "
         2 w idle
         2004 w #1 held {f=1 trig=1} diff c:[trig]
-        4006 w2 idle
+        4005 w2 idle
         4006 w idle
         end w: idle; view = disk; reference = disk
         end w2: idle; view = disk; reference = disk
@@ -952,8 +982,8 @@ fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
             2004 #1 held {trig=1} diff c:[trig]
             2202 idle
             6004 gone
-            6007 #2 held {out=1 trig=1} diff c:[out]
-            6307 idle
+            6006 #2 held {out=1 trig=1} diff c:[out]
+            6306 idle
             end: idle; view = disk; reference = disk
             ",
         );

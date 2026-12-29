@@ -184,11 +184,8 @@ impl<T> WakingSource<T> {
 #[cfg(test)]
 mod tests {
     use super::{Interest, Reactor, Wake};
+    use crate::testkit::unawaited;
     use specter_actuator::EffectCompletionSender;
-    use specter_core::{
-        CorrelationId, EffectCompletion, EffectOutcome, ProbeCorrelation, ProbeOutcome,
-        ProbeResponse, WatchId,
-    };
     use specter_sensor::ProbeResponseSender;
     use std::io::{Read, Write};
     use std::iter;
@@ -232,22 +229,13 @@ mod tests {
         let mut is_woken = || is_ended(&mut reactor, []);
         assert!(!is_woken(), "nothing was sent");
 
+        let (answer, completion) = unawaited();
         // Through each trait: on the concrete type, `send` is the sink's own.
         let prober: &dyn ProbeResponseSender = &answer_sink;
-        let response = ProbeResponse {
-            owner: WatchId::default(),
-            correlation: ProbeCorrelation::default(),
-            outcome: ProbeOutcome::Vanished,
-        };
-        prober.send(response).expect("send an answer");
+        prober.send(answer).expect("send an answer");
         assert_eq!([is_woken(), is_woken()], [true, false], "an answer");
 
         let actuator: &dyn EffectCompletionSender = &completion_sink;
-        let completion = EffectCompletion {
-            watch: WatchId::default(),
-            correlation: CorrelationId::default(),
-            outcome: EffectOutcome::Ok,
-        };
         actuator.send(completion).expect("send a completion");
         assert_eq!([is_woken(), is_woken()], [true, false], "a completion");
         drop(completion_sink);

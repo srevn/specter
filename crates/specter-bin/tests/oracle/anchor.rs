@@ -204,16 +204,16 @@ fn a_watched_directory_rebuilt_under_an_outer_watch() {
         2 outer idle
         1504 inner #1 held {first=0} diff c:[first]
         1804 inner idle
-        1807 outer #1 held {build/{first=0}} diff c:[build/first]
-        2107 outer idle
+        1806 outer #1 held {build/{first=0}} diff c:[build/first]
+        2106 outer idle
         5002 inner #2 held {} diff d:[first]
         5302 inner idle
-        5305 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
-        5605 outer idle
+        5304 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
+        5604 outer idle
         9504 inner #3 held {second=0} diff c:[second]
         9804 inner idle
-        9807 outer #3 held {build/{second=0}} diff c:[build/second]
-        10107 outer idle
+        9806 outer #3 held {build/{second=0}} diff c:[build/second]
+        10106 outer idle
         end inner: idle; view = disk; reference = disk
         end outer: idle; view = disk; reference = disk
         ",
@@ -375,12 +375,12 @@ fn an_inner_anchor_replaced_before_the_outer_commits_it() {
             2 inner idle
             2004 inner #1 held {} diff d:[f]
             2304 inner idle
-            2307 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
-            2607 outer idle
+            2306 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
+            2606 outer idle
             5004 inner #2 held {g=1} diff c:[g]
             5304 inner idle
-            5307 outer #2 held {build/{g=1}} diff c:[build/g]
-            5607 outer idle
+            5306 outer #2 held {build/{g=1}} diff c:[build/g]
+            5606 outer idle
             end inner: idle; view = disk; reference = disk
             end outer: idle; view = disk; reference = disk
             ",
@@ -970,12 +970,12 @@ fn a_watched_paths_parent_renamed_away_above_a_watch_inside_it() {
             1000 inner pending
             5002 inner #1 held {} diff ∅
             5302 inner idle
-            5305 outer #1 held {logs/{}} diff c:[logs] d:[logs]
-            5607 outer idle
+            5304 outer #1 held {logs/{}} diff c:[logs] d:[logs]
+            5606 outer idle
             7004 inner #2 held {g=1} diff c:[g]
             7304 inner idle
-            7307 outer #2 held {logs/{g=1}} diff c:[logs/g]
-            7609 outer idle
+            7306 outer #2 held {logs/{g=1}} diff c:[logs/g]
+            7608 outer idle
             end outer: idle; view = disk; reference = disk
             end inner: idle; view = disk; reference = disk
             ",
