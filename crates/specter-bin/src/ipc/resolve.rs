@@ -110,7 +110,7 @@ fn validate(candidate: SocketCandidate) -> Result<SocketCandidate, String> {
     if len > MAX_SOCKET_PATH_LEN {
         return Err(format!(
             "the socket path ({source}) is too long: {len} bytes exceeds the \
-             {MAX_SOCKET_PATH_LEN}-byte limit (the bind-time staging suffix is reserved): {}",
+             {MAX_SOCKET_PATH_LEN}-byte limit: {}",
             path.display()
         ));
     }
@@ -156,8 +156,7 @@ mod tests {
                 "",
                 &*format!(
                     "the socket path (from --socket) is too long: {} bytes exceeds the \
-                     {MAX_SOCKET_PATH_LEN}-byte limit (the bind-time staging suffix is reserved): \
-                     {too_long}",
+                     {MAX_SOCKET_PATH_LEN}-byte limit: {too_long}",
                     MAX_SOCKET_PATH_LEN + 1
                 ),
             ),
