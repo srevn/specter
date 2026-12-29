@@ -504,12 +504,7 @@ fn a_path_its_command_remakes_found_by_another_watch_inside_the_exits_read() {
 #[test]
 fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
     writing_one_branch()
-        .watch(
-            Watch::at("w")
-                .named("w2")
-                .events(DEFAULT | ClassSet::METADATA)
-                .attached(At::fire(1, 500)),
-        )
+        .attach(At::fire(1, 500), Watch::at("w").named("w2").events(DEFAULT | ClassSet::METADATA))
         .at(At::fire(1, 999), Op::link("w/b/g", "g.link"))
         .after_drain(At::fire(1, 2000), Op::write("w/b/g.tmp", 3))
         .after_drain(At::fire(1, 2000), Op::rename("w/b/g.tmp", "w/b/g"))
@@ -540,8 +535,8 @@ fn a_file_renamed_under_the_run_and_asked_for_at_the_name_it_left() {
         .with(Op::mkdir("w/a"))
         .with(Op::write("w/a/f", 1))
         .watch(Watch::at("w/a").named("inner"))
-        .watch(Watch::at("w").named("outer").attached(At::fire(1, 297)))
         .at(1000, Op::write("w/a/trig", 1))
+        .attach(At::fire(1, 297), Watch::at("w").named("outer"))
         .at(At::fire(1, 299), Op::rename("w/a/f", "w/a/g"))
         .at(At::exit(1, 1), Op::append("w/a/g", 1))
         .run()
@@ -1160,7 +1155,7 @@ fn an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
 /// after the run's last completion, and the run failed, so its input stays out of the reference.
 #[test]
 fn the_command_writes_as_it_dies() {
-    hung(Watch::at("w"))
+    hung()
         .command(1, Command::default().hung().dying(5))
         .at(At::fire(1, 8003), Op::write("w/late", 1))
         .run()

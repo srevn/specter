@@ -3,11 +3,11 @@
 
 use super::answer::Answer;
 use compact_str::CompactString;
-use specter_core::{
-    ClassSet, Effect, EffectOutcome, EffectScope, EffectTarget, SubtreeScan, Termination,
-};
+use serde::Serialize;
+use specter_core::{ClassSet, Effect, EffectOutcome, EffectScope, EffectTarget, Termination};
 use specter_sensor::testkit::kernel;
-use std::fmt;
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -20,12 +20,21 @@ use std::time::SystemTime;
 pub struct Scenario {
     pub(super) tree: Vec<Op>,
     pub(super) watches: Vec<Watch>,
-    pub(super) changes: Vec<Change>,
     pub(super) commands: Vec<(Option<CompactString>, u32, Command)>,
-    pub(super) overflows: Vec<At>,
-    pub(super) looks: Vec<At>,
+    pub(super) schedule: Schedule,
     pub(super) until: u64,
     pub(super) under: Option<PathBuf>,
+}
+
+/// What happens to a world, and when.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Schedule {
+    pub(super) changes: Vec<Change>,
+    pub(super) attaches: Vec<(At, Watch)>,
+    /// Each watch to detach, by its name.
+    pub(super) detaches: Vec<(At, CompactString)>,
+    pub(super) overflows: Vec<At>,
+    pub(super) looks: Vec<At>,
 }
 
 impl Default for Scenario {
@@ -33,10 +42,8 @@ impl Default for Scenario {
         Self {
             tree: Vec::new(),
             watches: Vec::new(),
-            changes: Vec::new(),
             commands: Vec::new(),
-            overflows: Vec::new(),
-            looks: Vec::new(),
+            schedule: Schedule::default(),
             until: 14_000,
             under: None,
         }
@@ -56,16 +63,33 @@ impl Scenario {
         self
     }
 
+    /// The config holds `watch` from the start.
     #[must_use]
     pub fn watch(mut self, watch: Watch) -> Self {
         self.watches.push(watch);
         self
     }
 
+    /// At `at` the config gains `watch`, and is reloaded: after what falls due at the instant, and
+    /// after its detaches.
+    #[must_use]
+    pub fn attach(mut self, at: impl Into<At>, watch: Watch) -> Self {
+        self.schedule.attaches.push((at.into(), watch));
+        self
+    }
+
+    /// At `at` the config loses the watch named `name`, and is reloaded: after what falls due at
+    /// the instant.
+    #[must_use]
+    pub fn detach(mut self, at: impl Into<At>, name: &str) -> Self {
+        self.schedule.detaches.push((at.into(), name.into()));
+        self
+    }
+
     /// `op` at `at`, before the instant's drain: its notes are stepped in its own instant.
     #[must_use]
     pub fn at(mut self, at: impl Into<At>, op: Op) -> Self {
-        self.changes.push(Change { at: at.into(), placed: Placed::BeforeDrain, op });
+        self.schedule.changes.push(Change { at: at.into(), placed: Placed::BeforeDrain, op });
         self
     }
 
@@ -73,7 +97,7 @@ impl Scenario {
     /// walk read and step of its instant meets the tree it leaves.
     #[must_use]
     pub fn after_drain(mut self, at: impl Into<At>, op: Op) -> Self {
-        self.changes.push(Change { at: at.into(), placed: Placed::AfterDrain, op });
+        self.schedule.changes.push(Change { at: at.into(), placed: Placed::AfterDrain, op });
         self
     }
 
@@ -98,7 +122,7 @@ impl Scenario {
     /// dropped.
     #[must_use]
     pub fn overflow(mut self, at: impl Into<At>) -> Self {
-        self.overflows.push(at.into());
+        self.schedule.overflows.push(at.into());
         self
     }
 
@@ -106,7 +130,7 @@ impl Scenario {
     /// after the instant's attaches.
     #[must_use]
     pub fn look_again(mut self, at: impl Into<At>) -> Self {
-        self.looks.push(at.into());
+        self.schedule.looks.push(at.into());
         self
     }
 
@@ -146,51 +170,23 @@ impl Scenario {
     }
 }
 
-/// One `[[watch]]`: a path or a pattern, with every knob a scenario turns.
+/// A `[[watch]]` of a config, by the keys it sets, its path relative to a test's tree.
+///
+/// Of a key it leaves out, whoever writes the config may give a default ([`Self::block`]); else the
+/// config has its own.
 #[derive(Debug, Clone)]
 pub struct Watch {
-    pub(super) name: CompactString,
-    pub(super) target: Target,
-    pub(super) events: Option<ClassSet>,
-    pub(super) settle: u64,
-    pub(super) max_settle: u64,
-    pub(super) scope: EffectScope,
-    pub(super) scan: SubtreeScan,
-    pub(super) attached: Option<At>,
-    pub(super) detached: Option<At>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) enum Target {
-    Path(CompactString),
-    Pattern(CompactString),
+    name: CompactString,
+    path: CompactString,
+    /// Each other key's value, in TOML: of one set twice, the later.
+    keys: BTreeMap<&'static str, String>,
 }
 
 impl Watch {
-    /// A watch at `path`, named for it; `settle` 1 s and `max_settle` 8 s.
+    /// A watch at `path`, named for it: a dynamic one where `path` holds a glob, as in any config.
     #[must_use]
     pub fn at(path: &str) -> Self {
-        Self::new(Target::Path(path.into()), path)
-    }
-
-    /// A dynamic watch: one watch a match of `glob`, named for it.
-    #[must_use]
-    pub fn pattern(glob: &str) -> Self {
-        Self::new(Target::Pattern(glob.into()), glob)
-    }
-
-    fn new(target: Target, name: &str) -> Self {
-        Self {
-            name: name.into(),
-            target,
-            events: None,
-            settle: 1000,
-            max_settle: 8000,
-            scope: EffectScope::SubtreeRoot,
-            scan: SubtreeScan::default(),
-            attached: None,
-            detached: None,
-        }
+        Self { name: path.into(), path: path.into(), keys: BTreeMap::new() }
     }
 
     #[must_use]
@@ -199,52 +195,67 @@ impl Watch {
         self
     }
 
-    /// The event mask; the scope's default where none is given, as in a config.
     #[must_use]
-    pub const fn events(mut self, events: ClassSet) -> Self {
-        self.events = Some(events);
+    pub fn settle(self, millis: u64) -> Self {
+        self.set("settle", &format!("{millis}ms"))
+    }
+
+    #[must_use]
+    pub fn max_settle(self, millis: u64) -> Self {
+        self.set("max_settle", &format!("{millis}ms"))
+    }
+
+    #[must_use]
+    pub fn events(self, events: ClassSet) -> Self {
+        self.set("events", &events)
+    }
+
+    /// A command a file.
+    #[must_use]
+    pub fn per_file(self) -> Self {
+        self.set("scope", &EffectScope::PerStableFile)
+    }
+
+    #[must_use]
+    pub fn exclude(self, globs: &[&str]) -> Self {
+        self.set("exclude", &globs)
+    }
+
+    /// The watch runs `actions`, the key's value as the file writes it.
+    #[must_use]
+    pub fn actions(mut self, actions: &str) -> Self {
+        self.keys.insert("actions", actions.to_owned());
+        self
+    }
+
+    fn set(mut self, key: &'static str, value: &impl Serialize) -> Self {
+        self.keys.insert(key, toml(value));
         self
     }
 
     #[must_use]
-    pub const fn settle(mut self, settle: u64) -> Self {
-        self.settle = settle;
-        self
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
+    /// The block a config has for it, its path below `root`: each key it sets, and each of
+    /// `defaults`, a key beside its value in TOML, that it does not.
     #[must_use]
-    pub const fn max_settle(mut self, max_settle: u64) -> Self {
-        self.max_settle = max_settle;
-        self
+    pub fn block(&self, root: &Path, defaults: &[(&str, &str)]) -> String {
+        let (name, path) = (toml(&self.name), toml(&root.join(&*self.path)));
+        let mut block = format!("[[watch]]\nname = {name}\npath = {path}\n");
+        let set = self.keys.iter().map(|(&key, value)| (key, value.as_str()));
+        let left = defaults.iter().copied().filter(|&(key, _)| !self.keys.contains_key(key));
+        for (key, value) in set.chain(left) {
+            let _ = writeln!(block, "{key} = {value}");
+        }
+        block
     }
+}
 
-    #[must_use]
-    pub const fn per_file(mut self) -> Self {
-        self.scope = EffectScope::PerStableFile;
-        self
-    }
-
-    #[must_use]
-    pub fn scan(mut self, scan: SubtreeScan) -> Self {
-        self.scan = scan;
-        self
-    }
-
-    /// Attach at `at`, where the driver's reload would: after what falls due at the instant. A watch
-    /// attaches at the origin otherwise.
-    #[must_use]
-    pub fn attached(mut self, at: impl Into<At>) -> Self {
-        self.attached = Some(at.into());
-        self
-    }
-
-    /// Detach at `at`, as the driver's reload of a config that no longer holds the watch: after what
-    /// falls due at the instant, before its attaches.
-    #[must_use]
-    pub fn detached(mut self, at: impl Into<At>) -> Self {
-        self.detached = Some(at.into());
-        self
-    }
+/// `value`, a text or a list of texts, in TOML, which writes either as JSON does.
+fn toml(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("a text or a list of texts serializes")
 }
 
 /// When a change or an input is due.

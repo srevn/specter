@@ -2,8 +2,7 @@
 
 use super::{DEFAULT, STRUCTURE, creates, on, primed, watch};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
-use specter_core::testkit::globs;
-use specter_core::{ClassSet, SubtreeScan};
+use specter_core::ClassSet;
 
 /// `newfile.bin` made at 1000 and grown a byte every 200 ms to 6800.
 fn created_and_filled(events: ClassSet) -> Scenario {
@@ -180,8 +179,7 @@ fn an_entry_outside_the_scope_a_watch_never_fired() {
 /// A watch that never fired; the entry is excluded by name.
 #[test]
 fn an_excluded_entry_a_watch_never_fired() {
-    let scan = SubtreeScan { exclude: globs(["*.part"]), ..SubtreeScan::default() };
-    on(Watch::at("w").scan(scan))
+    on(Watch::at("w").exclude(&["*.part"]))
         .with(Op::write("w/target.txt", 10))
         .every(1000, 6800, 200, &Op::append("w/dl.part", 1))
         .run()
@@ -553,7 +551,7 @@ fn a_delete_then_a_rewrite_inside_the_settle_structure_only() {
 #[test]
 fn a_change_under_two_watches_of_one_mask_settling_apart() {
     on(Watch::at("w").named("one").settle(500))
-        .watch(Watch::at("w").named("two").settle(3000))
+        .watch(Watch::at("w").named("two").settle(3000).max_settle(12_000))
         .at(1000, Op::write("w/trig", 1))
         .run()
         .pins(
@@ -580,8 +578,9 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
         .with(Op::mkdir("w/in"))
         .with(Op::write("w/in/b", 1))
         .watch(Watch::at("w").events(DEFAULT))
-        .watch(Watch::at("w/in").named("in").events(DEFAULT).detached(1200))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT))
         .at(1000, Op::write("w/in/x", 1))
+        .detach(1200, "in")
         .run()
         .pins(
             "
@@ -605,10 +604,11 @@ fn an_outer_watch_detached_while_it_drains_for_an_inner() {
         .with(Op::write("w/a", 1))
         .with(Op::mkdir("w/in"))
         .with(Op::write("w/in/b", 1))
-        .watch(Watch::at("w").events(DEFAULT).detached(At::fire_of("in", 1, 500)))
+        .watch(Watch::at("w").events(DEFAULT))
         .watch(Watch::at("w/in").named("in").events(DEFAULT))
         .at(1000, Op::write("w/in/x", 1))
         .command_of("in", 1, Command::lasting(2000))
+        .detach(At::fire_of("in", 1, 500), "w")
         .run()
         .pins(
             "

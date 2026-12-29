@@ -8,22 +8,22 @@
 //!
 //! An instant steps its inputs in the driver's tick order (`World::instant`), the watcher drained
 //! once in it, as once a tick (`World::drain`), and each input lent the world's watcher, as the
-//! driver lends its own (`Engine::step`). Its watches are handed as the daemon's are, a set whole:
-//! the scenario's first watches at once, then each later attach or detach the set one request apart,
-//! each a reload of its own. A forward is observed whole: a rest it passes through is no arrival,
-//! since nothing outside the forward could see it. A command is not spawned. Each Effect is a
-//! command, and a watch's commands run one at a time in the order the step emitted them, as the
-//! actuator runs a watch's plans. Permits are not modelled: watches run beside each other, as the
-//! actuator's do while it has a permit free. A command's completion is stepped when the scenario
-//! says it ends, or, where it would run past the deadline its watch's exec sets, as it dies of its
-//! stop there ([`Command`]). A watch fires only once its last command has ended: a fire that meets
-//! its watch's command still running panics. An overflow is the scenario's ([`Scenario::overflow`]),
-//! and the notes it loses have passed through the watcher first: what the watcher takes from a note
-//! for itself, an inotify descriptor's release, is never lost with it. The watcher's pace is not
-//! modelled: a note is stepped in the instant it was raised, or, raised after its drain, in the next.
-//! A walk emitted at t is read by the walker at t + 1 and answered at t + 2; one cancelled or
-//! displaced before its read is never read, and one read before its cancel is answered, for the
-//! engine's response gate to drop.
+//! driver lends its own (`Engine::step`). Its watches are a config's, written and read whole at the
+//! start and at each later attach or detach, a reload of its own (`World::reload`); but each path
+//! is taken to lead to itself, where the daemon asks the disk. A forward is observed whole: a rest
+//! it passes through is no arrival, since nothing outside the forward could see it. A command is
+//! not spawned. Each Effect is a command, and a watch's commands run one at a time in the order the
+//! step emitted them, as the actuator runs a watch's plans. Permits are not modelled: watches run
+//! beside each other, as the actuator's do while it has a permit free. A command's completion is
+//! stepped when the scenario says it ends, or, where it would run past the deadline its watch's exec
+//! sets, as it dies of its stop there ([`Command`]). A watch fires only once its last command has
+//! ended: a fire that meets its watch's command still running panics. An overflow is the scenario's
+//! ([`Scenario::overflow`]), and the notes it loses have passed through the watcher first: what the
+//! watcher takes from a note for itself, an inotify descriptor's release, is never lost with it.
+//! The watcher's pace is not modelled: a note is stepped in the instant it was raised, or, raised
+//! after its drain, in the next. A walk emitted at t is read by the walker at t + 1 and answered at
+//! t + 2; one cancelled or displaced before its read is never read, and one read before its cancel
+//! is answered, for the engine's response gate to drop.
 //!
 //! # The clock
 //!
@@ -55,15 +55,14 @@ use compact_str::CompactString;
 use crossbeam::channel::{Receiver, unbounded};
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
-use scenario::{Change, Exit, Placed, Target};
-use specter_core::testkit::{exec, root_path, subtree_walk, wanted_watch, watch_name};
+use scenario::{Change, Exit, Placed, Schedule};
+use specter_config::Config;
+use specter_core::testkit::{root_path, subtree_walk, wanted_watch};
 use specter_core::{
-    Action, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, ExecAction, Line, LookOutcome, PatternSpec, ProbeCorrelation,
-    ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest, ProbeResponse, ProofAuthority,
-    ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, SubtreeWalk, Termination,
-    WatchFailure, WatchId, WatchName, WatchOutcome, WatchParameters, WatchRefusal, WatchRequest,
-    WatchSet, WatchTarget, WatcherEvent,
+    ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectOutcome, EffectTarget, Line,
+    LookOutcome, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRead, ProbeRequest,
+    ProbeResponse, ProofAuthority, ProofObligation, ResourceId, StateLabel, SubtreeWalk,
+    Termination, WatchFailure, WatchId, WatchName, WatchOutcome, WatchRefusal, WatcherEvent,
 };
 use specter_engine::testkit::{assert_invariants, moment};
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutput, TreeSnapshot};
@@ -82,6 +81,14 @@ use std::time::{Duration, Instant};
 
 /// How long the world waits for the walker before it calls the walker stuck.
 const WALK_PATIENCE: Duration = Duration::from_secs(60);
+
+/// What a scenario's watch is where it does not say. The command names what the change created, so
+/// a run is handed the diff, which the answer shows.
+const DEFAULTS: [(&str, &str); 3] = [
+    ("settle", r#""1s""#),
+    ("max_settle", r#""8s""#),
+    ("actions", r#"[{ exec = ["true", "${specter.created}"] }]"#),
+];
 
 struct World {
     clock: Clock,
@@ -103,8 +110,8 @@ struct World {
     /// The names the scenario declares its watches under, in its order: the first is the one an `At`
     /// that names none means.
     names: Vec<CompactString>,
-    /// The watches last stepped as wanted: what each later attach and detach steps one request off.
-    wanted: WatchSet,
+    /// The watches its config holds now.
+    watches: Vec<Watch>,
     /// Each watch a `watch_attached` line named, in the order the answer lists the watches of one
     /// step in: the scenario's, a watch at the place its name is first declared, and a match after
     /// them all, as it arrived.
@@ -256,21 +263,13 @@ enum Hold {
     Gone,
 }
 
-/// What the scenario has still to make, attach or detach, and the overflows and looks still to come.
-struct Schedule {
-    changes: Vec<Change>,
-    attaches: Vec<Watch>,
-    /// Each watch to detach, by name, and when.
-    detaches: Vec<(CompactString, At)>,
-    overflows: Vec<At>,
-    looks: Vec<At>,
-}
-
 impl World {
     fn run(scenario: Scenario) -> Answer {
-        let Scenario { tree, watches, changes, commands, overflows, looks, until, under } =
-            scenario;
-        let names: Vec<CompactString> = watches.iter().map(|watch| watch.name.clone()).collect();
+        // What the scenario has still to make and to ask, each taken out as it comes due.
+        let Scenario { tree, watches, commands, schedule: mut ahead, until, under } = scenario;
+        let late = ahead.attaches.iter().map(|(_, watch)| watch);
+        let names: Vec<CompactString> =
+            watches.iter().chain(late).map(|watch| watch.name().into()).collect();
         let first = names.first().expect("a scenario holds a watch");
         let commands = commands
             .into_iter()
@@ -280,16 +279,8 @@ impl World {
         for op in &tree {
             world.make(op);
         }
-        let detaches = watches
-            .iter()
-            .filter_map(|watch| Some((watch.name.clone(), watch.detached.clone()?)))
-            .collect();
-        let (attaches, initial): (Vec<Watch>, Vec<Watch>) =
-            watches.into_iter().partition(|watch| watch.attached.is_some());
-        // The start: the first watches, one set stepped once, as the daemon's.
-        let wanted = initial.iter().map(|watch| wanted_watch(world.request(watch))).collect();
-        world.step("the start", Input::Watches(wanted));
-        let mut ahead = Schedule { changes, attaches, detaches, overflows, looks };
+        world.watches = watches;
+        world.reload("the start");
         while let Some(due) = world.next(&ahead, until) {
             world.instant(due, &mut ahead);
         }
@@ -319,7 +310,7 @@ impl World {
             commands,
             marks: Marks::default(),
             names,
-            wanted: WatchSet::default(),
+            watches: Vec::new(),
             tracked: Vec::new(),
             events: Vec::new(),
             trace: Vec::new(),
@@ -337,8 +328,8 @@ impl World {
             .changes
             .iter()
             .map(|change| &change.at)
-            .chain(ahead.attaches.iter().filter_map(|watch| watch.attached.as_ref()))
-            .chain(ahead.detaches.iter().map(|(_, at)| at))
+            .chain(ahead.attaches.iter().map(|(at, _)| at))
+            .chain(ahead.detaches.iter().map(|(at, _)| at))
             .chain(&ahead.overflows)
             .chain(&ahead.looks)
             .filter_map(|at| self.resolve(at))
@@ -379,21 +370,14 @@ impl World {
         if self.engine.next_due().is_some_and(|at| at <= self.clock.at(now)) {
             self.step("due", Input::Due);
         }
-        let detaches: Vec<CompactString> = ahead
-            .detaches
-            .extract_if(.., |(_, at)| self.resolve(at) == Some(now))
-            .map(|(name, _)| name)
-            .collect();
-        for name in detaches {
+        let detaches: Vec<_> =
+            ahead.detaches.extract_if(.., |(at, _)| self.resolve(at) == Some(now)).collect();
+        for (_, name) in detaches {
             self.detach(&name);
         }
-        let attaches: Vec<Watch> = ahead
-            .attaches
-            .extract_if(.., |watch| {
-                watch.attached.as_ref().and_then(|at| self.resolve(at)) == Some(now)
-            })
-            .collect();
-        for watch in &attaches {
+        let attaches: Vec<_> =
+            ahead.attaches.extract_if(.., |(at, _)| self.resolve(at) == Some(now)).collect();
+        for (_, watch) in attaches {
             self.attach(watch);
         }
         if ahead.looks.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0 {
@@ -521,65 +505,36 @@ impl World {
         self.step(&what, Input::EffectComplete(EffectCompletion::new(&effect, outcome)));
     }
 
-    /// The request `watch` asks: its path or pattern under the world's root, and each knob as a
-    /// config lowers it.
-    fn request(&self, watch: &Watch) -> WatchRequest {
-        let target = match &watch.target {
-            Target::Path(path) => {
-                let path = self.root.0.join(path.as_str());
-                let path = path.to_str().expect("the world's root is UTF-8");
-                WatchTarget::Path(AttachPath::parse(path).expect("a path"))
-            }
-            Target::Pattern(glob) => {
-                let glob = self.root.0.join(glob.as_str());
-                let glob = glob.to_str().expect("the world's root is UTF-8");
-                WatchTarget::Pattern(PatternSpec::parse(glob).expect("a pattern"))
-            }
-        };
-        let events = watch.events.unwrap_or(match watch.scope {
-            EffectScope::SubtreeRoot => ClassSet::DEFAULT_SUBTREE_ROOT,
-            EffectScope::PerStableFile => ClassSet::DEFAULT_PER_FILE,
-        });
-        let max_settle = Duration::from_millis(watch.max_settle);
-        // An exec that names what the change created is handed the diff, which the answer shows. It
-        // is stopped four `max_settle` after it starts, as one that sets no `timeout` is.
-        let timeout = max_settle.saturating_mul(4);
-        let exec = ExecAction { timeout, ..exec(["true", "${specter.created}"]) };
-        WatchRequest {
-            name: watch_name(&watch.name),
-            target,
-            scan: watch.scan.clone(),
-            events,
-            parameters: WatchParameters {
-                settle: SettleSpec { settle: Duration::from_millis(watch.settle), max_settle },
-                spawn: SpawnSpec { actions: [Action::Exec(exec)].into(), scope: watch.scope },
-            },
-        }
+    /// Add `watch` to the config, and reload it.
+    fn attach(&mut self, watch: Watch) {
+        let what = format!("attach {}", watch.name());
+        self.watches.push(watch);
+        self.reload(&what);
     }
 
-    /// Attach `watch`, as the reload of a config that adds it steps it: the set with it more.
-    fn attach(&mut self, watch: &Watch) {
-        let wanted =
-            self.wanted.iter().cloned().chain([wanted_watch(self.request(watch))]).collect();
-        self.step(&format!("attach {}", watch.name), Input::Watches(wanted));
-    }
-
-    /// Detach the watch named `name`, as the reload of a config that no longer holds it steps it:
-    /// the set less it.
+    /// Take the watch named `name` out of the config, and reload it.
     fn detach(&mut self, name: &str) {
-        let wanted =
-            self.wanted.iter().filter(|wanted| &*wanted.request.name != name).cloned().collect();
-        self.step(&format!("detach {name}"), Input::Watches(wanted));
+        let held = self.watches.extract_if(.., |watch| watch.name() == name).count();
+        assert_eq!(held, 1, "how many watches named {name} the config holds");
+        self.reload(&format!("detach {name}"));
+    }
+
+    /// Write the config out, read it as the daemon's loader reads its file, and step the engine to
+    /// the watches it enables.
+    fn reload(&mut self, what: &str) {
+        let text: String =
+            self.watches.iter().map(|watch| watch.block(&self.root.0, &DEFAULTS)).collect();
+        let config: Config = text
+            .parse()
+            .unwrap_or_else(|refusals| panic!("{what}: no config says it: {refusals:?}\n{text}"));
+        let wanted = config.enabled().cloned().map(wanted_watch).collect();
+        self.step(what, Input::Watches(wanted));
     }
 
     /// Step `input`, lent the world's watcher, assert what every step leaves true of the engine
     /// ([`assert_invariants`]), which the driver does not, and take what the step hands on where
-    /// the driver's forward would. A set of watches it steps is the one each later attach and detach
-    /// steps one watch off.
+    /// the driver's forward would.
     fn step(&mut self, what: &str, input: Input) {
-        if let Input::Watches(set) = &input {
-            self.wanted = set.clone();
-        }
         let now = moment(self.clock.at(self.clock.now));
         let mut asks =
             Asks { watcher: &mut self.watcher, paths: &mut self.paths, looks: Vec::new() };

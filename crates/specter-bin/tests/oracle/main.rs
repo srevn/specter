@@ -81,11 +81,11 @@ fn running_for_two_seconds(scenario: Scenario) -> Scenario {
     scenario.at(1000, Op::write("w/trig", 1)).command(1, Command::lasting(2000))
 }
 
-/// `trig` at 1000 under `watch`, `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a
-/// config takes over that `settle`: the command never ends, and is stopped at its deadline, four
-/// `max_settle` after it starts.
-fn hung(watch: Watch) -> Scenario {
-    on(watch.settle(500).max_settle(2000))
+/// `trig` at 1000, `settle` 500 ms and `max_settle` 2 s, the least `max_settle` a config takes over
+/// that `settle`: the command never ends, and is stopped at its deadline, four `max_settle` after
+/// it starts.
+fn hung() -> Scenario {
+    on(Watch::at("w").settle(500).max_settle(2000))
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/trig", 1))
         .command(1, Command::default().hung())

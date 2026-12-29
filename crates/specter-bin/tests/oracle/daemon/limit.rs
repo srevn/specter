@@ -48,8 +48,10 @@ fn more_entries_than_the_open_file_limit_under_an_ample_limit() {
 /// append runs, and the command starts under the limit the daemon was started with.
 #[test]
 fn more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
-    let watch = Watch::at("w").then(r#"ulimit -n >> "$RUNS.limit""#);
-    let mut daemon = four_hundred_files().watch(watch).soft_limit(256).start();
+    let mut daemon = four_hundred_files()
+        .watch_then(Watch::at("w"), r#"ulimit -n >> "$RUNS.limit""#)
+        .soft_limit(256)
+        .start();
     daemon.settles();
     append_early_and_late(&daemon);
     assert_eq!(daemon.runs("w").len(), 2, "the runs: {:?}", daemon.runs("w"));

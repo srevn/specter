@@ -9,13 +9,14 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `w` holding `trig.log` and `out.log`, empty, watched by `watch`; `settle` 50 ms.
-fn triggered(watch: Watch) -> Daemon {
+/// `w` holding `trig.log` and `out.log`, empty, watched; `settle` 50 ms. Its command stamps its run
+/// and then runs `sh`.
+fn triggered(sh: &str) -> Daemon {
     let daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/trig.log", 0))
         .with(&Op::write("w/out.log", 0))
-        .watch(watch.settle(50))
+        .watch_then(Watch::at("w").settle(50), sh)
         .start();
     daemon.settles();
     daemon
@@ -32,7 +33,7 @@ fn triggers(daemon: &Daemon, count: usize) {
 
 #[test]
 fn the_commands_last_write_appends_to_its_tree() {
-    let daemon = triggered(Watch::at("w").then(r#"printf x >> "$TREE/w/out.log""#));
+    let daemon = triggered(r#"printf x >> "$TREE/w/out.log""#);
     triggers(&daemon, 5);
     daemon.stop().pins(
         "
@@ -49,7 +50,7 @@ fn the_commands_last_write_appends_to_its_tree() {
 /// The `k`-th run makes `o<k>`.
 #[test]
 fn the_commands_last_write_creates_in_its_tree() {
-    let daemon = triggered(Watch::at("w").then(r#"printf x > "$TREE/w/o$(($(wc -l < "$RUNS")))""#));
+    let daemon = triggered(r#"printf x > "$TREE/w/o$(($(wc -l < "$RUNS")))""#);
     triggers(&daemon, 5);
     daemon.stop().pins(
         "
@@ -71,12 +72,13 @@ fn the_command_writes_as_it_dies() {
     let daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/a", 1))
-        .watch(Watch::at("w").settle(100).max_settle(500).then(
+        .watch_then(
+            Watch::at("w").settle(100).max_settle(500),
             r#"[ -e "$RUNS.died" ] && exit 0
 : > "$RUNS.died"
 trap 'sleep 0.3; : > "$TREE/w/late"; exit 0' TERM
 i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
-        ))
+        )
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));
@@ -98,7 +100,11 @@ fn the_diff_file_on_a_watch_holding_tmpdir() {
         .with(&Op::mkdir("w"))
         .with(&Op::mkdir("w/tmp"))
         .with(&Op::write("w/trig.log", 0))
-        .watch(Watch::at("w").settle(50).exec(&["/bin/sh", "-c", "true", "${specter.created}"]))
+        .watch(
+            Watch::at("w")
+                .settle(50)
+                .actions(r#"[{ exec = ["/bin/sh", "-c", "true", "${specter.created}"] }]"#),
+        )
         .tmpdir("w/tmp")
         .start();
     daemon.settles();
@@ -110,9 +116,9 @@ fn the_diff_file_on_a_watch_holding_tmpdir() {
 /// the exit's read, and runs the watch again.
 #[test]
 fn a_command_that_leaves_a_writer_behind() {
-    let daemon = triggered(Watch::at("w").then(
+    let daemon = triggered(
         r#"[ -e "$RUNS.left" ] || { : > "$RUNS.left"; (sleep 0.3; printf x >> "$TREE/w/out.log") & }"#,
-    ));
+    );
     daemon.make(&Op::append("w/trig.log", 1));
     let _ = daemon.until("w", |shown| shown.fire_count == 2);
     daemon.settles();
@@ -131,10 +137,11 @@ fn a_command_that_leaves_a_writer_behind() {
 fn a_wrapper_stopped_at_its_timeout() {
     let daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
-        .watch(Watch::at("w").timeout(500).then(
+        .watch_then(
+            Watch::at("w").actions(r#"[{ exec = ["/bin/sh", "../../w.sh"], timeout = "500ms" }]"#),
             r#"sleep 30 & echo $! > "$RUNS.child"
 wait"#,
-        ))
+        )
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));

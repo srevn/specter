@@ -17,8 +17,7 @@ use nix::fcntl::OFlag;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde::Deserialize;
-use specter_bin::testkit::world::Op;
-use specter_core::ClassSet;
+use specter_bin::testkit::world::{Op, Watch};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::ops::Range;
@@ -65,7 +64,17 @@ impl Sandbox {
         self
     }
 
-    fn watch(mut self, watch: Watch) -> Self {
+    /// The config holds `watch`, whose command stamps its run where it writes no `actions`.
+    fn watch(self, watch: Watch) -> Self {
+        self.watch_then(watch, "")
+    }
+
+    /// The config holds `watch`, whose command stamps its run and then runs `sh`, where `$TREE` is
+    /// the tree and `$RUNS` the watch's runs file, beside which it may keep files of its own.
+    fn watch_then(mut self, watch: Watch, sh: &str) -> Self {
+        let name = watch.name();
+        assert!(!name.contains('/'), "{name}: a watch's name names its runs' file");
+        fs::write(self.script_path(name), self.script(name, sh)).expect("the script is written");
         self.watches.push(watch);
         self
     }
@@ -98,17 +107,6 @@ impl Sandbox {
     /// Start the daemon, and wait for its socket to be bound: the file alone, never a connection,
     /// so that a daemon a client would stop is not stopped by the wait.
     fn start(self) -> Daemon {
-        for watch in &self.watches {
-            assert!(
-                !watch.name.contains('/'),
-                "{}: a watch's name names its runs' file",
-                watch.name
-            );
-            if let Action::Stamp { then } = watch.action {
-                let script = self.script(watch.name, then);
-                fs::write(self.script_path(watch.name), script).expect("the script is written");
-            }
-        }
         let config = self.root.join("specter.toml");
         fs::write(&config, self.config()).expect("the config is written");
         let daemon = env!("CARGO_BIN_EXE_specter");
@@ -143,53 +141,24 @@ impl Sandbox {
         daemon
     }
 
-    /// One `[[watch]]` a watch, each running `/bin/sh` on its script, or what it was given.
+    /// One `[[watch]]` a watch, each running its script where it writes no `actions` of its own.
     fn config(&self) -> String {
-        self.watches.iter().map(|watch| self.table(watch)).collect::<Vec<_>>().join("\n")
-    }
-
-    fn table(&self, watch: &Watch) -> String {
-        let timeout = watch.timeout.map_or_default(|millis| format!(r#", timeout = "{millis}ms""#));
-        let exec = |argv: &[&str]| format!("[{{ exec = {}{timeout} }}]", json(argv));
-        let actions = match watch.action {
-            Action::Stamp { .. } => {
-                exec(&["/bin/sh", &self.script_path(watch.name).display().to_string()])
-            }
-            Action::Exec(argv) => exec(argv),
-            Action::Toml(actions) => actions.to_owned(),
+        let tree = self.root.join("tree");
+        let block = |watch: &Watch| {
+            let script = self.script_path(watch.name());
+            let actions = format!(r#"[{{ exec = ["/bin/sh", "{}"] }}]"#, script.display());
+            watch.block(&tree, &[("actions", &actions)])
         };
-        let path = self.root.join("tree").join(watch.path);
-        let mut lines = vec![
-            String::from("[[watch]]"),
-            format!("name = {}", json(&watch.name)),
-            format!("path = {}", json(&path)),
-            format!(r#"settle = "{}ms""#, watch.settle),
-        ];
-        lines.extend(watch.max_settle.map(|millis| format!(r#"max_settle = "{millis}ms""#)));
-        lines.extend(watch.per_file.then(|| String::from(r#"scope = "per-stable-file""#)));
-        lines.extend(watch.events.map(|events| {
-            let names: Vec<&str> = [
-                (ClassSet::STRUCTURE, "structure"),
-                (ClassSet::CONTENT, "content"),
-                (ClassSet::METADATA, "metadata"),
-            ]
-            .into_iter()
-            .filter_map(|(class, name)| events.contains(class).then_some(name))
-            .collect();
-            format!("events = {}", json(&names))
-        }));
-        lines.push(format!("actions = {actions}"));
-        lines.join("\n") + "\n"
+        self.watches.iter().map(block).collect()
     }
 
     fn script_path(&self, name: &str) -> PathBuf {
         self.root.join(format!("{name}.sh"))
     }
 
-    /// The stamp, then `then`, with `$TREE` the tree and `$RUNS` the watch's runs file: one line a
-    /// run, listing the regular files under the watch's anchor with their sizes in name order, and
-    /// the file a per-file run was handed.
-    fn script(&self, name: &str, then: &str) -> String {
+    /// The stamp, then `sh`: one line a run, listing the regular files under the watch's anchor with
+    /// their sizes in name order, and the file a per-file run was handed.
+    fn script(&self, name: &str, sh: &str) -> String {
         let root = self.root.display();
         format!(
             r#"TREE='{root}/tree'
@@ -198,100 +167,9 @@ held=$(cd "$SPECTER_ANCHOR" && find . -type f -exec wc -c {{}} + | while read -r
     [ "$f" = total ] || printf '%s\t%s\n' "${{f#./}}" "$size"
 done | LC_ALL=C sort | tr '\t\n' '= ')
 printf 'held {{%s}}%s\n' "${{held% }}" "${{SPECTER_RELATIVE_PATH:+ per-file[$SPECTER_RELATIVE_PATH]}}" >> "$RUNS"
-{then}
+{sh}
 "#
         )
-    }
-}
-
-/// One `[[watch]]`, named for its path; `settle` 200 ms and the default `max_settle`, and a command
-/// that stamps its run.
-#[derive(Debug, Clone)]
-struct Watch {
-    name: &'static str,
-    path: &'static str,
-    events: Option<ClassSet>,
-    settle: u64,
-    max_settle: Option<u64>,
-    per_file: bool,
-    action: Action,
-    timeout: Option<u64>,
-}
-
-/// What a watch's command is.
-#[derive(Debug, Clone)]
-enum Action {
-    /// The stamp, then the shell in `then`.
-    Stamp { then: &'static str },
-    /// This argv, and no stamp.
-    Exec(&'static [&'static str]),
-    /// These `actions`, as the config writes them, and no stamp.
-    Toml(&'static str),
-}
-
-impl Watch {
-    /// A watch at `path`, relative to the tree.
-    const fn at(path: &'static str) -> Self {
-        Self {
-            name: path,
-            path,
-            events: None,
-            settle: 200,
-            max_settle: None,
-            per_file: false,
-            action: Action::Stamp { then: "" },
-            timeout: None,
-        }
-    }
-
-    const fn named(mut self, name: &'static str) -> Self {
-        self.name = name;
-        self
-    }
-
-    const fn events(mut self, events: ClassSet) -> Self {
-        self.events = Some(events);
-        self
-    }
-
-    const fn settle(mut self, millis: u64) -> Self {
-        self.settle = millis;
-        self
-    }
-
-    const fn max_settle(mut self, millis: u64) -> Self {
-        self.max_settle = Some(millis);
-        self
-    }
-
-    const fn per_file(mut self) -> Self {
-        self.per_file = true;
-        self
-    }
-
-    /// After its stamp, the command runs `sh`, where `$TREE` is the tree and `$RUNS` the watch's
-    /// runs file, beside which the command may keep files of its own.
-    const fn then(mut self, sh: &'static str) -> Self {
-        self.action = Action::Stamp { then: sh };
-        self
-    }
-
-    /// The command is `argv`, and stamps nothing.
-    const fn exec(mut self, argv: &'static [&'static str]) -> Self {
-        self.action = Action::Exec(argv);
-        self
-    }
-
-    /// The watch runs `toml`, its `actions` as the config writes them, and stamps nothing.
-    const fn actions(mut self, toml: &'static str) -> Self {
-        self.action = Action::Toml(toml);
-        self
-    }
-
-    /// The command's `timeout`: the daemon stops it `millis` after it starts.
-    const fn timeout(mut self, millis: u64) -> Self {
-        self.timeout = Some(millis);
-        self
     }
 }
 
@@ -380,7 +258,7 @@ impl Daemon {
     /// What `show` says of each watch, asked in turn.
     fn shown(&self) -> Vec<Shown> {
         let shown = |watch: &Watch| {
-            self.show(watch.name)
+            self.show(watch.name())
                 .unwrap_or_else(|| panic!("the daemon does not answer\n{}", self.log()))
         };
         self.sandbox.watches.iter().map(shown).collect()
@@ -419,7 +297,7 @@ impl Daemon {
             if let Some(status) = self.exited() {
                 return format!("exits {}", status.code().map_or(-1, i32::from));
             }
-            match self.show(self.sandbox.watches[idle].name) {
+            match self.show(self.sandbox.watches[idle].name()) {
                 Some(shown) if shown.state == "idle" => idle += 1,
                 _ => thread::sleep(POLL),
             }
@@ -438,14 +316,14 @@ impl Daemon {
         let named = self.sandbox.watches.len() > 1;
         let mut lines = Vec::new();
         for watch in &self.sandbox.watches {
-            let who = if named { format!("{} ", watch.name) } else { String::new() };
-            let runs = self.runs(watch.name);
+            let who = if named { format!("{} ", watch.name()) } else { String::new() };
+            let runs = self.runs(watch.name());
             lines.extend(runs.iter().zip(1..).map(|(run, k)| format!("{who}#{k} {run}")));
         }
         for watch in &self.sandbox.watches {
-            let who = if named { format!(" {}", watch.name) } else { String::new() };
+            let who = if named { format!(" {}", watch.name()) } else { String::new() };
             let Shown { state, fire_count, suppressed_count } =
-                self.until(watch.name, Shown::rests);
+                self.until(watch.name(), Shown::rests);
             let suppressed = match suppressed_count {
                 0 => String::new(),
                 n => format!("; suppressed {n}"),
@@ -530,11 +408,6 @@ impl Answer {
 /// Make `op` on the tree under `root`.
 fn make(root: &Path, op: &Op) {
     op.apply(&root.join("tree")).unwrap_or_else(|e| panic!("{op:?} failed: {e}"));
-}
-
-/// `value` as JSON, which TOML reads the same for a string or a list of strings.
-fn json(value: &(impl serde::Serialize + ?Sized)) -> String {
-    serde_json::to_string(value).expect("a string or a list of strings serializes")
 }
 
 /// Whether the FIFO at `path` has a reader: a writer's non-blocking open of it fails with `ENXIO`

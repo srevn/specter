@@ -8,7 +8,7 @@ use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 fn a_globs_first_match() {
     Scenario::new()
         .with(Op::mkdir("w"))
-        .watch(Watch::pattern("w/*"))
+        .watch(Watch::at("w/*"))
         .at(1000, Op::mkdir("w/m"))
         .run()
         .pins(
@@ -36,7 +36,7 @@ fn a_match_appearing(watch: Watch) -> Scenario {
 
 #[test]
 fn a_per_file_globs_match_appearing_after_its_first_pass() {
-    a_match_appearing(Watch::pattern("w/*").per_file()).run().pins(
+    a_match_appearing(Watch::at("w/*").per_file()).run().pins(
         "
         2 w/* idle
         1154 w/* idle
@@ -53,7 +53,7 @@ fn a_per_file_globs_match_appearing_after_its_first_pass() {
 
 #[test]
 fn a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
-    a_match_appearing(Watch::pattern("w/*").per_file().events(STRUCTURE)).run().pins(
+    a_match_appearing(Watch::at("w/*").per_file().events(STRUCTURE)).run().pins(
         "
         2 w/* idle
         1154 w/* idle
@@ -76,7 +76,7 @@ fn a_match_made_where_a_watch_already_stands() {
     Scenario::new()
         .with(Op::mkdir("w"))
         .watch(Watch::at("w/m").named("m").settle(100))
-        .watch(Watch::pattern("w/*"))
+        .watch(Watch::at("w/*"))
         .at(1000, Op::mkdir("w/m"))
         .command(1, Command::lasting(10))
         .at(3000, Op::write("w/m/a", 1))
@@ -110,9 +110,10 @@ fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
     Scenario::new()
         .with(Op::mkdir("w"))
         .with(Op::mkdir("w/m"))
-        .watch(Watch::pattern("w/*").detached(2100))
-        .watch(Watch::pattern("w/*").attached(2200))
+        .watch(Watch::at("w/*"))
         .at(1000, Op::write("w/m/trig", 1))
+        .detach(2100, "w/*")
+        .attach(2200, Watch::at("w/*"))
         .command_of("w/*@w/m", 1, Command::lasting(4000))
         .at(At::fire_of("w/*@w/m", 1, 1000), Op::write("w/m/out", 1))
         .run()
@@ -141,7 +142,7 @@ fn a_matched_log_appended_at_every_pass() {
         Scenario::new()
             .with(Op::mkdir("w"))
             .with(Op::write("w/app.log", 1))
-            .watch(Watch::pattern("w/*.log"))
+            .watch(Watch::at("w/*.log"))
             .every(1000, 4000, 100, &Op::append("w/app.log", 1)),
         "n",
         1000,
@@ -177,7 +178,7 @@ fn a_matched_log_appended_at_every_pass() {
 fn a_matched_log_made_and_appended_under_a_per_file_glob() {
     Scenario::new()
         .with(Op::mkdir("w"))
-        .watch(Watch::pattern("w/*.log").per_file())
+        .watch(Watch::at("w/*.log").per_file())
         .at(1000, Op::write("w/a.log", 1))
         .at(5000, Op::append("w/a.log", 1))
         .run()

@@ -782,7 +782,7 @@ fn bound_by_a_second_watch(lasts: u64, attached: At) -> Scenario {
     watch(DEFAULT)
         .with(Op::write("w/f", 1))
         .with(Op::chmod("w/f", 0o200))
-        .watch(Watch::at("w").named("w2").attached(attached))
+        .attach(attached, Watch::at("w").named("w2"))
         .at(1000, Op::write("w/trig", 1))
         .command(1, Command::lasting(lasts))
         .at(At::fire(1, 100), Op::chmod("w/f", 0o644))
@@ -838,12 +838,8 @@ fn a_second_watch_binding_a_file_the_command_wrote_just_after_its_exit() {
 /// change runs its input again.
 #[test]
 fn the_command_never_reports() {
-    hung(Watch::at("w"))
-        .at(13_000, Op::write("w/tmp", 1))
-        .at(13_100, Op::remove("w/tmp"))
-        .run()
-        .pins(
-            "
+    hung().at(13_000, Op::write("w/tmp", 1)).at(13_100, Op::remove("w/tmp")).run().pins(
+        "
         2 idle
         1504 #1 held {a=1 trig=1} diff c:[trig]
         9504 idle
@@ -851,13 +847,13 @@ fn the_command_never_reports() {
         13902 idle
         end: idle; view = disk; reference = disk
         ",
-        );
+    );
 }
 
 /// The watch detached at 3000, while its command hangs: it is reaped as its command, stopped, ends.
 #[test]
 fn the_command_never_reports_detached_mid_run() {
-    hung(Watch::at("w").detached(3000)).run().pins(
+    hung().detach(3000, "w").run().pins(
         "
         2 idle
         1504 #1 held {a=1 trig=1} diff c:[trig]
@@ -922,8 +918,9 @@ fn a_per_file_run_failing_for_the_file_it_moves_away() {
 #[test]
 fn one_of_two_watches_of_one_mask_detached_mid_run() {
     on(Watch::at("w").named("one"))
-        .watch(Watch::at("w").named("two").detached(2100))
+        .watch(Watch::at("w").named("two"))
         .at(1000, Op::write("w/trig", 1))
+        .detach(2100, "two")
         .at(6000, Op::write("w/new", 1))
         .run()
         .pins(
@@ -946,9 +943,10 @@ fn one_of_two_watches_of_one_mask_detached_mid_run() {
 /// at 6000.
 #[test]
 fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
-    on(Watch::at("w").named("one").detached(2100))
-        .watch(Watch::at("w").named("two").attached(2200))
+    on(Watch::at("w").named("one"))
         .at(1000, Op::write("w/trig", 1))
+        .detach(2100, "one")
+        .attach(2200, Watch::at("w").named("two"))
         .at(6000, Op::write("w/new", 1))
         .run()
         .pins(
@@ -970,9 +968,10 @@ fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
 /// new one runs then.
 #[test]
 fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
-    on(Watch::at("w").detached(2100))
-        .watch(Watch::at("w").attached(2200))
+    on(Watch::at("w"))
         .at(1000, Op::write("w/trig", 1))
+        .detach(2100, "w")
+        .attach(2200, Watch::at("w"))
         .command(1, Command::lasting(4000))
         .at(At::fire(1, 1000), Op::write("w/out", 1))
         .run()
@@ -989,11 +988,11 @@ fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
         );
 }
 
-/// `f1` … `f5` made at 1000 under `watch`, per file, `settle` 500 ms and `max_settle` 2 s; each
-/// file's command lasts two and a half seconds, so the run lasts longer than four `max_settle`.
-fn five_long_commands(watch: Watch) -> Scenario {
+/// `f1` … `f5` made at 1000 under a per-file watch, `settle` 500 ms and `max_settle` 2 s; each file's
+/// command lasts two and a half seconds, so the run lasts longer than four `max_settle`.
+fn five_long_commands() -> Scenario {
     (1..=5)
-        .fold(on(watch.per_file().settle(500).max_settle(2000)), |built, index| {
+        .fold(on(Watch::at("w").per_file().settle(500).max_settle(2000)), |built, index| {
             built.at(1000, Op::write(format!("w/f{index}"), 1))
         })
         .command(1, Command::lasting(2500))
@@ -1003,7 +1002,7 @@ fn five_long_commands(watch: Watch) -> Scenario {
 /// `f6` made at 15000. Every file runs, each command its own deadline from its own start.
 #[test]
 fn a_per_file_run_longer_than_four_max_settle() {
-    five_long_commands(Watch::at("w")).at(15_000, Op::write("w/f6", 1)).run().pins(
+    five_long_commands().at(15_000, Op::write("w/f6", 1)).run().pins(
         "
         2 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
@@ -1019,7 +1018,7 @@ fn a_per_file_run_longer_than_four_max_settle() {
 /// reaped at its run's last completion.
 #[test]
 fn a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
-    five_long_commands(Watch::at("w").detached(3000)).run().pins(
+    five_long_commands().detach(3000, "w").run().pins(
         "
         2 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]

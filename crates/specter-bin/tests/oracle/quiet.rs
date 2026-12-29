@@ -649,7 +649,7 @@ fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
 #[test]
 fn a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it() {
     watch(DEFAULT)
-        .watch(Watch::at("w").named("late").attached(1000))
+        .attach(1000, Watch::at("w").named("late"))
         .with(Op::write("w/app.log", 1))
         .after_drain(At::read_by("late", "w/app.log", 1), Op::rename("w/app.log", "w/app.log.1"))
         .every(1200, 3000, 200, &Op::append("w/app.log.1", 1))

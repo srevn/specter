@@ -18,11 +18,12 @@ fn the_command_never_reports() {
     let daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/a", 1))
-        .watch(Watch::at("w").settle(100).max_settle(500).then(
+        .watch_then(
+            Watch::at("w").settle(100).max_settle(500),
             r#"echo $$ > "$RUNS.pid"
 trap 'echo term >> "$RUNS.term"' TERM
 i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
-        ))
+        )
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));
@@ -67,7 +68,7 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
 fn a_command_that_signals_its_own_group() {
     let mut daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
-        .watch(Watch::at("w").then("kill 0"))
+        .watch_then(Watch::at("w"), "kill 0")
         .own_group()
         .start();
     daemon.settles();

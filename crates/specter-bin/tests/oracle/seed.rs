@@ -56,7 +56,7 @@ fn an_inner_watchs_first_read_under_an_outer() {
         .with(Op::mkdir("w/in"))
         .with(Op::write("w/in/b", 1))
         .watch(Watch::at("w").events(DEFAULT))
-        .watch(Watch::at("w/in").named("in").events(DEFAULT).attached(1000))
+        .attach(1000, Watch::at("w/in").named("in").events(DEFAULT))
         .at(1001, Op::write("w/in/x", 1))
         .until(6000)
         .run()
