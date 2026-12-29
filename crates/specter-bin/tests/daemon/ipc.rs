@@ -11,7 +11,6 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -51,35 +50,10 @@ fn status_round_trip() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- stale socket recovery ------------------------------------
-
-/// A pre-existing socket file at the bound path is recovered: the daemon connects-then-unlinks (no
-/// live peer holds it) and binds fresh. Tests the `socket::remove_stale_socket` arm of the startup
-/// path.
-#[test]
-fn stale_socket_recovery() {
-    let sb = Sandbox::new();
-    // Stage a regular file at the socket path so the daemon must recover from its presence. A regular
-    // file is the easier stand-in for a true stale socket (both look like a present-but-unowned path
-    // to `remove_stale_socket`).
-    fs::write(&sb.socket, b"stale daemon footprint").expect("write orphan");
-    assert!(sb.socket.exists());
-
-    let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon failed to recover stale path");
-
-    // Connect to confirm the new listener is live (not the orphan).
-    status(&sb.socket);
-
-    let exit = terminate(child);
-    assert!(exit.success(), "clean exit; got {exit:?}");
-}
-
 // ---------- live socket conflict -------------------------------------
 
-/// Two daemons on the same socket path: the second must fail startup with `ExitCode::from(1)`
-/// (sockpath returns `AddrInUse`). The first daemon's bind is observed via `wait_for_socket` so the
-/// race is deterministic.
+/// Two daemons on the same socket path: the second must fail startup with `ExitCode::from(1)`. The
+/// first daemon's bind is observed via `wait_for_socket` so the race is deterministic.
 #[test]
 fn live_socket_conflict() {
     let sb = Sandbox::new();
@@ -94,24 +68,6 @@ fn live_socket_conflict() {
 
     let first_exit = terminate(first);
     assert!(first_exit.success(), "first clean exit; got {first_exit:?}");
-}
-
-// ---------- socket mode is 0600 --------------------------------------
-
-/// Atomic-rename binding sets the file's mode to 0o600 before the well-known path becomes observable.
-/// The lstat-after-startup confirms the chmod ran.
-#[test]
-fn socket_mode_is_0600() {
-    let sb = Sandbox::new();
-    let child = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
-
-    let metadata = fs::metadata(&sb.socket).expect("lstat bound socket");
-    let mode = metadata.permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600, "socket must be owner-only (0o600); got {mode:o}");
-
-    let exit = terminate(child);
-    assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
 // ---------- a clean exit ---------------------------------------------

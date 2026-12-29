@@ -20,7 +20,6 @@ use specter_core::{EffectCompletion, ProbeResponse, ReloadTrigger};
 use specter_engine::{Engine, Input, Moment};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WorkerProber};
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 pub(crate) use ipc::Hub;
@@ -62,8 +61,6 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     /// that a stop has begun ([`Self::is_stopping`]), and no flag beside it repeats it.
     first_termination: Option<Instant>,
     hub: Hub,
-    /// The path the IPC socket is bound at, as `status` says it.
-    socket_path: PathBuf,
     reactor: Reactor,
 }
 
@@ -72,8 +69,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     pub(crate) fn new(
         loader: Loader, log_handle: LogHandle, signals: SignalPipe, watcher: W, prober: P,
         answers: WakingSource<ProbeResponse>, actuator_io: ActuatorIO,
-        completions: WakingSource<EffectCompletion>, hub: Hub, socket_path: PathBuf,
-        reactor: Reactor,
+        completions: WakingSource<EffectCompletion>, hub: Hub, reactor: Reactor,
     ) -> Self {
         Self {
             engine: Engine::new(),
@@ -88,7 +84,6 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             completions,
             first_termination: None,
             hub,
-            socket_path,
             reactor,
         }
     }
@@ -234,7 +229,8 @@ mod tests {
         DisabledSource, ErrorCode, ListRow, RequestRefusal, ResponsePayload, ShowResponse,
         WatchStatus, WireRequest,
     };
-    use crate::ipc::socket::{UnlinkGuard, bind_socket_atomic};
+    use crate::ipc::resolve::{SocketCandidate, SocketSource};
+    use crate::ipc::socket::Socket;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
     use crate::testkit::{MockLog, attached, config_from_watches, idle, unawaited};
     use compact_str::CompactString;
@@ -282,10 +278,9 @@ mod tests {
         /// The actuator's sink, as its thread holds it, until [`TestRig::drop_completion_sink`] drops
         /// it as the thread's end does.
         completion_sink: Option<WakingSink<EffectCompletion>>,
-        /// Bound socket path. Tests may [`UnixStream::connect`] here to drive IPC clients. Lives
-        /// through the rig's lifetime so the socket file survives until `_temp_dir` drops.
+        /// Where the rig's clients connect.
         socket_path: PathBuf,
-        _unlink_guard: UnlinkGuard,
+        /// The socket's directory. Declared after the driver, whose socket unlinks its file there.
         _temp_dir: tempfile::TempDir,
     }
 
@@ -325,8 +320,8 @@ mod tests {
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
         let socket_path = temp_dir.path().join("specter-test.sock");
-        let (listener, unlink_guard) =
-            bind_socket_atomic(&socket_path).expect("bind the rig's socket");
+        let candidate = SocketCandidate { source: SocketSource::Cli, path: socket_path.clone() };
+        let socket = Socket::bind(candidate).expect("bind the rig's socket");
         let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
         let reactor = Reactor::new().expect("reactor init");
         let (answer_sink, answers) = reactor.channel();
@@ -349,8 +344,7 @@ mod tests {
             answers,
             actuator_io,
             completions,
-            Hub::new(listener),
-            socket_path.clone(),
+            Hub::new(socket),
             reactor,
         );
 
@@ -360,7 +354,6 @@ mod tests {
             answer_sink,
             completion_sink: Some(completion_sink),
             socket_path,
-            _unlink_guard: unlink_guard,
             _temp_dir: temp_dir,
         }
     }

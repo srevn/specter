@@ -20,10 +20,7 @@
 //!    ([`Loader::new`]).
 //! 3. **Sensor watcher** — over what the rest of the daemon leaves it of the open-file limit
 //!    ([`DESCRIPTORS_AT_REST`]).
-//! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and
-//!    `socket::precheck_bind_parent` checks its parent dir before `socket::bind_socket_atomic` writes
-//!    the socket file with the correct permissions; the returned [`UnlinkGuard`](socket::UnlinkGuard)
-//!    cleans up on graceful shutdown or panic.
+//! 4. **IPC socket bind** — `resolve::resolve` commits the bind path, and [`Socket::bind`] takes it.
 //! 5. **Reactor and channels** — [`ActuatorIO::pair`] for the actuator seam, and the two the actors
 //!    answer the driver on ([`Reactor::channel`]).
 //! 6. **Worker spawns** — the prober pool and the actuator thread, each with its channel's sink.
@@ -38,7 +35,8 @@
 
 use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, Stop, WakingSink};
-use crate::ipc::{resolve, socket};
+use crate::ipc::resolve;
+use crate::ipc::socket::Socket;
 use crate::loader::{ConfigWatch, Loader};
 use crate::log;
 use crate::signals;
@@ -153,43 +151,11 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         None => {}
     }
 
-    // Operator IPC socket — resolve the path policy into the single committed bind path, pre-check
-    // its parent directory, recover from a stale prior socket, then bind via atomic-rename + chmod
-    // 0600 BEFORE Hub construction (the Hub takes ownership of the listener fd). `resolve` reads
-    // `--socket`, then `$SPECTER_SOCK`, then the per-platform convention through one env touchpoint
-    // (`resolve::env_os`); its committed path is exactly the head of a client's probe cascade, so
-    // daemon and client rendezvous by construction. `precheck_bind_parent` runs first so a missing
-    // runtime dir (a system unit without its `RuntimeDirectory`, a bare container) fails with
-    // source-tagged, actionable advice rather than a raw bind `ENOENT`. The `unlink_guard` armed
-    // here unlinks the socket on graceful shutdown (via explicit `unlink_now` after the driver drops)
-    // and on panic (Drop runs unconditionally), so the next boot never trips over our residue.
-    let bind = resolve::resolve(socket.as_deref(), resolve::env_os)
-        .map_err(|error| {
-            tracing::error!(%error, "ipc socket path unresolvable; daemon refusing to start");
-        })?
+    // The first of the paths a client tries, so the two meet.
+    let candidate = resolve::resolve(socket.as_deref(), resolve::env_os)
+        .map_err(|error| tracing::error!("{error}"))?
         .into_commit();
-    socket::precheck_bind_parent(&bind).map_err(|error| {
-        tracing::error!(%error, "ipc socket parent unusable; daemon refusing to start");
-    })?;
-    socket::remove_stale_socket(&bind.path).map_err(|error| {
-        tracing::error!(
-            ?error,
-            source = bind.source.label(),
-            path = %bind.path.display(),
-            "ipc socket path unusable; daemon refusing to start",
-        );
-    })?;
-    let (listener, unlink_guard) = socket::bind_socket_atomic(&bind.path).map_err(|error| {
-        tracing::error!(
-            ?error,
-            source = bind.source.label(),
-            path = %bind.path.display(),
-            "ipc bind_socket_atomic failed",
-        );
-    })?;
-    // The committed path threads on to the driver, for `status`, exactly as bound — the resolved
-    // `SocketSource` is a startup-log detail, not state the running daemon carries.
-    let socket_path = bind.path;
+    let socket = Socket::bind(candidate).map_err(|refusal| tracing::error!("{refusal}"))?;
 
     // One bundle-pair for the actuator's effects + shutdown legs, and a channel for each actor's
     // answers.
@@ -221,8 +187,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         answers,
         actuator_io,
         completions,
-        Hub::new(listener),
-        socket_path,
+        Hub::new(socket),
         reactor,
     );
 
@@ -234,9 +199,6 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // Before the join: where the loop failed nobody has told the actuator to stop, and the close of
     // its channels, which go with the driver, is all that does.
     drop(driver);
-
-    // On a panic anywhere between the bind and here, `unlink_guard`'s own drop does it.
-    unlink_guard.unlink_now();
 
     answer_stop(stop, actuator_handle.join())
 }

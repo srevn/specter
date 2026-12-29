@@ -1,462 +1,233 @@
-//! The UNIX socket's bind and its accepts: its parent's pre-check, atomic-rename binding,
-//! stale-socket recovery, the next client taken off it, and the drop-guard that unlinks the socket
-//! on graceful shutdown or panic.
-//!
-//! # Atomic-rename binding
-//!
-//! The bind sequence is `bind → chmod → rename`: a private staging name takes the listener, gets
-//! its permissions set, then is moved onto the well-known socket path with POSIX `rename(2)`'s
-//! same-directory atomicity. Any process racing on the well-known name only sees the listener after
-//! both the bind AND the chmod have completed — there is no observation window where the
-//! operator-visible path exists at a more-permissive mode.
-//!
-//! No `unsafe`, no `libc`. [`std::os::unix::fs::PermissionsExt`] and [`std::fs::rename`] do the
-//! load-bearing work.
-//!
-//! # Visibility
-//!
-//! Every export is `pub(crate)`. The committed path itself comes from [`super::resolve`].
+//! The daemon's socket ([`Socket`]): bound at the one path its start commits to ([`super::resolve`]),
+//! its clients taken off it, and its file unlinked with it.
 
-use std::fmt;
-use std::fs;
+use super::resolve::SocketCandidate;
+use std::fs::{self, Permissions};
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use super::resolve::{SocketCandidate, SocketSource};
-
-/// File-mode bits applied to the bound socket. `0o600` is owner read/write only — defense-in-depth
-/// on every supported deployment.
+/// The socket's mode: its owner's alone, whatever directory it is in.
 const SOCKET_MODE: u32 = 0o600;
 
-/// Bind a [`UnixListener`] at `path` with `0o600` permissions using atomic-rename: bind to a private
-/// staging name, chmod, then POSIX-`rename(2)` onto the well-known path. Its accepts wait for nobody
-/// ([`accept`]).
-///
-/// The well-known name is never observable at a more-permissive mode — the operator-facing path
-/// appears only after the chmod has already run on the staging entry. A guard wraps the staging file
-/// so any post-bind failure (chmod, rename) cleans up the leaked entry rather than leaving it behind
-/// for the next boot to inherit.
-///
-/// On success, the returned [`UnlinkGuard`] removes the bound socket from disk when dropped (panic)
-/// or when [`UnlinkGuard::unlink_now`] is called as part of graceful shutdown.
-///
-/// # Single-instance assumption
-///
-/// `bind_socket_atomic` does NOT defend against two daemons starting within microseconds of each
-/// other against the same `path`. The caller's [`remove_stale_socket`] → this fn's `bind` → `chmod`
-/// → `rename` sequence has no kernel-level mutex; a parallel pair can both pass the staleness check,
-/// both bind at distinct staging names, and both rename onto `path`. The rename is atomic per POSIX,
-/// so one wins; the loser's [`UnlinkGuard`] (still armed against the well-known `path`) wipes the
-/// *winner's* socket when the loser shuts down. Operators connecting after the loser's shutdown see
-/// `ENOENT` against a daemon that is still running on the orphaned-inode listen queue.
-///
-/// For single-user alpha this race is operator-discipline-bounded (one daemon per host). The
-/// structural fix is a sibling lockfile (`fs2::FileExt::try_lock_exclusive` or `rustix::fs::flock`)
-/// held for the daemon's lifetime — deferred until the multi-daemon-per-host scenario is required.
-pub(crate) fn bind_socket_atomic(path: &Path) -> io::Result<(UnixListener, UnlinkGuard)> {
-    let temp = temp_sibling(path);
-    let _ = fs::remove_file(&temp);
-
-    let listener = UnixListener::bind(&temp)?;
-    finalize_atomic_rename(listener, &temp, path).inspect_err(|_| {
-        // Chmod or rename failed: the staging file leaked. Clean up so a retry (or the next boot)
-        // sees a tidy directory.
-        let _ = fs::remove_file(&temp);
-    })
-}
-
-/// The tail of [`bind_socket_atomic`]: the chmod, the flag by which the listener's accepts wait for
-/// nobody, then the rename. Split out so the caller can attach uniform staging-file cleanup via
-/// [`Result::map_err`] without duplicating the cleanup at each `?` site.
-fn finalize_atomic_rename(
-    listener: UnixListener, temp: &Path, path: &Path,
-) -> io::Result<(UnixListener, UnlinkGuard)> {
-    let mut permissions = fs::metadata(temp)?.permissions();
-    permissions.set_mode(SOCKET_MODE);
-    fs::set_permissions(temp, permissions)?;
-    listener.set_nonblocking(true)?;
-    fs::rename(temp, path)?;
-    Ok((listener, UnlinkGuard::new(path.to_owned())))
-}
-
-/// The next client that waits at `listener`, where one does. Its reads and writes wait for nobody,
-/// as the listener's accepts do: Linux and FreeBSD hand over a stream that blocks, whatever its
-/// listener is.
-///
-/// # Errors
-///
-/// One that stands, the client left waiting: no descriptor free, `ENOMEM`, `ENOBUFS`. macOS alone
-/// closes the client it had no descriptor for (xnu `bsd/kern/uipc_syscalls.c` `accept_nocancel`).
-pub(crate) fn accept(listener: &UnixListener) -> io::Result<Option<UnixStream>> {
-    match listener.accept() {
-        Ok((stream, _)) => {
-            stream.set_nonblocking(true)?;
-            Ok(Some(stream))
-        }
-        Err(error) => match error.kind() {
-            // Nobody waits, or who did has gone.
-            ErrorKind::WouldBlock | ErrorKind::ConnectionAborted => Ok(None),
-            _ => Err(error),
-        },
-    }
-}
-
-/// Fixed prefix of the staging suffix [`temp_sibling`] appends, ahead of the PID. Single-sourced
-/// here so [`STAGING_SUFFIX_MAX`] and the live format share one literal and cannot drift apart.
-const STAGING_PREFIX: &str = ".tmp.";
-
-/// Worst-case byte width of the staging suffix [`temp_sibling`] appends ([`STAGING_PREFIX`] then
-/// the PID): the prefix's bytes + a `u32` PID's 10 decimal digits. The single source of truth for
-/// the staging format's width — the socket-path length budget in `crate::ipc::resolve` subtracts it
-/// (plus the `sun_path` NUL) so a resolved operator override still fits once [`bind_socket_atomic`]
-/// stages it. The `temp_sibling` guard test pins the live suffix to this bound, turning any drift
-/// into a test failure rather than a silently shrunk usable path length.
-pub(crate) const STAGING_SUFFIX_MAX: usize = STAGING_PREFIX.len() + 10;
-
-/// Construct the staging sibling name for `path`, suffixed with the current PID. Built by appending
-/// to the path's `OsString` (not `Path::with_extension`, which would strip the `.sock` segment and
-/// produce `specter.tmp.NNN` — losing the kind hint operators rely on when inspecting `lsof`/`fuser`
-/// output during incident triage).
-///
-/// The PID suffix is a noise reducer, not a uniqueness guarantee: the pre-bind `fs::remove_file` is
-/// the idempotency floor.
-fn temp_sibling(path: &Path) -> PathBuf {
-    let pid = std::process::id();
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(format!("{STAGING_PREFIX}{pid}"));
-    PathBuf::from(temp)
-}
-
-/// Why the daemon refused to bind because the socket's parent directory is unusable. Carries the
-/// resolved [`SocketSource`] so the `Display` can render the source-specific provisioning advice —
-/// this is the one bind-failure mode where that advice is actionable (a missing runtime dir tells
-/// the operator which deployment mechanism should have created it). Stale-occupant (`AddrInUse`)
-/// and raw-`bind` errors stay plain [`io::Error`]s: "create the parent directory" does not apply to
-/// them, and [`crate::app::run`] source-tags those logs directly instead.
+/// The socket the daemon's clients connect to, for as long as it serves them: its file goes as it
+/// drops, on the daemon's way out and as a panic unwinds.
 #[derive(Debug)]
-pub(crate) struct BindFailure {
-    source: SocketSource,
-    path: PathBuf,
-    parent: PathBuf,
-    kind: ParentKind,
-}
-
-/// How the socket's parent directory is unusable.
-#[derive(Debug, Clone, Copy)]
-enum ParentKind {
-    /// The parent directory does not exist.
-    Missing,
-    /// The parent path exists but is not a directory.
-    NotDir,
-}
-
-impl BindFailure {
-    /// Capture the resolved candidate plus the offending parent. `parent` is passed in (not
-    /// re-derived) because [`precheck_bind_parent`] already holds it from the `path.parent()` it
-    /// stat'd.
-    fn new(candidate: &SocketCandidate, parent: &Path, kind: ParentKind) -> Self {
-        Self {
-            source: candidate.source,
-            path: candidate.path.clone(),
-            parent: parent.to_owned(),
-            kind,
-        }
-    }
-}
-
-impl fmt::Display for BindFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let reason = match self.kind {
-            ParentKind::Missing => "does not exist",
-            ParentKind::NotDir => "is not a directory",
-        };
-        // The cause, then the cure, in one sentence: the log tells an event on one line.
-        write!(
-            f,
-            "cannot bind IPC socket at {} ({}): its parent {} {reason}; {}",
-            self.path.display(),
-            self.source.label(),
-            self.parent.display(),
-            self.source.daemon_hint(),
-        )
-    }
-}
-
-impl std::error::Error for BindFailure {}
-
-/// Pre-bind check that the socket's parent directory exists and is a directory, yielding a
-/// source-attributed [`BindFailure`] (carrying actionable provisioning advice) when it is not.
-///
-/// Runs BEFORE [`remove_stale_socket`] so the dominant deployment failure — a system unit without
-/// its `RuntimeDirectory`, a bare container with no `/run/specter` — surfaces as actionable advice
-/// rather than the raw `ENOENT` [`bind_socket_atomic`] would otherwise emit: a missing parent makes
-/// `remove_stale_socket`'s `symlink_metadata` return `NotFound`, which it reads as "absent, proceed",
-/// so the failure would reach `bind` unannotated.
-///
-/// `fs::metadata` (not `symlink_metadata`) so a symlinked runtime dir resolves to its target — a
-/// dangling symlink reads as `Missing`, a symlink to a non-directory as `NotDir`.
-///
-/// TOCTOU is **error-quality only**: a parent that vanishes between this check and the bind still
-/// fails safely at `bind`, only without the tailored advice. Any stat error other than `NotFound`
-/// (e.g. `EACCES` on an ancestor) is left for the real `bind` to surface — pre-classifying every
-/// errno here would duplicate the kernel's reporting. A path with no parent component (the filesystem
-/// root) has nothing to pre-check and passes through.
-pub(crate) fn precheck_bind_parent(candidate: &SocketCandidate) -> Result<(), BindFailure> {
-    let Some(parent) = candidate.path.parent() else {
-        return Ok(());
-    };
-    match fs::metadata(parent) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) => Err(BindFailure::new(candidate, parent, ParentKind::NotDir)),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            Err(BindFailure::new(candidate, parent, ParentKind::Missing))
-        }
-        Err(_) => Ok(()),
-    }
-}
-
-/// Probe `path` to decide whether it is a live socket (refuse to bind), a stale socket / orphan
-/// non-socket file (unlink + return Ok), or genuinely absent (return Ok).
-///
-/// Two-stage dispatch:
-///
-/// 1. **Stat the path.** Absent ⇒ return `Ok`. Present but not a socket inode (regular file,
-///    directory entry left by a crashed daemon, etc.) ⇒ unlink + return `Ok`. The stat-then-unlink
-///    arm matters because path-based `AF_UNIX` `connect(2)` reports non-socket inodes inconsistently
-///    across kernels: Linux surfaces `ECONNREFUSED` (would collapse into the connect-arm), macOS/BSD
-///    surface `ENOTSOCK` (an uncategorized OS error that no stable [`ErrorKind`] variant covers).
-///    Checking the inode type up front keeps the behaviour uniform without a `cfg`-gated errno table.
-/// 2. **Connect.** Only reached when the inode is in fact a socket. `Ok` ⇒ live peer; abort boot
-///    with [`ErrorKind::AddrInUse`]. Any connect error funnels into a final unlink attempt; the
-///    unlink propagates its own error, so a permission-denied unlink surfaces with the precise reason
-///    an operator needs to triage.
-///
-/// **No connect timeout.** `UnixStream::connect_timeout` does not exist in stable `std`; adding
-/// `socket2` / `nix` purely to set `SO_SNDTIMEO` before a single-shot probe over-engineers a path
-/// whose kernel-side behavior is already effectively synchronous on `AF_UNIX` (Linux/BSD/macOS all
-/// return immediately for success, refusal, missing path, or permission failures). A consequence:
-/// "live" includes "hung" — a foreign occupant that accepted the connection but never services it
-/// still `connect`s OK, reads as live (`AddrInUse`), and the new daemon correctly refuses rather
-/// than stealing a path another process holds.
-pub(crate) fn remove_stale_socket(path: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-
-    // Live socket ⇒ AddrInUse. Non-socket inode or stale socket (connect refusal of any kind) ⇒
-    // unlink and proceed; a subsequent `bind` will surface anything remove_file can't address.
-    // `NotFound` on the unlink collapses to `Ok` — idempotent against a concurrent peer removal.
-    if metadata.file_type().is_socket() && UnixStream::connect(path).is_ok() {
-        return Err(io::Error::new(
-            ErrorKind::AddrInUse,
-            "another specter daemon already owns this socket path",
-        ));
-    }
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Drop-guard for the bound socket file. Removes the socket from disk both on graceful shutdown (via
-/// [`Self::unlink_now`]) and on panic (via [`Drop`]). The guard owns the unlink responsibility for
-/// the full lifetime of the bound listener.
-///
-/// Two states:
-///
-/// - **Armed** (`path` non-empty) — set on construction. `Drop` runs `fs::remove_file`, so a panic
-///   anywhere between `bind_socket_atomic` returning and the graceful-shutdown unlink site still
-///   cleans up.
-/// - **Consumed** — [`Self::unlink_now`] takes the guard by value, runs the same `fs::remove_file`
-///   synchronously, and then drops the internal `path` to suppress a second unlink in `Drop`.
-///
-/// `#[must_use]` lints away the common mistake of constructing and immediately dropping the guard
-/// at a site that didn't intend shutdown ordering, which would silently move the unlink earlier than
-/// the IPC server thread's join.
-#[derive(Debug)]
-#[must_use = "UnlinkGuard removes the socket on drop; bind it to the IPC server's lifetime"]
-pub(crate) struct UnlinkGuard {
+pub(crate) struct Socket {
+    listener: UnixListener,
     path: PathBuf,
 }
 
-impl UnlinkGuard {
-    /// Wrap `path` in a fresh armed guard. Private to this module — the only producer is
-    /// [`bind_socket_atomic`], so the guard's path is always one this crate has already successfully
-    /// rename'd to.
-    const fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    /// Graceful-shutdown unlink site. Performs the unlink synchronously and consumes the guard so
-    /// its `Drop` is a no-op (avoids a redundant second `remove_file` call).
+impl Socket {
+    /// The socket at the candidate's path, in place of what stands there, unless somebody answers
+    /// at it; or why there is none, in a sentence.
     ///
-    /// Sole call site is [`crate::app::run`]'s shutdown sequence, after the IPC server thread has
-    /// been joined — no surviving thread holds the listener fd, so removing the socket file will
-    /// not break in-flight per-conn streams (each carries its own fd referring to the existing inode;
-    /// the inode persists until every fd closes).
-    pub(crate) fn unlink_now(mut self) {
-        // Take the path out so `Drop` (still scheduled on this by-value `self`) sees an empty string
-        // and skips its own remove_file call.
-        let path = std::mem::take(&mut self.path);
-        Self::remove_quietly(&path);
+    /// Two daemons started at once on one path are not told apart: each finds nobody there, the last
+    /// to rename has the path, and the other unlinks that one's file as it ends.
+    pub(crate) fn bind(SocketCandidate { source, path }: SocketCandidate) -> Result<Self, String> {
+        let at = format!("{} ({})", path.display(), source.label());
+        // All there is to ask of what stands there: the rename takes the place of a dead daemon's
+        // socket, of a file and of a link to nothing, and is refused a directory's.
+        if UnixStream::connect(&path).is_ok() {
+            return Err(format!("another specter daemon answers at {at}"));
+        }
+        let staging = staging_path(&path);
+        let listener = bind_listener(&staging, &path).map_err(|error| {
+            // The staging name's, which is not the path's where that ends in a slash.
+            let parent = staging.parent().unwrap_or(&staging).display();
+            let hint = source.daemon_hint();
+            let why = match error.kind() {
+                // Of a name that is new there, either is its parent's.
+                ErrorKind::NotFound => format!("its parent {parent} does not exist; {hint}"),
+                ErrorKind::NotADirectory => {
+                    format!("its parent {parent} is not a directory; {hint}")
+                }
+                _ => error.to_string(),
+            };
+            format!("cannot bind IPC socket at {at}: {why}")
+        })?;
+        Ok(Self { listener, path })
     }
 
-    /// Internal `remove_file` with the same NotFound-is-benign policy used by both the explicit
-    /// `unlink_now` and the `Drop` arm. A concurrent operator `rm` or container teardown
-    /// race-removing the entry is fine; any other error reaches the tracing journal so debugging
-    /// surfaces the cause.
-    fn remove_quietly(path: &Path) {
-        if path.as_os_str().is_empty() {
-            return;
+    /// Where it is bound, as `status` says it.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The next client that waits, where one does. Its reads and writes wait for nobody, as this
+    /// does: Linux and FreeBSD hand over a stream that blocks, whatever its listener is.
+    ///
+    /// # Errors
+    ///
+    /// One that stands, the client left waiting: no descriptor free, `ENOMEM`, `ENOBUFS`. macOS alone
+    /// closes the client it had no descriptor for (xnu `bsd/kern/uipc_syscalls.c` `accept_nocancel`).
+    pub(crate) fn accept(&self) -> io::Result<Option<UnixStream>> {
+        match self.listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(true)?;
+                Ok(Some(stream))
+            }
+            Err(error) => match error.kind() {
+                // Nobody waits, or who did has gone.
+                ErrorKind::WouldBlock | ErrorKind::ConnectionAborted => Ok(None),
+                _ => Err(error),
+            },
         }
-        if let Err(error) = fs::remove_file(path)
+    }
+}
+
+impl AsFd for Socket {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+}
+
+impl Drop for Socket {
+    /// Unlinks the file, and only then does the listener close. The other way about, a daemon started
+    /// in between would find a dead socket, take its place, and have its own file unlinked here.
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.path)
             && error.kind() != ErrorKind::NotFound
         {
-            tracing::warn!(
-                path = %path.display(),
-                %error,
-                "specter ipc: failed to unlink socket on shutdown",
-            );
+            tracing::warn!(path = %self.path.display(), %error, "ipc socket unlink failed");
         }
     }
 }
 
-impl Drop for UnlinkGuard {
-    fn drop(&mut self) {
-        Self::remove_quietly(&self.path);
-    }
+/// A listener whose accepts wait for nobody, bound at `staging`, given its mode there, and renamed
+/// over `path`: nobody finds the path before the mode is set. An error leaves no file at `staging`.
+fn bind_listener(staging: &Path, path: &Path) -> io::Result<UnixListener> {
+    // What a start of this pid's left that died before its rename.
+    let _ = fs::remove_file(staging);
+    let listener = UnixListener::bind(staging)?;
+    listener
+        .set_nonblocking(true)
+        .and_then(|()| fs::set_permissions(staging, Permissions::from_mode(SOCKET_MODE)))
+        .and_then(|()| fs::rename(staging, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(staging);
+        })?;
+    Ok(listener)
+}
+
+/// What a staging path adds to the socket's, before the pid.
+const STAGING_PREFIX: &str = ".tmp.";
+
+/// The most bytes a staging path adds to the socket's: a pid is ten digits at most. The length an
+/// operator's path may have leaves room for them ([`super::resolve`]).
+pub(crate) const STAGING_SUFFIX_MAX: usize = STAGING_PREFIX.len() + 10;
+
+/// Where the socket of `path` is bound before it is renamed: by the whole of `path`, for `lsof` goes
+/// on showing the name a socket was bound by, and the pid, which two daemons do not share.
+fn staging_path(path: &Path) -> PathBuf {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(format!("{STAGING_PREFIX}{}", std::process::id()));
+    staging.into()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SOCKET_MODE, STAGING_SUFFIX_MAX, bind_socket_atomic, precheck_bind_parent,
-        remove_stale_socket, temp_sibling,
-    };
+    use super::{SOCKET_MODE, STAGING_SUFFIX_MAX, Socket, staging_path};
     use crate::ipc::resolve::{SocketCandidate, SocketSource};
+    use std::ffi::OsString;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::Path;
 
-    /// A `--socket`-sourced candidate at `path`. `SocketSource::Cli` exists on every platform (the
-    /// convention sources are cfg-gated), so the parent-classification tests stay platform-agnostic.
-    fn cli_candidate(path: PathBuf) -> SocketCandidate {
-        SocketCandidate { source: SocketSource::Cli, path }
+    /// The socket `--socket <path>` asks for: of the sources, one that every platform has.
+    fn bind(path: &Path) -> Result<Socket, String> {
+        Socket::bind(SocketCandidate { source: SocketSource::Cli, path: path.to_owned() })
     }
 
-    /// `bind_socket_atomic` sets exactly `0o600` on the bound file (atomic-rename + chmod ordering
-    /// preserved end-to-end), and dropping the returned guard removes the path. Either property
-    /// regressing alone fails the test, so the assertions are bundled into one fixture to keep the
-    /// test surface narrow.
-    #[test]
-    fn bind_socket_atomic_sets_0600_and_unlink_guard_cleans_up() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let path = temp_dir.path().join("specter.sock");
-
-        let (_listener, guard) =
-            bind_socket_atomic(&path).expect("bind_socket_atomic on a fresh path");
-        let permissions = fs::metadata(&path).expect("bound socket exists").permissions();
-        assert_eq!(
-            permissions.mode() & 0o777,
-            SOCKET_MODE,
-            "bound socket must carry the configured mode",
-        );
-
-        drop(guard);
-        assert!(!path.exists(), "armed UnlinkGuard drop must remove the socket");
+    /// The names in `dir`.
+    fn names(dir: &Path) -> Vec<OsString> {
+        let entries = fs::read_dir(dir).expect("read the directory");
+        entries.map(|entry| entry.expect("an entry").file_name()).collect()
     }
 
-    /// `UnlinkGuard::unlink_now` is the graceful-shutdown unlink site — it removes the socket
-    /// synchronously and then consumes the guard so the subsequent `Drop` doesn't try to remove the
-    /// (now-missing) entry. After `unlink_now`, the path is gone.
+    /// A bound socket is its owner's alone and answers, whatever a daemon that is gone left there;
+    /// it is the one file its bind leaves, and goes with it.
     #[test]
-    fn unlink_guard_unlink_now_removes_socket() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let path = temp_dir.path().join("specter.sock");
+    fn a_bound_socket_is_its_owners_alone_and_goes_with_it() {
+        let a_file = |path: &Path| fs::write(path, "").expect("a file");
+        let a_dead_socket = |path: &Path| drop(UnixListener::bind(path).expect("a socket"));
+        let a_link_to_nothing = |path: &Path| symlink("nowhere", path).expect("a link");
+        // By this very pid, as in a container each start has it.
+        let a_staging_file = |path: &Path| fs::write(staging_path(path), "").expect("a file");
+        for (left, leave) in [
+            ("nothing", (|_| {}) as fn(&Path)),
+            ("a file", a_file),
+            ("a dead socket", a_dead_socket),
+            ("a link to nothing", a_link_to_nothing),
+            ("the staging file of a start that died", a_staging_file),
+        ] {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let path = temp_dir.path().join("specter.sock");
+            leave(&path);
 
-        let (_listener, guard) = bind_socket_atomic(&path).expect("bind on fresh path");
-        guard.unlink_now();
-        assert!(!path.exists(), "consumed guard must remove the socket synchronously");
-    }
+            let socket = bind(&path).unwrap_or_else(|refusal| panic!("over {left}: {refusal}"));
 
-    /// `remove_stale_socket` removes an orphan file at the socket path (the easier-to-construct
-    /// stand-in for a stale unix socket — both surface as `ConnectionRefused` on connect), and the
-    /// second call returns `Ok` even though the file is already gone. Idempotency is the load-bearing
-    /// property: a daemon restarting against a path it just cleaned cannot fail on the stale check
-    /// just because the recovery worked.
-    #[test]
-    fn remove_stale_socket_unlinks_orphan_file() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let path = temp_dir.path().join("specter.sock");
-        fs::write(&path, b"stale daemon footprint").unwrap();
-        assert!(path.exists());
-
-        remove_stale_socket(&path).expect("first call must remove the orphan");
-        assert!(!path.exists(), "orphan file must be unlinked");
-
-        remove_stale_socket(&path).expect("second call must be a no-op on absent path");
-    }
-
-    /// `temp_sibling` appends `.tmp.<pid>` to the full path string — the staging name preserves the
-    /// `.sock` kind hint (operators reading `lsof` see `specter.sock.tmp.NNN`, not
-    /// `specter.tmp.NNN`).
-    #[test]
-    fn temp_sibling_appends_pid_suffix_to_full_basename() {
-        let path = PathBuf::from("/run/user/1000/specter.sock");
-        let temp = temp_sibling(&path);
-        let basename =
-            temp.file_name().and_then(|s| s.to_str()).expect("staging path has a UTF-8 basename");
-        assert!(basename.starts_with("specter.sock.tmp."), "got {basename:?}");
-    }
-
-    /// `precheck_bind_parent` accepts a parent that is a directory, and refuses one that is missing
-    /// and one that is not a directory, in one sentence: the path and its source, the parent and
-    /// what is wrong with it, then the source's hint.
-    #[test]
-    fn precheck_bind_parent_classifies_parent_directory() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-
-        // Existing directory parent ⇒ Ok.
-        let ok = cli_candidate(temp_dir.path().join("specter.sock"));
-        assert!(
-            precheck_bind_parent(&ok).is_ok(),
-            "an extant directory parent must pass the pre-check",
-        );
-
-        let missing = temp_dir.path().join("absent");
-        let file = temp_dir.path().join("not-a-dir");
-        fs::write(&file, b"").unwrap();
-        for (parent, reason) in [(missing, "does not exist"), (file, "is not a directory")] {
-            let path = parent.join("specter.sock");
-            let refused = precheck_bind_parent(&cli_candidate(path.clone())).expect_err(reason);
-            assert_eq!(
-                refused.to_string(),
-                format!(
-                    "cannot bind IPC socket at {} (from --socket): its parent {} {reason}; \
-                     create the parent directory",
-                    path.display(),
-                    parent.display(),
-                ),
-            );
+            assert_eq!(names(temp_dir.path()), ["specter.sock"], "over {left}");
+            let mode = fs::symlink_metadata(&path).expect("the socket").permissions().mode();
+            assert_eq!(mode & 0o777, SOCKET_MODE, "over {left}");
+            assert!(UnixStream::connect(&path).is_ok(), "over {left}");
+            drop(socket);
+            assert!(names(temp_dir.path()).is_empty(), "over {left}");
         }
     }
 
-    /// The live `.tmp.<pid>` suffix `temp_sibling` appends stays within the `STAGING_SUFFIX_MAX`
-    /// budget that `resolve`'s length check reserves. Pins the format to the const: widening the
-    /// suffix without widening the reserve fails here rather than silently shrinking the usable
-    /// socket-path length.
+    /// A bind that is refused says where it was asked for, by whom, and what is wrong there, a
+    /// parent's trouble with what to do about it; and leaves what stands there, and no file of its
+    /// own.
     #[test]
-    fn temp_sibling_suffix_within_reserved_budget() {
-        let base = PathBuf::from("/run/specter/specter.sock");
-        let suffix = temp_sibling(&base).as_os_str().len() - base.as_os_str().len();
-        assert!(
-            suffix <= STAGING_SUFFIX_MAX,
-            "staging suffix {suffix} exceeds reserved {STAGING_SUFFIX_MAX}",
-        );
+    fn a_bind_that_is_refused_says_where_and_why() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let at = |name: &str| temp_dir.path().join(name);
+        let _daemon = UnixListener::bind(at("live")).expect("a socket");
+        symlink("live", at("link")).expect("a link");
+        fs::write(at("file"), "").expect("a file");
+        fs::create_dir(at("dir")).expect("a directory");
+        let stood = names(temp_dir.path());
+        for (name, refusal) in [
+            ("live", "another specter daemon answers at R/live (from --socket)"),
+            ("link", "another specter daemon answers at R/link (from --socket)"),
+            (
+                "none/s.sock",
+                "cannot bind IPC socket at R/none/s.sock (from --socket): its parent R/none does \
+                 not exist; create the parent directory",
+            ),
+            (
+                "file/s.sock",
+                "cannot bind IPC socket at R/file/s.sock (from --socket): its parent R/file is \
+                 not a directory; create the parent directory",
+            ),
+            (
+                "s.sock/",
+                "cannot bind IPC socket at R/s.sock/ (from --socket): its parent R/s.sock does \
+                 not exist; create the parent directory",
+            ),
+            (
+                "dir",
+                "cannot bind IPC socket at R/dir (from --socket): Is a directory (os error 21)",
+            ),
+        ] {
+            let refused = bind(&at(name)).expect_err(name);
+            assert_eq!(refused.replace(&at("").display().to_string(), "R/"), refusal);
+            assert_eq!(names(temp_dir.path()), stood, "{name}");
+        }
+        assert!(UnixStream::connect(at("live")).is_ok(), "the daemon it met keeps its place");
+    }
+
+    /// A staging path is the socket's, whole, and no longer past it than the length of an operator's
+    /// path leaves room for.
+    #[test]
+    fn a_staging_path_is_the_sockets_and_a_suffix_there_is_room_for() {
+        let path = Path::new("/run/specter/specter.sock");
+        let staging = staging_path(path);
+        let suffix = staging.to_str().and_then(|staging| staging.strip_prefix(path.to_str()?));
+        assert!(suffix.is_some_and(|suffix| suffix.len() <= STAGING_SUFFIX_MAX), "{staging:?}");
     }
 }

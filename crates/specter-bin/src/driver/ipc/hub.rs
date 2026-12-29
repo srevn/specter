@@ -1,17 +1,18 @@
-//! The clients' half of the driver's thread ([`Hub`]): the listener they connect to, and a connection
+//! The clients' half of the driver's thread ([`Hub`]): the socket they connect to, and a connection
 //! for each ([`super::conns`]).
 
 use super::conns::Conn;
 use crate::driver::reactor::{Interest, Wake};
 use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
 use crate::ipc::protocol::{ErrorCode, RequestRefusal, ResponsePayload};
-use crate::ipc::socket;
+use crate::ipc::socket::Socket;
 use crate::ipc::wire::WireLine;
 use std::cell::OnceCell;
 use std::io::{ErrorKind, Write};
 use std::iter;
 use std::os::fd::AsFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The most clients served at once. A hand holds one or two, a `tail` and a verb's: what meets it
@@ -23,10 +24,9 @@ pub(in crate::driver) const MAX_IPC_CONNS: usize = 8;
 /// would spin it. The order of the config's quiet window.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
-/// The listener, and the clients it brought.
+/// The socket, and the clients it brought.
 pub(crate) struct Hub {
-    /// Its accept waits for nobody ([`socket::bind_socket_atomic`]).
-    listener: UnixListener,
+    socket: Socket,
     /// The live connections, served in the order they came. A client's place among them holds while
     /// a tick answers it, and no longer.
     conns: Vec<Conn>,
@@ -40,16 +40,20 @@ impl Hub {
     /// and the one in hand while a client past them is told it is refused.
     pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 1;
 
-    /// A hub over the bound, non-blocking `listener`.
-    pub(crate) const fn new(listener: UnixListener) -> Self {
-        Self { listener, conns: Vec::new(), paused_until: None }
+    pub(crate) const fn new(socket: Socket) -> Self {
+        Self { socket, conns: Vec::new(), paused_until: None }
+    }
+
+    /// Where the clients find the daemon.
+    pub(super) fn socket_path(&self) -> &Path {
+        self.socket.path()
     }
 
     /// What brings the thread back to the listener, a client or the end of its pause, and to each
     /// connection ([`Conn::waits_for`]): one it has nothing to come back to has ended with its tick
     /// ([`Self::flush`]).
     pub(in crate::driver) fn waits_for(&self) -> impl Iterator<Item = Wake<'_>> {
-        let client = Wake::Ready(self.listener.as_fd(), Interest::READABLE);
+        let client = Wake::Ready(self.socket.as_fd(), Interest::READABLE);
         iter::once(self.paused_until.map_or(client, Wake::Due))
             .chain(self.conns.iter().filter_map(Conn::waits_for))
     }
@@ -62,7 +66,7 @@ impl Hub {
     /// [`ACCEPT_PAUSE`]. With no descriptor free Linux and FreeBSD answer one though nobody waits.
     pub(super) fn accept(&mut self, now: Instant) {
         // Each word on a pause is said once a stretch of failures.
-        match socket::accept(&self.listener) {
+        match self.socket.accept() {
             Ok(client) => {
                 if self.paused_until.take().is_some() {
                     tracing::info!("ipc accepts again");

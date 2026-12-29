@@ -3,7 +3,7 @@
 //!
 //! Three siblings own the runtime split; one sub-tree holds the pure projections:
 //!
-//! - [`hub`] — the listener and the live connections, and the fan-out that ships lines to live
+//! - [`hub`] — the socket and the live connections, and the fan-out that ships lines to live
 //!   subscribers.
 //! - [`conns`] — one client's connection: what it has sent, what is queued for it, what it waits for.
 //! - [`dispatch`] — serves the clients for a tick: the next request of each parsed and answered.

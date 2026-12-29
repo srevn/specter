@@ -21,8 +21,8 @@
 //! - [`resolve`] — socket-path resolution policy: one `resolve` → `Resolution` consumed two ways
 //!   (daemon commits a path, client probes a cascade), the per-platform convention, explicit-override
 //!   validation, and the `SocketSource` diagnostic vocabulary. Pure, env-injected.
-//! - [`socket`] — UNIX-socket atomic-rename bind with 0600 permissions, stale-socket recovery, and
-//!   the drop-guard that unlinks the socket on graceful shutdown or panic.
+//! - [`socket`] — the daemon's socket: bound over what nobody answers at, or refused in a sentence,
+//!   and its file unlinked as it drops.
 //! - [`client`] — operator-facing client verbs.
 //! - [`render`] — human-readable rendering for `-o human` output.
 //!

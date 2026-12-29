@@ -90,7 +90,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 &self.engine,
                 &self.loader,
                 self.start_wall,
-                &self.socket_path,
+                self.hub.socket_path(),
                 self.watcher.lend().count(),
                 now,
             )))),

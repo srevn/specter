@@ -71,17 +71,8 @@ const SUN_MAX: usize = 108;
 #[cfg(not(target_os = "linux"))]
 const SUN_MAX: usize = 104;
 
-/// Longest explicit socket path that still fits `sun_path` once the bind-time staging suffix and
-/// the terminating NUL are accounted for.
-///
-/// [`SUN_MAX`] (the `sun_path` capacity, NUL included) is resolve's own platform knowledge; the
-/// staging suffix width is single-sourced from `socket::STAGING_SUFFIX_MAX`, beside the
-/// `temp_sibling` code that emits the `.tmp.<pid>` format, so the reserve cannot drift from the
-/// format it guards. `bind_socket_atomic` binds the staging name *before* renaming onto the committed
-/// path, so the staging name — not the committed path — is the longest entry the kernel ever stores
-/// in `sun_path`; reserving its worst-case width makes any path that passes [`validate`] also fit
-/// at bind time. Convention paths are far shorter; this bound guards only operator-supplied
-/// overrides.
+/// The longest path [`validate`] takes: what `sun_path` holds, less its NUL and what the staging
+/// path adds, for that is the longest name the kernel is handed ([`super::socket::Socket::bind`]).
 const MAX_SOCKET_PATH_LEN: usize = SUN_MAX - super::socket::STAGING_SUFFIX_MAX - 1;
 
 /// Where a resolved socket path came from — drives both-side diagnostics and (for the daemon) the
@@ -373,8 +364,7 @@ const fn candidate(source: SocketSource, path: PathBuf) -> SocketCandidate {
 
 /// Enforce the absolute-only + `sun_path`-length rule on a path whose shape is not guaranteed by
 /// construction — an explicit override (`--socket` / `$SPECTER_SOCK`) or the env-derived Linux
-/// session path. The length budget reserves the bind-time staging suffix, so a path that passes here
-/// also fits when `bind_socket_atomic` stages it.
+/// session path.
 fn validate(path: &Path, source: SocketSource) -> Result<SocketCandidate, ResolveError> {
     if !path.is_absolute() {
         return Err(ResolveError::NonAbsolute { source, path: path.to_owned() });

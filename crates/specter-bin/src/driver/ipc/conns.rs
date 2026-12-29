@@ -49,7 +49,7 @@ impl StreamFilter {
 
 /// One client's connection, [`super::hub::Hub`]'s from its accept to its end.
 pub(super) struct Conn {
-    /// Its reads and writes wait for nobody ([`crate::ipc::socket::accept`]).
+    /// Its reads and writes wait for nobody ([`crate::ipc::socket::Socket::accept`]).
     stream: UnixStream,
     /// What the client has sent and nothing has taken yet: a request a line, the last as far as it
     /// has come.

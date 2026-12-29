@@ -63,7 +63,7 @@ fn read_response(reader: &mut impl BufRead) -> io::Result<ResponsePayload> {
 /// Why the client could not reach the daemon. Mirrors the two [`Resolution`] shapes so the operator
 /// message matches what they asked for: an explicit override that didn't answer, versus a convention
 /// cascade where no candidate did. Renders through the shared [`crate::ipc::resolve::SocketSource`]
-/// vocab — the same labels the daemon's `BindFailure` uses, so both sides name a path the same way.
+/// vocab — the same labels a daemon's refused bind uses, so both sides name a path the same way.
 /// Never escapes [`Verb::dial`], which folds it to an [`ExitCode`] after rendering; module-private
 /// accordingly.
 #[derive(Debug)]
