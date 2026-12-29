@@ -11,7 +11,7 @@ use anstyle::Style;
 use serde::Serialize;
 use specter_config::{ClientArgs, DisplayDuration, OutputFormat};
 use std::fmt::{self, Write as _};
-use std::io::{self, BufRead as _, BufReader, ErrorKind, Write as _};
+use std::io::{self, BufRead as _, BufReader, ErrorKind, Read, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
@@ -33,14 +33,14 @@ const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// tells that it has: a send made there, or an option set, fails on one kernel or another, and is
 /// no failure of the verb's.
 pub(crate) struct Conn {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<TimedStream>,
     /// The line being read, its allocation kept from one to the next.
     line: String,
 }
 
 impl Conn {
     fn new(stream: UnixStream) -> Self {
-        Self { reader: BufReader::new(stream), line: String::new() }
+        Self { reader: BufReader::new(TimedStream { stream, until: None }), line: String::new() }
     }
 
     /// A connection to the daemon, its socket found ([`resolve::resolve`]) by `socket`, the
@@ -79,7 +79,7 @@ impl Conn {
         // A send that fails leaves the read to say why: a daemon with no place for a client tells
         // it so, and closes before it is asked (`ErrorCode::Busy`). None waits: a name and a few
         // words are less than a socket holds unread.
-        let _ = self.reader.get_mut().write_all(&encode_line(request));
+        let _ = self.reader.get_mut().stream.write_all(&encode_line(request));
         match self.read_line(Some(Instant::now() + within), |line| parse_strict(line.as_bytes())) {
             Ok(Some(answer)) => Ok(answer),
             Ok(None) => Err("the daemon closed the connection before it answered".to_owned()),
@@ -93,10 +93,6 @@ impl Conn {
     /// The daemon's next line, as `parse` reads it, waited for until `until`, or for good under
     /// `None`; `None` once the daemon has closed the connection, midway through a line or not.
     ///
-    /// The kernel counts the wait for each `recv(2)`, so a line that came in pieces could hold it
-    /// past `until`. The daemon writes a tick's lines in one write, and part of one only where this
-    /// reader is behind by all its socket holds: the two bounds agree to within a scheduler's jitter.
-    ///
     /// # Errors
     ///
     /// `TimedOut` once `until` has passed, whatever stands to be read, and what had come of a line
@@ -105,36 +101,58 @@ impl Conn {
     pub(crate) fn read_line<T>(
         &mut self, until: Option<Instant>, parse: impl FnOnce(&str) -> Result<T, serde_json::Error>,
     ) -> io::Result<Option<T>> {
-        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
-        // Told before the option is set: std refuses a timeout of nothing by the very kind that is
-        // passed by below.
-        if left == Some(Duration::ZERO) {
-            return Err(ErrorKind::TimedOut.into());
+        let stream = self.reader.get_mut();
+        stream.until = until;
+        // Asked here too: a line that stands read already is read off no socket.
+        stream.left()?;
+        self.line.clear();
+        self.reader.read_line(&mut self.line)?;
+        self.line
+            .strip_suffix('\n')
+            .map(parse)
+            .transpose()
+            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+    }
+}
+
+/// A [`Conn`]'s socket, read until an instant: each read is given what is left, so neither a line
+/// that comes in pieces nor a verb that is stopped and resumed waits any longer.
+struct TimedStream {
+    stream: UnixStream,
+    /// None, for good.
+    until: Option<Instant>,
+}
+
+impl TimedStream {
+    /// How long a read may wait, for good under `None`; `TimedOut` where nothing is left, which std
+    /// refuses as a timeout, by the very kind that [`Self::read`] passes by.
+    fn left(&self) -> io::Result<Option<Duration>> {
+        match self.until.map(|until| until.saturating_duration_since(Instant::now())) {
+            Some(Duration::ZERO) => Err(ErrorKind::TimedOut.into()),
+            left => Ok(left),
         }
+    }
+}
+
+impl Read for TimedStream {
+    /// Reads none once the daemon has closed the connection, and fails with `TimedOut` once `until`
+    /// has passed, by whatever word the kernel tells either.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // xnu takes no option on a socket both of whose ends are shut (`bsd/kern/uipc_socket.c`
         // `sosetoptlock`), and no read of one waits.
-        if let Err(error) = self.reader.get_ref().set_read_timeout(left)
+        if let Err(error) = self.stream.set_read_timeout(self.left()?)
             && error.kind() != ErrorKind::InvalidInput
         {
             return Err(error);
         }
-        self.line.clear();
-        match self.reader.read_line(&mut self.line) {
-            Ok(_) => self
-                .line
-                .strip_suffix('\n')
-                .map(parse)
-                .transpose()
-                .map_err(|error| io::Error::new(ErrorKind::InvalidData, error)),
-            Err(error) => match error.kind() {
-                ErrorKind::WouldBlock => Err(ErrorKind::TimedOut.into()),
-                // A close over what was asked and not read, which a read is told once: by Linux
-                // (`net/unix/af_unix.c` `unix_release_sock`), and by FreeBSD where the daemon had
-                // not taken the client in (`sys/kern/uipc_usrreq.c` `unp_drop`).
-                ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => Ok(None),
-                _ => Err(error),
-            },
-        }
+        self.stream.read(buf).or_else(|error| match error.kind() {
+            ErrorKind::WouldBlock => Err(ErrorKind::TimedOut.into()),
+            // A close over what was asked and not read, which a read is told once: by Linux
+            // (`net/unix/af_unix.c` `unix_release_sock`), and by FreeBSD where the daemon had not
+            // taken the client in (`sys/kern/uipc_usrreq.c` `unp_drop`).
+            ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => Ok(0),
+            _ => Err(error),
+        })
     }
 }
 
@@ -271,9 +289,10 @@ mod tests {
     use super::{ANSWER_WAIT, Conn};
     use crate::ipc::framing::encode_line;
     use crate::ipc::protocol::WireRequest;
-    use std::io::Write as _;
+    use std::io::{ErrorKind, Write as _};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::time::Duration;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     /// A verb is told what its daemon said, though that had closed the connection before the verb
     /// asked, or over what it had not read; of an answer this build cannot read, why; and where there
@@ -316,9 +335,28 @@ mod tests {
         let path = dir.path().join("specter.sock");
         let listener = UnixListener::bind(&path).expect("a socket");
         let mut conn = Conn::new(UnixStream::connect(&path).expect("a client"));
-        conn.reader.get_mut().write_all(b"x").expect("what it asks");
+        conn.reader.get_mut().stream.write_all(b"x").expect("what it asks");
         drop(listener);
         let line = conn.read_line(None, str::parse::<serde_json::Value>);
         assert!(matches!(line, Ok(None)), "{line:?}");
+    }
+
+    /// A line that comes in pieces is waited for no longer than a whole one: each piece is given
+    /// what is left of the time, and not the time again.
+    #[test]
+    fn a_line_in_pieces_is_waited_for_no_longer_than_a_whole_one() {
+        let (stream, mut daemon) = UnixStream::pair().expect("a pair of sockets");
+        // It ends no line, for as long as anybody reads.
+        let daemon = thread::spawn(move || {
+            while daemon.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let mut conn = Conn::new(stream);
+        let until = Instant::now() + Duration::from_millis(50);
+        let line = conn.read_line(Some(until), str::parse::<serde_json::Value>);
+        assert_eq!(line.map_err(|error| error.kind()), Err(ErrorKind::TimedOut));
+        drop(conn);
+        daemon.join().expect("the daemon's end");
     }
 }
