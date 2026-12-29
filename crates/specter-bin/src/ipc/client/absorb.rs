@@ -3,9 +3,9 @@
 //! firing, folding an expected replication rather than echoing it.
 //!
 //! Exit-code discipline matches the other unit-ack verbs (`disable` / `enable` / `reload`): `0` on
-//! `Ok`, `1` on any structured failure (connect / send / receive / daemon-side `Err`). The structured
-//! `code:` prefix on stderr (e.g. `unknown_watch`, `is_a_match`, `shutting_down`) lets operator
-//! scripts distinguish failure modes without a per-mode exit code.
+//! `Ok`, `1` on any failure (no connection, no answer, or the daemon's `Err`). The structured `code:`
+//! prefix on stderr (e.g. `unknown_watch`, `is_a_match`, `shutting_down`) lets operator scripts
+//! distinguish failure modes without a per-mode exit code.
 
 use compact_str::CompactString;
 use specter_config::AbsorbArgs;

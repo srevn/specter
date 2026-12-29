@@ -21,10 +21,8 @@
 //!
 //! # Output buffering
 //!
-//! Stdout is locked once for the loop's duration so per-line writes reach the kernel pipe immediately
-//! on each `flush()`. Operators piping to `jq` / `grep` see one line at a time without depending on
-//! Rust's per-process stdout buffering policy (which is block-buffered when piped, line-buffered on
-//! a tty).
+//! Each line is flushed as it is written, so what reads it through a pipe (`jq`, `grep`) has it as
+//! it comes: std promises a line-buffered stdout on a terminal alone.
 
 use specter_config::{OutputFormat, TailArgs};
 use std::io::{self, Write};
@@ -45,12 +43,6 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
         Err(code) => return code,
     };
 
-    // Indefinite tail: clear the connect-time 5s deadline so the read blocks until the next event
-    // arrives (or EOF when the daemon closes the conn on shutdown).
-    if let Err(error) = subscription.set_read_timeout(None) {
-        return verb.fail(format_args!("clear read deadline failed: {error}"));
-    }
-
     // Resolved once, for the loop: `-o json` paints nothing.
     let styler = verb.stdout_styler();
 
@@ -58,7 +50,7 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
     // Kept from one line to the next, so a line rendered allocates nothing once the longest has been.
     let mut buf = String::with_capacity(256);
     loop {
-        match subscription.read_next() {
+        match subscription.read_next(None) {
             Ok(Some(line)) => {
                 if let Err(error) = emit(&mut stdout, &line, args.output, &mut buf, styler) {
                     // Downstream pipe consumer closed (`BrokenPipe`) or any other stdout failure:

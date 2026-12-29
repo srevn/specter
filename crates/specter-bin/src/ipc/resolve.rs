@@ -34,10 +34,9 @@
 //!
 //! # Diagnostics vocabulary
 //!
-//! [`SocketSource`] tags every candidate with where it came from. [`SocketSource::label`] names it
-//! in the client's probe-failure list; [`SocketSource::daemon_hint`] selects the daemon's
-//! bind-failure escape advice ([`DaemonHint`]). Both failure surfaces render through this one vocab
-//! so daemon and client stay in lockstep.
+//! [`SocketSource`] tags every candidate with where it came from, and a refusal of either role names
+//! a candidate by both ([`SocketCandidate`]'s `Display`); [`SocketSource::daemon_hint`] selects the
+//! daemon's bind-failure escape advice ([`DaemonHint`]).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -98,10 +97,9 @@ pub(crate) enum SocketSource {
 }
 
 impl SocketSource {
-    /// Short label naming this source in a client probe-failure list, e.g. `cannot reach the daemon;
-    /// tried: <path> (session runtime)`.
+    /// This source in a refusal's words.
     #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Cli => "from --socket",
             Self::Env => "from SPECTER_SOCK",
@@ -191,6 +189,13 @@ impl fmt::Display for DaemonHint {
 pub(crate) struct SocketCandidate {
     pub(crate) source: SocketSource,
     pub(crate) path: PathBuf,
+}
+
+/// As a refusal names it: `/run/specter/specter.sock (system runtime)`.
+impl fmt::Display for SocketCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.path.display(), self.source.label())
+    }
 }
 
 /// The convention cascade: a guaranteed-present `head` plus zero or more fall-through candidates.

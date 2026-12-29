@@ -27,18 +27,17 @@ impl Socket {
     /// A daemon that hangs keeps its place: the kernel answers a connect for it. Two started at once
     /// on one path are not told apart: each finds nobody there, the last to rename has the path,
     /// and the other unlinks that one's file as it ends.
-    pub(crate) fn bind(SocketCandidate { source, path }: SocketCandidate) -> Result<Self, String> {
-        let at = format!("{} ({})", path.display(), source.label());
+    pub(crate) fn bind(candidate: SocketCandidate) -> Result<Self, String> {
         // All there is to ask of what stands there: the rename takes the place of a dead daemon's
         // socket, of a file and of a link to nothing, and is refused a directory's.
-        if UnixStream::connect(&path).is_ok() {
-            return Err(format!("another specter daemon answers at {at}"));
+        if UnixStream::connect(&candidate.path).is_ok() {
+            return Err(format!("another specter daemon answers at {candidate}"));
         }
-        let staging = staging_path(&path);
-        let listener = bind_listener(&staging, &path).map_err(|error| {
+        let staging = staging_path(&candidate.path);
+        let listener = bind_listener(&staging, &candidate.path).map_err(|error| {
             // The staging name's, which is not the path's where that ends in a slash.
             let parent = staging.parent().unwrap_or(&staging).display();
-            let hint = source.daemon_hint();
+            let hint = candidate.source.daemon_hint();
             let why = match error.kind() {
                 // Of a name that is new there, either is its parent's.
                 ErrorKind::NotFound => format!("its parent {parent} does not exist; {hint}"),
@@ -47,9 +46,9 @@ impl Socket {
                 }
                 _ => error.to_string(),
             };
-            format!("cannot bind IPC socket at {at}: {why}")
+            format!("cannot bind IPC socket at {candidate}: {why}")
         })?;
-        Ok(Self { listener, path })
+        Ok(Self { listener, path: candidate.path })
     }
 
     /// Where it is bound, as `status` says it.

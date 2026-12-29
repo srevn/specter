@@ -3,135 +3,137 @@
 //!
 //! The daemon is found by the socket-path policy it was bound by ([`crate::ipc::resolve`]): the one
 //! path an operator pinned, or the first of the platform's convention that answers. A request is
-//! one line and its answer another ([`crate::ipc::framing`]), the one written under a deadline of
-//! 2s and the other read under one of 5s: a daemon that takes longer is hung, and is said to be,
-//! where a wait without end would say nothing.
+//! one line and its answer another ([`crate::ipc::framing`]), waited for no longer than
+//! [`ANSWER_WAIT`]: a daemon that takes longer is held, and is said not to have answered, where a
+//! wait without end would say nothing.
 
 use anstyle::Style;
 use serde::Serialize;
-use specter_config::{ClientArgs, OutputFormat};
-use std::fmt;
-use std::io::{self, BufRead, BufReader, Write};
+use specter_config::{ClientArgs, DisplayDuration, OutputFormat};
+use std::fmt::{self, Write as _};
+use std::io::{self, BufRead as _, BufReader, ErrorKind, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ipc::framing::{encode_line, parse_strict};
 use crate::ipc::protocol::{RequestRefusal, ResponsePayload, WireRequest};
 use crate::ipc::render::style::{self, Stream, Styler};
-use crate::ipc::resolve::{self, Resolution, SocketCandidate};
+use crate::ipc::resolve::{self, Resolution};
 
-/// Read deadline — the daemon's mio-reactor tick runs in sub-ms to ms under healthy load; 5s covers
-/// mio-tick contention under a heavily-loaded reactor without becoming an operator-visible "hung"
-/// feel. The daemon answers inline on the reactor thread, so every operator verb has the same horizon
-/// regardless of server load.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a verb waits for its answer. The daemon gives each on its one thread, within
+/// milliseconds: past this it is held.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// Write deadline — the client's outgoing request is small (sub-KB), so the timeout's primary role
-/// is symmetry: a daemon that refuses to drain its accept queue surfaces as a write timeout rather
-/// than a hung `write_all`. 2s rides out scheduler contention on a busy reactor without masking a
-/// hung socket.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Connect to the daemon's IPC socket and apply read/write timeouts. The two timeouts are
-/// non-overlapping: read covers the daemon-to-client direction (response latency), write covers the
-/// client-to-daemon direction (request shipping). Errors propagate the underlying `io::ErrorKind`
-/// so the verb handler can render the operator-visible cause precisely.
-fn open(socket: &Path) -> io::Result<UnixStream> {
-    let stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    Ok(stream)
+/// A verb's connection to the daemon: what it asks there, and what the daemon says, a line at a time,
+/// the answer and then, to a subscribe, its stream.
+///
+/// What the daemon said stands to be read though it has closed the connection since, and a read alone
+/// tells that it has: a send made there, or an option set, fails on one kernel or another, and is
+/// no failure of the verb's.
+pub(crate) struct Conn {
+    reader: BufReader<UnixStream>,
+    /// The line being read, its allocation kept from one to the next.
+    line: String,
 }
 
-/// The daemon's next line off `reader`, read as its response ([`parse_strict`]): `InvalidData` where
-/// it is none, or holds a key this build does not know, and `UnexpectedEof` where the daemon closed
-/// the connection first.
-fn read_response(reader: &mut impl BufRead) -> io::Result<ResponsePayload> {
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "daemon closed connection before responding",
-        ));
+impl Conn {
+    fn new(stream: UnixStream) -> Self {
+        Self { reader: BufReader::new(stream), line: String::new() }
     }
-    parse_strict(line.trim_end_matches('\n').as_bytes())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
 
-/// Why the client could not reach the daemon. Mirrors the two [`Resolution`] shapes so the operator
-/// message matches what they asked for: an explicit override that didn't answer, versus a convention
-/// cascade where no candidate did. Renders through the shared [`crate::ipc::resolve::SocketSource`]
-/// vocab — the same labels a daemon's refused bind uses, so both sides name a path the same way.
-/// Never escapes [`Verb::dial`], which folds it to an [`ExitCode`] after rendering; module-private
-/// accordingly.
-#[derive(Debug)]
-enum ConnectFailure {
-    /// An explicit `--socket` / `$SPECTER_SOCK` path that refused or was absent. There is no
-    /// fall-through — a stale override is the operator's to fix, never silently retargeted.
-    Pinned { candidate: SocketCandidate, error: io::Error },
-    /// Every convention candidate was probed and none answered. `tried` is non-empty (a
-    /// [`Resolution::Cascade`] always carries a head), in probe order.
-    Exhausted { tried: Vec<(SocketCandidate, io::Error)> },
-}
-
-impl fmt::Display for ConnectFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pinned { candidate, error } => write!(
-                f,
-                "cannot connect to {} ({}): {error}",
-                candidate.path.display(),
-                candidate.source.label(),
-            ),
-            // One indented `<path> (<label>): <errno>` line per probed candidate, so the operator
-            // sees every path that was tried and why each refused.
-            Self::Exhausted { tried } => {
-                f.write_str("cannot reach the daemon; tried:")?;
-                for (candidate, error) in tried {
-                    write!(
-                        f,
-                        "\n    {} ({}): {error}",
-                        candidate.path.display(),
-                        candidate.source.label(),
-                    )?;
+    /// A connection to the daemon, its socket found ([`resolve::resolve`]) by `socket`, the
+    /// operator's `--socket`, then `$SPECTER_SOCK`, then the platform's convention; or why there is
+    /// none, in a sentence.
+    ///
+    /// A path an operator named is tried alone: where nobody answers it is theirs to mend, and no
+    /// other daemon is asked in its place. Of the convention's the first that answers is taken. A
+    /// connect is all there is to ask of one: a dead daemon's socket refuses it, and one that hangs
+    /// takes it, and is said not to have answered rather than passed by.
+    fn dial(socket: Option<&Path>) -> Result<Self, String> {
+        let resolution =
+            resolve::resolve(socket, resolve::env_os).map_err(|error| error.to_string())?;
+        match resolution {
+            Resolution::Pinned(candidate) => UnixStream::connect(&candidate.path)
+                .map(Self::new)
+                .map_err(|error| format!("cannot connect to {candidate}: {error}")),
+            Resolution::Cascade(candidates) => {
+                let mut why = String::from("cannot reach the daemon; tried:");
+                for candidate in candidates {
+                    match UnixStream::connect(&candidate.path) {
+                        Ok(stream) => return Ok(Self::new(stream)),
+                        Err(error) => {
+                            let _ = write!(why, "\n    {candidate}: {error}");
+                        }
+                    }
                 }
-                Ok(())
+                Err(why)
             }
         }
     }
-}
 
-impl std::error::Error for ConnectFailure {}
-
-/// Turn a resolved [`Resolution`] into a live daemon connection.
-///
-/// The winning candidate *moves* into the returned stream's lifetime and the losers move into the
-/// [`ConnectFailure::Exhausted`] `tried` list — no path is cloned. Variant-directed:
-///
-/// - [`Resolution::Pinned`] — one [`open`] attempt; its failure is the operator's own path not
-///   answering, never a fall-through.
-/// - [`Resolution::Cascade`] — probe head-then-tail, returning the first candidate whose [`open`]
-///   succeeds. Falls through on a connect failure of *any* kind (refused, absent, `EACCES`) but never
-///   on success: a live-but-hung session daemon wins the probe and later trips the read deadline
-///   rather than being silently bypassed for a different daemon. Connecting *is* the liveness test
-///   — a stale socket whose daemon crashed refuses and the probe transparently reaches the next
-///   candidate, with no probe-then-reconnect TOCTOU.
-fn connect_daemon(resolution: Resolution) -> Result<UnixStream, ConnectFailure> {
-    match resolution {
-        Resolution::Pinned(candidate) => {
-            open(&candidate.path).map_err(|error| ConnectFailure::Pinned { candidate, error })
-        }
-        Resolution::Cascade(candidates) => {
-            let mut tried = Vec::new();
-            for candidate in candidates {
-                match open(&candidate.path) {
-                    Ok(stream) => return Ok(stream),
-                    Err(error) => tried.push((candidate, error)),
-                }
+    /// Ask `request`, and read its answer, waited for as long as `within`; or why there is none, in
+    /// a sentence.
+    fn ask(&mut self, request: &WireRequest, within: Duration) -> Result<ResponsePayload, String> {
+        // A send that fails leaves the read to say why: a daemon with no place for a client tells
+        // it so, and closes before it is asked (`ErrorCode::Busy`). None waits: a name and a few
+        // words are less than a socket holds unread.
+        let _ = self.reader.get_mut().write_all(&encode_line(request));
+        match self.read_line(Some(Instant::now() + within), |line| parse_strict(line.as_bytes())) {
+            Ok(Some(answer)) => Ok(answer),
+            Ok(None) => Err("the daemon closed the connection before it answered".to_owned()),
+            Err(error) if error.kind() == ErrorKind::TimedOut => {
+                Err(format!("the daemon has not answered in {}", DisplayDuration(within)))
             }
-            Err(ConnectFailure::Exhausted { tried })
+            Err(error) => Err(format!("cannot read the daemon's answer: {error}")),
+        }
+    }
+
+    /// The daemon's next line, as `parse` reads it, waited for until `until`, or for good under
+    /// `None`; `None` once the daemon has closed the connection, midway through a line or not.
+    ///
+    /// The kernel counts the wait for each `recv(2)`, so a line that came in pieces could hold it
+    /// past `until`. The daemon writes a tick's lines in one write, and part of one only where this
+    /// reader is behind by all its socket holds: the two bounds agree to within a scheduler's jitter.
+    ///
+    /// # Errors
+    ///
+    /// `TimedOut` once `until` has passed, whatever stands to be read, and what had come of a line
+    /// is lost; `InvalidData` on a line that `parse` refuses, past which the next can be read; and
+    /// the read's own.
+    pub(crate) fn read_line<T>(
+        &mut self, until: Option<Instant>, parse: impl FnOnce(&str) -> Result<T, serde_json::Error>,
+    ) -> io::Result<Option<T>> {
+        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+        // Told before the option is set: std refuses a timeout of nothing by the very kind that is
+        // passed by below.
+        if left == Some(Duration::ZERO) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        // xnu takes no option on a socket both of whose ends are shut (`bsd/kern/uipc_socket.c`
+        // `sosetoptlock`), and no read of one waits.
+        if let Err(error) = self.reader.get_ref().set_read_timeout(left)
+            && error.kind() != ErrorKind::InvalidInput
+        {
+            return Err(error);
+        }
+        self.line.clear();
+        match self.reader.read_line(&mut self.line) {
+            Ok(_) => self
+                .line
+                .strip_suffix('\n')
+                .map(parse)
+                .transpose()
+                .map_err(|error| io::Error::new(ErrorKind::InvalidData, error)),
+            Err(error) => match error.kind() {
+                ErrorKind::WouldBlock => Err(ErrorKind::TimedOut.into()),
+                // A close over what was asked and not read, which a read is told once: by Linux
+                // (`net/unix/af_unix.c` `unix_release_sock`), and by FreeBSD where the daemon had
+                // not taken the client in (`sys/kern/uipc_usrreq.c` `unp_drop`).
+                ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => Ok(None),
+                _ => Err(error),
+            },
         }
     }
 }
@@ -207,32 +209,12 @@ impl<'a> Verb<'a> {
         }
     }
 
-    /// Connect to the daemon: its socket found ([`resolve::resolve`]: `--socket`, then
-    /// `$SPECTER_SOCK`, then the platform's convention) and opened ([`connect_daemon`]). A path that
-    /// can be no socket's, or one no daemon answers at, fails the verb in the error's own words.
-    fn dial(self) -> Result<UnixStream, ExitCode> {
-        let resolution = resolve::resolve(self.client.socket.as_deref(), resolve::env_os)
-            .map_err(|error| self.fail(format_args!("{error}")))?;
-        connect_daemon(resolution).map_err(|failure| self.fail(format_args!("{failure}")))
-    }
-
-    /// Ask the daemon `request`, on a connection of its own: its response, and the reader that came
-    /// through, which is the connection from here on, for the lines of a stream may stand read behind
-    /// the response.
-    ///
-    /// A send or a receive that fails fails the verb by its name (`specter <verb>: receive failed:
-    /// …`).
-    pub(crate) fn ask(
-        self, request: &WireRequest,
-    ) -> Result<(ResponsePayload, BufReader<UnixStream>), ExitCode> {
-        let mut stream = self.dial()?;
-        stream
-            .write_all(&encode_line(request))
-            .map_err(|error| self.fail(format_args!("send failed: {error}")))?;
-        let mut reader = BufReader::new(stream);
-        let response = read_response(&mut reader)
-            .map_err(|error| self.fail(format_args!("receive failed: {error}")))?;
-        Ok((response, reader))
+    /// Ask the daemon `request`, on a connection of its own: its answer, and the connection, for
+    /// the lines behind it. Where there is none, the verb fails, and says why.
+    pub(crate) fn ask(self, request: &WireRequest) -> Result<(ResponsePayload, Conn), ExitCode> {
+        Conn::dial(self.client.socket.as_deref())
+            .and_then(|mut conn| Ok((conn.ask(request, ANSWER_WAIT)?, conn)))
+            .map_err(|why| self.fail(format_args!("{why}")))
     }
 
     /// [`Self::ask`], for a verb that asks once.
@@ -281,5 +263,62 @@ impl<'a> Verb<'a> {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
             Err(error) => self.fail(format_args!("write failed: {error}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ANSWER_WAIT, Conn};
+    use crate::ipc::framing::encode_line;
+    use crate::ipc::protocol::WireRequest;
+    use std::io::Write as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+
+    /// A verb is told what its daemon said, though that had closed the connection before the verb
+    /// asked, or over what it had not read; of an answer this build cannot read, why; and where there
+    /// is none, that the daemon closed the connection, midway through its answer or not, or that it
+    /// has not answered, and in how long.
+    #[test]
+    fn a_verb_is_told_what_became_of_its_answer() {
+        const BUSY: &str = "{\"kind\":\"err\",\"code\":\"busy\",\"error\":\"full\"}\n";
+        const CLOSED: &str = "the daemon closed the connection before it answered";
+        let told = |stream, within| match Conn::new(stream).ask(&WireRequest::Status, within) {
+            Ok(answer) => String::from_utf8(encode_line(&answer)).expect("an answer is text"),
+            Err(why) => why,
+        };
+        for (said, what) in [
+            (BUSY, BUSY),
+            (
+                "{\"kind\":\"ok\",\"more\":1}\n",
+                "cannot read the daemon's answer: unknown field `more` at ``",
+            ),
+            ("", CLOSED),
+            ("{\"kind\":\"o", CLOSED),
+        ] {
+            for unread in ["", "x"] {
+                let (mut stream, mut daemon) = UnixStream::pair().expect("a pair of sockets");
+                stream.write_all(unread.as_bytes()).expect("what the daemon leaves unread");
+                daemon.write_all(said.as_bytes()).expect("what the daemon says");
+                drop(daemon);
+                assert_eq!(told(stream, ANSWER_WAIT), what, "{said:?}, {unread:?} left unread");
+            }
+        }
+        let (stream, _daemon) = UnixStream::pair().expect("a pair of sockets");
+        assert_eq!(told(stream, Duration::from_millis(20)), "the daemon has not answered in 20ms");
+    }
+
+    /// A daemon that ends with a client it has not taken in, which has asked, has closed its
+    /// connection as it does any other.
+    #[test]
+    fn a_client_never_taken_in_reads_its_connections_end() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("specter.sock");
+        let listener = UnixListener::bind(&path).expect("a socket");
+        let mut conn = Conn::new(UnixStream::connect(&path).expect("a client"));
+        conn.reader.get_mut().write_all(b"x").expect("what it asks");
+        drop(listener);
+        let line = conn.read_line(None, str::parse::<serde_json::Value>);
+        assert!(matches!(line, Ok(None)), "{line:?}");
     }
 }

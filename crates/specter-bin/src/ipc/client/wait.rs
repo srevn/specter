@@ -17,15 +17,9 @@
 //!
 //! # The deadline
 //!
-//! `--timeout` bounds the whole wait, from the handler's entry: before each read, what is left of
-//! it is what the read may take. The answer to the subscribe alone is read under the connect's own
-//! deadline, so that a daemon that does not answer is told as one ("receive failed: …") and not as
-//! a watch that did not fire.
-//!
-//! The kernel counts that timeout for each `recv(2)`, so a line that came in pieces could hold one
-//! read past the deadline. The daemon writes a tick's lines in one write, and part of one only where
-//! this reader is behind by all its socket holds: the two bounds agree to within a scheduler's
-//! jitter.
+//! `--timeout` bounds the whole wait, from the handler's entry. The answer to the subscribe alone
+//! is waited for as every verb's is, so that a daemon that gives none is told as one that has not
+//! answered, and not as a watch that did not fire.
 
 use specter_config::{OutputFormat, WaitArgs, WaitKind};
 use specter_core::{DetachReason, Diagnostic, DiagnosticTag, Line};
@@ -48,26 +42,8 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         Err(code) => return code,
     };
 
-    // The connect's own deadline is cleared once, where no other is to take its place.
-    if deadline.is_none()
-        && let Err(error) = subscription.set_read_timeout(None)
-    {
-        return verb.fail(format_args!("clear read deadline failed: {error}"));
-    }
-
     loop {
-        if let Some(until) = deadline {
-            let remaining = until.saturating_duration_since(Instant::now());
-            // Told before the read, for std refuses a timeout of zero.
-            if remaining.is_zero() {
-                return ExitCode::from(124);
-            }
-            if let Err(error) = subscription.set_read_timeout(Some(remaining)) {
-                return verb.fail(format_args!("set deadline failed: {error}"));
-            }
-        }
-
-        match subscription.read_next() {
+        match subscription.read_next(deadline) {
             Ok(Some(line)) => match classify(args.kind, line.body().line(), name) {
                 WaitVerdict::Returned => {
                     return verb.render_response(OutputFormat::Human, &line, diagnostic::render);
@@ -81,11 +57,7 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
             Ok(None) => {
                 return verb.fail(format_args!("daemon disconnected while waiting for {name}"));
             }
-            Err(error)
-                if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) =>
-            {
-                return ExitCode::from(124);
-            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => return ExitCode::from(124),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                 verb.emit_error(format_args!("malformed diagnostic line: {error}"));
             }

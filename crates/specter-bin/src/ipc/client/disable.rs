@@ -3,9 +3,9 @@
 //! `enable` clears it, or until a reload takes a file without the watch's `[[watch]]` block.
 //!
 //! Exit-code discipline matches the other unit-ack verbs (`enable` / `reload`): `0` on `Ok`, `1` on
-//! any structured failure (connect / send / receive / daemon-side `Err`). The structured `code:`
-//! prefix on stderr (e.g. `unknown_watch`, `is_a_match`) lets operator scripts distinguish failure
-//! modes without a per-mode exit code — the wire-stable codes carry the categorisation.
+//! any failure (no connection, no answer, or the daemon's `Err`). The structured `code:` prefix on
+//! stderr (e.g. `unknown_watch`, `is_a_match`) lets operator scripts distinguish failure modes
+//! without a per-mode exit code — the wire-stable codes carry the categorisation.
 
 use compact_str::CompactString;
 use specter_config::NameTargetArgs;
