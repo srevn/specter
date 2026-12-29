@@ -28,7 +28,7 @@ pub(crate) use ipc::Hub;
 pub(crate) use reactor::Reactor;
 
 /// The daemon's thread: the engine, what feeds it and what it feeds, each owned here for as long as
-/// the daemon runs, so nothing is shared and nothing locked.
+/// the daemon runs.
 ///
 /// Generic over the sensor's two halves, its watcher and its prober, for a test to stand its own in.
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = WorkerProber> {

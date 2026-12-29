@@ -103,7 +103,8 @@ impl Reactor {
                 .map_err(failed("deregistration"))?;
         }
         match ended {
-            // By a signal, whose byte is in its pipe by now.
+            // By a signal, whose byte is in its pipe by now; or, on Linux, by the process's stop
+            // and its resume, which leave nothing to read (`fs/eventpoll.c` `ep_poll`).
             Err(error) if error.kind() == ErrorKind::Interrupted => Ok(()),
             ended => ended.map_err(failed("poll")),
         }

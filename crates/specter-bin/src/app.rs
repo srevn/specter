@@ -192,6 +192,7 @@ fn exit_status(ended: io::Result<Life>, actuator: JoinHandle<()>) -> ExitCode {
         }
         // As a shell tells of a command that a SIGINT ended.
         (Ok(Life::Killing | Life::Leaving), Ok(())) => ExitCode::from(130),
+        // A breach: the pool returns once told to, or once its driver has gone.
         (Ok(Life::Running), Ok(())) => {
             tracing::error!("the actuator ended unasked");
             ExitCode::FAILURE

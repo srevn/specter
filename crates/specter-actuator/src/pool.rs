@@ -203,9 +203,9 @@ impl SubprocessActuator {
                 }
             }
         }
-        // Phase 4: drain remaining reaps. SIGKILL is uninterruptible (kernel guarantee), so the wait
-        // threads must return eventually. Cap with a wall-clock guard to avoid hanging on misbehaving
-        // mocks; in production this loop terminates within microseconds of phase 3.
+        // Phase 4: drain the reaps the kill brings, within microseconds. The kernel may hold a
+        // command past its SIGKILL, in a wait on a share whose server is gone, say: it is waited
+        // for as long as a grace at most, and left.
         let final_deadline = Instant::now() + self.stop_grace;
         while state.has_running() {
             let Ok(reaped) = reap_rx.recv_deadline(final_deadline) else {

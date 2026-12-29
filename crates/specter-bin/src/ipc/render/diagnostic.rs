@@ -35,14 +35,7 @@ use crate::ipc::wire::{LineBody, WireLine};
 /// The level column's width, its longest word's.
 const LEVEL_WIDTH: usize = 5;
 
-/// Render `line` into the caller's buffer, newline-terminated.
-///
-/// Writer-shape so the call site amortizes the line buffer across iterations — `specter tail` reuses
-/// one [`String`] for the lifetime of the stream loop, symmetric with
-/// [`crate::ipc::client::subscribe::Subscription`]'s reused inbound `line_buf`. A 1000-evt/s tail
-/// carries no per-event allocation through the human path; a compound field's token
-/// ([`probe_failure_token`] and its siblings) writes through the same formatter, so it carries none
-/// either.
+/// Append `line`'s human form to `out`, its newline with it.
 pub(crate) fn render(out: &mut String, line: &WireLine<'_>, styler: Styler) {
     let (level, body) = (line.level(), line.body());
     let hue = style::level(level);
