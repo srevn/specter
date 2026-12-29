@@ -89,6 +89,12 @@ where another watch finds that path, or a directory on the way, gone from
 its own tree. Where a path is on a volume mounted at boot, start specter
 after it (systemd: `RequiresMountsFor=`).
 
+**A share whose server is gone** holds the daemon once it has to look at a
+path there, as it does at its start and at each reload. It waits for as
+long as the mount does, and meanwhile answers no verb, runs no watch and
+hears no signal, Ctrl-C among them. Then it goes on, and runs what changed
+in the meantime. On Linux `kill -9` ends it sooner.
+
 ### `scope`
 
 - `subtree-root` (default) — the actions run once each time the watch
