@@ -1,8 +1,7 @@
 //! The daemon's log, read off its stderr, a pipe, and out of the file its config names.
 
 use super::{
-    Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, subscribe, terminate, wait_for_idle,
-    wait_for_socket, watched_anchor,
+    Daemon, Sandbox, ask, spawn_specter, subscribe, wait_for_idle, wait_for_socket, watched_anchor,
 };
 use std::ffi::OsStr;
 use std::fs;
@@ -28,10 +27,10 @@ fn stderr_of(sb: &Sandbox, env: &[(&str, &str)]) -> String {
         .spawn()
         .unwrap_or_else(|e| panic!("spawn specter: {e}"));
     let mut stderr = child.stderr.take().expect("a piped stderr");
-    let daemon = Daemon(Some(child));
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon never bound its socket");
+    let daemon = Daemon(child);
+    wait_for_socket(&sb.socket);
     // Read once the daemon has exited, so the read ends where its stderr does.
-    assert!(terminate(daemon).success(), "the daemon exits cleanly");
+    daemon.terminate();
     let mut text = String::new();
     stderr.read_to_string(&mut text).expect("the daemon's stderr reads");
     text
@@ -71,8 +70,8 @@ fn the_log_goes_to_the_file_the_config_names() {
 #[test]
 fn a_refused_start_says_why_where_it_was_typed() {
     let (running, refused) = (Sandbox::new(), Sandbox::new());
-    let daemon = spawn_specter(&running, ["--no-config-watch"]);
-    assert!(wait_for_socket(&running.socket, PATIENCE), "the daemon never bound its socket");
+    let daemon = spawn_specter(&running, &["--no-config-watch"]);
+    wait_for_socket(&running.socket);
     let start = |log: &[&OsStr]| {
         let output = Command::new(env!("CARGO_BIN_EXE_specter"))
             .args(["run", "--no-config-watch", "--config"])
@@ -97,7 +96,8 @@ fn a_refused_start_says_why_where_it_was_typed() {
     assert!(stderr.ends_with(&format!("\nspecter: {why}\n")), "behind the log's lines: {stderr}");
     assert_eq!(stderr.matches(&why).count(), 1, "and in none of them: {stderr}");
 
-    assert!(terminate(daemon).success(), "the daemon it met runs on");
+    // The daemon it met runs on.
+    daemon.terminate();
 }
 
 /// A log file a rotation moved away keeps what it held, and the next reload opens the path again:
@@ -105,12 +105,12 @@ fn a_refused_start_says_why_where_it_was_typed() {
 #[test]
 fn a_rotated_log_is_opened_again_at_the_next_reload() {
     let sb = Sandbox::new();
-    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon never bound its socket");
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
+    wait_for_socket(&sb.socket);
     let rotated = sb.log.with_extension("log.1");
     fs::rename(&sb.log, &rotated).expect("rotate the log");
-    one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    assert!(terminate(daemon).success(), "the daemon exits cleanly");
+    ask(&sb.socket, r#"{"op":"reload"}"#);
+    daemon.terminate();
 
     let [before, after] = [&rotated, &sb.log].map(|path| fs::read_to_string(path).expect("a log"));
     assert!(before.contains("specter starting"), "the start's line stays: {before:?}");
@@ -146,8 +146,8 @@ actions = [{{ pipe = [
         path = anchor.display(),
     );
     fs::write(&sb.config, config).expect("write config");
-    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
-    assert!(wait_for_idle(&sb.socket, PATIENCE), "each watch comes to rest");
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
+    wait_for_idle(&sb.socket);
     let mut failures = subscribe(&sb.socket, r#"{"op":"subscribe","tags":["run_failed"]}"#);
 
     fs::write(anchor.join("change"), "x").expect("write into the tree");
@@ -155,7 +155,7 @@ actions = [{{ pipe = [
     let failed: Vec<String> = failures.by_ref().take(2).collect();
     assert_eq!(failed.len(), 2, "each run fails: {failed:?}");
     // The log's writer has written its last line once the daemon has exited.
-    assert!(terminate(daemon).success(), "the daemon exits cleanly");
+    daemon.terminate();
     let log = sb.log_contents();
     for line in [
         "spawn failed watch=misspelt exec=no-such-program cwd=",

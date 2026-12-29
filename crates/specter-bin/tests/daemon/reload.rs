@@ -4,8 +4,7 @@
 //! - **Stimulus** — what is done to the config and beside it: an edit in place via `fs::write`, a
 //!   save by rename, a rename away, its directory removed and made again, entries made and removed
 //!   beside it, a link retargeted, a mode changed via `fs::set_permissions`, one that locks the file
-//!   out among them, a FIFO made at its name; a directory on a watch's path closed; SIGHUP via
-//!   `nix::sys::signal::kill`.
+//!   out among them, a FIFO made at its name; a directory on a watch's path closed; a SIGHUP.
 //! - **Observation** — what a reload came to, read through IPC: `status` counts the reloads the
 //!   daemon took, says what asked for the last, and says a refusal until a reload takes the file,
 //!   and `attached_count` and `list` what the daemon holds. How many reloads it refused is counted
@@ -13,17 +12,15 @@
 
 use super::{
     PATIENCE, POLL, ReloadTriggerSnapshot, Sandbox, StatusResponseSnapshot, list, one_watch_config,
-    poll_status_until, spawn_specter, status, terminate, wait_for_socket, watched_anchor,
+    poll_status_until, spawn_specter, status, wait_for_socket, watched_anchor,
 };
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
+use nix::sys::signal::Signal;
 use specter_sensor::testkit::ModeGuard;
 use specter_sensor::testkit::kernel::make_fifo;
 use std::env;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,12 +30,6 @@ const NO_RELOAD_WINDOW: Duration = Duration::from_millis(600);
 
 /// What the daemon logs of each mistake it refuses the config for: a file refused here holds one.
 const REFUSAL: &str = "config_refused  ";
-
-/// Send SIGHUP to `child`.
-fn send_sighup(child: &Child) {
-    let pid = Pid::from_raw(child.id().cast_signed());
-    kill(pid, Signal::SIGHUP).expect("SIGHUP");
-}
 
 /// A config of `count` watches, `a` first, each on the sandbox's watched anchor. Its `exec =
 /// ["true"]` is a no-op, so tests need not clean up child processes.
@@ -53,8 +44,8 @@ fn watches_config(sb: &Sandbox, count: usize) -> String {
 /// watch reads the file is that watch's first view of it. Every watch's path is there: one that waits
 /// for its path is a tree at work.
 fn wait_for_start(socket: &Path) -> StatusResponseSnapshot {
-    assert!(wait_for_socket(socket, PATIENCE), "the daemon binds its socket");
-    poll_status_until(socket, |answer| answer.watch_active == 0, PATIENCE)
+    wait_for_socket(socket);
+    poll_status_until(socket, |answer| answer.watch_active == 0)
         .expect("the daemon's watches read their trees")
 }
 
@@ -68,12 +59,10 @@ fn wait_for_read(log: &Path) {
     }
 }
 
-/// Poll `log` until `predicate` matches the file's current contents, or `deadline` elapses. Returns
-/// the matching contents on success, `None` on timeout.
-fn wait_for_log<F: Fn(&str) -> bool>(
-    log: &Path, predicate: F, deadline: Duration,
-) -> Option<String> {
-    let stop = Instant::now() + deadline;
+/// Poll `log` until `predicate` matches the file's current contents. Returns the matching contents,
+/// `None` where none have within [`PATIENCE`].
+fn wait_for_log<F: Fn(&str) -> bool>(log: &Path, predicate: F) -> Option<String> {
+    let stop = Instant::now() + PATIENCE;
     while Instant::now() < stop {
         if let Ok(contents) = fs::read_to_string(log)
             && predicate(&contents)
@@ -119,18 +108,17 @@ fn assert_settles(sb: &Sandbox, owed: Tally) {
 fn edit_triggers_reload() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
 
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
 
-    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
+    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1)
         .expect("auto-reload triggered on edit");
     assert_eq!(taken.last_reload.map(|last| last.via), Some(ReloadTriggerSnapshot::Auto));
     assert_eq!(taken.attached_count, 2, "the reload attached b");
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// An edit and a SIGHUP inside its settle: the SIGHUP takes the edit at once, and the run the edit
@@ -141,15 +129,14 @@ fn edit_triggers_reload() {
 fn an_edit_with_a_sighup_inside_its_settle_reloads_once_or_twice() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
 
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
 
     // The edit taken, then the window for a reload still owed.
-    poll_status_until(&sb.socket, |answer| answer.attached_count == 2, PATIENCE)
-        .expect("the edit is taken");
+    poll_status_until(&sb.socket, |answer| answer.attached_count == 2).expect("the edit is taken");
     thread::sleep(NO_RELOAD_WINDOW);
     let reloads = status(&sb.socket).reload_count;
     assert!(
@@ -158,8 +145,7 @@ fn an_edit_with_a_sighup_inside_its_settle_reloads_once_or_twice() {
         sb.log_contents()
     );
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// `--no-config-watch` opt-out: no edit of the config reloads it, one made while the daemon comes
@@ -169,12 +155,12 @@ fn an_edit_with_a_sighup_inside_its_settle_reloads_once_or_twice() {
 fn disabled_via_flag_doesnt_pulse_on_edit() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
     wait_for_read(&sb.log);
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
     wait_for_start(&sb.socket);
     // Confirm the disable path log line landed.
-    wait_for_log(&sb.log, |s| s.contains("auto-reload disabled via --no-config-watch"), PATIENCE)
+    wait_for_log(&sb.log, |s| s.contains("auto-reload disabled via --no-config-watch"))
         .expect("opt-out info-log present");
 
     // No reload within the absorption window.
@@ -187,14 +173,13 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     );
 
     // SIGHUP still triggers reload — proves the flag turns off the auto-reload alone.
-    send_sighup(daemon.child_mut());
-    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
+    daemon.signal(Signal::SIGHUP);
+    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1)
         .expect("SIGHUP-driven reload still works");
     assert_eq!(taken.last_reload.map(|last| last.via), Some(ReloadTriggerSnapshot::Sighup));
     assert_eq!(taken.attached_count, 2, "the reload attached b");
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// Garbage TOML is refused at the auto-reload, which keeps the running config, and `status` says
@@ -204,26 +189,25 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
 fn parse_failure_keeps_config_after_auto_pulse() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
 
     // Step 1: write garbage; expect the refusal, for the first thing that is no TOML alone.
     fs::write(&sb.config, "this is not valid TOML !@#$%").expect("write garbage");
-    let refused = poll_status_until(&sb.socket, |s| s.config_refused.is_some(), PATIENCE)
-        .expect("the refusal is said");
+    let refused =
+        poll_status_until(&sb.socket, |s| s.config_refused.is_some()).expect("the refusal is said");
     assert_eq!(refused.config_refused.map(|refusal| refusal.count), Some(1));
     assert_eq!(refused.reload_count, 0, "the refusal is not counted");
     assert_eq!(refused.attached_count, 1, "the running config stands");
 
     // Step 2: write a valid two-watch config; expect a clean reload.
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
-    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
+    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1)
         .expect("subsequent valid edit still reloads");
     assert_eq!(taken.attached_count, 2, "the reload attached b");
     assert!(taken.config_refused.is_none(), "and the refusal is said no more");
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// Round-trip the operator-control surface: a watch is born enabled, then disabled via an edit, then
@@ -235,7 +219,7 @@ fn parse_failure_keeps_config_after_auto_pulse() {
 fn enabled_toggle_round_trips_via_auto_reload() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
 
     // Disable: same `name = "a"`, but `enabled = false`: the entry departs the active set.
@@ -245,8 +229,8 @@ fn enabled_toggle_round_trips_via_auto_reload() {
         watched_anchor(&sb).display(),
     );
     fs::write(&sb.config, &toml_disabled).expect("write disabled config");
-    let disabled = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
-        .expect("the disable is taken");
+    let disabled =
+        poll_status_until(&sb.socket, |s| s.reload_count == 1).expect("the disable is taken");
     assert_eq!(
         (disabled.attached_count, disabled.watch_disabled_toml),
         (0, 1),
@@ -255,16 +239,15 @@ fn enabled_toggle_round_trips_via_auto_reload() {
 
     // Re-enable: rewrite the `enabled = true` form (default). The entry re-enters the active set.
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let enabled = poll_status_until(&sb.socket, |s| s.reload_count == 2, PATIENCE)
-        .expect("the re-enable is taken");
+    let enabled =
+        poll_status_until(&sb.socket, |s| s.reload_count == 2).expect("the re-enable is taken");
     assert_eq!(
         (enabled.attached_count, enabled.watch_disabled_toml),
         (1, 0),
         "the re-enable attaches the watch again"
     );
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A `chmod` alone reloads nothing: the config file's own watch hears it, and its read, which takes
@@ -273,15 +256,14 @@ fn enabled_toggle_round_trips_via_auto_reload() {
 fn a_chmod_alone_reloads_nothing() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
     fs::set_permissions(&sb.config, fs::Permissions::from_mode(0o600)).expect("chmod the config");
     assert_settles(&sb, Tally(0, None, 1, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// The start says the config it takes: every block, the dynamic watches the file enables, and the
@@ -304,11 +286,11 @@ fn the_start_counts_the_config_it_takes() {
         block("apps", "*/app", false),
     ];
     fs::write(&sb.config, config.concat()).expect("write config");
-    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon binds its socket");
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
+    wait_for_socket(&sb.socket);
 
     // A clean exit writes every line the daemon logged.
-    assert!(terminate(daemon).success(), "clean exit");
+    daemon.terminate();
     let log = sb.log_contents();
     let start = log.lines().find(|line| line.contains("specter starting")).unwrap_or_default();
     let counted = r#" watches=4 dynamic=1 disabled_watches={"apps", "build"} config="#;
@@ -320,7 +302,7 @@ fn the_start_counts_the_config_it_takes() {
 #[test]
 fn a_config_of_no_watch_saved_by_rename_then_edited_in_place() {
     let sb = Sandbox::new();
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 0, 0));
 
@@ -332,8 +314,7 @@ fn a_config_of_no_watch_saved_by_rename_then_edited_in_place() {
     fs::write(&sb.config, watches_config(&sb, 2)).expect("edit the config in place");
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A config renamed away, a config made at its name, and each edited in place: the config file's
@@ -342,7 +323,7 @@ fn a_config_of_no_watch_saved_by_rename_then_edited_in_place() {
 fn a_config_renamed_away_and_made_again_then_each_edited() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
@@ -359,8 +340,7 @@ fn a_config_renamed_away_and_made_again_then_each_edited() {
     fs::write(&renamed, watches_config(&sb, 4)).expect("edit the renamed config in place");
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// The config's directory removed, made again with a config, and that config edited in place, then
@@ -370,7 +350,7 @@ fn a_config_renamed_away_and_made_again_then_each_edited() {
 fn the_configs_directory_removed_and_made_again() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
@@ -385,11 +365,10 @@ fn the_configs_directory_removed_and_made_again() {
     fs::write(&sb.config, watches_config(&sb, 3)).expect("edit the config in place");
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 0));
 
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
     assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// An entry made and removed beside the config every 10 ms for 3 s, the config edited in place half
@@ -399,7 +378,7 @@ fn the_configs_directory_removed_and_made_again() {
 fn entries_made_beside_the_config_while_it_is_edited() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
@@ -422,8 +401,7 @@ fn entries_made_beside_the_config_while_it_is_edited() {
     assert_eq!(reload_count, 1, "the reloads amid the entries\n--- log ---\n{}", sb.log_contents());
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A config that is a link: its target edited, the link retargeted, a SIGHUP, then each target
@@ -439,7 +417,7 @@ fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
     fs::write(&two, watches_config(&sb, 3)).expect("write the second target");
     fs::remove_file(&sb.config).expect("remove the sandbox's config");
     symlink(&one, &sb.config).expect("link the config to the first target");
-    let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
@@ -451,7 +429,7 @@ fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
     symlink(&two, &sb.config).expect("link the config to the second target");
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
 
     fs::write(&two, watches_config(&sb, 4)).expect("edit the second target");
@@ -460,8 +438,7 @@ fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
     fs::write(&one, watches_config(&sb, 5)).expect("edit the first target");
     assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Auto), 4, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A config that is a link, retargeted, then its old target edited, with no SIGHUP: the old target's
@@ -477,7 +454,7 @@ fn a_config_that_is_a_link_retargeted_then_its_old_target_edited() {
     fs::write(&two, watches_config(&sb, 2)).expect("write the second target");
     fs::remove_file(&sb.config).expect("remove the sandbox's config");
     symlink(&one, &sb.config).expect("link the config to the first target");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
@@ -495,8 +472,7 @@ fn a_config_that_is_a_link_retargeted_then_its_old_target_edited() {
     fs::write(&one, watches_config(&sb, 5)).expect("edit the first target");
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 4, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A config locked out where it stands, mode 200, which its owner may write and no one may read;
@@ -506,7 +482,7 @@ fn a_config_that_is_a_link_retargeted_then_its_old_target_edited() {
 fn a_config_locked_out_edited_and_let_back_in() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
@@ -521,8 +497,7 @@ fn a_config_locked_out_edited_and_let_back_in() {
         .expect("let the config back in");
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 1));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// An operator's watch on the config file under the knobs of the file's own watch, one level deep,
@@ -539,17 +514,13 @@ fn a_config_edited_while_a_watch_alike_to_its_own_runs() {
         sb.config.display(),
     );
     fs::write(&sb.config, &block).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
 
     let edited = format!("{block}# edited\n");
     fs::write(&sb.config, &edited).expect("edit the config in place");
-    poll_status_until(
-        &sb.socket,
-        |answer| answer.reload_count == 1 && answer.watch_active == 1,
-        PATIENCE,
-    )
-    .expect("the reload, and the command out");
+    poll_status_until(&sb.socket, |answer| answer.reload_count == 1 && answer.watch_active == 1)
+        .expect("the reload, and the command out");
     let added = format!("{edited}{}", one_watch_config("b", &watched_anchor(&sb), 50));
     fs::write(&sb.config, &added).expect("edit the config while the command runs");
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 2, 0));
@@ -557,8 +528,7 @@ fn a_config_edited_while_a_watch_alike_to_its_own_runs() {
     fs::write(&sb.config, format!("{added}# edited again\n")).expect("edit the config once more");
     assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A config handed by a path relative to the directory the daemon runs in, through a `..`, then
@@ -572,15 +542,14 @@ fn a_config_handed_by_a_relative_path_through_a_dot_dot_is_watched() {
     // in: nextest runs each test in a process of its own.
     env::set_current_dir(&sb.dir).expect("enter the sandbox");
     let sb = Sandbox { config: PathBuf::from("watched/../etc/specter.toml"), ..sb };
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    let daemon = spawn_specter(&sb, &[]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
     fs::write(&sb.config, watches_config(&sb, 2)).expect("edit the config in place");
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }
 
 /// A directory the daemon may not search holds a link on `a`'s path, and `c`'s own; `b` is elsewhere.
@@ -605,23 +574,22 @@ fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
     };
 
     let closed = ModeGuard::set(&links, 0o000);
-    let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
     wait_for_start(&sb.socket);
     assert_eq!(states(), ["parked", "idle", "parked"]);
 
     drop(closed);
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
     assert_eq!(states(), ["idle"; 3]);
 
     let closed = ModeGuard::set(&links, 0o000);
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
     assert_eq!(states(), ["idle"; 3]);
     drop(closed);
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
     let root = fs::canonicalize(&sb.dir).expect("the sandbox resolves");
     let said: Vec<String> = sb
         .log_contents()
@@ -648,20 +616,19 @@ fn a_closed_directory_on_a_watchs_path_refuses_neither_a_start_nor_a_reload() {
 fn a_fifo_at_the_configs_name_is_refused_and_the_daemon_answers() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
     fs::remove_file(&sb.config).expect("remove the config");
     make_fifo(&sb.config).expect("make a FIFO at the config's name");
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
     assert_settles(&sb, Tally(0, None, 1, 1));
 
     fs::remove_file(&sb.config).expect("remove the FIFO");
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write a config of two at its name");
-    send_sighup(daemon.child_mut());
+    daemon.signal(Signal::SIGHUP);
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 2, 1));
 
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
+    daemon.terminate();
 }

@@ -12,7 +12,6 @@ mod reload;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde::Deserialize;
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -89,55 +88,56 @@ actions   = [{{ exec = ["true"] }}]
     )
 }
 
-/// Kill-on-drop guard for a spawned daemon. A failing assert unwinds the test before its
-/// `terminate(...)` call, and `std::process::Child` does nothing on drop — the unwind would orphan
-/// a live daemon on the machine. The guard SIGKILLs and reaps the child on drop instead; the orderly
-/// paths defuse it by taking the child out ([`Self::take`], `terminate`'s entry) or by observing
-/// the exit first ([`Self::child_mut`] + `await_exit`, after which the drop's `try_wait` sees a
-/// reaped child and skips the kill).
-struct Daemon(Option<Child>);
+/// A spawned daemon, killed and reaped as it drops where its test has not stopped it.
+struct Daemon(Child);
 
 impl Daemon {
-    /// The live child, for tests that drive the daemon's lifecycle directly (manual signals,
-    /// natural-exit observation). The guard stays armed.
-    const fn child_mut(&mut self) -> &mut Child {
-        self.0.as_mut().expect("daemon child already taken")
+    fn signal(&self, signal: Signal) {
+        let pid = Pid::from_raw(self.0.id().cast_signed());
+        kill(pid, signal).expect("signal the daemon");
     }
 
-    /// Defuse the guard and hand the child to the caller.
-    fn take(mut self) -> Child {
-        self.0.take().expect("daemon child already taken")
+    /// Wait for the daemon to exit, for as long as [`SHUTDOWN_DEADLINE`].
+    #[track_caller]
+    fn await_exit(&mut self) -> ExitStatus {
+        let stop = Instant::now() + SHUTDOWN_DEADLINE;
+        loop {
+            if let Some(exit) = self.0.try_wait().expect("the daemon's status reads") {
+                return exit;
+            }
+            assert!(Instant::now() < stop, "the daemon does not exit");
+            thread::sleep(POLL);
+        }
+    }
+
+    /// Stop the daemon by a SIGTERM, on which it exits cleanly.
+    #[track_caller]
+    fn terminate(mut self) {
+        self.signal(Signal::SIGTERM);
+        let exit = self.await_exit();
+        assert!(exit.success(), "the daemon does not exit cleanly: {exit}");
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let Some(mut child) = self.0.take() else {
-            return;
-        };
-        // Kill only a still-running child: after a reap the pid may be recycled, and SIGKILLing a
-        // recycled pid would hit an unrelated process.
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL);
-        }
-        let _ = child.wait();
+        // Neither does a thing to a daemon that has been waited for: std signals no pid it has
+        // reaped.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
-/// Spawn the workspace's `specter` binary against `sb`, with any `extra` args (e.g.
-/// `--no-config-watch`). `--socket sb.socket` pins the daemon's bind path inside the per-test
-/// sandbox, so concurrent nextest runs never collide on the shared per-platform convention path.
+/// Spawn the workspace's `specter` binary against `sb`, with the arguments `extra` adds. `--socket
+/// sb.socket` pins the daemon's bind path inside the per-test sandbox, so concurrent nextest runs
+/// never collide on the shared per-platform convention path.
 ///
 /// `env_remove("SPECTER_NO_CONFIG_WATCH")` defends against a test runner that already exports the
-/// env var — every test must control the auto-reload state via its `extra` argv slice, not via
+/// env var — every test must control the auto-reload state via its `extra` arguments, not via
 /// inherited env.
-fn spawn_specter<I, S>(sb: &Sandbox, extra: I) -> Daemon
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
+fn spawn_specter(sb: &Sandbox, extra: &[&str]) -> Daemon {
     let bin = env!("CARGO_BIN_EXE_specter");
-    Daemon(Some(
+    Daemon(
         Command::new(bin)
             .arg("run")
             .arg("--config")
@@ -153,45 +153,17 @@ where
             .stderr(Stdio::null())
             .spawn()
             .unwrap_or_else(|e| panic!("spawn specter: {e}")),
-    ))
+    )
 }
 
-/// Wait until the daemon's socket takes a connection, or `deadline` elapses.
-fn wait_for_socket(socket: &Path, deadline: Duration) -> bool {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if UnixStream::connect(socket).is_ok() {
-            return true;
-        }
+/// Wait until the daemon's socket takes a connection.
+#[track_caller]
+fn wait_for_socket(socket: &Path) {
+    let stop = Instant::now() + PATIENCE;
+    while UnixStream::connect(socket).is_err() {
+        assert!(Instant::now() < stop, "the daemon never binds its socket");
         thread::sleep(POLL);
     }
-    false
-}
-
-/// Wait for `child` to exit, polling at [`POLL`] up to [`SHUTDOWN_DEADLINE`]; past it, SIGKILL and
-/// reap it, and answer `TimedOut`, so a hang reads `child did not exit` rather than blocking the
-/// test.
-fn await_exit(child: &mut Child) -> io::Result<ExitStatus> {
-    let stop = Instant::now() + SHUTDOWN_DEADLINE;
-    while Instant::now() < stop {
-        match child.try_wait()? {
-            Some(s) => return Ok(s),
-            None => thread::sleep(POLL),
-        }
-    }
-    let pid = Pid::from_raw(child.id().cast_signed());
-    let _ = kill(pid, Signal::SIGKILL);
-    let _ = child.wait();
-    Err(io::Error::new(io::ErrorKind::TimedOut, "child did not exit"))
-}
-
-/// SIGTERM the daemon and await clean exit. Defuses the kill-on-drop guard: from here the child is
-/// either reaped by `await_exit`'s happy path or SIGKILL-reaped by its timeout path.
-fn terminate(daemon: Daemon) -> ExitStatus {
-    let mut child = daemon.take();
-    let pid = Pid::from_raw(child.id().cast_signed());
-    kill(pid, Signal::SIGTERM).expect("SIGTERM");
-    await_exit(&mut child).expect("clean exit on SIGTERM")
 }
 
 /// Send one request on a connection of its own and read its answer. The daemon answers a request
@@ -247,12 +219,12 @@ fn list(socket: &Path) -> Vec<ListRowSnapshot> {
     }
 }
 
-/// Poll `status` until its answer holds `predicate`, or `deadline` elapses. Returns the answer that
-/// held, `None` on timeout.
+/// Poll `status` until its answer holds `predicate`. Returns the answer that held, `None` where none
+/// has within [`PATIENCE`].
 fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(
-    socket: &Path, predicate: F, deadline: Duration,
+    socket: &Path, predicate: F,
 ) -> Option<StatusResponseSnapshot> {
-    let stop = Instant::now() + deadline;
+    let stop = Instant::now() + PATIENCE;
     while Instant::now() < stop {
         let answer = status(socket);
         if predicate(&answer) {
@@ -263,36 +235,17 @@ fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(
     None
 }
 
-/// Poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches through
-/// its own ticks, such as a match's Seed pinning. A request that fails is sent again, so it waits
-/// for a daemon just spawned to bind its socket too.
-fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
-    socket: &Path, predicate: F, deadline: Duration,
-) -> Option<Vec<ListRowSnapshot>> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if let Ok(line) = one_shot(socket, r#"{"op":"list"}"#)
-            && let Ok(ResponseSnapshot::List(list)) =
-                serde_json::from_str::<ResponseSnapshot>(line.trim_end())
-            && predicate(&list.rows)
-        {
-            return Some(list.rows);
-        }
+/// Wait until the daemon's socket is bound and every watch reads `idle` in `list`: its Seed pinned,
+/// its anchor watched, so a write from here is a change it fires on. What was asked or written before
+/// the wait is done by then: each answer knows of it (`EngineDriver::serve_clients`).
+#[track_caller]
+fn wait_for_idle(socket: &Path) {
+    wait_for_socket(socket);
+    let stop = Instant::now() + PATIENCE;
+    while list(socket).iter().any(|row| row.state.as_deref() != Some("idle")) {
+        assert!(Instant::now() < stop, "a watch never comes to rest");
         thread::sleep(POLL);
     }
-    None
-}
-
-/// Wait until every watch reads `idle` in `list`: its Seed pinned, its anchor watched, so a write
-/// from here is a change it fires on. What was asked or written before the wait is done by then:
-/// each answer knows of it (`EngineDriver::serve_clients`).
-fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
-    poll_list_until(
-        socket,
-        |rows| rows.iter().all(|r| r.state.as_deref() == Some("idle")),
-        deadline,
-    )
-    .is_some()
 }
 
 /// Mirror of the bin's `StatusResponse` shape — defined here as a minimal `Deserialize` so the test
@@ -344,7 +297,6 @@ enum ReloadTriggerSnapshot {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ResponseSnapshot {
-    Ok,
     Status(StatusResponseSnapshot),
     List(ListResponseSnapshot),
     Show(ShowResponseSnapshot),
