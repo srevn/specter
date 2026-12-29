@@ -180,7 +180,7 @@ impl SubprocessActuator {
         for stage in state.running_stages() {
             if let Err(error) = stage.stop() {
                 let exec = stage.exec.program();
-                tracing::debug!(%exec, pid = stage.pid(), ?error, "SIGTERM failed");
+                tracing::debug!(%exec, pid = stage.pid(), %error, "SIGTERM failed");
             }
         }
         // Phase 2: drain reaps for `grace`, which a kill told meanwhile cuts short. No pump: what
@@ -202,7 +202,7 @@ impl SubprocessActuator {
             for stage in state.running_stages() {
                 if let Err(error) = stage.kill() {
                     let exec = stage.exec.program();
-                    tracing::debug!(%exec, pid = stage.pid(), ?error, "SIGKILL failed");
+                    tracing::debug!(%exec, pid = stage.pid(), %error, "SIGKILL failed");
                 }
             }
         }

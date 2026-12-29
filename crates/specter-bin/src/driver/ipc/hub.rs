@@ -82,7 +82,7 @@ impl Hub {
             Err(error) => {
                 if self.paused_until.replace(now + ACCEPT_PAUSE).is_none() {
                     tracing::warn!(
-                        ?error,
+                        %error,
                         "ipc accept failed; the listener is read again after each pause"
                     );
                 }
@@ -141,7 +141,7 @@ impl Hub {
                 ErrorKind::InvalidData => tracing::warn!(
                     "ipc request line exceeds {MAX_REQUEST_BYTES} bytes; connection closed"
                 ),
-                _ => tracing::debug!(?error, "ipc client gone; connection closed"),
+                _ => tracing::debug!(%error, "ipc client gone; connection closed"),
             }
             false
         });

@@ -180,7 +180,7 @@ impl InotifyWatcher {
         {
             tracing::warn!(
                 wd,
-                ?error,
+                %error,
                 "inotify_rm_watch failed (non-EINVAL); kernel-side state may leak"
             );
         }
@@ -195,7 +195,7 @@ impl InotifyWatcher {
         if self.read_at.elapsed() >= Self::PACE
             && let Err(error) = self.read_ahead()
         {
-            tracing::debug!(?error, "inotify read inside a call failed; the drain reads again");
+            tracing::debug!(%error, "inotify read inside a call failed; the drain reads again");
         }
     }
 

@@ -120,7 +120,7 @@ impl Stage {
             (Ok(Ok(_)), Life::Stopping) => EffectOutcome::Failed(Termination::Stopped),
             (Ok(Ok(outcome)), _) => outcome,
             (Ok(Err(error)), _) => {
-                tracing::warn!(%exec, pid, ?error, "a stage's wait failed; it ends Internal");
+                tracing::warn!(%exec, pid, %error, "a stage's wait failed; it ends Internal");
                 EffectOutcome::Failed(Termination::Internal)
             }
             (Err(_), _) => {
@@ -152,7 +152,7 @@ pub(crate) fn kill_unwaited(stages: &[Stage]) {
             tracing::warn!(
                 exec = %stage.exec.program(),
                 pid = stage.pid(),
-                ?error,
+                %error,
                 "SIGKILL of an unwaited stage failed"
             );
         }

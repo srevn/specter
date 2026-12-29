@@ -87,7 +87,7 @@ impl Drop for DiffTempFile {
         if let Err(error) = std::fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
-            tracing::warn!(path = ?self.path, ?error, "tmp diff file cleanup failed");
+            tracing::warn!(path = ?self.path, %error, "tmp diff file cleanup failed");
         }
     }
 }

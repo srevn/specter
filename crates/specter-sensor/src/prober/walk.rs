@@ -126,18 +126,18 @@ impl WalkContext<'_> {
         let anchor = self.anchor_path;
         match ProbeFailure::from_io(error) {
             None => {
-                tracing::trace!(?anchor, ?read, ?error, "probe_subtree: the level is gone");
+                tracing::trace!(?anchor, ?read, %error, "probe_subtree: the level is gone");
                 Ok(ReachedDir::Gone)
             }
             Some(failure @ ProbeFailure::Pressure { .. }) => {
-                tracing::debug!(?anchor, ?read, ?error, "probe_subtree: want of a resource");
+                tracing::debug!(?anchor, ?read, %error, "probe_subtree: want of a resource");
                 Err(failure)
             }
             Some(ProbeFailure::Denied { errno }) => {
                 if matches!(prior, PriorDir::Denied) {
-                    tracing::trace!(?anchor, ?read, ?error, "probe_subtree: still denied");
+                    tracing::trace!(?anchor, ?read, %error, "probe_subtree: still denied");
                 } else {
-                    tracing::debug!(?anchor, ?read, ?error, "probe_subtree: the level is denied");
+                    tracing::debug!(?anchor, ?read, %error, "probe_subtree: the level is denied");
                 }
                 Ok(ReachedDir::Denied { errno })
             }

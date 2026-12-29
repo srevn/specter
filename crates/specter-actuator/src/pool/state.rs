@@ -282,7 +282,7 @@ impl<'a> ActuatorState<'a> {
                             watch = %plan.effect.watch_name,
                             file = plan.effect.file().map(display),
                             correlation = %plan.effect.correlation,
-                            ?error,
+                            %error,
                             "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
                         );
                     })
@@ -332,7 +332,7 @@ impl<'a> ActuatorState<'a> {
         let children = self.spawner.spawn(&specs, cwd).map_err(|refusal| {
             let SpawnRefusal { started, error } = refusal;
             let exec = execs[started.len()].program();
-            tracing::error!(watch = %name, file, %exec, ?cwd, ?error, "spawn failed");
+            tracing::error!(watch = %name, file, %exec, ?cwd, %error, "spawn failed");
             kill_unwaited(&stages(started));
             Termination::Unstarted { errno: error.raw_os_error() }
         })?;
@@ -365,7 +365,7 @@ impl<'a> ActuatorState<'a> {
                 file,
                 exec = %step.programs(),
                 pid,
-                ?error,
+                %error,
                 "step thread spawn failed; killing the step"
             );
             kill_unwaited(&step.stages);
@@ -391,10 +391,10 @@ impl Drop for ActuatorState<'_> {
             for stage in &step.stages {
                 let (exec, pid) = (stage.exec.program(), stage.pid());
                 if let Err(error) = stage.stop() {
-                    tracing::debug!(%exec, pid, ?error, "drop-fallback SIGTERM failed");
+                    tracing::debug!(%exec, pid, %error, "drop-fallback SIGTERM failed");
                 }
                 if let Err(error) = stage.kill() {
-                    tracing::debug!(%exec, pid, ?error, "drop-fallback SIGKILL failed");
+                    tracing::debug!(%exec, pid, %error, "drop-fallback SIGKILL failed");
                 }
             }
             plan.abandon();
@@ -421,7 +421,7 @@ fn wait_step(step: &Step, watch: WatchId, reap_tx: &Sender<ReapedStep>) {
             watch = %step.watch,
             file,
             exec = %step.programs(),
-            ?error,
+            %error,
             "reap_tx send after controller exit"
         );
     }

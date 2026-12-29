@@ -118,9 +118,9 @@ fn a_rotated_log_is_opened_again_at_the_next_reload() {
     assert!(after.contains("config_taken  via=ipc"), "it is in the new file: {after:?}");
 }
 
-/// A command that cannot start is named by its program as the config writes it, a pipe's by the stage
-/// refused and not one beside it: one the system has no program for, or one that names a variable
-/// that is not set.
+/// The log names a command that cannot start by its program as the config writes it, a pipe's by
+/// the stage refused and not one beside it, and says why in words: of one the system has no program
+/// for, and of one that names a variable that is not set.
 #[test]
 fn a_command_that_cannot_start_is_named_by_its_program() {
     let sb = Sandbox::new();
@@ -157,9 +157,14 @@ actions = [{{ pipe = [
     // The log's writer has written its last line once the daemon has exited.
     daemon.terminate();
     let log = sb.log_contents();
+    let cwd = anchor.canonicalize().expect("the watched directory");
     for line in [
-        "spawn failed watch=misspelt exec=no-such-program cwd=",
-        "resolver error; aborting step watch=unset exec=${env.SPECTER_UNSET}/tool error=",
+        &*format!(
+            "spawn failed watch=misspelt exec=no-such-program cwd={cwd:?} error=No such file or \
+             directory (os error 2)\n"
+        ),
+        "resolver error; aborting step watch=unset exec=${env.SPECTER_UNSET}/tool error=env var \
+         `SPECTER_UNSET` is unset and the placeholder has no `:-` default\n",
     ] {
         assert!(log.contains(line), "`{line}` is not in the log:\n{log}");
     }

@@ -48,7 +48,7 @@ pub(crate) fn wait(step: &Step) -> EffectOutcome {
                         file,
                         exec = %upstream.exec.program(),
                         pid = upstream.pid(),
-                        ?error,
+                        %error,
                         "upstream SIGTERM failed"
                     );
                 }
@@ -105,7 +105,7 @@ fn fail_unwaited(step: &Step, unwaited: usize, error: &io::Error) -> EffectOutco
         file,
         exec = %stage.exec.program(),
         pid = stage.pid(),
-        ?error,
+        %error,
         "pipe stage thread spawn failed; killing the pipe"
     );
     for stage in &step.stages {
@@ -115,7 +115,7 @@ fn fail_unwaited(step: &Step, unwaited: usize, error: &io::Error) -> EffectOutco
                 file,
                 exec = %stage.exec.program(),
                 pid = stage.pid(),
-                ?error,
+                %error,
                 "SIGKILL of an unwaited pipe failed"
             );
         }

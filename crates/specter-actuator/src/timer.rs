@@ -62,14 +62,14 @@ fn run_timer(grace: Duration, step: &Step, index: usize) {
     }
     tracing::warn!(%watch, file, %exec, pid, ?deadline, "timeout elapsed; SIGTERM");
     if let Err(error) = stage.stop() {
-        tracing::warn!(%watch, file, %exec, pid, ?error, "timeout's SIGTERM failed");
+        tracing::warn!(%watch, file, %exec, pid, %error, "timeout's SIGTERM failed");
     }
     if stage.ends_within(grace) {
         return;
     }
     tracing::warn!(%watch, file, %exec, pid, ?grace, "grace elapsed; SIGKILL");
     if let Err(error) = stage.kill() {
-        tracing::warn!(%watch, file, %exec, pid, ?error, "timeout's SIGKILL failed");
+        tracing::warn!(%watch, file, %exec, pid, %error, "timeout's SIGKILL failed");
     }
 }
 
