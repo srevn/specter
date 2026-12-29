@@ -55,8 +55,8 @@ impl Hub {
     }
 
     /// Take the next client that waits at the listener, or refuse it past [`MAX_IPC_CONNS`] live
-    /// connections, one whose client has closed since the last tick among them, for it ends as this
-    /// tick does ([`Self::flush`]). One a tick: whoever is left ends the next wait.
+    /// connections, one whose client has closed since this tick read it among them. One a tick:
+    /// whoever is left ends the next wait, and so does what this one has asked.
     ///
     /// An error stops nothing. It stands, and leaves the listener out of the wait for
     /// [`ACCEPT_PAUSE`]. With no descriptor free Linux and FreeBSD answer one though nobody waits.

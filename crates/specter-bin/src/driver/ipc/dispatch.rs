@@ -42,12 +42,10 @@ impl From<ReloadRefusal<'_>> for RequestRefusal {
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
-    /// Serve the clients for this tick: take one more in ([`super::Hub::accept`]), answer the next
-    /// request of each, where one is due, and write what the tick queued for each, its steps' lines
-    /// and the responses ([`super::Hub::flush`]).
+    /// Serve the clients for this tick: answer the next request of each, where one is due, write
+    /// what the tick queued for each, its steps' lines and the responses ([`super::Hub::flush`]),
+    /// and take one more in ([`super::Hub::accept`]).
     pub(in crate::driver) fn serve_clients(&mut self, now: Moment) {
-        // First: a request that came with its client is answered in this very tick.
-        self.hub.accept(now.instant);
         for (client, request) in self.hub.take_requests() {
             let response =
                 self.on_request(client, &request, now).unwrap_or_else(ResponsePayload::Err);
@@ -56,6 +54,9 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             self.hub.conn_mut(client).respond(&response);
         }
         self.hub.flush();
+        // Last, once the ended have gone: a client that closes and dials again finds its old place
+        // free. What it asks is the next tick's.
+        self.hub.accept(now.instant);
     }
 
     /// Do what `client` asks in `request`, and hand its response back.

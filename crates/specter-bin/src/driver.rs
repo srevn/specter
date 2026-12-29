@@ -810,8 +810,9 @@ actions = [{{ exec = ["true"] }}]
 
         /// Clients that connect at once are taken one a tick, in the order they came, though none
         /// connects after them: whoever is left at the listener ends the next wait. The cap's worth
-        /// are answered, and each past it is told it is refused. Once a tick has read that they have
-        /// gone, as many more are answered.
+        /// are answered, and each past it is told it is refused. As many more, that dial before any
+        /// tick has met that those have gone, are answered too: a tick takes one in once it has let
+        /// the ended go.
         #[test]
         fn clients_that_connect_at_once_are_taken_one_a_tick() {
             const CLIENTS: usize = 3 * MAX_IPC_CONNS;
@@ -837,7 +838,6 @@ actions = [{{ exec = ["true"] }}]
             }
 
             drop(clients);
-            tick(&mut rig);
             let mut clients = dial(&rig, MAX_IPC_CONNS);
             ticks_within(&mut rig, SPAN);
             for client in &mut clients {
@@ -973,6 +973,8 @@ actions = [{{ exec = ["true"] }}]
             let config = Config::from_str("").expect("empty config parses");
             let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
             let mut client = ask(&rig, &[WireRequest::Status, WireRequest::List]);
+            wait_and_tick(&mut rig);
+            assert!(read_kinds(&mut client).is_empty(), "taken in, and answered from the next on");
             for answer in ["status", "list"] {
                 wait_and_tick(&mut rig);
                 assert_eq!(read_kinds(&mut client), [answer]);
@@ -1026,7 +1028,9 @@ actions = [{{ exec = ["true"] }}]
             let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
             let subscribe = WireRequest::Subscribe { name: None, tags: Vec::new() };
             let mut client = ask(&rig, &[subscribe, WireRequest::Status]);
-            tick(&mut rig);
+            for _ in 0..2 {
+                tick(&mut rig);
+            }
             assert_eq!(read_kinds(&mut client), ["ok"]);
 
             rig.driver.watcher.lend().inject_overflow();
@@ -1053,6 +1057,11 @@ actions = [{{ exec = ["true"] }}]
             rig.driver.engine = harness.into_engine();
             let mut stream = subscribe(&mut rig, None, Vec::new());
             let mut client = ask(&rig, &[WireRequest::Status]);
+            tick(&mut rig);
+            assert!(
+                read_kinds(&mut client).is_empty(),
+                "taken in, its request left to the last tick"
+            );
 
             rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, now());
             let stopped = EffectOutcome::Failed(Termination::Stopped);
