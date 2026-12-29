@@ -127,7 +127,7 @@ pub(crate) struct WakingSink<T> {
 impl<T> WakingSink<T> {
     /// Put `message` on the channel, then wake the thread: woken first, it could find the channel
     /// empty and wait on past it.
-    pub(crate) fn send(&self, message: T) -> Result<(), SendError> {
+    pub(super) fn send(&self, message: T) -> Result<(), SendError> {
         self.tx.send(message).map_err(|_| SendError)?;
         let _ = self.waker.0.wake();
         Ok(())

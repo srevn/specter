@@ -12,7 +12,7 @@
 
 use crate::driver::reactor::{Interest, Wake};
 use crate::ipc::framing::{MAX_REQUEST_BYTES, encode_line};
-use crate::ipc::protocol::ResponsePayload;
+use crate::ipc::protocol::{ErrorCode, RequestRefusal, ResponsePayload};
 use crate::ipc::wire::{WireLine, WireTime};
 use specter_core::{DiagnosticTag, Line, WatchName};
 use std::cell::OnceCell;
@@ -191,11 +191,13 @@ impl Conn {
     }
 
     /// Subscribe the client to the lines `filter` takes. A connection subscribes once: a second
-    /// subscribe is handed its filter back, and the first stands, the count of what it has missed
-    /// with it.
-    pub(super) fn subscribe(&mut self, filter: StreamFilter) -> Result<(), StreamFilter> {
+    /// subscribe is refused, and the first stands, the count of what it has missed with it.
+    pub(super) fn subscribe(&mut self, filter: StreamFilter) -> Result<(), RequestRefusal> {
         if self.is_subscribed() {
-            return Err(filter);
+            return Err(RequestRefusal {
+                code: ErrorCode::AlreadySubscribed,
+                error: "conn already in subscribe mode".into(),
+            });
         }
         self.subscription = Some(Subscription { filter, missed: MissedWindow::Closed });
         Ok(())
@@ -378,8 +380,8 @@ mod tests {
         assert_eq!((conn.read_queue.len(), conn.read_closed), (MAX_REQUEST_BYTES, false));
     }
 
-    /// A second subscribe is handed its filter back, and leaves the first as it stands: what the
-    /// stream takes, and the count of what it has missed.
+    /// A second subscribe is refused, and leaves the first as it stands: what the stream takes, and
+    /// the count of what it has missed.
     #[test]
     fn a_second_subscribe_leaves_the_first_as_it_stands() {
         let (mut conn, _client) = subscribed(EVERY_LINE);
@@ -387,9 +389,8 @@ mod tests {
         conn.push_line(&WireLine::new(at(100), &OVERFLOW), &OnceCell::new());
 
         let second = StreamFilter { watch: Some(watch_name("build")), tags: Vec::new() };
-        let refused = conn.subscribe(second).expect_err("a connection subscribes once");
+        assert!(conn.subscribe(second).is_err(), "a connection subscribes once");
 
-        assert_eq!(refused.watch, Some(watch_name("build")), "handed back");
         conn.push_line(&WireLine::new(at(200), &OVERFLOW), &OnceCell::new());
         assert_eq!(*window(&conn), MissedWindow::Open { count: 2, since: at(100) });
     }

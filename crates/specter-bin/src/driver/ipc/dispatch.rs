@@ -166,10 +166,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     ) -> Result<ResponsePayload, RequestRefusal> {
         let watch = name.map(|name| self.find_watch(name)).transpose()?;
         let filter = StreamFilter { watch: watch.map(|watch| watch.name().clone()), tags };
-        self.hub.conn_mut(client).subscribe(filter).map_err(|_| RequestRefusal {
-            code: ErrorCode::AlreadySubscribed,
-            error: "conn already in subscribe mode".into(),
-        })?;
+        self.hub.conn_mut(client).subscribe(filter)?;
         Ok(ResponsePayload::Ok)
     }
 

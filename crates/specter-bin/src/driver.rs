@@ -11,6 +11,7 @@ mod reload;
 mod tick;
 
 use crate::actuator::ActuatorIO;
+use crate::ipc::socket::Socket;
 use crate::loader::Loader;
 use crate::log::LogHandle;
 use crate::signals::SignalPipe;
@@ -55,7 +56,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     pub(crate) fn new(
         loader: Loader, log_handle: LogHandle, signals: SignalPipe, watcher: W, prober: P,
         answers: WakingSource<ProbeResponse>, actuator_io: ActuatorIO,
-        completions: WakingSource<EffectCompletion>, hub: Hub, reactor: Reactor,
+        completions: WakingSource<EffectCompletion>, socket: Socket, reactor: Reactor,
     ) -> Self {
         Self {
             engine: Engine::new(),
@@ -69,7 +70,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             actuator_io,
             completions,
             life: Life::Running,
-            hub,
+            hub: Hub::new(socket),
             reactor,
         }
     }
@@ -174,7 +175,7 @@ mod tests {
 
     use super::ipc::hub::MAX_IPC_CONNS;
     use super::reactor::{Wake, WakingSink};
-    use super::{EngineDriver, Hub, Life, Reactor, now};
+    use super::{EngineDriver, Life, Reactor, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
         DisabledSource, ErrorCode, ListRow, RequestRefusal, ResponsePayload, ShowResponse,
@@ -294,7 +295,7 @@ mod tests {
             answers,
             actuator_io,
             completions,
-            Hub::new(socket),
+            socket,
             reactor,
         );
 

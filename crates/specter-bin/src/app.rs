@@ -154,7 +154,7 @@ fn start(
         answers,
         actuator_io,
         completions,
-        Hub::new(socket),
+        socket,
         reactor,
     );
     Ok((driver, actuator))

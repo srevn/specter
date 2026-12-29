@@ -51,12 +51,6 @@ pub use specter_core::{EffectCompletion, SendError};
 /// The actuator crate owns *what* it delivers (one [`EffectCompletion`] per completed effect); the
 /// bin owns *where* it lands, and implements this trait over its transport.
 ///
-/// # Threading
-///
-/// `Send + Sync + 'static` so a future refactor can share a single implementor across the controller
-/// and any auxiliary thread (per-step timer, panic-recovery worker) without re-cloning the underlying
-/// transport. The controller thread is the sole caller today; the bound only widens the option set.
-///
 /// # Semantics
 ///
 /// Fire-and-forget. A successful [`send`](Self::send) leaves no further obligation on the caller;
@@ -65,7 +59,7 @@ pub use specter_core::{EffectCompletion, SendError};
 /// observe the engine teardown via one of its channels ([`RunWiring`]) and break out shortly after.
 /// The trait does not carry the rejected envelope back on error — completions do not retry once the
 /// engine is gone.
-pub trait EffectCompletionSender: Send + Sync + 'static {
+pub trait EffectCompletionSender {
     /// Deliver one effect completion. Returns `Ok(())` on enqueue; `Err(SendError)` if the
     /// engine-side consumer is gone.
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError>;

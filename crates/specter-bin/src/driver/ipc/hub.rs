@@ -40,7 +40,7 @@ impl Hub {
     /// and the one in hand while a client past them is told it is refused.
     pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 1;
 
-    pub(crate) const fn new(socket: Socket) -> Self {
+    pub(in crate::driver) const fn new(socket: Socket) -> Self {
         Self { socket, conns: Vec::new(), paused_until: None }
     }
 
