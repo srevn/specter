@@ -24,8 +24,7 @@
 //!    underlying selector. The Reactor's Poll still holds the other reference; the selector closes
 //!    when Reactor drops.
 //! 5. **`next_conn_token`** drops — a plain `usize`; no resource implications.
-//! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
-//!    neither registered.
+//! 6. **`paused_until`** drops last — a plain instant.
 
 use super::conns::Conn;
 use crate::driver::reactor::TOKEN_LISTENER;
@@ -36,7 +35,6 @@ use mio::net::UnixStream;
 use mio::{Interest, Registry, Token};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -69,9 +67,6 @@ pub(crate) struct Hub {
     registry: Registry,
     /// The next connection's token ([`Self::allocate_conn_token`]).
     next_conn_token: usize,
-    /// A descriptor held to be given up for each accept ([`Self::drain_accept`]): none while another
-    /// thread holds the slot it gave up.
-    spare: Option<File>,
     /// Until when an accept error that stands holds the listener back; none while its accepts
     /// succeed.
     paused_until: Option<Instant>,
@@ -79,8 +74,8 @@ pub(crate) struct Hub {
 
 impl Hub {
     /// The most descriptors the hub holds at once: a connection a client, [`MAX_IPC_CONNS`] at most,
-    /// its spare, and the one in hand while a client past them is told it is refused.
-    pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 2;
+    /// and the one in hand while a client past them is told it is refused.
+    pub(crate) const DESCRIPTORS: usize = MAX_IPC_CONNS + 1;
 
     /// Construct the hub from a bound listener + the Registry clone the Reactor handed back.
     ///
@@ -107,15 +102,13 @@ impl Hub {
             conns: BTreeMap::new(),
             registry,
             next_conn_token: TOKEN_CONN_BASE,
-            spare: spare(),
             paused_until: None,
         })
     }
 
     /// Accept every pending connection in this tick, bounded above by `MAX_IPC_CONNS * 2` iterations
-    /// (see [`MAX_IPC_CONNS`]), and refuse those the daemon cannot take. Read when the listener is
-    /// ready, and when its pause has passed ([`Self::paused_until`]); no error of it stops the
-    /// daemon.
+    /// (see [`MAX_IPC_CONNS`]), and refuse those past the cap. Read when the listener is ready, and
+    /// when its pause has passed ([`Self::paused_until`]); no error of it stops the daemon.
     ///
     /// Edge-triggered, the listener is reported again only when a client connects: a loop that stops
     /// short of `WouldBlock` leaves a connection queued that would wait for the next client, so each
@@ -135,36 +128,21 @@ impl Hub {
     ///
     /// # Refusals
     ///
-    /// A client the daemon cannot take is accepted and refused: it is written one structured
-    /// [`ErrorCode::Busy`] line, non-blocking and best-effort, and its connection closes, so it is
-    /// told rather than left queued. One arrives past [`MAX_IPC_CONNS`] live connections; one whose
-    /// client has closed since the last tick still counts, for it ends as this tick does
-    /// ([`Self::flush`]). One arrives when the daemon has no descriptor free: each accept is made
-    /// into the slot of the spare descriptor the hub gives up for it, and a connection that leaves
-    /// no slot to take the spare back is refused, the spare taken back once it closes. So while the
-    /// hub holds its spare the kernel is asked for no descriptor the daemon has not got, which
-    /// matters on macOS: xnu drops a connection it cannot give one (`bsd/kern/uipc_syscalls.c
-    /// accept_nocancel`), and its client would read only the close.
+    /// A client past [`MAX_IPC_CONNS`] live connections is accepted and refused: it is written one
+    /// structured [`ErrorCode::Busy`] line, non-blocking and best-effort, and its connection closes,
+    /// so it is told rather than left queued. A connection whose client has closed since the last
+    /// tick still counts, for it ends as this tick does ([`Self::flush`]).
     ///
     /// A connection aborted before its accept is gone from the queue, and skipped. One that cannot
     /// be registered is dropped. An accept that fails otherwise holds the listener back for
-    /// [`ACCEPT_PAUSE`]: registered again at once, a listener whose accept goes on failing — the
-    /// spare's slot taken by another thread's `open`, `ENOMEM`, `ENOBUFS` — would be ready at every
-    /// poll.
+    /// [`ACCEPT_PAUSE`]: registered again at once, a listener whose accept goes on failing — no
+    /// descriptor free, `ENOMEM`, `ENOBUFS` — would be ready at every poll. The client is left
+    /// queued, but on macOS, which closes the one it had no descriptor for (xnu
+    /// `bsd/kern/uipc_syscalls.c accept_nocancel`).
     pub(in crate::driver) fn drain_accept(&mut self, now: Instant) {
         for _ in 0..MAX_IPC_CONNS.saturating_mul(2) {
-            drop(self.spare.take());
-            let accepted = self.listener.accept();
-            self.spare = spare();
-            match accepted {
-                Ok((stream, _)) if self.spare.is_none() => {
-                    tracing::warn!("ipc client refused: no descriptor free");
-                    refuse(stream, "no descriptor free");
-                    self.spare = spare();
-                }
-                Ok((stream, _)) if self.conns.len() >= MAX_IPC_CONNS => {
-                    refuse(stream, "max concurrent connections");
-                }
+            match self.listener.accept() {
+                Ok((stream, _)) if self.conns.len() >= MAX_IPC_CONNS => refuse(stream),
                 Ok((stream, _)) => self.admit(stream),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return self.resume(),
                 Err(error)
@@ -296,17 +274,15 @@ impl Hub {
     }
 }
 
-/// A descriptor on `/dev/null`, to give up for an accept; none where no descriptor is free.
-fn spare() -> Option<File> {
-    File::open("/dev/null").ok()
-}
-
-/// Refuse a client the daemon cannot take: one non-blocking write of a [`ErrorCode::Busy`] line
-/// saying why — `WouldBlock` against a peer whose receive buffer is full leaves it no bytes, and
-/// the reactor never blocks — then the connection closes.
-fn refuse(mut stream: UnixStream, why: &str) {
+/// Refuse a client past the cap: one non-blocking write of a [`ErrorCode::Busy`] line — `WouldBlock`
+/// against a peer whose receive buffer is full leaves it no bytes, and the reactor never blocks —
+/// then the connection closes.
+fn refuse(mut stream: UnixStream) {
     use std::io::Write;
-    let refusal = ResponsePayload::Err(RequestRefusal { code: ErrorCode::Busy, error: why.into() });
+    let refusal = ResponsePayload::Err(RequestRefusal {
+        code: ErrorCode::Busy,
+        error: "max concurrent connections".into(),
+    });
     let _ = stream.write(&encode_line(&refusal));
 }
 

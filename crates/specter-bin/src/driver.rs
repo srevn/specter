@@ -935,33 +935,22 @@ actions = [{{ exec = ["true"] }}]
             }
         }
 
-        /// A client that connects when no descriptor is free is refused with a busy line, and the
-        /// daemon lives to answer the next.
+        /// A client that comes with no descriptor free ends no daemon: the accept is waited out,
+        /// and the next to come once there are some is answered.
         #[test]
-        fn a_client_with_no_descriptor_free_is_refused_busy_and_the_next_answered() {
+        fn a_client_that_comes_with_no_descriptor_free_ends_no_daemon() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let config = Config::from_str("").expect("empty config parses");
             let mut rig = rig_for(config, config_path);
 
-            let mut refused = ipc_connect(&rig);
+            let _unmet = ipc_connect(&rig);
             set_open_file_limit(256);
             let held: Vec<std::fs::File> =
                 std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
             wake_reactor(&rig);
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
-            assert!(
-                matches!(
-                    run_until_response(&mut rig, &mut refused),
-                    Some(ResponsePayload::Err(RequestRefusal { code: ErrorCode::Busy, .. }))
-                ),
-                "the client is told it was refused",
-            );
-            assert_eq!(
-                refused.read(&mut [0]).expect("the refused client reads on"),
-                0,
-                "then the end"
-            );
+            assert!(rig.driver.ipc.paused_until().is_some(), "the accept found no descriptor");
 
             drop(held);
             let mut next = ipc_connect(&rig);
@@ -986,7 +975,7 @@ actions = [{{ exec = ["true"] }}]
 
             let mut queued = ipc_connect(&rig);
             let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
-            // Below what the rig holds, so no open succeeds, the spare's given up or not.
+            // Below what the rig holds, so no accept succeeds.
             set_open_file_limit(8);
             let ticks = ticks_within(&mut rig, Duration::from_millis(600));
             assert!((3..=12).contains(&ticks), "{ticks} ticks in 600 ms, for one a pause");

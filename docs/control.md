@@ -566,7 +566,7 @@ wire it is answered:
 | `disabled`           | The watch is off, and `error` says by whose word: `wait` or a subscribe named it, or `enable` cleared the override and the file holds the block off. |
 | `is_a_match`         | `disable`, `enable` or `absorb` named a match of a dynamic watch; address the watch by its own name. |
 | `reload_refused`     | `reload` found a config the daemon refuses; `error` says why, and the running config stays. |
-| `busy`               | The daemon cannot take the connection now: its client cap is reached, or it has no descriptor free. |
+| `busy`               | The daemon cannot take the connection now: its client cap is reached. |
 | `malformed`          | Request line failed JSON parse or carried an unknown `op`.       |
 | `already_subscribed` | A connection that had subscribed asked to subscribe again.      |
 | `shutting_down`      | `disable`, `enable`, `absorb` or `reload` once the daemon has begun to stop. |

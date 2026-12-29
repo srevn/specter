@@ -127,8 +127,7 @@ pub(crate) enum ErrorCode {
     /// `reload` found a config the daemon refuses — unreadable, not TOML, or invalid — and runs on
     /// the one it holds. `error` says each mistake by the file and its line there.
     ReloadRefused,
-    /// The daemon cannot take the connection: its cap of concurrent operator clients is reached, or
-    /// it has no descriptor free.
+    /// The daemon cannot take the connection: its cap of concurrent operator clients is reached.
     Busy,
     /// Request line failed JSON parse, or carries an unknown `op`.
     Malformed,
