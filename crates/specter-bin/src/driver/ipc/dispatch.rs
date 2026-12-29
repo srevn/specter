@@ -45,6 +45,10 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// Serve the clients for this tick: answer the next request of each, where one is due, write
     /// what the tick queued for each, its steps' lines and the responses ([`super::Hub::flush`]),
     /// and take one more in ([`super::Hub::accept`]).
+    ///
+    /// What a client is told knows of every change made before it connected: it is taken in as a
+    /// tick's last act, and answered by a later one, which begins by draining the watcher
+    /// ([`Self::tick`]).
     pub(in crate::driver) fn serve_clients(&mut self, now: Moment) {
         for (client, request) in self.hub.take_requests() {
             let response =

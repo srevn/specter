@@ -36,10 +36,6 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 const POLL: Duration = Duration::from_millis(10);
 
-/// The shortest quiet window [`Daemon::settles`] waits out: longer than a busy machine takes to hand
-/// the daemon a change, so that a change made before the wait is seen inside it.
-const QUIET: Duration = Duration::from_millis(500);
-
 /// A test's sandbox before its daemon starts: the tree under `tree/`, and beside it what the daemon
 /// is handed — each watch's command, the config, the socket — and what it leaves: the runs each
 /// command stamps, the log.
@@ -364,31 +360,30 @@ impl Daemon {
         }
     }
 
-    /// Wait until nothing moves for a quiet window — four times the longest `settle`, and no less
-    /// than [`QUIET`]: every watch rests and none runs. A change made before the wait opens a burst
-    /// well inside that window, and so ends the wait only once its runs have ended.
+    /// Wait until every watch rests, and so none runs.
+    ///
+    /// A change made before the wait is waited for: each answer knows of it
+    /// (`EngineDriver::serve_clients`). The watches are asked in turn, so all are asked twice and
+    /// must say the same: a run that ends between two answers may have woken the watch asked first.
     fn settles(&self) {
-        let longest = self.sandbox.watches.iter().map(|w| w.settle).max().unwrap_or_default();
-        let window = Duration::from_millis(4 * longest).max(QUIET);
         let deadline = Instant::now() + PATIENCE;
-        let mut seen = self.moment();
-        let mut since = Instant::now();
-        while since.elapsed() < window {
+        loop {
+            let [first, second] = [self.shown(), self.shown()];
+            if first == second && first.iter().all(Shown::rests) {
+                return;
+            }
             assert!(Instant::now() < deadline, "the daemon never settles\n{}", self.log());
             thread::sleep(POLL);
-            let now = self.moment();
-            if now != seen || !now.iter().all(|(shown, _)| shown.rests()) {
-                (seen, since) = (now, Instant::now());
-            }
         }
     }
 
-    /// What `show` says of each watch, and how many runs each has stamped.
-    fn moment(&self) -> Vec<(Shown, usize)> {
-        let shown = |name| {
-            self.show(name).unwrap_or_else(|| panic!("the daemon does not answer\n{}", self.log()))
+    /// What `show` says of each watch, asked in turn.
+    fn shown(&self) -> Vec<Shown> {
+        let shown = |watch: &Watch| {
+            self.show(watch.name)
+                .unwrap_or_else(|| panic!("the daemon does not answer\n{}", self.log()))
         };
-        self.sandbox.watches.iter().map(|w| (shown(w.name), self.runs(w.name).len())).collect()
+        self.sandbox.watches.iter().map(shown).collect()
     }
 
     /// The runs the watch `name` stamped, in the order they ran.
@@ -416,8 +411,7 @@ impl Daemon {
     }
 
     /// Wait until every watch is idle or the daemon exits, and say which: `idle`, or `exits` and
-    /// its code. Called after a start, or after a change once its watch has left idle: `show` can
-    /// answer idle before a change is stepped.
+    /// its code.
     fn idles_or_exits(&mut self) -> String {
         let deadline = Instant::now() + PATIENCE;
         let mut idle = 0;

@@ -1,11 +1,9 @@
 //! The open-file limit.
 
-use super::{Sandbox, Watch};
+use super::{Daemon, Sandbox, Watch};
 use specter_bin::testkit::per_watcher;
 use specter_bin::testkit::world::Op;
 use std::fs;
-use std::thread;
-use std::time::Duration;
 
 /// `w` holding 400 files, before the daemon starts. On kqueue every watched file holds a descriptor.
 fn four_hundred_files() -> Sandbox {
@@ -14,12 +12,12 @@ fn four_hundred_files() -> Sandbox {
     })
 }
 
-/// An early file and a late one appended, a second apart.
-fn append_early_and_late(daemon: &super::Daemon) {
-    daemon.make(&Op::append("w/f010", 1));
-    thread::sleep(Duration::from_secs(1));
-    daemon.make(&Op::append("w/f390", 1));
-    thread::sleep(Duration::from_secs(1));
+/// An early file appended, then a late one, the daemon settled after each.
+fn append_early_and_late(daemon: &Daemon) {
+    for file in ["w/f010", "w/f390"] {
+        daemon.make(&Op::append(file, 1));
+        daemon.settles();
+    }
 }
 
 /// More entries than the open-file limit. On kqueue the watcher keeps to its share of the limit and
@@ -31,7 +29,6 @@ fn more_entries_than_the_open_file_limit() {
     let mut daemon = four_hundred_files().watch(Watch::at("w")).limit(256).start();
     daemon.settles();
     append_early_and_late(&daemon);
-    daemon.settles();
     assert_eq!(daemon.runs("w").len(), per_watcher(1, 2), "the runs: {:?}", daemon.runs("w"));
     assert!(daemon.terminate().success(), "the daemon stops cleanly");
 }
@@ -43,7 +40,6 @@ fn more_entries_than_the_open_file_limit_under_an_ample_limit() {
     let mut daemon = four_hundred_files().watch(Watch::at("w")).limit(4096).start();
     daemon.settles();
     append_early_and_late(&daemon);
-    daemon.settles();
     assert_eq!(daemon.runs("w").len(), 2, "the runs: {:?}", daemon.runs("w"));
     assert!(daemon.terminate().success(), "the daemon stops cleanly");
 }
@@ -56,7 +52,6 @@ fn more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
     let mut daemon = four_hundred_files().watch(watch).soft_limit(256).start();
     daemon.settles();
     append_early_and_late(&daemon);
-    daemon.settles();
     assert_eq!(daemon.runs("w").len(), 2, "the runs: {:?}", daemon.runs("w"));
     let limits = fs::read_to_string(daemon.kept("w", "limit")).expect("each run says its limit");
     assert_eq!(limits, "256\n256\n", "the command's limit");

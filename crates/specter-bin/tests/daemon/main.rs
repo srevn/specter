@@ -274,8 +274,8 @@ fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
 }
 
 /// Wait until every watch reads `idle` in `list`: its Seed pinned, its anchor watched, so a write
-/// from here is a change it fires on. Called after a start or a verb's answer, which the daemon gives
-/// after its work; never after a write, since `list` can answer idle before the write is stepped.
+/// from here is a change it fires on. What was asked or written before the wait is done by then:
+/// each answer knows of it (`EngineDriver::serve_clients`).
 fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
     poll_list_until(
         socket,

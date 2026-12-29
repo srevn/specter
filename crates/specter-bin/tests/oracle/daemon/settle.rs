@@ -40,7 +40,7 @@ fn a_writer_that_never_pauses() {
         bytes += 1;
     }
     drop(f);
-    let _ = daemon.until("w", |shown| shown.fire_count == 1 && shown.rests());
+    daemon.settles();
     runs_a_settle_after_the_last_write(&daemon);
     daemon.stop().pins(&format!("#1 held {{f={bytes}}}\nend: idle; fired 1"));
 }
@@ -50,7 +50,7 @@ fn a_writer_that_never_pauses() {
 fn a_lone_write_from_rest() {
     let daemon = one_file();
     daemon.make(&Op::append("w/f", 1));
-    let _ = daemon.until("w", |shown| shown.fire_count == 1 && shown.rests());
+    daemon.settles();
     runs_a_settle_after_the_last_write(&daemon);
     daemon.stop().pins(
         "

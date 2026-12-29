@@ -1,6 +1,6 @@
 //! While the command runs.
 
-use super::{POLL, Sandbox, Shown, Watch, stamped_after};
+use super::{POLL, Sandbox, Watch, stamped_after};
 use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
@@ -26,7 +26,6 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));
-    let _ = daemon.until("w", |shown| shown.state == "awaiting");
     let term = daemon.kept("w", "term");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !term.exists() {
@@ -46,7 +45,7 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         assert!(Instant::now() < deadline, "the command dies of its SIGKILL");
         thread::sleep(POLL);
     }
-    let _ = daemon.until("w", Shown::rests);
+    daemon.settles();
     assert_eq!(fs::read_to_string(&term).ok().as_deref(), Some("term\n"), "one SIGTERM");
     stamped_after(
         &daemon.runs_file("w"),
@@ -73,7 +72,6 @@ fn a_command_that_signals_its_own_group() {
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));
-    let _ = daemon.until("w", |shown| shown.state != "idle");
     assert_eq!(daemon.idles_or_exits(), "idle", "the command's signal reaches the command alone");
     daemon.stop().pins(
         "

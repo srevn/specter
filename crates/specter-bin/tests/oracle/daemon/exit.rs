@@ -1,6 +1,6 @@
 //! From the command's exit to rest.
 
-use super::{Daemon, POLL, Sandbox, Shown, Watch};
+use super::{Daemon, POLL, Sandbox, Watch};
 use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
@@ -80,8 +80,6 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));
-    let _ = daemon.until("w", |shown| shown.state == "awaiting");
-    let _ = daemon.until("w", Shown::rests);
     daemon.settles();
     assert!(daemon.path("w/late").exists(), "the command writes as it dies");
     daemon.stop().pins(
@@ -140,8 +138,7 @@ wait"#,
         .start();
     daemon.settles();
     daemon.make(&Op::write("w/trig", 1));
-    let _ = daemon.until("w", |shown| shown.state == "awaiting");
-    let _ = daemon.until("w", Shown::rests);
+    daemon.settles();
 
     let child = fs::read_to_string(daemon.kept("w", "child")).expect("the child's pid");
     let child = Pid::from_raw(child.trim().parse().expect("a pid"));
