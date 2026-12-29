@@ -76,6 +76,13 @@ pub(crate) struct LogGuard {
     writer: Option<LogWriter>,
 }
 
+impl LogGuard {
+    /// Whether the log goes to a file, and not to stderr.
+    pub(crate) const fn is_file(&self) -> bool {
+        self.writer.is_some()
+    }
+}
+
 impl Drop for LogGuard {
     fn drop(&mut self) {
         if let Some(writer) = &self.writer {

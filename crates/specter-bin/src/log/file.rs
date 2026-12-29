@@ -25,16 +25,20 @@ const EXIT_WAIT: Duration = Duration::from_secs(1);
 
 /// Open the log file at `path` and start its writer on a thread of its own: the writer's end, which
 /// the handle and the guard order through, and the queue the subscriber hands its lines to. A path
-/// that cannot be opened fails here, with an error that names it.
+/// that cannot be opened fails here, with an error that names it, and so does a thread that cannot
+/// be started, with one that says so.
 pub(super) fn spawn_writer(path: &Path) -> io::Result<(LogWriter, LogQueue)> {
     let file = open_log(path)?;
     let path: Arc<Path> = path.into();
     let (writer, orders) = channel::bounded(QUEUED_LINES);
     let dropped = Arc::new(AtomicU64::new(0));
-    thread::Builder::new().name("log-writer".into()).spawn({
-        let (path, dropped) = (Arc::clone(&path), Arc::clone(&dropped));
-        move || write_lines(&orders, &path, file, &dropped)
-    })?;
+    thread::Builder::new()
+        .name("log-writer".into())
+        .spawn({
+            let (path, dropped) = (Arc::clone(&path), Arc::clone(&dropped));
+            move || write_lines(&orders, &path, file, &dropped)
+        })
+        .map_err(|error| io::Error::new(error.kind(), format!("cannot start a thread: {error}")))?;
     Ok((LogWriter { path, writer: writer.clone() }, LogQueue { writer, dropped }))
 }
 

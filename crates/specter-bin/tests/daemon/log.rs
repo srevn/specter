@@ -4,6 +4,7 @@ use super::{
     Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, subscribe, terminate, wait_for_idle,
     wait_for_socket, watched_anchor,
 };
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read as _;
 use std::process::{Command, Stdio};
@@ -62,6 +63,41 @@ fn the_log_goes_to_the_file_the_config_names() {
         start.contains(&format!("specter starting level=debug path={path} watches=0 ")),
         "{start}",
     );
+}
+
+/// A start that is refused says why where it was typed, on stderr and once, and exits 1: here a
+/// second daemon's, at the socket the first answers at. Where the log is a file the refusal is its
+/// last line too, at `error`.
+#[test]
+fn a_refused_start_says_why_where_it_was_typed() {
+    let (running, refused) = (Sandbox::new(), Sandbox::new());
+    let daemon = spawn_specter(&running, ["--no-config-watch"]);
+    assert!(wait_for_socket(&running.socket, PATIENCE), "the daemon never bound its socket");
+    let start = |log: &[&OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_specter"))
+            .args(["run", "--no-config-watch", "--config"])
+            .arg(&refused.config)
+            .arg("--socket")
+            .arg(&running.socket)
+            .args(log)
+            .output()
+            .expect("specter runs");
+        assert_eq!(output.status.code(), Some(1), "the start is refused");
+        String::from_utf8(output.stderr).expect("stderr is text")
+    };
+    let why =
+        format!("another specter daemon answers at {} (from --socket)", running.socket.display());
+
+    assert_eq!(start(&["--log-path".as_ref(), refused.log.as_ref()]), format!("specter: {why}\n"));
+    let log = refused.log_contents();
+    let last = log.lines().last().expect("the refused daemon logs its start");
+    assert!(last.contains(" ERROR ") && last.ends_with(&why), "{last}");
+
+    let stderr = start(&[]);
+    assert!(stderr.ends_with(&format!("\nspecter: {why}\n")), "behind the log's lines: {stderr}");
+    assert_eq!(stderr.matches(&why).count(), 1, "and in none of them: {stderr}");
+
+    assert!(terminate(daemon).success(), "the daemon it met runs on");
 }
 
 /// A log file a rotation moved away keeps what it held, and the next reload opens the path again:

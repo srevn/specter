@@ -50,26 +50,6 @@ fn status_round_trip() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- live socket conflict -------------------------------------
-
-/// Two daemons on the same socket path: the second must fail startup with `ExitCode::from(1)`. The
-/// first daemon's bind is observed via `wait_for_socket` so the race is deterministic.
-#[test]
-fn live_socket_conflict() {
-    let sb = Sandbox::new();
-    let first = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "first daemon failed to come up");
-
-    // Spawn a second daemon on the same sandbox (same --socket ⇒ same socket path). It must exit
-    // non-zero.
-    let mut second = spawn_specter(&sb, std::iter::empty::<&str>());
-    let second_exit = await_exit(second.child_mut()).expect("second daemon exited");
-    assert!(!second_exit.success(), "second daemon must NOT have succeeded; got {second_exit:?}");
-
-    let first_exit = terminate(first);
-    assert!(first_exit.success(), "first clean exit; got {first_exit:?}");
-}
-
 // ---------- a clean exit ---------------------------------------------
 
 /// A clean exit unlinks its socket, so a daemon started next binds the path at once, and leaves its

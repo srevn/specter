@@ -24,7 +24,7 @@ use std::io;
 use std::time::{Instant, SystemTime};
 
 pub(crate) use ipc::Hub;
-pub(crate) use reactor::{Reactor, WakingSink};
+pub(crate) use reactor::Reactor;
 
 /// The daemon's thread: the engine, what feeds it and what it feeds, each owned here for as long as
 /// the daemon runs, so nothing is shared and nothing locked.
@@ -173,8 +173,8 @@ mod tests {
     //! IPC through a real bound socket on a tempdir path.
 
     use super::ipc::hub::MAX_IPC_CONNS;
-    use super::reactor::Wake;
-    use super::{EngineDriver, Hub, Life, Reactor, WakingSink, now};
+    use super::reactor::{Wake, WakingSink};
+    use super::{EngineDriver, Hub, Life, Reactor, now};
     use crate::actuator::ActuatorIO;
     use crate::ipc::protocol::{
         DisabledSource, ErrorCode, ListRow, RequestRefusal, ResponsePayload, ShowResponse,
@@ -183,6 +183,7 @@ mod tests {
     use crate::ipc::resolve::{SocketCandidate, SocketSource};
     use crate::ipc::socket::Socket;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
+    use crate::signals::SignalPipe;
     use crate::testkit::{MockLog, attached, config_from_watches, idle, unawaited};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
@@ -271,7 +272,7 @@ mod tests {
         let socket_path = temp_dir.path().join("specter-test.sock");
         let candidate = SocketCandidate { source: SocketSource::Cli, path: socket_path.clone() };
         let socket = Socket::bind(candidate).expect("bind the rig's socket");
-        let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
+        let signals = SignalPipe::new().expect("the signals are caught");
         let reactor = Reactor::new().expect("reactor init");
         let (answer_sink, answers) = reactor.channel();
         let (completion_sink, completions) = reactor.channel();
