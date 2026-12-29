@@ -49,7 +49,8 @@ pub fn default_concurrency() -> NonZeroUsize {
 /// What the actuator is told through for as long as [`SubprocessActuator::run`] lasts: what to run,
 /// to stop, and to kill what still runs.
 ///
-/// A channel's close is an order too: `kill_rx`'s to kill, any other's to stop.
+/// A channel's close is an order too: `kill_rx`'s to kill, any other's to stop. A driver that goes
+/// closes all three together, so what runs is killed with no grace, whichever the pool meets first.
 #[derive(Debug)]
 #[must_use]
 pub struct RunWiring {
@@ -118,9 +119,9 @@ impl SubprocessActuator {
 
     /// Block until shutdown. Drains [`Effect`]s off `wiring.effects_rx` into the pool, reaps wait
     /// threads, propagates [`crate::EffectCompletion`] envelopes through `sink`. Returns once told
-    /// to stop or to kill, or once `wiring.effects_rx` disconnects; performs the SIGTERM → 5s grace
-    /// → SIGKILL sequence on the way out. A kill leaves out the grace, or what is left of it, and
-    /// never the SIGTERM: what is killed was told to stop, and ends `Stopped`.
+    /// to stop or to kill, by a message or by a channel's close ([`RunWiring`]); performs the SIGTERM
+    /// → 5s grace → SIGKILL sequence on the way out. A kill leaves out the grace, or what is left
+    /// of it, and never the SIGTERM: what is killed was told to stop, and ends `Stopped`.
     ///
     /// `sink` is borrowed for the call; its owner keeps it past the call's end. Only the controller
     /// calls `sink.send(...)`, so a single-threaded `&dyn` is sufficient.
@@ -141,12 +142,8 @@ impl SubprocessActuator {
             crossbeam::select! {
                 recv(effects_rx) -> message => match message {
                     Ok(effect) => state.on_submit(effect),
-                    Err(crossbeam::channel::RecvError) => {
-                        // The driver went and asked for no stop: one it asks for is told before it
-                        // lets go of its senders. Said, so that the log tells the two apart.
-                        tracing::info!("effects_rx disconnected; entering shutdown");
-                        break self.stop_grace;
-                    }
+                    // Its driver has gone.
+                    Err(crossbeam::channel::RecvError) => break self.stop_grace,
                 },
                 recv(reap_rx) -> message => match message {
                     Ok(reaped) => {
