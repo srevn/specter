@@ -126,10 +126,7 @@ fn start(
         None => {}
     }
 
-    // The first of the paths a client tries, so the two meet.
-    let candidate =
-        resolve::resolve(socket, resolve::env_os).map_err(|error| error.to_string())?.into_commit();
-    let socket = Socket::bind(candidate)?;
+    let socket = Socket::bind(resolve::resolve(socket)?.into_first())?;
 
     let reactor = Reactor::new().map_err(|error| format!("cannot wait for events: {error}"))?;
     let (answer_sink, answers) = reactor.channel();

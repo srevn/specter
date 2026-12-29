@@ -180,7 +180,7 @@ mod tests {
         DisabledSource, ErrorCode, ListRow, RequestRefusal, ResponsePayload, ShowResponse,
         WatchStatus, WireRequest,
     };
-    use crate::ipc::resolve::{SocketCandidate, SocketSource};
+    use crate::ipc::resolve;
     use crate::ipc::socket::Socket;
     use crate::loader::{CONFIG_WATCH, ConfigWatch, LastReload, Loader, Reloads};
     use crate::signals::SignalPipe;
@@ -270,8 +270,8 @@ mod tests {
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
         let socket_path = temp_dir.path().join("specter-test.sock");
-        let candidate = SocketCandidate { source: SocketSource::Cli, path: socket_path.clone() };
-        let socket = Socket::bind(candidate).expect("bind the rig's socket");
+        let resolution = resolve::resolve(Some(&socket_path)).expect("a socket's path");
+        let socket = Socket::bind(resolution.into_first()).expect("bind the rig's socket");
         let signals = SignalPipe::new().expect("the signals are caught");
         let reactor = Reactor::new().expect("reactor init");
         let (answer_sink, answers) = reactor.channel();

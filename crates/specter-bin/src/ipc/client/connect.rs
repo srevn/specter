@@ -12,6 +12,7 @@ use serde::Serialize;
 use specter_config::{ClientArgs, DisplayDuration, OutputFormat};
 use std::fmt::{self, Write as _};
 use std::io::{self, BufRead as _, BufReader, ErrorKind, Read, Write as _};
+use std::iter;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
@@ -43,24 +44,20 @@ impl Conn {
         Self { reader: BufReader::new(TimedStream { stream, until: None }), line: String::new() }
     }
 
-    /// A connection to the daemon, its socket found ([`resolve::resolve`]) by `socket`, the
-    /// operator's `--socket`, then `$SPECTER_SOCK`, then the platform's convention; or why there is
-    /// none, in a sentence.
+    /// A connection to the daemon, at the first of its paths that answers ([`resolve::resolve`]),
+    /// `socket` being the operator's `--socket`; or why there is none, in a sentence.
     ///
-    /// A path an operator named is tried alone: where nobody answers it is theirs to mend, and no
-    /// other daemon is asked in its place. Of the convention's the first that answers is taken. A
-    /// connect is all there is to ask of one: a dead daemon's socket refuses it, and one that hangs
-    /// takes it, and is said not to have answered rather than passed by.
+    /// A connect is all there is to ask of a path: a dead daemon's socket refuses it, and one that
+    /// hangs takes it, for as long as it keeps its place ([`crate::ipc::socket::Socket::bind`]),
+    /// and is said not to have answered rather than passed by.
     fn dial(socket: Option<&Path>) -> Result<Self, String> {
-        let resolution =
-            resolve::resolve(socket, resolve::env_os).map_err(|error| error.to_string())?;
-        match resolution {
+        match resolve::resolve(socket)? {
             Resolution::Pinned(candidate) => UnixStream::connect(&candidate.path)
                 .map(Self::new)
                 .map_err(|error| format!("cannot connect to {candidate}: {error}")),
-            Resolution::Cascade(candidates) => {
+            Resolution::Convention(first, then) => {
                 let mut why = String::from("cannot reach the daemon; tried:");
-                for candidate in candidates {
+                for candidate in iter::once(first).chain(then) {
                     match UnixStream::connect(&candidate.path) {
                         Ok(stream) => return Ok(Self::new(stream)),
                         Err(error) => {

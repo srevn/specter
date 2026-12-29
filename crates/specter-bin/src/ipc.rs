@@ -18,9 +18,8 @@
 //!   answer both carry.
 //! - [`framing`] — `encode_line`, which writes a line of the socket, and `parse_strict`, which reads
 //!   a request or an answer and refuses a key it does not know.
-//! - [`resolve`] — socket-path resolution policy: one `resolve` → `Resolution` consumed two ways
-//!   (daemon commits a path, client probes a cascade), the per-platform convention, explicit-override
-//!   validation, and the `SocketSource` diagnostic vocabulary. Pure, env-injected.
+//! - [`resolve`] — where the daemon's socket is: one policy, which the daemon binds by and a client
+//!   dials by.
 //! - [`socket`] — the daemon's socket: bound over what nobody answers at, or refused in a sentence,
 //!   and its file unlinked as it drops.
 //! - [`client`] — operator-facing client verbs.

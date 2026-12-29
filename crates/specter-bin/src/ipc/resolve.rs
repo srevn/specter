@@ -1,622 +1,217 @@
-//! Socket-path resolution **policy** — one decision shared by both roles, projected two ways.
-//!
-//! The daemon *commits* a single path to bind; the client *probes* an ordered candidate list, taking
-//! the first that answers. These are not two independent resolvers: they read the **same**
-//! [`Resolution`] value and differ only in how they consume it.
-//!
-//! - The daemon (which cannot probe — it binds exactly one path) projects via
-//!   [`Resolution::into_commit`].
-//! - The client (which cannot see the daemon's argv or environment) matches the variant: a
-//!   [`Resolution::Pinned`] override connects to that one path; a [`Resolution::Cascade`] iterates
-//!   its candidates.
-//!
-//! Because both roles consume one value, the rendezvous invariant — *the daemon's committed path is
-//! the head of the client's probe set* — holds by construction, not by a paired equality test:
-//! `into_commit()` returns the [`Cascade`](Resolution::Cascade) head, and [`Candidates::into_iter`]
-//! yields that same head first.
-//!
-//! # Purity and the environment seam
-//!
-//! The policy is pure: it never touches the filesystem and reads the environment only through an
-//! injected `getenv` closure, so the unit suite drives every branch with plain in-memory closures.
-//! [`env_os`] is the module's single `std::env` touchpoint — the production adapter the daemon and
-//! client thread in so both roles read one process environment through one definition.
-//!
-//! # Precedence
-//!
-//! `--socket` > `$SPECTER_SOCK` > the per-platform convention cascade. Explicit overrides are
-//! absolute-only and length-checked here (one rule for both the flag and the env var); a relative
-//! or over-long override is a hard [`ResolveError`], never a silent fallback. The fixed convention
-//! paths (macOS `/tmp`, the system runtime dirs) are absolute and short by construction and skip
-//! [`validate`]; the env-derived Linux session path (`$XDG_RUNTIME_DIR` joined) runs through
-//! [`validate`] like an override, but an unusable one falls through to the system path instead of
-//! erroring — a convention rung is a try-else-fall-back, not an operator demand.
-//!
-//! # Diagnostics vocabulary
-//!
-//! [`SocketSource`] tags every candidate with where it came from, and a refusal of either role names
-//! a candidate by both ([`SocketCandidate`]'s `Display`); [`SocketSource::daemon_hint`] selects the
-//! daemon's bind-failure escape advice ([`DaemonHint`]).
+//! Where the daemon's socket is ([`resolve`]): one policy, which the daemon binds by and a client
+//! dials by, so a client needs no flag to reach a daemon started with none.
 
+use super::socket::{MAX_SOCKET_PATH_LEN, SocketCandidate};
 use std::ffi::OsString;
-use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// Socket filename under whichever directory the cascade selects.
-const SOCKET_FILE: &str = "specter.sock";
-
-/// Linux system-daemon socket directory. systemd provisions it `0700` and service-user-owned via
-/// `RuntimeDirectory=specter`; the daemon binds here whenever no session runtime dir is present,
-/// and a session client falls through to it when its own runtime dir holds no live socket.
-#[cfg(target_os = "linux")]
-const CONVENTION_DIR: &str = "/run/specter";
-
-/// macOS socket directory. Fixed at `/tmp` (which resolves to `/private/tmp`): macOS has neither
-/// `PrivateTmp` namespacing nor `$XDG_RUNTIME_DIR`, so one well-known location is both the daemon's
-/// bind dir and the client's sole probe target — override-immune by design.
-#[cfg(target_os = "macos")]
-const CONVENTION_DIR: &str = "/tmp";
-
-/// BSD system-daemon socket directory. The rc script provisions it in `start_precmd`; the daemon
-/// binds here as the sole convention path.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-const CONVENTION_DIR: &str = "/var/run/specter";
-
-/// `sockaddr_un.sun_path` capacity in bytes, including the terminating NUL. `std` does not expose
-/// this, so it is cfg-gated to the platform constant: 108 on Linux, 104 on macOS and the BSDs.
-#[cfg(target_os = "linux")]
-const SUN_MAX: usize = 108;
-#[cfg(not(target_os = "linux"))]
-const SUN_MAX: usize = 104;
-
-/// The longest path [`validate`] takes: what `sun_path` holds, less its NUL and what the staging
-/// path adds, for that is the longest name the kernel is handed ([`super::socket::Socket::bind`]).
-const MAX_SOCKET_PATH_LEN: usize = SUN_MAX - super::socket::STAGING_SUFFIX_MAX - 1;
-
-/// Where a resolved socket path came from — drives both-side diagnostics and (for the daemon) the
-/// bind-failure escape hint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SocketSource {
-    /// `--socket <path>` on either role's command line.
-    Cli,
-    /// `$SPECTER_SOCK` in the process environment.
-    Env,
-    /// `$XDG_RUNTIME_DIR/specter.sock` — the per-user session daemon.
-    #[cfg(target_os = "linux")]
-    LinuxSession,
-    /// `/run/specter/specter.sock` — the system daemon's runtime dir.
-    #[cfg(target_os = "linux")]
-    LinuxSystem,
-    /// `/tmp/specter.sock` — the fixed macOS location.
-    #[cfg(target_os = "macos")]
-    MacosDefault,
-    /// `/var/run/specter/specter.sock` — the BSD system daemon.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    BsdSystem,
-}
-
-impl SocketSource {
-    /// This source in a refusal's words.
-    #[must_use]
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Cli => "from --socket",
-            Self::Env => "from SPECTER_SOCK",
-            #[cfg(target_os = "linux")]
-            Self::LinuxSession => "session runtime",
-            #[cfg(target_os = "linux")]
-            Self::LinuxSystem => "system runtime",
-            #[cfg(target_os = "macos")]
-            Self::MacosDefault => "default location",
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            Self::BsdSystem => "system runtime",
-        }
-    }
-
-    /// Escape advice for the daemon's bind-failure message — how the operator makes this source's
-    /// parent directory exist.
-    #[must_use]
-    pub(crate) const fn daemon_hint(self) -> DaemonHint {
-        match self {
-            // An operator-named path: the operator owns provisioning it.
-            Self::Cli | Self::Env => DaemonHint::OperatorProvided,
-            #[cfg(target_os = "linux")]
-            Self::LinuxSession => DaemonHint::SessionRuntimeDir,
-            #[cfg(target_os = "linux")]
-            Self::LinuxSystem => DaemonHint::SystemdRuntimeDir,
-            // `/tmp` always exists; a missing parent there is an operator-environment anomaly, so
-            // the generic advice fits.
-            #[cfg(target_os = "macos")]
-            Self::MacosDefault => DaemonHint::OperatorProvided,
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            Self::BsdSystem => DaemonHint::BsdRcDir,
-        }
-    }
-}
-
-/// The source-specific escape advice that ends a daemon bind-failure message. `Display` renders it;
-/// the caller owns what stands before it (which path failed, why its parent is unusable).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DaemonHint {
-    /// The path was operator-chosen (`--socket` / `$SPECTER_SOCK`) or a fixed location: its parent
-    /// is the operator's to create.
-    OperatorProvided,
-    /// `/run/specter` is provisioned by systemd.
-    #[cfg(target_os = "linux")]
-    SystemdRuntimeDir,
-    /// `$XDG_RUNTIME_DIR` is provided by the login session (logind).
-    #[cfg(target_os = "linux")]
-    SessionRuntimeDir,
-    /// `/var/run/specter` is provisioned by the rc script.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    BsdRcDir,
-}
-
-impl fmt::Display for DaemonHint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The universal escape, shared by every convention variant: a convention path renders its
-        // source-specific provisioning clause, then "; otherwise " + this escape. An operator-chosen
-        // path has no provisioning mechanism (`None` below) and renders the bare creation advice
-        // alone — re-suggesting the `--socket` / `SPECTER_SOCK` the operator already passed would
-        // be circular.
-        const ESCAPE: &str =
-            "create the parent directory, or override with --socket <path> / SPECTER_SOCK=<path>";
-        let provisioning: Option<&'static str> = match self {
-            Self::OperatorProvided => None,
-            #[cfg(target_os = "linux")]
-            Self::SystemdRuntimeDir => Some(
-                "systemd provisions it via RuntimeDirectory=specter — check the unit is active",
-            ),
-            #[cfg(target_os = "linux")]
-            Self::SessionRuntimeDir => {
-                Some("your login session should provide $XDG_RUNTIME_DIR — check logind is active")
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            Self::BsdRcDir => {
-                Some("the rc script provisions it in start_precmd — check the service is enabled")
-            }
-        };
-        match provisioning {
-            None => f.write_str("create the parent directory"),
-            Some(clause) => write!(f, "{clause}; otherwise {ESCAPE}"),
-        }
-    }
-}
-
-/// One resolved socket path plus where it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SocketCandidate {
-    pub(crate) source: SocketSource,
-    pub(crate) path: PathBuf,
-}
-
-/// As a refusal names it: `/run/specter/specter.sock (system runtime)`.
-impl fmt::Display for SocketCandidate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} ({})", self.path.display(), self.source.label())
-    }
-}
-
-/// The convention cascade: a guaranteed-present `head` plus zero or more fall-through candidates.
-/// Non-empty by construction (the head always exists); `tail` is a frozen `Box<[_]>` rather than a
-/// `Vec` because it gains no entries after construction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Candidates {
-    head: SocketCandidate,
-    tail: Box<[SocketCandidate]>,
-}
-
-impl IntoIterator for Candidates {
-    type Item = SocketCandidate;
-    type IntoIter =
-        std::iter::Chain<std::iter::Once<SocketCandidate>, std::vec::IntoIter<SocketCandidate>>;
-
-    /// `head` first, then the fall-through `tail` in order — the client probe order. Owned, so the
-    /// winning candidate moves out of the iterator into the live connection.
-    fn into_iter(self) -> Self::IntoIter {
-        std::iter::once(self.head).chain(self.tail.into_vec())
-    }
-}
-
-/// The single resolution outcome both roles consume.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The paths there are, which a client tries in turn: it sees neither the daemon's arguments nor
+/// its environment.
+#[derive(Debug)]
 pub(crate) enum Resolution {
-    /// An explicit override: bind / connect to exactly this path, with no fall-through. A stale
-    /// override must surface as an error, not silently retarget a different daemon.
+    /// The one an operator named, tried alone: where nobody answers it is theirs to mend, and no
+    /// client is taken to another daemon in silence.
     Pinned(SocketCandidate),
-    /// The per-platform convention: the daemon binds the head; the client probes head-then-tail.
-    Cascade(Candidates),
+    /// The platform's convention: one path, and on Linux, behind a session's, the system's.
+    Convention(SocketCandidate, Option<SocketCandidate>),
 }
 
 impl Resolution {
-    /// The daemon projection — the one path to bind. Variant-agnostic: a [`Pinned`](Self::Pinned)
-    /// override commits its path; a [`Cascade`](Self::Cascade) commits its head. By construction
-    /// the committed path is the head of the client's probe set.
-    #[must_use]
-    pub(crate) fn into_commit(self) -> SocketCandidate {
-        match self {
-            Self::Pinned(candidate) => candidate,
-            Self::Cascade(candidates) => candidates.head,
-        }
+    /// The first, the one path the daemon binds.
+    pub(crate) fn into_first(self) -> SocketCandidate {
+        let (Self::Pinned(first) | Self::Convention(first, _)) = self;
+        first
     }
 }
 
-/// Why an explicit override could not be turned into a bindable path. Only an explicit override
-/// (`--socket` / `$SPECTER_SOCK`) surfaces this: the env-derived Linux session path also runs through
-/// [`validate`], but its failure is swallowed (`.ok()`) and falls through to the system path rather
-/// than aborting resolution.
-#[derive(Debug)]
-pub(crate) enum ResolveError {
-    /// A relative override. `AF_UNIX` needs an absolute path, and a relative one would silently
-    /// depend on the daemon's CWD.
-    NonAbsolute { source: SocketSource, path: PathBuf },
-    /// An override whose byte length, plus the bind-time staging suffix, would overflow `sun_path`.
-    TooLong { source: SocketSource, path: PathBuf, len: usize, limit: usize },
+/// Where the socket is: at the path `cli_socket` names, the operator's `--socket`, else at
+/// `$SPECTER_SOCK`, else by the platform's convention; or why a path an operator named can be no
+/// socket's, in a sentence.
+pub(crate) fn resolve(cli_socket: Option<&Path>) -> Result<Resolution, String> {
+    resolve_with(cli_socket, |key| std::env::var_os(key))
 }
 
-impl fmt::Display for ResolveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NonAbsolute { source, path } => write!(
-                f,
-                "the socket path ({}) is not absolute: {} — AF_UNIX requires an absolute path",
-                source.label(),
-                path.display(),
-            ),
-            Self::TooLong { source, path, len, limit } => write!(
-                f,
-                "the socket path ({}) is too long: {len} bytes exceeds the {limit}-byte limit \
-                 (the bind-time staging suffix is reserved): {}",
-                source.label(),
-                path.display(),
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ResolveError {}
-
-/// Resolve the socket path into the single [`Resolution`] both roles consume. Pure: every environment
-/// read flows through `getenv`.
-///
-/// Precedence: `--socket` (`cli_socket`) > `$SPECTER_SOCK` > the per-platform convention cascade.
-pub(crate) fn resolve<F>(cli_socket: Option<&Path>, getenv: F) -> Result<Resolution, ResolveError>
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    if let Some(candidate) = explicit_override(cli_socket, &getenv)? {
-        return Ok(Resolution::Pinned(candidate));
-    }
-    Ok(Resolution::Cascade(convention(&getenv)))
-}
-
-/// Resolve the highest-precedence explicit override, if any. `--socket` wins over `$SPECTER_SOCK`;
-/// both run through [`validate`] so the absolute-only + length rule has one home.
-fn explicit_override<F>(
-    cli_socket: Option<&Path>, getenv: &F,
-) -> Result<Option<SocketCandidate>, ResolveError>
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    if let Some(path) = cli_socket {
-        return validate(path, SocketSource::Cli).map(Some);
-    }
-    if let Some(value) = env_nonempty(getenv, "SPECTER_SOCK") {
-        return validate(Path::new(&value), SocketSource::Env).map(Some);
-    }
-    Ok(None)
-}
-
-/// The per-platform convention cascade. Linux reads `$XDG_RUNTIME_DIR` to decide between the session
-/// daemon (with the system path as a fall-through tail) and the system daemon alone; macOS and BSD
-/// have a single fixed location and ignore the environment.
-#[cfg(target_os = "linux")]
-fn convention<F>(getenv: &F) -> Candidates
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    // The session head is env-derived (`$XDG_RUNTIME_DIR` joined with the socket filename), so it
-    // runs through `validate`: a relative or over-long runtime dir yields `None` and falls through
-    // to the system path rather than aborting resolution. `validate` subsumes the absolute-only
-    // check, so no separate `is_absolute` filter is needed. The fixed system path is absolute and
-    // short by construction and skips validation.
-    match env_nonempty(getenv, "XDG_RUNTIME_DIR")
-        .map(|xdg| Path::new(&xdg).join(SOCKET_FILE))
-        .and_then(|path| validate(&path, SocketSource::LinuxSession).ok())
-    {
-        // A usable session runtime dir: prefer it, but keep the system path as a fall-through so a
-        // session client still reaches a system daemon when no session daemon is running.
-        Some(session) => Candidates {
-            head: session,
-            tail: Box::new([candidate(
-                SocketSource::LinuxSystem,
-                Path::new(CONVENTION_DIR).join(SOCKET_FILE),
-            )]),
-        },
-        // No usable session runtime dir — absent, empty, relative, or an over-long join: the system
-        // path is the sole convention path.
-        None => single(SocketSource::LinuxSystem, CONVENTION_DIR),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn convention<F>(_getenv: &F) -> Candidates
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    single(SocketSource::MacosDefault, CONVENTION_DIR)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn convention<F>(_getenv: &F) -> Candidates
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    single(SocketSource::BsdSystem, CONVENTION_DIR)
-}
-
-/// A single-candidate cascade rooted at `dir` (head only, empty tail).
-fn single(source: SocketSource, dir: &str) -> Candidates {
-    Candidates { head: candidate(source, Path::new(dir).join(SOCKET_FILE)), tail: Box::new([]) }
-}
-
-/// Pair a source with its path. Convention paths skip [`validate`] — they are absolute and short by
-/// construction.
-const fn candidate(source: SocketSource, path: PathBuf) -> SocketCandidate {
-    SocketCandidate { source, path }
-}
-
-/// Enforce the absolute-only + `sun_path`-length rule on a path whose shape is not guaranteed by
-/// construction — an explicit override (`--socket` / `$SPECTER_SOCK`) or the env-derived Linux
-/// session path.
-fn validate(path: &Path, source: SocketSource) -> Result<SocketCandidate, ResolveError> {
-    if !path.is_absolute() {
-        return Err(ResolveError::NonAbsolute { source, path: path.to_owned() });
-    }
-    let len = path.as_os_str().as_bytes().len();
-    if len > MAX_SOCKET_PATH_LEN {
-        return Err(ResolveError::TooLong {
+/// [`resolve`] in the environment `getenv` reads: the entry its tests reach with their own.
+fn resolve_with(
+    cli_socket: Option<&Path>, getenv: impl Fn(&str) -> Option<OsString>,
+) -> Result<Resolution, String> {
+    // An empty one, as `export X=` leaves it, is not set.
+    let env = |key: &str| getenv(key).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let named = cli_socket
+        .map(|path| (path.to_owned(), "from --socket"))
+        .or_else(|| Some((env("SPECTER_SOCK")?, "from SPECTER_SOCK")));
+    match named {
+        Some((path, source)) => validate(SocketCandidate {
+            path,
             source,
-            path: path.to_owned(),
-            len,
-            limit: MAX_SOCKET_PATH_LEN,
-        });
+            // It offers no `--socket`, as a convention's hint does: this path is an override.
+            hint: "create the parent directory",
+        })
+        .map(Resolution::Pinned),
+        None => Ok(convention(env)),
     }
-    Ok(candidate(source, path.to_owned()))
 }
 
-/// Read an environment variable, treating an empty value (`export X=`) as unset. The one place the
-/// empty-is-unset rule lives, shared by `$SPECTER_SOCK` and `$XDG_RUNTIME_DIR`.
-fn env_nonempty<F>(getenv: &F, key: &str) -> Option<OsString>
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    getenv(key).filter(|value| !value.is_empty())
+/// Linux's: the session's, in the directory a login makes, and behind it the system's, which a
+/// session's client reaches where no daemon of its session runs, in the one systemd makes for the
+/// service (`RuntimeDirectory=`). A runtime directory that is not set, or that can hold no socket,
+/// leaves the system's alone: nobody asked for it, so nobody is refused.
+#[cfg(target_os = "linux")]
+fn convention(env: impl Fn(&str) -> Option<PathBuf>) -> Resolution {
+    let system = SocketCandidate {
+        path: "/run/specter/specter.sock".into(),
+        source: "system runtime",
+        hint: "start the service, or pass --socket <path>",
+    };
+    let session = env("XDG_RUNTIME_DIR").and_then(|dir| {
+        validate(SocketCandidate {
+            path: dir.join("specter.sock"),
+            source: "session runtime",
+            hint: "log in again, or pass --socket <path>",
+        })
+        .ok()
+    });
+    match session {
+        Some(session) => Resolution::Convention(session, Some(system)),
+        None => Resolution::Convention(system, None),
+    }
 }
 
-/// Production `getenv` for [`resolve`] — the module's single `std::env` touchpoint. The daemon and
-/// client thread it in so both roles read one process environment; the unit suite injects closures
-/// instead.
-#[must_use]
-pub(crate) fn env_os(key: &str) -> Option<OsString> {
-    std::env::var_os(key)
+/// macOS's: in `/tmp`, for it sets no `$XDG_RUNTIME_DIR`, and gives no service a `/tmp` of its own.
+#[cfg(target_os = "macos")]
+fn convention(_: impl Fn(&str) -> Option<PathBuf>) -> Resolution {
+    let default = SocketCandidate {
+        path: "/tmp/specter.sock".into(),
+        source: "default location",
+        hint: "create the parent directory",
+    };
+    Resolution::Convention(default, None)
+}
+
+/// FreeBSD's: the system's, in the directory the rc script makes for the service (`start_precmd`).
+#[cfg(target_os = "freebsd")]
+fn convention(_: impl Fn(&str) -> Option<PathBuf>) -> Resolution {
+    let system = SocketCandidate {
+        path: "/var/run/specter/specter.sock".into(),
+        source: "system runtime",
+        hint: "start the service, or pass --socket <path>",
+    };
+    Resolution::Convention(system, None)
+}
+
+/// `candidate`, where its path can be a socket's; or why it cannot, in a sentence.
+fn validate(candidate: SocketCandidate) -> Result<SocketCandidate, String> {
+    let SocketCandidate { path, source, .. } = &candidate;
+    // A relative one is another path in each directory that a daemon and a client start in.
+    if !path.is_absolute() {
+        return Err(format!("the socket path ({source}) is not absolute: {}", path.display()));
+    }
+    let len = path.as_os_str().len();
+    if len > MAX_SOCKET_PATH_LEN {
+        return Err(format!(
+            "the socket path ({source}) is too long: {len} bytes exceeds the \
+             {MAX_SOCKET_PATH_LEN}-byte limit (the bind-time staging suffix is reserved): {}",
+            path.display()
+        ));
+    }
+    Ok(candidate)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{MAX_SOCKET_PATH_LEN, Resolution, resolve_with};
+    use std::ffi::OsString;
+    use std::iter;
+    use std::path::Path;
 
-    /// Build a `getenv` closure from explicit key→value pairs; any key not listed resolves to absent.
-    /// Keeps each test's environment shape visible at the call site.
-    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
-        move |key| pairs.iter().find_map(|(k, v)| (*k == key).then(|| OsString::from(*v)))
+    /// [`resolve_with`] `cli_socket` in an environment of `vars` alone.
+    fn resolved(cli_socket: Option<&str>, vars: &[(&str, &str)]) -> Result<Resolution, String> {
+        resolve_with(cli_socket.map(Path::new), |key| {
+            vars.iter().find_map(|&(name, value)| (name == key).then(|| OsString::from(value)))
+        })
     }
 
-    /// Precedence ladder: `--socket` outranks `$SPECTER_SOCK` outranks the convention cascade, and
-    /// an explicit override is `Pinned` (no fall-through) while the convention is a `Cascade`.
-    #[test]
-    fn resolve_precedence_cli_over_env_over_convention() {
-        let env = env_of(&[("SPECTER_SOCK", "/tmp/env.sock")]);
-
-        // `--socket` present: wins even with `$SPECTER_SOCK` set.
-        assert_eq!(
-            resolve(Some(Path::new("/tmp/cli.sock")), &env).unwrap(),
-            Resolution::Pinned(SocketCandidate {
-                source: SocketSource::Cli,
-                path: PathBuf::from("/tmp/cli.sock"),
-            }),
-        );
-
-        // No flag, `$SPECTER_SOCK` set: the env override pins.
-        assert_eq!(
-            resolve(None, &env).unwrap(),
-            Resolution::Pinned(SocketCandidate {
-                source: SocketSource::Env,
-                path: PathBuf::from("/tmp/env.sock"),
-            }),
-        );
-
-        // Neither: the convention cascade, never a pin.
-        assert!(matches!(resolve(None, env_of(&[])).unwrap(), Resolution::Cascade(_)));
+    /// An absolute path of `len` bytes.
+    fn path_of(len: usize) -> String {
+        format!("/{}", "a".repeat(len - 1))
     }
 
-    /// A relative override (flag or env) is a hard error tagged with its source, never a silent
-    /// fall-through; the message names the source and the absolute-path requirement.
+    /// A path an operator names is taken alone, `--socket`'s before `$SPECTER_SOCK`'s; or, where it
+    /// can be no socket's, is refused by where it came from, and no other is taken in its place.
     #[test]
-    fn resolve_relative_override_is_hard_error() {
-        let cli_error = resolve(Some(Path::new("relative/x.sock")), env_of(&[])).unwrap_err();
-        assert!(matches!(cli_error, ResolveError::NonAbsolute { source: SocketSource::Cli, .. }));
-        let message = cli_error.to_string();
-        assert!(message.contains("--socket") && message.contains("absolute"), "got: {message}");
-
-        let env_error = resolve(None, env_of(&[("SPECTER_SOCK", "rel/x.sock")])).unwrap_err();
-        assert!(matches!(env_error, ResolveError::NonAbsolute { source: SocketSource::Env, .. }));
-    }
-
-    /// The length check reserves the bind-time staging suffix: a path at exactly the limit resolves,
-    /// one byte longer is rejected.
-    #[test]
-    fn resolve_overlength_override_rejected_at_staging_threshold() {
-        let at_limit = format!("/{}", "a".repeat(MAX_SOCKET_PATH_LEN - 1));
-        assert_eq!(at_limit.len(), MAX_SOCKET_PATH_LEN);
-        assert!(
-            resolve(Some(Path::new(&at_limit)), env_of(&[])).is_ok(),
-            "a path at the staging threshold must resolve",
-        );
-
-        let over_limit = format!("/{}", "a".repeat(MAX_SOCKET_PATH_LEN));
-        assert_eq!(over_limit.len(), MAX_SOCKET_PATH_LEN + 1);
-        let over_error = resolve(Some(Path::new(&over_limit)), env_of(&[])).unwrap_err();
-        assert!(
-            matches!(over_error, ResolveError::TooLong { source: SocketSource::Cli, .. }),
-            "an over-long --socket override is a source-attributed TooLong error",
-        );
-        assert!(
-            over_error.to_string().contains("from --socket"),
-            "the overlength error must name its source: {over_error}",
-        );
-    }
-
-    /// An empty `$SPECTER_SOCK` (`export SPECTER_SOCK=`) is unset, not an empty-path pin — it falls
-    /// through to the convention cascade.
-    #[test]
-    fn resolve_empty_env_override_is_unset() {
-        assert!(matches!(
-            resolve(None, env_of(&[("SPECTER_SOCK", "")])).unwrap(),
-            Resolution::Cascade(_),
-        ));
-    }
-
-    /// The diagnostic vocab: client labels and daemon hints per source. `Cli`/`Env` exist on every
-    /// platform; the convention sources are platform-gated. Also exercises [`env_os`] against an
-    /// absent var.
-    #[test]
-    fn vocab_label_and_daemon_hint() {
-        assert_eq!(SocketSource::Cli.label(), "from --socket");
-        assert_eq!(SocketSource::Env.label(), "from SPECTER_SOCK");
-        assert_eq!(SocketSource::Cli.daemon_hint(), DaemonHint::OperatorProvided);
-        assert_eq!(SocketSource::Env.daemon_hint(), DaemonHint::OperatorProvided);
-        // An operator-chosen path renders the bare creation advice and must NOT re-suggest the
-        // override flag the operator just passed.
-        let operator = DaemonHint::OperatorProvided.to_string();
-        assert!(
-            operator.contains("create the parent directory") && !operator.contains("--socket"),
-            "operator-chosen path: bare creation advice, no circular flag re-suggestion: {operator}",
-        );
-
-        assert!(
-            env_os("SPECTER_RESOLVE_PROBE_ABSENT_VAR").is_none(),
-            "the production getenv maps an absent variable to None",
-        );
-
-        #[cfg(target_os = "linux")]
-        {
-            assert_eq!(SocketSource::LinuxSession.label(), "session runtime");
-            assert_eq!(SocketSource::LinuxSystem.label(), "system runtime");
-            assert_eq!(SocketSource::LinuxSession.daemon_hint(), DaemonHint::SessionRuntimeDir);
-            assert_eq!(SocketSource::LinuxSystem.daemon_hint(), DaemonHint::SystemdRuntimeDir);
-            // A convention hint names its provisioner AND carries the override escape, so a bind
-            // failure stays actionable.
-            let systemd = DaemonHint::SystemdRuntimeDir.to_string();
-            assert!(
-                systemd.contains("RuntimeDirectory=specter") && systemd.contains("--socket"),
-                "convention hint must name its provisioner and carry the override escape: {systemd}",
-            );
-        }
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(SocketSource::MacosDefault.label(), "default location");
-            assert_eq!(SocketSource::MacosDefault.daemon_hint(), DaemonHint::OperatorProvided);
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            assert_eq!(SocketSource::BsdSystem.label(), "system runtime");
-            assert_eq!(SocketSource::BsdSystem.daemon_hint(), DaemonHint::BsdRcDir);
-            let bsd = DaemonHint::BsdRcDir.to_string();
-            assert!(
-                bsd.contains("start_precmd") && bsd.contains("--socket"),
-                "convention hint must name its provisioner and carry the override escape: {bsd}",
-            );
-        }
-    }
-
-    /// Linux with an absolute `$XDG_RUNTIME_DIR`: the session path heads the probe order with the
-    /// system path as its fall-through tail, and the daemon's commit is that same head (the
-    /// rendezvous invariant).
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolve_linux_session_head_with_system_tail() {
-        let env = env_of(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
-        let Resolution::Cascade(cascade) = resolve(None, &env).unwrap() else {
-            panic!("absolute XDG_RUNTIME_DIR must resolve to a cascade");
-        };
-
-        let order: Vec<_> = cascade.clone().into_iter().map(|c| (c.source, c.path)).collect();
-        assert_eq!(
-            order,
-            vec![
-                (SocketSource::LinuxSession, PathBuf::from("/run/user/1000/specter.sock")),
-                (SocketSource::LinuxSystem, PathBuf::from("/run/specter/specter.sock")),
-            ],
-        );
-
-        // Daemon commit == client probe head, by construction.
-        assert_eq!(resolve(None, &env).unwrap().into_commit(), cascade.into_iter().next().unwrap());
-    }
-
-    /// Linux without a usable `$XDG_RUNTIME_DIR` — absent, empty, relative, or an over-long join —
-    /// collapses to the system path alone, no session tail.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolve_linux_system_only_without_session_dir() {
-        // An absolute-but-pathological runtime dir: joined with the socket filename it overflows
-        // `sun_path`, so `validate` rejects the session rung and resolution falls through to the
-        // system path — exactly as an absent/empty/relative dir does. Bound here so the `&str`
-        // outlives the array borrow below.
-        let over_long = format!("/{}", "x".repeat(SUN_MAX));
-        for unusable in [None, Some(""), Some("relative/dir"), Some(over_long.as_str())] {
-            let pairs: Vec<(&str, &str)> =
-                unusable.map_or_default(|v| vec![("XDG_RUNTIME_DIR", v)]);
-            let env = env_of(&pairs);
-            let Resolution::Cascade(cascade) = resolve(None, &env).unwrap() else {
-                panic!("convention must resolve to a cascade for {unusable:?}");
+    fn a_path_an_operator_names_is_taken_alone_or_refused_by_where_it_came_from() {
+        let [longest, too_long] = [MAX_SOCKET_PATH_LEN, MAX_SOCKET_PATH_LEN + 1].map(path_of);
+        for (cli_socket, env_socket, said) in [
+            (Some("/run/cli.sock"), "/run/env.sock", "/run/cli.sock (from --socket)"),
+            (None, "/run/env.sock", "/run/env.sock (from SPECTER_SOCK)"),
+            (
+                Some("s.sock"),
+                "/run/env.sock",
+                "the socket path (from --socket) is not absolute: s.sock",
+            ),
+            (None, "s.sock", "the socket path (from SPECTER_SOCK) is not absolute: s.sock"),
+            (Some(&*longest), "", &*format!("{longest} (from --socket)")),
+            (
+                Some(&*too_long),
+                "",
+                &*format!(
+                    "the socket path (from --socket) is too long: {} bytes exceeds the \
+                     {MAX_SOCKET_PATH_LEN}-byte limit (the bind-time staging suffix is reserved): \
+                     {too_long}",
+                    MAX_SOCKET_PATH_LEN + 1
+                ),
+            ),
+        ] {
+            let told = match resolved(cli_socket, &[("SPECTER_SOCK", env_socket)]) {
+                Ok(Resolution::Pinned(candidate)) => candidate.to_string(),
+                Ok(Resolution::Convention(first, _)) => format!("the convention's {first}"),
+                Err(refusal) => refusal,
             };
-            let candidates: Vec<_> = cascade.into_iter().collect();
-            assert_eq!(candidates.len(), 1, "no session tail when XDG_RUNTIME_DIR is {unusable:?}");
-            assert_eq!(candidates[0].source, SocketSource::LinuxSystem);
-            assert_eq!(candidates[0].path, PathBuf::from("/run/specter/specter.sock"));
+            assert_eq!(told, said, "{cli_socket:?}, {env_socket:?}");
         }
     }
 
-    /// macOS convention is the fixed `/tmp/specter.sock`, ignoring `$TMPDIR`; single candidate, and
-    /// the commit is that head.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn resolve_macos_convention_is_fixed_tmp() {
-        let env = env_of(&[("TMPDIR", "/some/sandbox")]);
-        let Resolution::Cascade(cascade) = resolve(None, &env).unwrap() else {
-            panic!("macOS convention must resolve to a cascade");
-        };
-        let candidates: Vec<_> = cascade.clone().into_iter().collect();
-        assert_eq!(candidates.len(), 1, "macOS has a single fixed location");
-        assert_eq!(candidates[0].source, SocketSource::MacosDefault);
-        assert_eq!(candidates[0].path, PathBuf::from("/tmp/specter.sock"));
-        assert_eq!(resolve(None, &env).unwrap().into_commit(), cascade.into_iter().next().unwrap());
+    /// The convention's paths in an environment of `vars` alone, in the order a client tries them:
+    /// each as a refusal names it, and its hint.
+    fn conventional(vars: &[(&str, &str)]) -> Vec<String> {
+        match resolved(None, vars) {
+            Ok(Resolution::Convention(first, then)) => iter::once(first)
+                .chain(then)
+                .map(|candidate| format!("{candidate}: {}", candidate.hint))
+                .collect(),
+            other => panic!("{vars:?}: {other:?}"),
+        }
     }
 
-    /// BSD convention is the fixed `/var/run/specter/specter.sock`; single candidate, commit == head.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// On macOS and FreeBSD the convention is one path, whatever the environment says. An empty
+    /// `$SPECTER_SOCK` names none.
+    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn resolve_bsd_convention_is_var_run() {
-        let env = env_of(&[]);
-        let Resolution::Cascade(cascade) = resolve(None, &env).unwrap() else {
-            panic!("BSD convention must resolve to a cascade");
+    fn the_convention_is_one_path_whatever_the_environment_says() {
+        let path = if cfg!(target_os = "macos") {
+            "/tmp/specter.sock (default location): create the parent directory"
+        } else {
+            "/var/run/specter/specter.sock (system runtime): start the service, or pass --socket \
+             <path>"
         };
-        let candidates: Vec<_> = cascade.clone().into_iter().collect();
-        assert_eq!(candidates.len(), 1, "BSD has a single fixed location");
-        assert_eq!(candidates[0].source, SocketSource::BsdSystem);
-        assert_eq!(candidates[0].path, PathBuf::from("/var/run/specter/specter.sock"));
-        assert_eq!(resolve(None, &env).unwrap().into_commit(), cascade.into_iter().next().unwrap());
+        let vars = [("SPECTER_SOCK", ""), ("TMPDIR", "/x"), ("XDG_RUNTIME_DIR", "/x")];
+        assert_eq!(conventional(&vars), [path]);
+    }
+
+    /// On Linux the convention is the session's path, and behind it the system's, which stands alone
+    /// where the runtime directory is not set, is empty or relative, or leaves no room for a socket's
+    /// path. An empty `$SPECTER_SOCK` names none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_convention_is_the_sessions_path_and_behind_it_the_systems() {
+        let session = "/run/user/1000/specter.sock (session runtime): log in again, or pass \
+                       --socket <path>";
+        let system = "/run/specter/specter.sock (system runtime): start the service, or pass \
+                      --socket <path>";
+        assert_eq!(conventional(&[("XDG_RUNTIME_DIR", "/run/user/1000")]), [session, system]);
+        assert_eq!(conventional(&[("SPECTER_SOCK", "")]), [system], "neither is set");
+        for unusable in ["", "run/user/1000", &path_of(MAX_SOCKET_PATH_LEN)] {
+            assert_eq!(conventional(&[("XDG_RUNTIME_DIR", unusable)]), [system], "{unusable:?}");
+        }
     }
 }
