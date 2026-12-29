@@ -283,10 +283,11 @@ mod tests {
         &conn.subscription.as_ref().expect("a subscription").missed
     }
 
-    /// What a connection waits for, by what it holds and whatever brought it there: the next tick,
-    /// where a request is due; else more of its client's asking, until that has ended or as much of
-    /// it stands untaken as may, and room, while anything is queued. One that waits for nothing is
-    /// over: its client has asked its last, or has sent a line longer than a request may be.
+    /// What a connection waits for, by what it holds, whatever brought it there and whether its
+    /// client has subscribed or not: the next tick, where a request is due; else more of its client's
+    /// asking, until that has ended or as much of it stands untaken as may, and room, while anything
+    /// is queued. One that waits for nothing is over: its client has asked its last, or has sent a
+    /// line longer than a request may be.
     #[test]
     fn a_connection_that_waits_for_nothing_is_over() {
         /// What the descriptor is waited for by, none where the next tick is due at once; or the end.
@@ -300,7 +301,6 @@ mod tests {
         let line = |len: usize| [vec![b'x'; len - 1], vec![b'\n']].concat();
         let too_long = vec![b'x'; MAX_REQUEST_BYTES];
 
-        let (mut conn, _client) = fresh_conn();
         for (closed, read, queued, waits_for) in [
             // Its client may ask on.
             (false, Vec::new(), 0, MORE),
@@ -318,18 +318,25 @@ mod tests {
             (true, b"a".to_vec(), 0, NEXT_TICK),
             (true, Vec::new(), 0, Err(io::ErrorKind::UnexpectedEof)),
         ] {
-            let row = format!("closed: {closed}, {} bytes read, {queued} queued", read.len());
-            conn.read_closed = closed;
-            conn.read_queue = read;
-            conn.write_queue = vec![b'x'; queued].into();
-            let asked = conn.waits_for().map(|wake| match wake {
-                Wake::Now => None,
-                Wake::Ready(_, interest) => Some(interest),
-                Wake::Due(at) => panic!("{row}: a connection is due at no instant, {at:?}"),
-            });
-            assert_eq!(asked, waits_for.ok(), "{row}");
-            let flushed = conn.flush().map_err(|error| error.kind());
-            assert_eq!(flushed, waits_for.map(|_| ()), "{row}");
+            for (stream, (mut conn, _client)) in
+                [("no stream", fresh_conn()), ("a stream", subscribed(EVERY_LINE))]
+            {
+                let row = format!(
+                    "{stream}, closed: {closed}, {} bytes read, {queued} queued",
+                    read.len()
+                );
+                conn.read_closed = closed;
+                conn.read_queue = read.clone();
+                conn.write_queue = vec![b'x'; queued].into();
+                let asked = conn.waits_for().map(|wake| match wake {
+                    Wake::Now => None,
+                    Wake::Ready(_, interest) => Some(interest),
+                    Wake::Due(at) => panic!("{row}: a connection is due at no instant, {at:?}"),
+                });
+                assert_eq!(asked, waits_for.ok(), "{row}");
+                let flushed = conn.flush().map_err(|error| error.kind());
+                assert_eq!(flushed, waits_for.map(|_| ()), "{row}");
+            }
         }
     }
 
