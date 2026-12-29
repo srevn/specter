@@ -210,6 +210,17 @@ fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
     Ok(line)
 }
 
+/// The stream of the lines under `tag`, its ack read: one said from here on is in it. It ends with
+/// the daemon.
+fn subscribe(socket: &Path, tag: &str) -> impl Iterator<Item = String> {
+    let mut stream = UnixStream::connect(socket).expect("connect");
+    stream.set_read_timeout(Some(PATIENCE)).expect("set_read_timeout");
+    writeln!(stream, r#"{{"op":"subscribe","tags":["{tag}"]}}"#).expect("subscribe");
+    let mut lines = BufReader::new(stream).lines().map(|line| line.expect("a line"));
+    assert_eq!(lines.next().as_deref(), Some(r#"{"kind":"ok"}"#), "subscribed");
+    lines
+}
+
 fn status(socket: &Path) -> StatusResponseSnapshot {
     let line = one_shot(socket, r#"{"op":"status"}"#).expect("status request");
     match serde_json::from_str(line.trim_end()).expect("parse status") {

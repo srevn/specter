@@ -62,10 +62,9 @@ pub use specter_core::{EffectCompletion, SendError};
 /// Fire-and-forget. A successful [`send`](Self::send) leaves no further obligation on the caller;
 /// an [`Err`]([`SendError`]) means the consumer is gone (the engine driver dropped its receiver).
 /// The actuator's terminal arms swallow the error — its own [`SubprocessActuator::run`] loop will
-/// observe the engine teardown via one of its other exit channels (`effects_rx` disconnect,
-/// `RunWiring::shutdown_rx`, `RunWiring::hard_shutdown_rx`) and break out shortly after. The trait
-/// does not carry the rejected envelope back on error — completions do not retry once the engine is
-/// gone.
+/// observe the engine teardown via one of its channels ([`RunWiring`]) and break out shortly after.
+/// The trait does not carry the rejected envelope back on error — completions do not retry once the
+/// engine is gone.
 pub trait EffectCompletionSender: Send + Sync + 'static {
     /// Deliver one effect completion. Returns `Ok(())` on enqueue; `Err(SendError)` if the
     /// engine-side consumer is gone.

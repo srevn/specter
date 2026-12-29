@@ -1,12 +1,11 @@
 //! The daemon's log, read off its stderr, a pipe, and out of the file its config names.
 
 use super::{
-    Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, terminate, wait_for_idle, wait_for_socket,
-    watched_anchor,
+    Daemon, PATIENCE, Sandbox, one_shot, spawn_specter, subscribe, terminate, wait_for_idle,
+    wait_for_socket, watched_anchor,
 };
 use std::fs;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::UnixStream;
+use std::io::Read as _;
 use std::process::{Command, Stdio};
 
 /// What a daemon on `sb`'s config writes to its stderr, a pipe, from its start to its stop, under
@@ -113,15 +112,11 @@ actions = [{{ pipe = [
     fs::write(&sb.config, config).expect("write config");
     let daemon = spawn_specter(&sb, ["--no-config-watch"]);
     assert!(wait_for_idle(&sb.socket, PATIENCE), "each watch comes to rest");
-    let mut stream = UnixStream::connect(&sb.socket).expect("connect");
-    stream.set_read_timeout(Some(PATIENCE)).expect("set_read_timeout");
-    writeln!(stream, r#"{{"op":"subscribe","tags":["run_failed"]}}"#).expect("subscribe");
-    let mut lines = BufReader::new(stream).lines().map(|line| line.expect("a line"));
-    assert_eq!(lines.next().as_deref(), Some(r#"{"kind":"ok"}"#), "subscribed");
+    let mut failures = subscribe(&sb.socket, "run_failed");
 
     fs::write(anchor.join("change"), "x").expect("write into the tree");
     // One a watch, each said once its command was refused.
-    let failed: Vec<String> = lines.by_ref().take(2).collect();
+    let failed: Vec<String> = failures.by_ref().take(2).collect();
     assert_eq!(failed.len(), 2, "each run fails: {failed:?}");
     // The log's writer has written its last line once the daemon has exited.
     assert!(terminate(daemon).success(), "the daemon exits cleanly");

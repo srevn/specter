@@ -12,10 +12,6 @@
 //! gap an intermediate drop-then-recreate dance during boot would have opened (signal-hook
 //! unregisters our handler chain entries on [`SignalPipe`] drop; a gap window would leak signals to
 //! the kernel default).
-//!
-//! The double-tap shutdown vocabulary ([`HARD_EXIT_WINDOW`], [`HARD_EXIT_CODE`],
-//! [`HARD_SHUTDOWN_CONFIRM_TIMEOUT`]) lives here so the registration site and the dispatch consumer
-//! share one source of truth.
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::backend::SignalDelivery;
@@ -23,28 +19,10 @@ use signal_hook::iterator::exfiltrator::SignalOnly;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
 
 /// The signal set the bin handles end-to-end, which [`SignalPipe::new`] installs and delivers: SIGHUP
-/// for reload, SIGINT / SIGTERM for shutdown (with double-tap escalation).
+/// for reload, SIGINT / SIGTERM for shutdown.
 pub(crate) const HANDLED_SIGNALS: [i32; 3] = [SIGHUP, SIGINT, SIGTERM];
-
-/// Max gap between two terminations before the second escalates to a hard exit. Operator pressing
-/// Ctrl-C twice in <2s → "I'm done waiting."
-pub(crate) const HARD_EXIT_WINDOW: Duration = Duration::from_secs(2);
-
-/// Exit code conventionally used for "killed by SIGINT" (128 + 2).
-pub(crate) const HARD_EXIT_CODE: i32 = 130;
-
-/// How long the hard exit waits for the actuator's phase 3 pulse, its SIGKILL sent to every running
-/// command, before it exits regardless.
-///
-/// A healthy fanout is a `kill(2)` a command, so the pulse comes well inside the bound: 200 ms leaves
-/// the cross-thread hop and many commands' signals room under scheduler contention, and keeps a
-/// double Ctrl-C prompt. The bound is for a *wedged* actuator — a deadlocked wait thread, a panic
-/// in the fanout — and a command the fanout missed then outlives the daemon, reparented, which the
-/// bound accepts.
-pub(crate) const HARD_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The signals caught and not read yet, and the pipe whose byte says there are some.
 ///

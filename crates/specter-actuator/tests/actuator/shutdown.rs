@@ -17,7 +17,7 @@ fn shutdown_sigkills_term_resistant_child() {
     harness.submit(per_file_effect(1, 1, exec_actions([["/bin/sh", "-c", script]]), dir.path()));
     std::thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
-    harness.shutdown_tx.send(()).expect("shutdown");
+    harness.stop_tx.send(()).expect("shutdown");
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(8));
     let elapsed = start.elapsed();
     if let Some(handle) = harness.join.take() {

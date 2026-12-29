@@ -6,7 +6,7 @@
 //! and [`EngineDriver::forward`] ships what the step hands on: `lines` → [`log`], each at its level,
 //! and, where an IPC subscriber stands, a [`WireLine`] each, which
 //! [`crate::driver::Hub::dispatch_to_subscribers`] sends; `probe_ops` → `prober.submit` / `cancel`;
-//! `effects` → `actuator_io.effects_tx`, the config file's own watch's to the driver's reload.
+//! `effects` → `actuator_io.effects`, the config file's own watch's to the driver's reload.
 
 use super::EngineDriver;
 use crate::ipc::render::diagnostic::message;
@@ -37,14 +37,14 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// the shape collapses it before the wire. Probe *correctness* is the engine's — a stale or
     /// superseded response folds to `StaleProbeResponse` at its response gate, never this drain's.
     ///
-    /// **Every Effect reaches `effects_tx`, in the step's order, until a send fails**, but the config
+    /// **Every Effect reaches the actuator, in the step's order, until a send fails**, but the config
     /// file's own watch's ([`CONFIG_WATCH`]): the driver performs that run itself, a reload at `now`,
     /// and steps its completion before the next Effect is met. So an edit's reload goes ahead of
     /// what its tick steps behind the answer, where one that is asked for goes last ([`Input`]).
     /// The watch's baseline moves at its own runs alone, so an edit a SIGHUP or `specter reload`
     /// took inside its settle is reloaded once more by the run, which moves no watch. The channel
-    /// has no bound ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops:
-    /// it fails only once the actuator's run is over.
+    /// has no bound ([`crate::actuator::ActuatorIO`]), so a send never blocks and never drops: it
+    /// fails only once the actuator's run is over.
     pub(super) fn forward(&mut self, out: StepOutput, now: Moment) {
         let StepOutput { probe_ops, effects, lines } = out;
 
@@ -69,12 +69,11 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 // so no event is taken as the run's own. What the reload's own asks find of the file
                 // is, for it may attach another watch there.
                 self.step(Input::EffectComplete(EffectCompletion::new(&effect, outcome)), now);
-            } else if self.actuator_io.effects_tx.send(effect).is_err() {
+            } else if self.actuator_io.effects.send(effect).is_err() {
                 // Each later send fails too: the actuator's run is over. Its sink drops next, closing
-                // the completions' channel, and the tick stops where it reads that. The daemon's
+                // the completions' channel, and the loop ends once a tick reads that. The daemon's
                 // own run goes unperformed with them: a reload taken now would attach watches no
                 // one runs.
-                tracing::error!("actuator disconnected; shutting down");
                 break;
             }
         }

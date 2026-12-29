@@ -6,15 +6,16 @@
 //! bin --(effects, unbounded)--> Controller
 //! Controller --(EffectCompletionSender)--> Engine
 //! Controller <--(reap_rx, bounded(N))-- WaitThread × N
-//! bin --(shutdown, bounded(1) broadcast)--> Controller
+//! bin --(stop, bounded(1))--> Controller
+//! bin --(kill, bounded(1))--> Controller
 //! ```
 //!
 //! The engine-bound completion edge is a trait ([`crate::EffectCompletionSender`]), which the bin
 //! implements, rather than a concrete channel; the pool builds each [`crate::EffectCompletion`] from
 //! its Effect when the Effect's plan ends.
 //!
-//! Shutdown sequence: SIGTERM all running, drain reaps for 5s, SIGKILL stragglers, drain remaining
-//! reaps.
+//! Shutdown sequence: SIGTERM all running, drain reaps for 5s, or until told to kill, SIGKILL
+//! stragglers, drain remaining reaps.
 
 mod state;
 use crate::EffectCompletionSender;
@@ -45,31 +46,20 @@ pub fn default_concurrency() -> NonZeroUsize {
         .unwrap_or(fallback)
 }
 
-/// Channels the actuator's controller owns for the lifetime of [`SubprocessActuator::run`].
+/// What the actuator is told through for as long as [`SubprocessActuator::run`] lasts: what to run,
+/// to stop, and to kill what still runs.
 ///
-/// Bundles the four reactive-surface channels — the effects pipe and the three shutdown-handshake
-/// legs — that the bin passes as a unit, made beside the driver's halves of them
-/// (`actuator::ActuatorIO::pair` in `specter-bin`): the actuator's contract is one owned struct,
-/// not four positional arguments.
+/// A channel's close is an order too: `kill_rx`'s to kill, any other's to stop.
 #[derive(Debug)]
 #[must_use]
 pub struct RunWiring {
-    /// Effects pipe. The controller drains [`Effect`]s via `select!` against the shutdown legs.
-    ///
     /// A run's Effects are sent one after another, and a watch's next run once each Effect of its
     /// last is answered: the pool tells a run by its watch alone, and gives its commands one diff
     /// file.
     pub effects_rx: Receiver<Effect>,
-    /// Soft-shutdown pulse. Drained once at the start of the graceful stop arm (SIGTERM-then-wait
-    /// fanout with the grace window).
-    pub shutdown_rx: Receiver<()>,
-    /// Hard-shutdown pulse. Operator double-Ctrl-C: pre-empts the grace window and proceeds directly
-    /// to phase 3's SIGKILL fanout.
-    pub hard_shutdown_rx: Receiver<()>,
-    /// Phase-3 fanout confirmation. The controller pulses once after SIGKILL fanout completes; the
-    /// bin's hard-exit path waits on the paired receiver before `process::exit(130)` so the parent
-    /// never aborts mid-fanout.
-    pub hard_shutdown_done_tx: Sender<()>,
+    pub stop_rx: Receiver<()>,
+    /// Told behind a stop, or by itself.
+    pub kill_rx: Receiver<()>,
 }
 
 /// Build the reap back-channel sized to the resolved concurrency.
@@ -127,18 +117,10 @@ impl SubprocessActuator {
     }
 
     /// Block until shutdown. Drains [`Effect`]s off `wiring.effects_rx` into the pool, reaps wait
-    /// threads, propagates [`crate::EffectCompletion`] envelopes through `sink`. Returns when
-    /// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` signals; performs the SIGTERM → 5s
-    /// grace → SIGKILL sequence on the way out. If `wiring.hard_shutdown_rx` fires (operator pressed
-    /// Ctrl-C twice within `HARD_EXIT_WINDOW`), there is no grace, or no more of it: the SIGTERM
-    /// phase still runs (cheap; gives well-behaved children a chance to exit cleanly), then phase 3
-    /// SIGKILLs everything still alive.
-    ///
-    /// `wiring.hard_shutdown_done_tx` is the back-channel to the bin's hard exit: the actuator pulses
-    /// it once at the close of phase 3 SIGKILL fanout (trigger-agnostic — pulse fires whenever phase
-    /// 3 runs, regardless of soft/hard origin). The hard exit waits for this pulse (or the
-    /// sender-drop that follows thread exit) before `process::exit(130)`, so the parent never aborts
-    /// mid-fanout and leaves orphans on PID 1.
+    /// threads, propagates [`crate::EffectCompletion`] envelopes through `sink`. Returns once told
+    /// to stop or to kill, or once `wiring.effects_rx` disconnects; performs the SIGTERM → 5s grace
+    /// → SIGKILL sequence on the way out. A kill leaves out the grace, or what is left of it, and
+    /// never the SIGTERM: what is killed was told to stop, and ends `Stopped`.
     ///
     /// `sink` is borrowed for the call; its owner keeps it past the call's end. Only the controller
     /// calls `sink.send(...)`, so a single-threaded `&dyn` is sufficient.
@@ -150,7 +132,7 @@ impl SubprocessActuator {
     pub(crate) fn run_with(
         &self, wiring: RunWiring, sink: &dyn EffectCompletionSender, spawner: &dyn Spawner,
     ) {
-        let RunWiring { effects_rx, shutdown_rx, hard_shutdown_rx, hard_shutdown_done_tx } = wiring;
+        let RunWiring { effects_rx, stop_rx, kill_rx } = wiring;
         let (reap_tx, reap_rx) = reap_channel(self.concurrency);
         // Declared after `reap_rx`, so it drops first: a panic unwinding `run` signals the jobs still
         // running while their wait threads' reports can still be sent.
@@ -160,8 +142,8 @@ impl SubprocessActuator {
                 recv(effects_rx) -> message => match message {
                     Ok(effect) => state.on_submit(effect),
                     Err(crossbeam::channel::RecvError) => {
-                        // The driver went and asked for no stop: one it asks for is pulsed before
-                        // it lets go of its senders. Said, so that the log tells the two apart.
+                        // The driver went and asked for no stop: one it asks for is told before it
+                        // lets go of its senders. Said, so that the log tells the two apart.
                         tracing::info!("effects_rx disconnected; entering shutdown");
                         break self.stop_grace;
                     }
@@ -181,18 +163,17 @@ impl SubprocessActuator {
                         "the state's sender keeps reap_rx connected for `run`'s lifetime",
                     ),
                 },
-                recv(shutdown_rx) -> _ => break self.stop_grace,
-                recv(hard_shutdown_rx) -> _ => break Duration::ZERO,
+                recv(stop_rx) -> _ => break self.stop_grace,
+                recv(kill_rx) -> _ => break Duration::ZERO,
             }
         };
-        self.shutdown(&mut state, grace, &reap_rx, &hard_shutdown_rx, &hard_shutdown_done_tx);
+        self.shutdown(&mut state, grace, &reap_rx, &kill_rx);
     }
 
-    /// Stops every step that runs and drains its reap: SIGTERM, `grace` to end in, SIGKILL. A hard
-    /// stop's grace is none.
+    /// Stops every step that runs and drains its reap: SIGTERM, `grace` to end in, SIGKILL.
     fn shutdown(
         &self, state: &mut ActuatorState<'_>, grace: Duration, reap_rx: &Receiver<ReapedStep>,
-        hard_shutdown_rx: &Receiver<()>, hard_shutdown_done_tx: &Sender<()>,
+        kill_rx: &Receiver<()>,
     ) {
         // Phase 1: SIGTERM all running.
         tracing::info!("shutdown phase 1: SIGTERM running children");
@@ -202,8 +183,8 @@ impl SubprocessActuator {
                 tracing::debug!(%exec, pid = stage.pid(), ?error, "SIGTERM failed");
             }
         }
-        // Phase 2: drain reaps for `grace`, which a hard stop asked for meanwhile cuts short. No
-        // pump: what waits in the slots is not started, and goes with the state.
+        // Phase 2: drain reaps for `grace`, which a kill told meanwhile cuts short. No pump: what
+        // waits in the slots is not started, and goes with the state.
         let deadline = Instant::now() + grace;
         while state.has_running() {
             crossbeam::select! {
@@ -211,18 +192,11 @@ impl SubprocessActuator {
                     Ok(reaped) => state.on_shutdown_reap(reaped),
                     Err(crossbeam::channel::RecvError) => break,
                 },
-                recv(hard_shutdown_rx) -> _ => break,
+                recv(kill_rx) -> _ => break,
                 default(deadline.saturating_duration_since(Instant::now())) => break,
             }
         }
-        // Phase 3: SIGKILL stragglers, then pulse the back-channel. Trigger-agnostic: the pulse says
-        // that phase 3 ran, not that a hard stop was asked for. The hard exit alone reads it; a soft
-        // shutdown's fills the bounded(1) slot, and nobody drains it.
-        //
-        // Pulse-before-phase-4: SIGKILL is uninterruptible, so the kernel will reap regardless of
-        // whether the actuator finishes phase 4's reap drain. Pulsed after it, the hard exit would
-        // wait on that drain's deadline; here it is let go within microseconds of the last
-        // `signal_kill`.
+        // Phase 3: SIGKILL stragglers.
         if state.has_running() {
             tracing::info!("shutdown phase 3: SIGKILL stragglers");
             for stage in state.running_stages() {
@@ -231,7 +205,6 @@ impl SubprocessActuator {
                     tracing::debug!(%exec, pid = stage.pid(), ?error, "SIGKILL failed");
                 }
             }
-            let _ = hard_shutdown_done_tx.try_send(());
         }
         // Phase 4: drain remaining reaps. SIGKILL is uninterruptible (kernel guarantee), so the wait
         // threads must return eventually. Cap with a wall-clock guard to avoid hanging on misbehaving
@@ -274,9 +247,8 @@ mod tests {
     /// global cap.
     struct Harness {
         effects_tx: Sender<Effect>,
-        shutdown_tx: Sender<()>,
-        hard_shutdown_tx: Sender<()>,
-        hard_shutdown_done_rx: Receiver<()>,
+        stop_tx: Sender<()>,
+        kill_tx: Sender<()>,
         completions: Receiver<EffectCompletion>,
         spawner: Arc<MockSpawner>,
         join: Option<thread::JoinHandle<()>>,
@@ -299,33 +271,19 @@ mod tests {
             (tx, completions): (Sender<EffectCompletion>, Receiver<EffectCompletion>),
         ) -> Self {
             let (effects_tx, effects_rx) = unbounded::<Effect>();
-            let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
-            let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
-            let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
+            let (stop_tx, stop_rx) = bounded::<()>(1);
+            let (kill_tx, kill_rx) = bounded::<()>(1);
             let sink = EngineIn(tx);
             let spawner = Arc::new(MockSpawner::new());
             let spawner_clone = Arc::clone(&spawner);
             let join = thread::Builder::new()
                 .name("test-actuator-controller".into())
                 .spawn(move || {
-                    let wiring = RunWiring {
-                        effects_rx,
-                        shutdown_rx,
-                        hard_shutdown_rx,
-                        hard_shutdown_done_tx,
-                    };
+                    let wiring = RunWiring { effects_rx, stop_rx, kill_rx };
                     actuator.run_with(wiring, &sink, spawner_clone.as_ref());
                 })
                 .expect("spawn controller");
-            Self {
-                effects_tx,
-                shutdown_tx,
-                hard_shutdown_tx,
-                hard_shutdown_done_rx,
-                completions,
-                spawner,
-                join: Some(join),
-            }
+            Self { effects_tx, stop_tx, kill_tx, completions, spawner, join: Some(join) }
         }
 
         fn submit(&self, effect: Effect) {
@@ -346,7 +304,7 @@ mod tests {
         }
 
         fn shutdown(&mut self) {
-            let _ = self.shutdown_tx.send(());
+            let _ = self.stop_tx.send(());
             if let Some(handle) = self.join.take() {
                 handle.join().expect("controller join");
             }
@@ -362,6 +320,20 @@ mod tests {
                     return spawns;
                 }
                 assert!(Instant::now() < deadline, "expected {count} spawns; saw {}", spawns.len());
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// Block until the processes `MockSpawner` spawned have been sent at least `count` signals.
+        /// Times out after `duration`; returns the actual recorded list.
+        fn wait_for_signals(&self, count: usize, duration: Duration) -> Vec<SignalRecord> {
+            let deadline = Instant::now() + duration;
+            loop {
+                let signals = self.spawner.signals();
+                if signals.len() >= count {
+                    return signals;
+                }
+                assert!(Instant::now() < deadline, "expected {count} signals; saw {signals:?}");
                 thread::sleep(Duration::from_millis(5));
             }
         }
@@ -482,12 +454,8 @@ mod tests {
 
     #[test]
     fn effects_rx_disconnect_exits_controller_cleanly() {
-        // The actuator's `effects_rx` observing Disconnected (driver-side `effects_tx` dropped)
-        // routes through the new explicit `Err` arm. Distinct from the `shutdown_rx` and
-        // `hard_shutdown_rx` arms exercised by the existing shutdown tests. The trigger is the
-        // engine-thread-exit path: production reaches this state when the driver's `ActuatorIO` drops
-        // without a prior soft pulse (panic mid-`run`, or a future shutdown shape that bypasses the
-        // pulse).
+        // The one channel alone: a driver that goes with no stop asked closes all three together,
+        // and which of them `select!` draws is chance.
         let mut harness = Harness::new(non_zero(4));
         harness.close_effects_tx_for_test();
 
@@ -504,7 +472,7 @@ mod tests {
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let pid = spawns[0].pid;
         // Trigger shutdown; it'll send SIGTERM then wait up to grace.
-        let shutdown_tx = harness.shutdown_tx.clone();
+        let stop_tx = harness.stop_tx.clone();
         let spawner = Arc::clone(&harness.spawner);
         let waiter_thread = thread::spawn(move || {
             // After shutdown trigger, briefly wait, then complete the child (mock waiters block until
@@ -514,7 +482,7 @@ mod tests {
                 .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 15 }))
                 .unwrap();
         });
-        shutdown_tx.send(()).unwrap();
+        stop_tx.send(()).unwrap();
         harness.join.take().unwrap().join().expect("controller join after graceful shutdown");
         waiter_thread.join().unwrap();
         let signals = harness.spawner.take_signals();
@@ -535,7 +503,7 @@ mod tests {
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let pid = spawns[0].pid;
 
-        let shutdown_tx = harness.shutdown_tx.clone();
+        let stop_tx = harness.stop_tx.clone();
         let spawner = Arc::clone(&harness.spawner);
         // After the grace window, complete the child (simulating SIGKILL forcing it down). The
         // controller should have sent SIGKILL by then.
@@ -546,7 +514,7 @@ mod tests {
                 .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 9 }))
                 .unwrap();
         });
-        shutdown_tx.send(()).unwrap();
+        stop_tx.send(()).unwrap();
         harness.join.take().unwrap().join().expect("controller join after forced shutdown");
         waiter_thread.join().unwrap();
 
@@ -561,58 +529,32 @@ mod tests {
         );
     }
 
+    /// A kill cuts the grace short, told once a stop has begun it, as the driver tells it, and where
+    /// none has: the command is sent its SIGTERM, and its SIGKILL long before the grace is over.
     #[test]
-    fn hard_shutdown_skips_grace_and_sigkills_immediately() {
-        // Operator double-Ctrl-C: the bin's hard exit fires `hard_shutdown_actuator_tx` before it
-        // exits. The actuator must SIGTERM all running children (phase 1), bypass the 5s grace wait
-        // (phase 2), SIGKILL stragglers (phase 3), and emit the `hard_shutdown_done_tx` pulse so
-        // the hard exit can proceed instead of relying on a sleep heuristic. With a long grace (5s)
-        // configured, this test asserts that SIGKILL lands *well* before the grace would have
-        // elapsed.
-        let mut harness = Harness::over(SubprocessActuator {
-            stop_grace: Duration::from_secs(5),
-            ..actuator(non_zero(4))
-        });
-        harness.submit(per_file_effect(1, 1, true_actions(), Path::new("/")));
-        let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
-        let pid = spawns[0].pid;
+    fn a_kill_cuts_the_grace_short_behind_a_stop_and_by_itself() {
+        const PATIENCE: Duration = Duration::from_secs(1);
+        for behind_a_stop in [true, false] {
+            let mut harness = Harness::over(SubprocessActuator {
+                stop_grace: 5 * PATIENCE,
+                ..actuator(non_zero(4))
+            });
+            harness.submit(per_file_effect(1, 1, true_actions(), Path::new("/")));
+            let pid = harness.wait_for_spawns(1, PATIENCE)[0].pid;
+            let [term, kill] = [SignalRecord::Term(pid), SignalRecord::Kill(pid)];
 
-        let hard_tx = harness.hard_shutdown_tx.clone();
-        let spawner = Arc::clone(&harness.spawner);
-        // Resolve the child only after we expect SIGKILL to have landed. Cap latency low so the
-        // assertion below catches a regression (5-second grace not bypassed).
-        let waiter_thread = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
-            spawner
-                .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 9 }))
-                .unwrap();
-        });
+            if behind_a_stop {
+                harness.stop_tx.send(()).unwrap();
+                assert_eq!(harness.wait_for_signals(1, PATIENCE), [term], "the grace has begun");
+            }
+            harness.kill_tx.send(()).unwrap();
+            let sent = harness.wait_for_signals(2, PATIENCE);
+            assert_eq!(sent, [term, kill], "behind a stop: {behind_a_stop}");
 
-        let t0 = Instant::now();
-        hard_tx.send(()).unwrap();
-        harness.join.take().unwrap().join().expect("controller join after hard shutdown");
-        let elapsed = t0.elapsed();
-        waiter_thread.join().unwrap();
-
-        let signals = harness.spawner.take_signals();
-        assert!(
-            signals.iter().any(|s| matches!(s, SignalRecord::Term(p) if *p == pid)),
-            "phase 1 SIGTERM still runs: {signals:?}"
-        );
-        assert!(
-            signals.iter().any(|s| matches!(s, SignalRecord::Kill(p) if *p == pid)),
-            "phase 3 SIGKILL after hard-shutdown: {signals:?}"
-        );
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "hard-shutdown bypassed the grace period (elapsed: {elapsed:?})"
-        );
-        // Phase 3 SIGKILL fanout pulse must reach the back-channel — the hard exit's proof that the
-        // kernel has been told to kill everyone, no sleep-heuristic required.
-        assert!(
-            harness.hard_shutdown_done_rx.try_recv().is_ok(),
-            "phase 3 fanout pulse must reach hard_shutdown_done_rx"
-        );
+            let killed = EffectOutcome::Failed(Termination::Signal { signal: 9 });
+            harness.spawner.complete(pid, killed).unwrap();
+            harness.join.take().unwrap().join().expect("controller join after a kill");
+        }
     }
 
     #[test]
@@ -626,14 +568,14 @@ mod tests {
         assert_eq!(harness.spawner.spawns().len(), 1, "pending stays pending while running");
 
         // Trigger shutdown; complete the running child.
-        let shutdown_tx = harness.shutdown_tx.clone();
+        let stop_tx = harness.stop_tx.clone();
         let spawner = Arc::clone(&harness.spawner);
         let pid = spawns[0].pid;
         let waiter_thread = thread::spawn(move || {
             thread::sleep(Duration::from_millis(20));
             spawner.complete(pid, EffectOutcome::Ok).unwrap();
         });
-        shutdown_tx.send(()).unwrap();
+        stop_tx.send(()).unwrap();
         harness.join.take().unwrap().join().expect("controller join");
         waiter_thread.join().unwrap();
 
@@ -863,14 +805,14 @@ mod tests {
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
 
         // Trigger shutdown; complete step 0 mid-shutdown.
-        let shutdown_tx = harness.shutdown_tx.clone();
+        let stop_tx = harness.stop_tx.clone();
         let spawner = Arc::clone(&harness.spawner);
         let pid = spawns0[0].pid;
         let waiter = thread::spawn(move || {
             thread::sleep(Duration::from_millis(20));
             spawner.complete(pid, EffectOutcome::Ok).unwrap();
         });
-        shutdown_tx.send(()).unwrap();
+        stop_tx.send(()).unwrap();
         harness.join.take().unwrap().join().expect("controller join");
         waiter.join().unwrap();
 

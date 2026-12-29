@@ -28,8 +28,9 @@
 //!
 //! # Its end
 //!
-//! The handle unlinks the file as it drops. A daemon that is killed, or that a second Ctrl-C ends
-//! at once, drops nothing: its files are left, to whatever cleans the temp directory.
+//! The handle unlinks the file as it drops. A daemon that is killed, or that leaves without its
+//! actuator at a third Ctrl-C, drops nothing: its files are left, to whatever cleans the temp
+//! directory.
 
 use crate::resolve::render_relative;
 use specter_core::{Diff, EntryRef};

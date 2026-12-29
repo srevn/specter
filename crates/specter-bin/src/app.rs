@@ -34,7 +34,7 @@
 //! per-conn worker threads: the driver waits for all of them in one call ([`Reactor`]).
 
 use crate::actuator::ActuatorIO;
-use crate::driver::{EngineDriver, Hub, Reactor, Stop, WakingSink};
+use crate::driver::{EngineDriver, Hub, Life, Reactor, WakingSink};
 use crate::ipc::resolve;
 use crate::ipc::socket::Socket;
 use crate::loader::{ConfigWatch, Loader};
@@ -61,20 +61,15 @@ const DESCRIPTORS_AT_REST: usize = 12;
 /// Run the bin against the parsed daemon arguments.
 ///
 /// Loads + validates the config, starts the log, builds what the driver's thread holds and the
-/// actors' threads, drives the engine to completion, and runs the shutdown sequence. Returns
-/// `ExitCode::SUCCESS` where the daemon stopped as asked and its actuator's thread ended well
-/// ([`answer_stop`]); `ExitCode::from(1)` where a step refused the start, a stop nobody asked for,
-/// or an actuator that panicked.
+/// actors' threads, drives the engine to completion, and runs the shutdown sequence: 1 where a step
+/// refused the start, and else what the daemon's end comes to ([`exit_status`]).
 pub(crate) fn run(args: DaemonArgs) -> ExitCode {
-    match try_run(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(()) => ExitCode::from(1),
-    }
+    try_run(args).unwrap_or(ExitCode::FAILURE)
 }
 
-/// [`run`], `Err` where a step refused the start or the way out answers a failure ([`answer_stop`]),
-/// having said why: on stderr before the log stands, through it after.
-fn try_run(args: DaemonArgs) -> Result<(), ()> {
+/// [`run`], `Err` where a step refused the start, having said why: on stderr before the log stands,
+/// through it after.
+fn try_run(args: DaemonArgs) -> Result<ExitCode, ()> {
     let DaemonArgs {
         config,
         socket,
@@ -157,8 +152,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         .into_commit();
     let socket = Socket::bind(candidate).map_err(|refusal| tracing::error!("{refusal}"))?;
 
-    // One bundle-pair for the actuator's effects + shutdown legs, and a channel for each actor's
-    // answers.
+    // What the actuator is told through, and a channel for each actor's answers.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
     let reactor =
         Reactor::new().map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
@@ -178,7 +172,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     .map_err(|error| tracing::error!(?error, "failed to spawn actuator thread"))?;
 
     // Engine driver — main thread.
-    let mut driver = EngineDriver::new(
+    let driver = EngineDriver::new(
         loader,
         log_handle,
         signals,
@@ -191,28 +185,15 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         reactor,
     );
 
-    // Run, until a tick stops, and how ([`EngineDriver::run`]). A hard exit leaves from inside it,
-    // and nothing below runs.
-    let stop = driver.run();
-    tracing::info!("engine driver exited");
-
-    // Before the join: where the loop failed nobody has told the actuator to stop, and the close of
-    // its channels, which go with the driver, is all that does.
-    drop(driver);
-
-    answer_stop(stop, actuator_handle.join())
+    Ok(exit_status(driver.run(), actuator_handle))
 }
 
 /// Spawn the actuator thread. Constructs [`SubprocessActuator`] with the resolved concurrency and
-/// the open-file limit its commands start with, runs the controller blocking until either
-/// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` fires.
+/// the open-file limit its commands start with, and runs the controller until it is told to end
+/// ([`RunWiring`]).
 ///
 /// The thread owns `sink`: its drop as the thread ends, cleanly or by a panic's unwind, closes the
 /// completions' channel and wakes the driver.
-///
-/// `wiring.hard_shutdown_done_tx` is the back-channel the actuator pulses after phase 3 SIGKILL
-/// fanout; the driver's hard-exit path (running inside the reactor thread) waits on its paired
-/// receiver before `process::exit(130)` so the parent never aborts mid-fanout.
 ///
 /// Returns [`io::Error`] on `thread::Builder::spawn` failure, which refuses the start as every other
 /// init failure in [`try_run`] does.
@@ -224,22 +205,27 @@ fn spawn_actuator_thread(
         let actuator = SubprocessActuator::new(concurrency, open_file_limit);
         // No `catch_unwind` wrapper: on panic, `run` unwinds, the run's state signals every job still
         // running SIGTERM then SIGKILL as it drops, and the thread exits with the panic payload
-        // intact. The caller's `actuator_handle.join()` becomes the load-bearing observation point
-        // — its `Err(payload)` arm extracts the panic message for operator logs (see `run`'s
-        // teardown).
+        // intact, for its join to tell of ([`exit_status`]).
         actuator.run(wiring, &sink);
     })
 }
 
-/// What the daemon's exit says of `stop`, its actuator's thread having ended as `actuator` says:
-/// `Ok`, with the closing line, where the stop was asked and the thread ended well; `Err` for any
-/// other, each said where it was met, a panic of the actuator's here.
-fn answer_stop(stop: Stop, actuator: thread::Result<()>) -> Result<(), ()> {
-    match (stop, actuator) {
-        (Stop::Asked, Ok(())) => {
-            tracing::info!("specter exited cleanly");
-            Ok(())
-        }
+/// The status the daemon exits with, its loop having `ended`: 0 where one termination stopped it,
+/// 130 where a second cut that short, and 1 where nobody asked for the end or the actuator's thread
+/// panicked.
+///
+/// How the loop ended is said first: behind the join it would wait for what the actuator still runs.
+fn exit_status(ended: io::Result<Life>, actuator: JoinHandle<()>) -> ExitCode {
+    match &ended {
+        Ok(_) => tracing::info!("engine driver exited"),
+        Err(error) => tracing::error!(%error, "engine driver failed"),
+    }
+    let joined = match ended {
+        // What a third termination gives up on: a join would wait for it.
+        Ok(Life::Leaving) => Ok(()),
+        _ => actuator.join(),
+    };
+    match (ended, joined) {
         (_, Err(payload)) => {
             // Its text, where it is a string: the `Box<dyn Any>` it comes in prints as `Any { .. }`.
             let message = payload
@@ -248,36 +234,77 @@ fn answer_stop(stop: Stop, actuator: thread::Result<()>) -> Result<(), ()> {
                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("(non-string panic payload)");
             tracing::error!(payload = %message, "actuator thread panicked");
-            Err(())
+            ExitCode::FAILURE
         }
-        // No closing line: why it stopped was said where it was met.
-        (Stop::Unasked, Ok(())) => Err(()),
+        (Ok(Life::Stopping), Ok(())) => {
+            tracing::info!("specter exited cleanly");
+            ExitCode::SUCCESS
+        }
+        // As a shell tells of a command that a SIGINT ended.
+        (Ok(Life::Killing | Life::Leaving), Ok(())) => ExitCode::from(130),
+        (Ok(Life::Running), Ok(())) => {
+            tracing::error!("the actuator ended unasked");
+            ExitCode::FAILURE
+        }
+        (Err(_), Ok(())) => ExitCode::FAILURE,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Stop, answer_stop};
+    use super::{Life, exit_status};
     use crate::testkit::MockLog;
+    use std::io;
+    use std::process::ExitCode;
     use std::thread;
     use tracing::Level;
 
-    /// A stop asked for, its actuator's thread ended well, answers `Ok`, with the closing line; any
-    /// other answers `Err` with none, the actuator's panic said.
+    /// Each end of the loop has its status, and its lines: how the loop ended, then what became of
+    /// the actuator, a panic of its thread whatever the loop's end. A third termination's joins
+    /// nobody: here a thread that never ends.
     #[test]
-    fn only_an_asked_stop_whose_actuator_ended_well_exits_cleanly() {
-        let panicked = || -> thread::Result<()> { Err(Box::new("boom")) };
-        let said = |level, line: &str| vec![(level, line.to_owned())];
-        for (stop, actuator, answer, lines) in [
-            (Stop::Asked, Ok(()), Ok(()), said(Level::INFO, "specter exited cleanly")),
-            (Stop::Unasked, Ok(()), Err(()), vec![]),
-            (Stop::Asked, panicked(), Err(()), said(Level::ERROR, "actuator thread panicked")),
-            (Stop::Unasked, panicked(), Err(()), said(Level::ERROR, "actuator thread panicked")),
+    fn each_end_of_the_loop_has_its_status_and_its_line() {
+        let ends: fn() = || {};
+        let panics: fn() = || panic!("boom");
+        let hangs: fn() = || {
+            loop {
+                thread::park();
+            }
+        };
+        let failed = || Err(io::Error::other("watcher drain failed: unreadable"));
+        let cut_short = ExitCode::from(130);
+        let exited = (Level::INFO, "engine driver exited");
+        let broke = (Level::ERROR, "engine driver failed");
+        let panicked = (Level::ERROR, "actuator thread panicked");
+        for (ended, actuator, status, said) in [
+            (
+                Ok(Life::Stopping),
+                ends,
+                ExitCode::SUCCESS,
+                &[exited, (Level::INFO, "specter exited cleanly")][..],
+            ),
+            (Ok(Life::Killing), ends, cut_short, &[exited]),
+            (Ok(Life::Leaving), hangs, cut_short, &[exited]),
+            (
+                Ok(Life::Running),
+                ends,
+                ExitCode::FAILURE,
+                &[exited, (Level::ERROR, "the actuator ended unasked")],
+            ),
+            (failed(), ends, ExitCode::FAILURE, &[broke]),
+            (Ok(Life::Running), panics, ExitCode::FAILURE, &[exited, panicked]),
+            (Ok(Life::Stopping), panics, ExitCode::FAILURE, &[exited, panicked]),
+            (Ok(Life::Killing), panics, ExitCode::FAILURE, &[exited, panicked]),
+            (failed(), panics, ExitCode::FAILURE, &[broke, panicked]),
         ] {
+            let end = format!("{ended:?}");
             let log = MockLog::default();
-            let answered =
-                tracing::subscriber::with_default(log.clone(), || answer_stop(stop, actuator));
-            assert_eq!((answered, log.take_lines()), (answer, lines), "{stop:?}");
+            let exits = tracing::subscriber::with_default(log.clone(), || {
+                exit_status(ended, thread::spawn(actuator))
+            });
+            let lines = log.take_lines();
+            let lines: Vec<_> = lines.iter().map(|(level, line)| (*level, line.as_str())).collect();
+            assert_eq!((exits, &*lines), (status, said), "{end}");
         }
     }
 }

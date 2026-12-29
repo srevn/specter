@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 struct Harness {
     effects_tx: Sender<Effect>,
-    shutdown_tx: Sender<()>,
+    stop_tx: Sender<()>,
     completions: Receiver<EffectCompletion>,
     join: Option<thread::JoinHandle<()>>,
 }
@@ -25,28 +25,19 @@ struct Harness {
 impl Harness {
     fn new(concurrency: NonZeroUsize) -> Self {
         let (effects_tx, effects_rx) = unbounded::<Effect>();
-        let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
-        // No test stops the actuator hard: its hard stop is `never()`, not a channel whose sender
-        // is dropped, which `run` reads as a hard stop. So the pulse that ends one has no reader.
-        let (hard_shutdown_done_tx, _) = bounded::<()>(1);
+        let (stop_tx, stop_rx) = bounded::<()>(1);
         let (tx, completions) = unbounded();
         let sink = EngineIn(tx);
         let join = thread::Builder::new()
             .name("test-actuator-controller".into())
             .spawn(move || {
                 let actuator = SubprocessActuator::new(concurrency, None);
-                actuator.run(
-                    RunWiring {
-                        effects_rx,
-                        shutdown_rx,
-                        hard_shutdown_rx: never(),
-                        hard_shutdown_done_tx,
-                    },
-                    &sink,
-                );
+                // No test has it kill: `never()`, where a channel whose sender is dropped would.
+                let wiring = RunWiring { effects_rx, stop_rx, kill_rx: never() };
+                actuator.run(wiring, &sink);
             })
             .expect("spawn controller");
-        Self { effects_tx, shutdown_tx, completions, join: Some(join) }
+        Self { effects_tx, stop_tx, completions, join: Some(join) }
     }
 
     fn submit(&self, effect: Effect) {
@@ -54,7 +45,7 @@ impl Harness {
     }
 
     fn shutdown(&mut self) {
-        let _ = self.shutdown_tx.send(());
+        let _ = self.stop_tx.send(());
         if let Some(handle) = self.join.take() {
             handle.join().expect("controller join");
         }

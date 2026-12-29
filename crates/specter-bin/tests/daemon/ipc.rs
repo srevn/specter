@@ -4,7 +4,7 @@
 use super::{
     DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
     ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config,
-    poll_list_until, poll_status_until, spawn_specter, status, terminate, wait_for_idle,
+    poll_list_until, poll_status_until, spawn_specter, status, subscribe, terminate, wait_for_idle,
     wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
@@ -87,6 +87,59 @@ fn a_clean_exit_unlinks_its_socket_and_leaves_its_last_line_in_the_log() {
     assert!(!sb.socket.exists(), "socket file persisted after graceful shutdown");
     let log = sb.log_contents();
     assert!(log.contains("specter exited cleanly"), "the last line is not in the log:\n{log}");
+}
+
+// ---------- a second termination -------------------------------------
+
+/// A second termination ends the daemon as a first does, but that its commands have no more grace:
+/// one that ignores its SIGTERM is killed long before that is over, what the run came to is the
+/// stream's last line, and the socket's file is gone. The status is 130.
+#[test]
+fn a_second_termination_kills_and_says_what_its_commands_came_to() {
+    let sb = Sandbox::new();
+    let anchor = watched_anchor(&sb);
+    let ignoring = sb.dir.join("ignoring");
+    let config = format!(
+        r#"
+[[watch]]
+name    = "stubborn"
+path    = "{path}"
+settle  = "50ms"
+actions = [{{ exec = [
+  "/bin/sh", "-c", "trap '' TERM; touch $0; while :; do sleep 0.05; done", "{ignoring}",
+] }}]
+"#,
+        path = anchor.display(),
+        ignoring = ignoring.display(),
+    );
+    fs::write(&sb.config, config).expect("write config");
+    let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
+    let failures = subscribe(&sb.socket, "run_failed");
+
+    fs::write(anchor.join("change"), "x").expect("write into the tree");
+    // Told to stop before its `trap`, the shell would end of the SIGTERM, and nothing be killed.
+    let stop = Instant::now() + PATIENCE;
+    while !ignoring.exists() {
+        assert!(Instant::now() < stop, "the command never ran:\n{}", sb.log_contents());
+        thread::sleep(POLL);
+    }
+    let pid = Pid::from_raw(daemon.child_mut().id().cast_signed());
+    let asked = Instant::now();
+    // One of each: two of one kind that no tick comes between are one.
+    for signal in [Signal::SIGINT, Signal::SIGTERM] {
+        kill(pid, signal).expect("signal the daemon");
+    }
+    let exit = await_exit(daemon.child_mut()).expect("the daemon exits");
+    let took = asked.elapsed();
+
+    assert_eq!(exit.code(), Some(130), "the log:\n{}", sb.log_contents());
+    assert!(took < Duration::from_secs(3), "of a grace of five seconds it took {took:?}");
+    let failures: Vec<serde_json::Value> =
+        failures.map(|line| serde_json::from_str(&line).expect("a line is JSON")).collect();
+    let [failed] = &failures[..] else { panic!("one run fails: {failures:?}") };
+    assert_eq!([&failed["watch"], &failed["last"]["kind"]], ["stubborn", "stopped"]);
+    assert!(!sb.socket.exists(), "the socket's file is gone");
 }
 
 // ---------- malformed / unknown request ------------------------------

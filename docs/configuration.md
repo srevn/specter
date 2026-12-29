@@ -370,7 +370,8 @@ per-file watch's next file, a run waiting for a place to start — does not
 run, then or at the next start, which starts from the tree it finds. A
 run whose stopped command was its last says `run_failed … last=stopped`;
 one cut with commands still waiting, or between two of its `actions`,
-says nothing.
+says nothing. A second SIGINT or SIGTERM kills the commands still running
+at once, and the daemon exits 130; a third, and it waits for none of them.
 
 ### Pipes
 
