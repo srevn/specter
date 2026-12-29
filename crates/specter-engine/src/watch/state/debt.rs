@@ -104,7 +104,7 @@ impl PathSet {
 
     /// Nothing named yet.
     #[must_use]
-    pub(in crate::watch) fn is_empty(&self) -> bool {
+    pub(in crate::watch) const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -180,12 +180,12 @@ impl EntryNotes {
     }
 
     /// Nothing said.
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.listings.is_empty() && self.files.is_empty() && self.gone.is_empty()
     }
 
     /// Whether a look is owed: a listing moved, or an entry left its name.
-    fn owes_look(&self) -> bool {
+    const fn owes_look(&self) -> bool {
         !self.listings.is_empty() || !self.gone.is_empty()
     }
 
@@ -265,7 +265,7 @@ impl PathScope {
 
     /// Nothing held.
     #[must_use]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(super) const fn is_empty(&self) -> bool {
         matches!(self, Self::Paths(paths) if paths.is_empty())
     }
 }
@@ -325,13 +325,13 @@ impl ViewDebt {
 
     /// Nothing said that no read answered, and nothing owed.
     #[must_use]
-    pub(in crate::watch) fn is_empty(&self) -> bool {
+    pub(in crate::watch) const fn is_empty(&self) -> bool {
         self.named.is_empty() && self.covered.is_empty() && self.owed.is_empty()
     }
 
     /// Whether a look is owed: a listing moved, or an entry left its name, and no walk was sent for
     /// it.
-    pub(super) fn owes_look(&self) -> bool {
+    pub(super) const fn owes_look(&self) -> bool {
         self.named.owes_look()
     }
 

@@ -109,7 +109,7 @@ impl Resource {
     /// Whether a claim leans on this slot's watch — not whether the watch is on the object under
     /// the slot's name, which is the Tree's to say ([`crate::tree::Tree::bound`]).
     #[must_use]
-    pub(crate) fn is_claimed(&self) -> bool {
+    pub(crate) const fn is_claimed(&self) -> bool {
         !self.claims.is_empty()
     }
 

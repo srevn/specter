@@ -3336,8 +3336,6 @@ mod tests {
     }
 
     proptest! {
-        /// Same inputs ⇒ same dir_hash, regardless of insertion order (BTreeMap is sorted-by-key,
-        /// but two separate constructions with the same data must agree).
         #[test]
         fn prop_dir_hash_deterministic(
             mtime_secs in 0u64..100,
@@ -3350,9 +3348,6 @@ mod tests {
             prop_assert_eq!(first.dir_hash(), second.dir_hash());
         }
 
-        /// Same inputs in any insertion order ⇒ same hash. BTreeMap sorts by key, so iteration order
-        /// is deterministic regardless of insertion order. Belt-and-suspenders: verify via
-        /// reverse-order rebuild.
         #[test]
         fn prop_dir_hash_order_independent(
             entries in arb_simple_entries(),
@@ -3383,8 +3378,7 @@ mod tests {
             prop_assert_ne!(old.dir_hash(), new.dir_hash());
         }
 
-        /// Off-path Arc preservation: splice at a single subtree leaves the other top-level children
-        /// Arc::ptr_eq with their pre-splice values.
+        /// A child of the top that the splice does not go through is the same `Arc` after it.
         #[test]
         fn prop_splice_off_path_unchanged(
             leaf_size in 1u64..10,

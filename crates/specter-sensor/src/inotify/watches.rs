@@ -47,7 +47,7 @@ pub(super) struct Watches {
 
 impl Watches {
     /// How many watches the kernel holds: one an inode, however many slots hear by it.
-    pub(super) fn len(&self) -> usize {
+    pub(super) const fn len(&self) -> usize {
         self.by_wd.len()
     }
 
