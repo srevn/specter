@@ -210,14 +210,24 @@ fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
     Ok(line)
 }
 
-/// The stream of the lines under `tag`, its ack read: one said from here on is in it. It ends with
+/// The daemon's answer once what was asked is done, a subscribe's ack among them.
+const OK: &str = r#"{"kind":"ok"}"#;
+
+/// Ask what `request` says, and assert that it is done.
+#[track_caller]
+fn ask(socket: &Path, request: &str) {
+    let answer = one_shot(socket, request).expect("the daemon answers");
+    assert_eq!(answer.trim_end(), OK, "{request}");
+}
+
+/// The stream that `request` opens, its ack read: a line said from here on is in it. It ends with
 /// the daemon.
-fn subscribe(socket: &Path, tag: &str) -> impl Iterator<Item = String> {
+fn subscribe(socket: &Path, request: &str) -> impl Iterator<Item = String> + use<> {
     let mut stream = UnixStream::connect(socket).expect("connect");
     stream.set_read_timeout(Some(PATIENCE)).expect("set_read_timeout");
-    writeln!(stream, r#"{{"op":"subscribe","tags":["{tag}"]}}"#).expect("subscribe");
+    writeln!(stream, "{request}").expect("subscribe");
     let mut lines = BufReader::new(stream).lines().map(|line| line.expect("a line"));
-    assert_eq!(lines.next().as_deref(), Some(r#"{"kind":"ok"}"#), "subscribed");
+    assert_eq!(lines.next().as_deref(), Some(OK), "{request}");
     lines
 }
 

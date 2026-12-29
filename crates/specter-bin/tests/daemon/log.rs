@@ -148,7 +148,7 @@ actions = [{{ pipe = [
     fs::write(&sb.config, config).expect("write config");
     let daemon = spawn_specter(&sb, ["--no-config-watch"]);
     assert!(wait_for_idle(&sb.socket, PATIENCE), "each watch comes to rest");
-    let mut failures = subscribe(&sb.socket, "run_failed");
+    let mut failures = subscribe(&sb.socket, r#"{"op":"subscribe","tags":["run_failed"]}"#);
 
     fs::write(anchor.join("change"), "x").expect("write into the tree");
     // One a watch, each said once its command was refused.

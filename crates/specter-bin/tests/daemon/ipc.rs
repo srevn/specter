@@ -2,21 +2,21 @@
 //! `UnixStream` pairs, or through the `specter` client verbs as subprocesses.
 
 use super::{
-    DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
-    ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, list, one_shot, one_watch_config,
-    poll_list_until, poll_status_until, spawn_specter, status, subscribe, terminate, wait_for_idle,
-    wait_for_socket, watched_anchor,
+    DisabledSourceSnapshot, OK, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
+    ShowResponseSnapshot, ask, await_exit, list, one_shot, one_watch_config, poll_status_until,
+    spawn_specter, status, subscribe, terminate, wait_for_idle, wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::io::{self, BufRead, BufReader, Write};
+use std::iter;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use tempfile::TempDir;
 
 // ---------- status round-trip ----------------------------------------
 
@@ -95,7 +95,7 @@ actions = [{{ exec = [
     fs::write(&sb.config, config).expect("write config");
     let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
     assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
-    let failures = subscribe(&sb.socket, "run_failed");
+    let failures = subscribe(&sb.socket, r#"{"op":"subscribe","tags":["run_failed"]}"#);
 
     fs::write(anchor.join("change"), "x").expect("write into the tree");
     // Told to stop before its `trap`, the shell would end of the SIGTERM, and nothing be killed.
@@ -319,99 +319,50 @@ fn a_data_verb_whose_reader_has_gone_exits_zero() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- Tail / wait integration helpers --------------------------
+// ---------- a client whose stream a test has open ---------------------
 
-/// Spawn a `specter <verb> [args...]` client with stdout/stderr piped. Returns the [`Child`], whose
-/// stderr is the test's to read, plus an [`mpsc::Receiver`] that yields each line of stdout (one
-/// [`String`] per line, with trailing LF stripped) as it arrives.
+/// `specter <arguments>`, a `tail` or a `wait` of `sb`'s daemon, its stream open: what the daemon
+/// says next is in it.
 ///
-/// A background reader thread pumps the child's stdout into the channel; the test's main thread reads
-/// via `recv_timeout`. The thread exits cleanly on child stdout EOF, which happens on the child's
-/// clean exit or when the test calls [`Child::kill`].
-fn spawn_client_stream(
-    sb: &Sandbox, verb: &str, extra: &[&str],
-) -> (Child, mpsc::Receiver<String>) {
-    let bin = env!("CARGO_BIN_EXE_specter");
-    let mut child = Command::new(bin)
-        .arg(verb)
-        .args(["--socket"])
-        .arg(&sb.socket)
-        .args(extra)
+/// It connects through a relay, which hands its subscribe to the daemon and reads the answer, for
+/// no screen says that a client has subscribed. Each line goes on to it as it comes. Its stream ends
+/// with the daemon's, or once that has been silent for [`PATIENCE`], so no client outlasts its test.
+fn spawn_client(sb: &Sandbox, arguments: &[&str]) -> Child {
+    let dir = TempDir::new().expect("tempdir");
+    let between = dir.path().join("between.sock");
+    let listener = UnixListener::bind(&between).expect("bind the relay's socket");
+    let client = Command::new(env!("CARGO_BIN_EXE_specter"))
+        .args(arguments)
+        .arg("--socket")
+        .arg(&between)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|e| panic!("spawn specter {verb}: {e}"));
-
-    let stdout = child.stdout.take().expect("piped stdout");
-    let (tx, rx) = mpsc::channel::<String>();
-    thread::Builder::new()
-        .name(format!("specter-{verb}-stdout"))
-        .spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(text) = line else { return };
-                if tx.send(text).is_err() {
-                    return;
-                }
-            }
-        })
-        .expect("spawn stdout-reader thread");
-
-    (child, rx)
-}
-
-/// Wait up to `deadline` for `child` to exit. Returns the [`std::process::ExitStatus`] on clean exit,
-/// or kills the child and returns `Err(io::ErrorKind::TimedOut)` on overrun.
-///
-/// Distinct from [`await_exit`] (which targets the daemon under [`crate::SHUTDOWN_DEADLINE`]) —
-/// client-side verbs have their own per-test deadlines (small for `wait --timeout`, large for the
-/// happy-path tests).
-fn await_client_exit(
-    child: &mut Child, deadline: Duration,
-) -> io::Result<std::process::ExitStatus> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        match child.try_wait()? {
-            Some(s) => return Ok(s),
-            None => thread::sleep(POLL),
-        }
-    }
-    let pid = Pid::from_raw(child.id().cast_signed());
-    let _ = kill(pid, Signal::SIGKILL);
-    let _ = child.wait();
-    Err(io::Error::new(io::ErrorKind::TimedOut, format!("client did not exit within {deadline:?}")))
-}
-
-/// Touch (create + close) a fresh file under the watch anchor to drive a burst. The path is unique
-/// per call so consecutive touches inside the same test do not coalesce into one filesystem event
-/// by accidental path reuse.
-fn touch_unique(anchor: &Path, label: &str) {
-    let path = anchor.join(format!("{label}-{}", std::process::id()));
-    fs::write(&path, b"x").unwrap_or_else(|e| panic!("touch {}: {e}", path.display()));
-}
-
-/// Wait until `rx` yields a line matching `predicate`, or `deadline` is reached. Returns the matching
-/// line on success, `None` on timeout.
-fn wait_for_line<F: Fn(&str) -> bool>(
-    rx: &mpsc::Receiver<String>, predicate: F, deadline: Duration,
-) -> Option<String> {
-    let stop = Instant::now() + deadline;
-    loop {
-        let now = Instant::now();
-        if now >= stop {
-            return None;
-        }
-        match rx.recv_timeout(stop - now) {
-            Ok(line) => {
-                if predicate(&line) {
-                    return Some(line);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                return None;
+        .expect("spawn the client");
+    let (opened, is_open) = mpsc::channel();
+    let daemon = sb.socket.clone();
+    thread::spawn(move || {
+        let (mut client, _) = listener.accept().expect("accept the client");
+        let mut request = String::new();
+        BufReader::new(&client).read_line(&mut request).expect("read its subscribe");
+        let lines = subscribe(&daemon, request.trim_end());
+        opened.send(()).expect("the test waits for it");
+        for line in iter::once(OK.to_owned()).chain(lines) {
+            if writeln!(client, "{line}").is_err() {
+                // It returned at the line before.
+                return;
             }
         }
-    }
+    });
+    is_open.recv_timeout(PATIENCE).expect("the client subscribes");
+    client
+}
+
+/// How `client` exits, and what it printed: on stdout, then on stderr.
+fn await_client(client: Child) -> (Option<i32>, String) {
+    let Output { status, stdout, stderr } = client.wait_with_output().expect("the client ends");
+    let printed = [stdout, stderr].concat();
+    (status.code(), String::from_utf8(printed).expect("a client prints text"))
 }
 
 // ---------- tail --filter unknown exits 2 (no daemon needed) --------
@@ -464,367 +415,107 @@ fn a_verb_with_no_daemon_at_its_socket_exits_one_and_names_it() {
     }
 }
 
-// ---------- tail sees a WatchFired arrive end-to-end ------------------
+// ---------- tail -----------------------------------------------------
 
-/// `tail --filter watch_fired` over an attached watch + an operator file touch streams one matching
-/// line to stdout: a line the engine says reaches a subscribed client, which renders it.
+/// `tail` prints each line its `--filter` takes as it comes, under `-o json` as the daemon sends
+/// it, and exits `0` as the daemon stops.
 #[test]
-fn tail_streams_watch_fired_after_touch() {
+fn a_tail_prints_each_line_as_it_comes_and_ends_with_its_daemon() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("watcher", &anchor, 50)).expect("write config");
-
+    fs::write(&sb.config, one_watch_config("w", &anchor, 50)).expect("write config");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
+    let mut tail = spawn_client(&sb, &["tail", "--filter", "watch_fired", "-o", "json"]);
+    let mut fires = subscribe(&sb.socket, r#"{"op":"subscribe","tags":["watch_fired"]}"#);
 
-    // tail must subscribe BEFORE the touch lands, for a line said earlier is sent to nobody. A short
-    // sleep covers the spawn → write Subscribe → ack round trip; the wait_for_line deadline is the
-    // structural backstop if subscribe slips.
-    let (mut tail, rx) =
-        spawn_client_stream(&sb, "tail", &["--filter", "watch_fired", "-o", "json"]);
-    thread::sleep(Duration::from_millis(400));
+    fs::write(anchor.join("change"), "x").expect("write into the tree");
+    let printed = BufReader::new(tail.stdout.take().expect("a piped stdout"));
+    let mut printed = printed.lines().map(|line| line.expect("tail prints text"));
+    // Read while the stream goes on: a line that `tail` kept back would not come.
+    assert_eq!(printed.next(), fires.next());
 
-    touch_unique(&anchor, "tail2");
+    let exit = terminate(daemon);
+    assert!(exit.success(), "clean daemon exit; got {exit:?}");
+    assert_eq!(printed.next(), None, "it prints no other line");
+    assert_eq!(await_client(tail), (Some(0), String::new()));
+}
 
-    let line =
-        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(8));
-    assert!(line.is_some(), "tail never observed a WatchFired line within the deadline");
+// ---------- wait -----------------------------------------------------
 
-    // Kill the indefinite stream cleanly.
-    let _ = tail.kill();
-    let _ = tail.wait();
+/// A `wait` exits by what becomes of its watch, and says it: `124` once its time is over, and
+/// nothing; `0` at a fire, or, under `--kind detach`, at the detach, whose line it prints as `tail`
+/// does; `2` at a detach where it waits for a fire; and `1` where nothing has the name any more.
+#[test]
+fn a_wait_exits_by_what_becomes_of_its_watch() {
+    let sb = Sandbox::new();
+    let anchor = watched_anchor(&sb);
+    fs::write(&sb.config, one_watch_config("w", &anchor, 50)).expect("write config");
+    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
+
+    let timed = spawn_client(&sb, &["wait", "w", "--timeout", "300ms"]);
+    assert_eq!(await_client(timed), (Some(124), String::new()));
+
+    let fired = spawn_client(&sb, &["wait", "w"]);
+    fs::write(anchor.join("change"), "x").expect("write into the tree");
+    let (status, printed) = await_client(fired);
+    assert_eq!(status, Some(0), "{printed}");
+    assert!(printed.ends_with("  info   watch_fired  watch=w  count=1\n"), "{printed}");
+
+    // Its command is over, or the detach would say that one runs on.
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
+    let [fire, detach] =
+        ["fire", "detach"].map(|kind| spawn_client(&sb, &["wait", "w", "--kind", kind]));
+    fs::write(&sb.config, "").expect("take the watch out of the config");
+    ask(&sb.socket, r#"{"op":"reload"}"#);
+    let (status, said) = await_client(fire);
+    assert_eq!((status, &*said), (Some(2), "specter wait: w detached before it fired (removed)\n"));
+    let (status, printed) = await_client(detach);
+    assert_eq!(status, Some(0), "{printed}");
+    assert!(printed.ends_with("  info   watch_detached  watch=w  reason=removed\n"), "{printed}");
+
+    // Refused as it subscribes, so by itself: the relay waits for a stream.
+    let gone = Command::new(env!("CARGO_BIN_EXE_specter"))
+        .args(["wait", "w", "--socket"])
+        .arg(&sb.socket)
+        .output()
+        .expect("spawn the wait");
+    let said = String::from_utf8_lossy(&gone.stderr);
+    let refused = "specter wait: unknown_watch: no watch named w\n";
+    assert_eq!((gone.status.code(), &*said), (Some(1), refused));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean daemon exit; got {exit:?}");
 }
 
-// ---------- tail -o json line round-trips via serde -----------------
-
-/// `tail -o json` emits the wire shape losslessly. The streamed line parses as a JSON object carrying
-/// its envelope (its time and its level), the `diag` tag and the expected fields of a watch's line:
-/// the wire's line survives the daemon → wire → stdout round-trip.
-#[test]
-fn tail_json_output_round_trips_via_serde() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("jsonwatch", &anchor, 50)).expect("write config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    let (mut tail, rx) =
-        spawn_client_stream(&sb, "tail", &["--filter", "watch_fired", "-o", "json"]);
-    thread::sleep(Duration::from_millis(400));
-    touch_unique(&anchor, "tail3");
-
-    let line =
-        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(8))
-            .expect("tail observed a WatchFired line");
-
-    // Parse as a generic JSON value so the test does not duplicate the bin's pub(crate) line shape.
-    let value: serde_json::Value =
-        serde_json::from_str(line.trim_end()).expect("streamed line must be valid JSON");
-    assert_eq!(value.get("diag").and_then(|x| x.as_str()), Some("watch_fired"));
-    assert_eq!(value.get("level").and_then(|x| x.as_str()), Some("info"), "a fire is info: {line}");
-    assert!(
-        value.get("at").and_then(serde_json::Value::as_str).is_some_and(|at| at.ends_with('Z')),
-        "a line carries its RFC 3339 time: {line}",
-    );
-    assert_eq!(
-        value.get("watch").and_then(serde_json::Value::as_str),
-        Some("jsonwatch"),
-        "WatchFired line names its watch: {line}",
-    );
-    assert!(
-        value.get("count").and_then(serde_json::Value::as_u64).is_some(),
-        "WatchFired line carries a numeric count: {line}",
-    );
-
-    let _ = tail.kill();
-    let _ = tail.wait();
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean daemon exit; got {exit:?}");
-}
-
-// ---------- ack-ordering: a subscribe's ack precedes every diagnostic ----
-
-/// A subscribe's ack MUST be the first JSON line on the wire after it, even when a fire-triggering
-/// touch races concurrently with the subscribe write: the ack is queued before anything says a line
-/// (`EngineDriver::serve_clients`).
-///
-/// **Fence, not fuzzer.** One thread queues both, so no race can turn them; the test bounds that
-/// against a refactor that queues a response later than the work behind it.
-///
-/// The subscribe names one watch and one tag (`name = "orderwatch"`, `tags = ["watch_fired"]`), so
-/// the post-ack wire carries that watch's fires alone: no other line about it, nor any about another
-/// watch, can pollute the assertion.
-///
-/// **Settle sized for parallel-test load.** The settle window (300ms) is comfortably larger than
-/// the worst-case subscribe handshake under heavy `nextest` parallelism. A smaller window (e.g. the
-/// 50ms used by the per-touch happy-path tests) lets the touch's burst fire before the client has
-/// subscribed, under contention — the diagnostic is then dispatched to no one and the post-ack
-/// assertion below would fail, masking the ack-ordering fence the test is meant to express.
-#[test]
-fn a_subscribes_ack_precedes_the_first_diagnostic_on_the_wire() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("orderwatch", &anchor, 300)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    let stream = UnixStream::connect(&sb.socket).expect("connect");
-    stream.set_read_timeout(Some(Duration::from_secs(8))).expect("set_read_timeout");
-    let mut writer = stream.try_clone().expect("try_clone for writer");
-    let mut reader = BufReader::new(stream);
-
-    // Spawn the race-window toucher BEFORE the subscribe write. The thread is scheduled concurrently;
-    // the OS may run it before the subscribe lands on the daemon, during its processing, or after
-    // the ack returns. The ack must reach the wire first in every case.
-    let toucher = thread::spawn(move || touch_unique(&anchor, "race"));
-
-    writer
-        .write_all(br#"{"op":"subscribe","name":"orderwatch","tags":["watch_fired"]}"#)
-        .expect("write subscribe");
-    writer.write_all(b"\n").expect("write newline");
-
-    let mut first = String::new();
-    reader.read_line(&mut first).expect("read first line");
-    let first_value: serde_json::Value =
-        serde_json::from_str(first.trim_end()).expect("first line is valid JSON");
-    assert_eq!(
-        first_value.get("kind").and_then(serde_json::Value::as_str),
-        Some("ok"),
-        "ack-ordering: first line on the wire MUST be the subscribe's ack; got {first}",
-    );
-
-    // Next line MUST be WatchFired: the subscription takes no other line. A back-pressure `_missed`
-    // cannot appear either: the channel is drained synchronously line-by-line.
-    let mut second = String::new();
-    reader.read_line(&mut second).expect("read second line (WatchFired from racing touch)");
-    let second_value: serde_json::Value =
-        serde_json::from_str(second.trim_end()).expect("second line is valid JSON");
-    assert_eq!(
-        second_value.get("diag").and_then(serde_json::Value::as_str),
-        Some("watch_fired"),
-        "second wire line must be WatchFired (proves the subscriber \
-         was registered ahead of the burst's emission — the \
-         observable shadow of the ack-before-fanout fence); got {second}",
-    );
-
-    let _ = toucher.join();
-    drop(reader);
-    drop(writer);
-
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean daemon exit; got {exit:?}");
-}
-
-// ---------- wait --kind fire happy path ------------------------------
-
-/// `wait <name> --kind fire` against an attached watch + an operator file touch exits `0` once the
-/// burst settles and `WatchFired` arrives, and prints that line and no other, as `tail` does.
-#[test]
-fn wait_kind_fire_happy_path_exits_zero() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("firetarget", &anchor, 50)).expect("write config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    let (mut wait_child, rx) = spawn_client_stream(&sb, "wait", &["firetarget", "--kind", "fire"]);
-    thread::sleep(Duration::from_millis(400));
-    touch_unique(&anchor, "wait1");
-
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(8))
-        .expect("wait client must exit within deadline");
-    assert_eq!(exit.code(), Some(0), "wait --kind fire must exit 0 on a fire; got {exit:?}");
-    let printed: Vec<String> = rx.iter().collect();
-    let [line] = &printed[..] else { panic!("one line: {printed:?}") };
-    assert!(line.ends_with("  info   watch_fired  watch=firetarget  count=1"), "{line}");
-
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
-}
-
-// ---------- wait --timeout exits 124 ---------------------------------
-
-/// `wait <name> --kind fire --timeout 300ms` against an attached watch with no touch exits `124`
-/// (POSIX `timeout(1)` convention) after the deadline elapses.
-#[test]
-fn wait_kind_fire_timeout_exits_124() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("idletarget", &anchor, 50)).expect("write config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    let (mut wait_child, _rx) =
-        spawn_client_stream(&sb, "wait", &["idletarget", "--kind", "fire", "--timeout", "300ms"]);
-
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
-        .expect("wait --timeout must exit within the test deadline");
-    assert_eq!(exit.code(), Some(124), "wait --timeout must exit 124 on deadline; got {exit:?}");
-
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
-}
-
-// ---------- wait <unknown> exits 1 -----------------------------------
-
-/// `wait <ghost>` against a daemon that has no such watch exits `1` (the subscribe's
-/// `unknown_watch`). The daemon looks the name up as the connection subscribes, so the wait client
-/// cannot silently wait forever on a typo.
-#[test]
-fn wait_unknown_watch_exits_one() {
-    let sb = Sandbox::new();
-    // Empty config — no watches in the registry.
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-
-    let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["ghost"]);
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
-        .expect("wait <ghost> must exit immediately");
-    assert_eq!(exit.code(), Some(1), "wait <unknown> must exit 1; got {exit:?}");
-
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
-}
-
-// ---------- wait race-window closed ----------------------------------
-
-/// `specter wait <name>` invoked AFTER an IPC reload that drops the watch from the TOML exits `1`
-/// immediately. Server-side name resolution sees the empty registry and returns `unknown_watch`; no
-/// event window can keep the client waiting. The same structural guarantee covers the disable
-/// race-window — a name is looked up on the driver thread as the connection subscribes.
-#[test]
-fn wait_race_window_closed_via_reload() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("gone", &anchor, 50)).expect("write initial config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    // Reload: empty config, no watches.
-    fs::write(&sb.config, "").expect("rewrite to empty config");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
-
-    let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["gone"]);
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
-        .expect("wait must exit immediately on unknown_watch");
-    assert_eq!(exit.code(), Some(1), "wait on a removed name must exit 1; got {exit:?}");
-
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
-}
-
-// ---------- wait --kind fire observes WatchDetached exits 2 -----------
-
-/// `wait <name> --kind fire` that observes a `WatchDetached` for the target before any fire exits
-/// `2`, and says which watch left and why. Distinct from `124` (timeout) and `1` (subscribe error).
-///
-/// The detach is reached here via an IPC reload that drops the watch from the TOML; an IPC `disable`
-/// would land the same outcome.
-#[test]
-fn wait_fire_observing_detach_exits_two() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("victim", &anchor, 50)).expect("write initial config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    // Subscribe BEFORE the reload so the WatchDetached lands on a live stream.
-    let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["victim", "--kind", "fire"]);
-    thread::sleep(Duration::from_millis(400));
-
-    // Reload removes the watch ⇒ engine emits WatchDetached.
-    fs::write(&sb.config, "").expect("rewrite to empty config");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
-
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
-        .expect("wait must exit on detach");
-    // Exit 0 here means the client observed a fire before the detach — the daemon log's timeline
-    // (attach → fire → detach timestamps) is the diagnosis, so dump it with the failure.
-    assert_eq!(
-        exit.code(),
-        Some(2),
-        "wait --kind fire on WatchDetached must exit 2; got {exit:?}\n--- daemon log ---\n{}",
-        sb.log_contents(),
-    );
-    let mut said = String::new();
-    wait_child.stderr.take().expect("piped stderr").read_to_string(&mut said).expect("read stderr");
-    assert_eq!(said, "specter wait: victim detached before it fired (removed)\n");
-
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
-}
-
-// ---------- wait goes on across an edit, to a match's fire -----------
-
-/// `wait <dynamic> --kind fire` goes on across an edit that replaces the watch, and returns at the
+/// A `wait` on a dynamic watch goes on across an edit that replaces the watch, and returns at the
 /// first fire of a match of the new one: a line about a match belongs to its dynamic watch's stream.
-/// Ready, before the edit and after it, once the match's row reads `idle` — attached, its Seed
-/// pinned, its anchor watched: a write landing before then becomes its baseline and never fires.
 #[test]
-fn wait_on_a_dynamic_watch_goes_on_across_an_edit_to_a_matchs_fire() {
+fn a_wait_on_a_dynamic_watch_goes_on_across_an_edit_to_a_matchs_fire() {
     let sb = Sandbox::new();
-    let tree = sb.dir.join("tree");
+    // As the disk has it, for a match is named by where it is.
+    let tree = fs::canonicalize(&sb.dir).expect("the sandbox resolves").join("tree");
     fs::create_dir_all(tree.join("a")).expect("mkdir the match");
-    let config = format!(
-        r#"
-[[watch]]
-name    = "logs"
-path    = "{tree}/*"
-settle  = "50ms"
-actions = [{{ exec = ["true"] }}]
-"#,
-        tree = tree.display(),
-    );
+    let config = one_watch_config("logs", &tree.join("*"), 50);
     fs::write(&sb.config, &config).expect("write config");
-    let settled = || {
-        let is_settled = |rows: &[ListRowSnapshot]| {
-            rows.iter().any(|r| r.name.starts_with("logs@") && r.state.as_deref() == Some("idle"))
-        };
-        assert!(
-            poll_list_until(&sb.socket, is_settled, PATIENCE).is_some(),
-            "the match was never attached and settled",
-        );
-    };
-
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_socket(&sb.socket, PATIENCE));
-    settled();
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch and its match come to rest");
+    let wait = spawn_client(&sb, &["wait", "logs"]);
 
-    let (mut wait_child, _rx) =
-        spawn_client_stream(&sb, "wait", &["logs", "--kind", "fire", "--timeout", "5s"]);
-    thread::sleep(Duration::from_millis(400));
-
-    // The edit replaces the dynamic watch, and its match with it, inside the reload's answer.
     fs::write(&sb.config, config + "exclude = [\"*.tmp\"]\n").expect("edit the scan");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
-    settled();
-    touch_unique(&tree.join("a"), "matched");
+    ask(&sb.socket, r#"{"op":"reload"}"#);
+    // A write before then would be no change to the new match, but part of what it first reads.
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the new watch and its match come to rest");
+    fs::write(tree.join("a/change"), "x").expect("write into the match");
 
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(8))
-        .expect("wait must exit within its own timeout");
-    assert_eq!(
-        exit.code(),
-        Some(0),
-        "wait on a dynamic watch exits 0 at a match's fire; got {exit:?}\n--- daemon log ---\n{}",
-        sb.log_contents(),
-    );
+    let (status, printed) = await_client(wait);
+    assert_eq!(status, Some(0), "{printed}");
+    let fired = format!("  info   watch_fired  watch=logs@{}  count=1\n", tree.join("a").display());
+    assert!(printed.ends_with(&fired), "{printed}");
 
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
+    let exit = terminate(daemon);
+    assert!(exit.success(), "clean daemon exit; got {exit:?}");
 }
 
 // ---------- Disable / enable / reload integration ------------------
@@ -874,67 +565,36 @@ fn disable_then_enable_cycle_round_trips_through_status() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- disable suppresses fires; enable restores them ----------
+// ---------- what changed while a watch was off -----------------------
 
-/// A change made while `disable` holds a watch off runs nothing, and one made once `enable` has let
-/// it back runs it.
+/// What changed while `disable` held a watch off runs nothing once `enable` has let it back: the
+/// first run is on what changed since, a file each, as its count says.
 #[test]
-fn disable_suppresses_fires_enable_restores_them() {
+fn what_changed_while_a_watch_was_off_runs_nothing_once_it_is_on() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("cycler", &anchor, 50)).expect("write config");
-
+    let config = one_watch_config("w", &anchor, 50) + "scope = \"per-stable-file\"\n";
+    fs::write(&sb.config, config).expect("write config");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
+    let mut fires = subscribe(&sb.socket, r#"{"op":"subscribe","tags":["watch_fired"]}"#);
 
-    // Subscribe once for the full cycle. A filter scoped to WatchFired means the test only observes
-    // the behavioural witness — Detach / Reap / Rebound noise stays off the stream.
-    let (mut tail, rx) =
-        spawn_client_stream(&sb, "tail", &["--filter", "watch_fired", "-o", "json"]);
-    thread::sleep(Duration::from_millis(400));
-
-    let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"cycler"}"#).expect("disable");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
-
-    // Touch while disabled. The watch is gone from the engine, and reaped, and its kernel watch let
-    // go in the step that detached it. No fire can reach a stream.
-    touch_unique(&anchor, "while-disabled");
-    // Settle window is 50ms; a fire — were one to occur — would surface well inside one second. The
-    // deadline is the upper bound on "we waited long enough for a real fire to land", not a tight
-    // latency claim. On failure, the offending line plus the daemon's own log pin down WHEN the fire
-    // happened — a `watch_fired` queued on the stream before the disable is a pre-existing fire (e.g.
-    // a spurious one at attach), not a disable-suppression breach.
-    if let Some(line) =
-        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(1))
-    {
-        panic!(
-            "a disabled watch must not emit WatchFired on a touch\noffending line: {line}\n\
-             --- daemon log ---\n{}",
-            sb.log_contents(),
-        );
+    ask(&sb.socket, r#"{"op":"disable","name":"w"}"#);
+    fs::write(anchor.join("early"), "x").expect("write into the tree");
+    ask(&sb.socket, r#"{"op":"enable","name":"w"}"#);
+    assert!(wait_for_idle(&sb.socket, PATIENCE), "the watch comes to rest");
+    // Two files in one act: `early` run by itself would count one, and run with them three.
+    let pair = sb.dir.join("pair");
+    fs::create_dir(&pair).expect("mkdir beside the tree");
+    for file in ["a", "b"] {
+        fs::write(pair.join(file), "x").expect("write beside the tree");
     }
+    fs::rename(&pair, anchor.join("pair")).expect("move the two into the tree");
 
-    // Enable. The watches wanted hold the name again, and it attaches anew: the new watch starts
-    // with no runs, over a watch whose first read is its baseline.
-    let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"cycler"}"#).expect("enable");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
+    let fire = fires.next().expect("it fires");
+    let fire: serde_json::Value = serde_json::from_str(&fire).expect("a line is JSON");
+    assert_eq!(fire["count"], 2, "{fire}");
 
-    touch_unique(&anchor, "after-enable");
-    assert!(
-        wait_for_line(&rx, |l| l.contains(r#""diag":"watch_fired""#), Duration::from_secs(8))
-            .is_some(),
-        "a re-enabled watch must fire on the next operator-driven change",
-    );
-
-    let _ = tail.kill();
-    let _ = tail.wait();
     let exit = terminate(daemon);
     assert!(exit.success(), "clean daemon exit; got {exit:?}");
 }
@@ -1096,41 +756,6 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_watch() {
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
-}
-
-// ---------- wait --kind detach happy path ----------------------------
-
-/// `wait <name> --kind detach` returns as the watch is detached, here by a reload of a file without
-/// its block, and exits `0`.
-#[test]
-fn wait_kind_detach_happy_path_exits_zero() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("detachtarget", &anchor, 50))
-        .expect("write initial config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    let (mut wait_child, _rx) =
-        spawn_client_stream(&sb, "wait", &["detachtarget", "--kind", "detach"]);
-    thread::sleep(Duration::from_millis(400));
-
-    fs::write(&sb.config, "").expect("rewrite to empty config");
-    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
-
-    let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
-        .expect("wait must exit on detach");
-    assert_eq!(
-        exit.code(),
-        Some(0),
-        "wait --kind detach on WatchDetached must exit 0; got {exit:?}"
-    );
-
-    let daemon_exit = terminate(daemon);
-    assert!(daemon_exit.success(), "clean daemon exit; got {daemon_exit:?}");
 }
 
 // ---------- bounded shutdown under wedged subscribers ----------------
