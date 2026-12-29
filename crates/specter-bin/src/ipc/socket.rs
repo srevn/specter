@@ -24,8 +24,9 @@ impl Socket {
     /// The socket at the candidate's path, in place of what stands there, unless somebody answers
     /// at it; or why there is none, in a sentence.
     ///
-    /// Two daemons started at once on one path are not told apart: each finds nobody there, the last
-    /// to rename has the path, and the other unlinks that one's file as it ends.
+    /// A daemon that hangs keeps its place: the kernel answers a connect for it. Two started at once
+    /// on one path are not told apart: each finds nobody there, the last to rename has the path,
+    /// and the other unlinks that one's file as it ends.
     pub(crate) fn bind(SocketCandidate { source, path }: SocketCandidate) -> Result<Self, String> {
         let at = format!("{} ({})", path.display(), source.label());
         // All there is to ask of what stands there: the rename takes the place of a dead daemon's
