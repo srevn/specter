@@ -35,6 +35,7 @@ tracing.workspace       = true
 [dev-dependencies]
 slotmap.workspace  = true
 tempfile.workspace = true
+specter-actuator = { path = "../specter-actuator", features = ["testkit"] }
 specter-bin      = { path = ".", features = ["testkit"] }
 specter-core     = { path = "../specter-core", features = ["testkit"] }
 specter-engine   = { path = "../specter-engine", features = ["testkit"] }

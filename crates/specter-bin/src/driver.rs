@@ -1,4 +1,4 @@
-//! The daemon's one thread ([`EngineDriver`]): a wait on all that can bring it back ([`reactor`]),
+//! The daemon's main thread ([`EngineDriver`]): a wait on all that can bring it back ([`reactor`]),
 //! then a tick ([`tick`]), which reads every source, steps the engine through what they held, sends
 //! on what each step hands it ([`forward`]), reloads where one was asked for ([`reload`]) and serves
 //! the clients ([`ipc`]).
@@ -10,7 +10,7 @@ mod reactor;
 mod reload;
 mod tick;
 
-use crate::actuator::ActuatorIO;
+use crate::actuator::ActuatorThread;
 use crate::ipc::socket::Socket;
 use crate::loader::Loader;
 use crate::log::LogHandle;
@@ -27,8 +27,8 @@ use std::time::{Instant, SystemTime};
 pub(crate) use ipc::Hub;
 pub(crate) use reactor::Reactor;
 
-/// The daemon's thread: the engine, what feeds it and what it feeds, each owned here for as long as
-/// the daemon runs.
+/// The daemon's main thread: the engine, what feeds it and what it feeds, each owned here for as
+/// long as the daemon runs.
 ///
 /// Generic over the sensor's two halves, its watcher and its prober, for a test to stand its own in.
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = WorkerProber> {
@@ -43,19 +43,21 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher, P: Prober = Worker
     /// The prober's. It never closes: the workers hold its sink for as long as the driver holds the
     /// prober.
     answers: WakingSource<ProbeResponse>,
-    actuator_io: ActuatorIO,
     /// The actuator's, closed as its thread ends.
     completions: WakingSource<EffectCompletion>,
-    life: Life,
+    /// `None` until the first termination.
+    exit: Option<DaemonExit>,
     hub: Hub,
     reactor: Reactor,
+    /// Last, for its drop may wait: by then the socket is gone, and its clients with it.
+    actuator: ActuatorThread,
 }
 
 impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     #[must_use]
     pub(crate) fn new(
         loader: Loader, log_handle: LogHandle, signals: SignalPipe, watcher: W, prober: P,
-        answers: WakingSource<ProbeResponse>, actuator_io: ActuatorIO,
+        answers: WakingSource<ProbeResponse>, actuator: ActuatorThread,
         completions: WakingSource<EffectCompletion>, socket: Socket, reactor: Reactor,
     ) -> Self {
         Self {
@@ -67,18 +69,18 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             watcher: PacedWatcher::new(watcher),
             prober,
             answers,
-            actuator_io,
             completions,
-            life: Life::Running,
+            exit: None,
             hub: Hub::new(socket),
             reactor,
+            actuator,
         }
     }
 
     /// Whether a stop has begun: from here on no run starts, and what would move the engine is
     /// refused.
     const fn is_stopping(&self) -> bool {
-        !matches!(self.life, Life::Running)
+        self.exit.is_some()
     }
 
     /// Whether the driver has nothing more to wait for: its actuator has ended, as the last tick
@@ -88,7 +90,7 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     /// other: a stream is sent the lines of the runs the stop ended, and a request that is due is
     /// answered.
     const fn is_over(&self) -> bool {
-        self.completions.is_closed() || matches!(self.life, Life::Leaving)
+        self.completions.is_closed() || matches!(self.exit, Some(DaemonExit::Leaving))
     }
 
     /// Step the engine to the watches the loader wants.
@@ -97,25 +99,28 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
     }
 
     /// The driver's life: the engine stepped to the watches the loader wants, then a wait and a tick
-    /// at a time until it is over; and how far it had come by then.
+    /// at a time until it is over; and how far the daemon had come to its end by then.
     ///
-    /// The driver has gone once this returns, and its ends of the actuator's channels with it: where
-    /// the loop fails nobody has told the actuator to stop, and their close is all that does.
+    /// The driver stands past it: its drop may wait ([`ActuatorThread`]), and how the loop ended is
+    /// its caller's to say first.
     ///
     /// # Errors
     ///
-    /// The wait's, or the watcher's drain's: the thread is deaf past either.
-    pub(crate) fn run(mut self) -> io::Result<Life> {
+    /// The wait's, or the watcher's drain's: the thread is deaf past either. Or the actuator's, whose
+    /// thread panicked, or ended with nobody asking.
+    pub(crate) fn run(&mut self) -> io::Result<DaemonExit> {
         self.step_watches(now());
         while !self.is_over() {
             self.wait()?;
             self.tick()?;
         }
-        Ok(self.life)
+        self.actuator.join()?;
+        // With none a breach: the actuator ends once told to, by the termination that sets one.
+        self.exit.ok_or_else(|| io::Error::other("the actuator ended unasked"))
     }
 
     /// Take `signal`, one of the three [`SignalPipe`] catches: a SIGHUP reloads the config, and a
-    /// SIGINT or a SIGTERM takes the daemon a step further to its end ([`Life`]).
+    /// SIGINT or a SIGTERM takes the daemon a step further to its end ([`DaemonExit`]).
     fn on_signal(&mut self, signal: i32, now: Moment) {
         if signal == SIGHUP {
             tracing::info!("SIGHUP — config reload");
@@ -123,33 +128,33 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
             let _ = self.reload(ReloadTrigger::Sighup, now);
             return;
         }
-        self.life = match self.life {
-            Life::Running => {
+        self.exit = Some(match self.exit {
+            None => {
                 tracing::info!(signal, "termination signal — shutdown initiated");
-                let _ = self.actuator_io.stop.try_send(());
-                Life::Stopping
+                self.actuator.stop();
+                DaemonExit::Stopping
             }
-            Life::Stopping => {
+            Some(DaemonExit::Stopping) => {
                 tracing::info!(signal, "termination signal — killing the commands still running");
-                let _ = self.actuator_io.kill.try_send(());
-                Life::Killing
+                self.actuator.kill();
+                DaemonExit::Killing
             }
-            Life::Killing | Life::Leaving => {
+            Some(DaemonExit::Killing | DaemonExit::Leaving) => {
                 tracing::error!(
                     signal,
                     "termination signal — leaving without the actuator, a command may run on"
                 );
-                Life::Leaving
+                self.actuator.leave();
+                DaemonExit::Leaving
             }
-        };
+        });
     }
 }
 
 /// How far the daemon has come to its end: a step further at each SIGINT or SIGTERM, whichever it
 /// is and however long after the last, and never back ([`EngineDriver::on_signal`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Life {
-    Running,
+pub(crate) enum DaemonExit {
     /// The actuator was told to stop: its commands have their grace, and what each comes to is said.
     Stopping,
     /// It was told to kill what still runs, and is waited for all the same.
@@ -175,8 +180,8 @@ mod tests {
 
     use super::ipc::hub::MAX_IPC_CONNS;
     use super::reactor::{Wake, WakingSink};
-    use super::{EngineDriver, Life, Reactor, now};
-    use crate::actuator::ActuatorIO;
+    use super::{DaemonExit, EngineDriver, Reactor, now};
+    use crate::actuator::{ActuatorIO, ActuatorThread};
     use crate::ipc::protocol::{
         DisabledSource, ErrorCode, ListRow, RequestRefusal, ResponsePayload, ShowResponse,
         WatchStatus, WireRequest,
@@ -267,7 +272,8 @@ mod tests {
 
     /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`, its loader asking
     /// for no watch on the file. Every other kernel-side resource is freshly allocated per call: a
-    /// bound socket, a signal pipe, a poll, and the two channels the actors answer on.
+    /// bound socket, a signal pipe, a poll, and the two channels the actors answer on. The actuator's
+    /// thread has nothing to do: a test reads what it is told, and answers for it.
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
         let socket_path = temp_dir.path().join("specter-test.sock");
@@ -278,6 +284,7 @@ mod tests {
         let (answer_sink, answers) = reactor.channel();
         let (completion_sink, completions) = reactor.channel();
         let (actuator_io, actuator_side) = ActuatorIO::pair();
+        let actuator = ActuatorThread::new(actuator_io, std::thread::spawn(|| {}));
 
         // Stderr's log whatever the config names: a file's would open the path and start a writer
         // each reload reopens through. Its subscriber is dropped, installed nowhere: no rig races
@@ -293,7 +300,7 @@ mod tests {
             watcher,
             MockProber::new(),
             answers,
-            actuator_io,
+            actuator,
             completions,
             socket,
             reactor,
@@ -481,11 +488,13 @@ actions = [{{ exec = ["true"] }}]
         //! and what ends the loop.
 
         use super::*;
+        use std::sync::mpsc;
 
-        /// Whether the rig's actuator has been told to stop, and to kill, since it was last asked.
-        fn told(rig: &TestRig) -> [bool; 2] {
+        /// What the rig's actuator has been told since it was last asked, of a stop and of a kill.
+        fn told(rig: &TestRig) -> Vec<&'static str> {
             let RunWiring { stop_rx, kill_rx, .. } = &rig.actuator_side;
-            [stop_rx.try_recv().is_ok(), kill_rx.try_recv().is_ok()]
+            let stops = stop_rx.try_iter().map(|()| "stop");
+            stops.chain(kill_rx.try_iter().map(|()| "kill")).collect()
         }
 
         /// Each termination takes the daemon a step further, whichever of the two signals it is:
@@ -497,16 +506,16 @@ actions = [{{ exec = ["true"] }}]
             for [first, second] in [[SIGINT, SIGTERM], [SIGTERM, SIGINT]] {
                 let config = Config::from_str("").expect("empty config parses");
                 let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-                for (signal, life, orders) in [
-                    (SIGHUP, Life::Running, [false, false]),
-                    (first, Life::Stopping, [true, false]),
-                    (SIGHUP, Life::Stopping, [false, false]),
-                    (second, Life::Killing, [false, true]),
-                    (first, Life::Leaving, [false, false]),
+                for (signal, exit, orders) in [
+                    (SIGHUP, None, &[][..]),
+                    (first, Some(DaemonExit::Stopping), &["stop"]),
+                    (SIGHUP, Some(DaemonExit::Stopping), &[]),
+                    (second, Some(DaemonExit::Killing), &["kill"]),
+                    (first, Some(DaemonExit::Leaving), &[]),
                 ] {
                     rig.driver.on_signal(signal, now());
-                    assert_eq!((rig.driver.life, told(&rig)), (life, orders), "at {signal}");
-                    assert_eq!(rig.driver.is_over(), life == Life::Leaving, "{life:?}");
+                    assert_eq!((rig.driver.exit, &*told(&rig)), (exit, orders), "at {signal}");
+                    assert_eq!(rig.driver.is_over(), exit == Some(DaemonExit::Leaving), "{exit:?}");
                 }
             }
         }
@@ -603,28 +612,66 @@ actions = [{{ exec = ["true"] }}]
             assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         }
 
-        /// The loop ends with its actuator, though nothing else comes to end the wait, and says how
-        /// far the daemon had come: a step a termination. At the third it ends though its actuator
-        /// never does.
+        /// The loop ends with its actuator, though nothing else comes to end the wait, and hands
+        /// back how far the daemon had come, a step a termination; or, where the actuator's thread
+        /// panicked or nobody had asked for the end, why it failed. At a third termination it ends
+        /// though its actuator never does, and waits for that no more.
         #[test]
         fn the_loop_ends_with_its_actuator_or_at_a_third_termination() {
             let temp_dir = tempfile::TempDir::new().unwrap();
-            for (terminations, actuator_ends, life) in [
-                (0, true, Life::Running),
-                (1, true, Life::Stopping),
-                (2, true, Life::Killing),
-                (3, false, Life::Leaving),
+            let ends: fn() = || {};
+            let panics: fn() = || panic!("boom");
+            let hangs: fn() = || {
+                loop {
+                    std::thread::park();
+                }
+            };
+            let panicked = Err("the actuator's thread panicked: boom");
+            for (terminations, actuator, ended) in [
+                (0, ends, Err("the actuator ended unasked")),
+                (0, panics, panicked),
+                (1, ends, Ok(DaemonExit::Stopping)),
+                (1, panics, panicked),
+                (2, ends, Ok(DaemonExit::Killing)),
+                (3, hangs, Ok(DaemonExit::Leaving)),
             ] {
                 let config = Config::from_str("").expect("empty config parses");
                 let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+                // The thread's own, as the actuator's sink is, so that it drops as the thread ends.
+                let sink = rig.completion_sink.take();
+                let thread = std::thread::spawn(move || {
+                    let _sink = sink;
+                    actuator();
+                });
+                rig.driver.actuator = ActuatorThread::new(ActuatorIO::pair().0, thread);
                 for _ in 0..terminations {
                     rig.driver.on_signal(SIGINT, now());
                 }
-                if actuator_ends {
-                    rig.drop_completion_sink();
-                }
-                assert_eq!(rig.driver.run().expect("nothing fails"), life);
+                let run = rig.driver.run().map_err(|error| error.to_string());
+                assert_eq!(run, ended.map_err(str::to_owned), "after {terminations}");
             }
+        }
+
+        /// A driver let go of, as where its loop fails or panics with no stop asked, has its actuator
+        /// stop, and waits for it; its socket is gone by then, so a daemon started meanwhile binds
+        /// the path.
+        #[test]
+        fn a_driver_let_go_of_waits_for_its_actuator_with_its_socket_gone() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config = Config::from_str("").expect("empty config parses");
+            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+            assert!(rig.socket_path.exists(), "premise: the socket is bound");
+            let (actuator, wiring) = ActuatorIO::pair();
+            let (sink, found) = mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                wiring.stop_rx.recv().expect("it is told to stop");
+                sink.send(rig.socket_path.exists()).expect("the test reads it");
+            });
+            rig.driver.actuator = ActuatorThread::new(actuator, thread);
+
+            drop(rig.driver);
+
+            assert_eq!(found.try_recv(), Ok(false), "told to stop, it finds no socket");
         }
 
         /// A watcher whose drain fails ends the loop, which hands back what failed.
@@ -1602,7 +1649,7 @@ actions = [{{ exec = ["{exec}"] }}]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
-        assert_eq!(rig.driver.actuator_io.effects.capacity(), None, "the channel has no bound");
+        assert_eq!(rig.actuator_side.effects_rx.capacity(), None, "the channel has no bound");
         // Under a mask that hears listings alone no file holds a watch: the checkout's files ask
         // the watcher nothing.
         let mut per_file = WatchRequest { events: ClassSet::STRUCTURE, ..request("w", "/w") };

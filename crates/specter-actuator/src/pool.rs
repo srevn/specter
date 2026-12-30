@@ -49,8 +49,7 @@ pub fn default_concurrency() -> NonZeroUsize {
 /// What the actuator is told through for as long as [`SubprocessActuator::run`] lasts: what to run,
 /// to stop, and to kill what still runs.
 ///
-/// A channel's close is an order too: `kill_rx`'s to kill, any other's to stop. A driver that goes
-/// closes all three together, so what runs is killed with no grace, whichever the pool meets first.
+/// A channel's close is an order too: `kill_rx`'s to kill, any other's to stop.
 #[derive(Debug)]
 #[must_use]
 pub struct RunWiring {
@@ -451,8 +450,7 @@ mod tests {
 
     #[test]
     fn effects_rx_disconnect_exits_controller_cleanly() {
-        // The one channel alone: a driver that goes with no stop asked closes all three together,
-        // and which of them `select!` draws is chance.
+        // The one channel alone: of three that close together, which `select!` draws is chance.
         let mut harness = Harness::new(non_zero(4));
         harness.close_effects_tx_for_test();
 

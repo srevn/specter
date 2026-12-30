@@ -53,10 +53,8 @@ impl<W: FsWatcher, P: Prober> EngineDriver<W, P> {
                 // awaited is taken as its own. So is what the reload's own asks find of the file,
                 // for it may attach another watch there.
                 self.step(Input::EffectComplete(EffectCompletion::new(&effect, outcome)), now);
-            } else if self.actuator_io.effects.send(effect).is_err() {
-                // Each later send fails too: the actuator's run is over. Its sink drops next, closing
-                // the completions' channel, and the loop ends once a tick reads that.
-                break;
+            } else {
+                self.actuator.submit(effect);
             }
         }
     }
