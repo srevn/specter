@@ -4,7 +4,7 @@
 use crate::spawner::{Child, SpawnRefusal, Spawner, StageSpec};
 use nix::errno::Errno;
 use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{SigHandler, Signal, killpg, signal};
 use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -24,7 +24,23 @@ pub(crate) struct OsSpawner {
     /// The soft open-file limit a command is started with, where the daemon's own is not the one it
     /// was started with: the daemon raises its own for its watcher's descriptors, and a command that
     /// sizes a table by the limit, or `select`s, starts with what the daemon found.
-    pub(crate) open_file_limit: Option<rlim_t>,
+    open_file_limit: Option<rlim_t>,
+}
+
+impl OsSpawner {
+    /// A spawner whose processes start with the limit `open_file_limit`. SIGCHLD is at its default
+    /// from here on, for the whole process: ignored, no wait could tell how a child ended.
+    pub(crate) fn new(open_file_limit: Option<rlim_t>) -> Self {
+        // A parent that ignores it hands that on: Linux keeps it so through the daemon's exec, then
+        // reaps each child as it ends (`kernel/signal.c flush_signal_handlers`, `do_notify_parent`).
+        // By no handler, which would mend that as well: on FreeBSD a fork that finds a caught signal
+        // waiting for its thread is put off by half a second (`sys/kern/kern_fork.c fork1`).
+        // SAFETY: the default runs no code of this process.
+        #[expect(unsafe_code, reason = "nix's signal is unsafe for a handler's sake")]
+        let taken = unsafe { signal(Signal::SIGCHLD, SigHandler::SigDfl) };
+        taken.expect("a signal that may be caught may have its default");
+        Self { open_file_limit }
+    }
 }
 
 impl Spawner for OsSpawner {
@@ -190,10 +206,20 @@ fn signal_group(pid: u32, signal: Signal) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::OsSpawner;
+    use crate::spawner::{Child, SpawnRefusal, Spawner, StageSpec};
+    use std::path::Path;
+
+    /// `stages` started in `/tmp`, by a spawner made as the daemon makes its own.
+    fn spawn(stages: &[StageSpec<'_>]) -> Result<Vec<Box<dyn Child>>, SpawnRefusal> {
+        OsSpawner::new(None).spawn(stages, Path::new("/tmp"))
+    }
+
     mod child {
         //! A real child, waited on by its pid and signalled as its group.
 
         use super::super::*;
+        use super::spawn;
         use crate::testkit::{in_time, stage};
         use nix::sys::wait::{WaitPidFlag, waitpid};
         use std::thread;
@@ -203,9 +229,7 @@ mod tests {
         /// number is left to wait on.
         #[test]
         fn a_child_killed_and_waited_on_is_reaped() {
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&[stage(&["/bin/sleep", "30"])], Path::new("/tmp"))
-                .expect("spawn /bin/sleep");
+            let children = spawn(&[stage(&["/bin/sleep", "30"])]).expect("spawn /bin/sleep");
             let child = &children[0];
             child.signal_kill().expect("SIGKILL");
             assert_eq!(
@@ -217,6 +241,22 @@ mod tests {
                 Err(Errno::ECHILD),
                 "the wait reaped it",
             );
+        }
+
+        /// A child's end is told though its process had SIGCHLD ignored, as Linux starts a daemon
+        /// whose parent ignores it: the kernel would reap the child by itself, and leave the wait
+        /// none to find.
+        #[test]
+        fn a_child_is_waited_on_though_its_process_ignored_sigchld() {
+            // SAFETY: an ignored signal runs no code of this process.
+            #[expect(unsafe_code, reason = "nix's signal is unsafe for a handler's sake")]
+            let ignored = unsafe { signal(Signal::SIGCHLD, SigHandler::SigIgn) };
+            ignored.expect("SIGCHLD may be ignored");
+
+            let children = spawn(&[stage(&["/bin/sh", "-c", "exit 3"])]).expect("spawn");
+
+            let exited = EffectOutcome::Failed(Termination::Exit { code: 3 });
+            assert_eq!(children[0].wait().expect("wait"), exited);
         }
 
         /// A pipe's first stage, a shell whose `sleep` holds the link's write end, is sent SIGTERM:
@@ -233,9 +273,7 @@ mod tests {
                 stage(&["/bin/sh", "-c", shell, forked.to_str().expect("a UTF-8 path")]),
                 stage(&["/bin/cat"]),
             ];
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&stages, Path::new("/tmp"))
-                .expect("spawn");
+            let children = spawn(&stages).expect("spawn");
             // A stop before the shell forks its `sleep` would end the shell and the link with it,
             // so the reader would drain whatever the signal reached.
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -261,6 +299,7 @@ mod tests {
         //! a pipe's fold is `crate::pipe`'s, tested there over the mock.
 
         use super::super::*;
+        use super::spawn;
         use crate::testkit::stage;
 
         /// Two real stages wired stdout→stdin: `echo hello | cat`. Both run to their end, `cat`
@@ -269,9 +308,7 @@ mod tests {
         #[test]
         fn pipe_echo_then_cat_completes_ok() {
             let stages = [stage(&["/bin/echo", "hello"]), stage(&["/bin/cat"])];
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&stages, Path::new("/tmp"))
-                .expect("spawn");
+            let children = spawn(&stages).expect("spawn");
             assert_eq!(children.len(), 2);
             for child in &children {
                 assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
@@ -289,7 +326,7 @@ mod tests {
                     std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
                 held.truncate(held.len() - free);
                 let stages: [StageSpec<'_>; 3] = std::array::from_fn(|_| stage(&["/bin/cat"]));
-                let spawned = OsSpawner { open_file_limit: None }.spawn(&stages, Path::new("/tmp"));
+                let spawned = spawn(&stages);
                 drop(held);
                 spawned.map(|children| {
                     children.iter().all(|child| matches!(child.wait(), Ok(EffectOutcome::Ok)))
@@ -315,9 +352,7 @@ mod tests {
                      cat >/dev/null",
                 ])
             });
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&stages, Path::new("/tmp"))
-                .expect("spawn");
+            let children = spawn(&stages).expect("spawn");
             for child in &children {
                 assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
             }
@@ -328,9 +363,7 @@ mod tests {
         #[test]
         fn a_pipe_refused_at_its_second_stage_hands_back_the_first() {
             let stages = [stage(&["/bin/sleep", "30"]), stage(&["/no/such/program"])];
-            let refusal = OsSpawner { open_file_limit: None }
-                .spawn(&stages, Path::new("/tmp"))
-                .expect_err("no such program");
+            let refusal = spawn(&stages).expect_err("no such program");
             assert_eq!(refusal.error.raw_os_error(), Some(libc::ENOENT), "stage 1's refusal");
             let [sleep] = &refusal.started[..] else { panic!("stage 0 alone: {refusal:?}") };
             sleep.signal_kill().expect("SIGKILL");
@@ -348,6 +381,7 @@ mod tests {
         //! `/dev/null`. The dup2 is process-wide, and no other test in this binary reads stdin.
 
         use super::super::*;
+        use super::spawn;
         use crate::testkit::stage;
 
         /// `null <path>`: whether the descriptor `path` names is `/dev/null` itself, tried three
@@ -375,9 +409,7 @@ mod tests {
         fn spawn_puts_stdin_stdout_and_stderr_on_dev_null() {
             stdin_from_pipe();
             let check = sh("null /dev/stdin && null /dev/stdout && null /dev/stderr");
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&[check], Path::new("/tmp"))
-                .expect("spawn");
+            let children = spawn(&[check]).expect("spawn");
             assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
         }
 
@@ -391,9 +423,7 @@ mod tests {
                 sh("read l && [ \"$l\" = specter-link ] && null /dev/stderr && echo \"$l\""),
                 sh("read l && [ \"$l\" = specter-link ] && null /dev/stdout && null /dev/stderr"),
             ];
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&stages, Path::new("/tmp"))
-                .expect("spawn");
+            let children = spawn(&stages).expect("spawn");
             for child in &children {
                 assert_eq!(child.wait().expect("wait"), EffectOutcome::Ok);
             }
@@ -411,7 +441,7 @@ mod tests {
         /// limit reads `shown`, as `ulimit -n` shows it.
         fn starts_with(open_file_limit: Option<rlim_t>, shown: &str) -> EffectOutcome {
             let check = format!(r#"[ "$(ulimit -n)" = {shown} ]"#);
-            let children = OsSpawner { open_file_limit }
+            let children = OsSpawner::new(open_file_limit)
                 .spawn(&[stage(&["/bin/sh", "-c", &check])], Path::new("/tmp"))
                 .expect("spawn");
             children[0].wait().expect("wait")
@@ -432,6 +462,7 @@ mod tests {
         //! A spawn past the descriptors macOS's `posix_spawn` takes.
 
         use super::super::*;
+        use super::spawn;
         use crate::testkit::stage;
         use std::fs::File;
         use std::iter;
@@ -456,9 +487,7 @@ mod tests {
                 );
                 return;
             };
-            let children = OsSpawner { open_file_limit: None }
-                .spawn(&[stage(&["/bin/sh", "-c", "exit 0"])], Path::new("/tmp"))
-                .expect("spawn");
+            let children = spawn(&[stage(&["/bin/sh", "-c", "exit 0"])]).expect("spawn");
             assert_eq!(children[0].wait().expect("wait"), EffectOutcome::Ok);
             drop(held);
         }

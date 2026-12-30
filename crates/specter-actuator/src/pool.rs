@@ -126,7 +126,7 @@ impl SubprocessActuator {
     /// `sink` is borrowed for the call; its owner keeps it past the call's end. Only the controller
     /// calls `sink.send(...)`, so a single-threaded `&dyn` is sufficient.
     pub fn run(&self, wiring: RunWiring, sink: &dyn EffectCompletionSender) {
-        self.run_with(wiring, sink, &OsSpawner { open_file_limit: self.open_file_limit });
+        self.run_with(wiring, sink, &OsSpawner::new(self.open_file_limit));
     }
 
     /// [`Self::run`] over `spawner` — the entry the pool's tests reach with their mock.
