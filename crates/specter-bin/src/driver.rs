@@ -476,167 +476,170 @@ actions = [{{ exec = ["true"] }}]
             .collect()
     }
 
-    // ============================================================
-    // The daemon's end: a step at each termination
-    // ============================================================
+    mod exit {
+        //! The daemon's end: what each termination does, what is still done once a stop has begun,
+        //! and what ends the loop.
 
-    /// Whether the rig's actuator has been told to stop, and to kill, since it was last asked.
-    fn told(rig: &TestRig) -> [bool; 2] {
-        let RunWiring { stop_rx, kill_rx, .. } = &rig.actuator_side;
-        [stop_rx.try_recv().is_ok(), kill_rx.try_recv().is_ok()]
-    }
+        use super::*;
 
-    /// Each termination takes the daemon a step further, whichever of the two signals it is: the
-    /// first has the actuator stop and the second has it kill, the loop going on past either, and
-    /// the third leaves without it. A SIGHUP is no termination.
-    #[test]
-    fn each_termination_takes_the_daemon_a_step_further() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        for [first, second] in [[SIGINT, SIGTERM], [SIGTERM, SIGINT]] {
+        /// Whether the rig's actuator has been told to stop, and to kill, since it was last asked.
+        fn told(rig: &TestRig) -> [bool; 2] {
+            let RunWiring { stop_rx, kill_rx, .. } = &rig.actuator_side;
+            [stop_rx.try_recv().is_ok(), kill_rx.try_recv().is_ok()]
+        }
+
+        /// Each termination takes the daemon a step further, whichever of the two signals it is:
+        /// the first has the actuator stop and the second has it kill, the loop going on past either,
+        /// and the third leaves without it. A SIGHUP is no termination.
+        #[test]
+        fn each_termination_takes_the_daemon_a_step_further() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            for [first, second] in [[SIGINT, SIGTERM], [SIGTERM, SIGINT]] {
+                let config = Config::from_str("").expect("empty config parses");
+                let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+                for (signal, life, orders) in [
+                    (SIGHUP, Life::Running, [false, false]),
+                    (first, Life::Stopping, [true, false]),
+                    (SIGHUP, Life::Stopping, [false, false]),
+                    (second, Life::Killing, [false, true]),
+                    (first, Life::Leaving, [false, false]),
+                ] {
+                    rig.driver.on_signal(signal, now());
+                    assert_eq!((rig.driver.life, told(&rig)), (life, orders), "at {signal}");
+                    assert_eq!(rig.driver.is_over(), life == Life::Leaving, "{life:?}");
+                }
+            }
+        }
+
+        /// Once a stop has begun a walk's answer starts no run, which the actuator would drop: none
+        /// is handed over, and none is said. What falls due is taken still, here the deadline of
+        /// the burst that waits: left, it would end every wait of the grace at once. With no stop
+        /// begun the answer runs.
+        #[test]
+        fn a_walks_answer_runs_nothing_once_a_stop_has_begun() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            for (stopping, runs) in [(false, 1), (true, 0)] {
+                let config = Config::from_str("").expect("empty config parses");
+                let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+                let request = request("w", "/w");
+                let ms = Duration::from_millis;
+                let settle = SettleSpec { settle: ms(1), max_settle: ms(5) };
+                let mut harness = Harness::new(["/w/a"]);
+                harness.attach(WatchRequest {
+                    parameters: WatchParameters { settle, ..request.parameters },
+                    ..request
+                });
+                harness.read("w");
+                harness.edit(|disk| disk.write("/w/a", 1));
+                harness.advance_to_read("w");
+                let read = harness.request("w");
+                let (owner, correlation) = (read.owner, read.correlation);
+                let outcome = harness.disk().probe(read);
+                rig.driver.engine = harness.into_engine();
+                if stopping {
+                    rig.driver.on_signal(SIGTERM, now());
+                }
+                rig.answer_sink
+                    .send(ProbeResponse { owner, correlation, outcome })
+                    .expect("the driver holds its end");
+                // The harness's clock starts at the wall's: the deadline falls inside the sleep.
+                std::thread::sleep(ms(10));
+
+                let log = MockLog::default();
+                tracing::subscriber::with_default(log.clone(), || tick(&mut rig));
+
+                let said =
+                    log.take_lines().iter().filter(|(_, l)| l.starts_with("watch_fired")).count();
+                assert_eq!((take_effects(&rig).len(), said), (runs, runs), "stopping = {stopping}");
+                assert_eq!(rig.driver.engine.next_due(), None, "left due, stopping = {stopping}");
+            }
+        }
+
+        /// After the driver observes a SIGINT, the `Reload` verb is refused with
+        /// [`ErrorCode::ShuttingDown`], as every mutating verb is. The reload refuses itself
+        /// ([`EngineDriver::reload`]); the rig holds no config file, so a reload let through would
+        /// answer `reload_refused`.
+        #[test]
+        fn ipc_reload_refused_mid_shutdown_with_shutting_down_code() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
             let config = Config::from_str("").expect("empty config parses");
-            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-            for (signal, life, orders) in [
-                (SIGHUP, Life::Running, [false, false]),
-                (first, Life::Stopping, [true, false]),
-                (SIGHUP, Life::Stopping, [false, false]),
-                (second, Life::Killing, [false, true]),
-                (first, Life::Leaving, [false, false]),
+            let mut rig = rig_for(config, config_path);
+
+            rig.driver.on_signal(SIGINT, now());
+
+            let mut client = ipc_connect(&rig);
+            let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
+            match reply {
+                ResponsePayload::Err(RequestRefusal { code, error }) => {
+                    assert_eq!(code, ErrorCode::ShuttingDown);
+                    assert!(
+                        error.contains("shutting down"),
+                        "error carries the shutdown detail; got {error:?}",
+                    );
+                }
+                other => panic!("expected Err(ErrorCode::ShuttingDown), got {other:?}"),
+            }
+        }
+
+        /// `Subscribe` is answered once a stop has begun, for it moves nothing of the engine's: an
+        /// operator can `specter tail` the stop.
+        #[test]
+        fn ipc_subscribe_allowed_mid_shutdown() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let config = config_with_one_watch(temp_dir.path());
+            let mut rig = rig_started(config, config_path);
+
+            rig.driver.on_signal(SIGINT, now());
+            assert!(rig.driver.is_stopping(), "premise: a stop has begun");
+
+            let mut client = ipc_connect(&rig);
+            let reply = ipc_round_trip(
+                &mut rig,
+                &mut client,
+                &WireRequest::Subscribe { name: None, tags: Vec::new() },
+            );
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+        }
+
+        /// The loop ends with its actuator, though nothing else comes to end the wait, and says how
+        /// far the daemon had come: a step a termination. At the third it ends though its actuator
+        /// never does.
+        #[test]
+        fn the_loop_ends_with_its_actuator_or_at_a_third_termination() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            for (terminations, actuator_ends, life) in [
+                (0, true, Life::Running),
+                (1, true, Life::Stopping),
+                (2, true, Life::Killing),
+                (3, false, Life::Leaving),
             ] {
-                rig.driver.on_signal(signal, now());
-                assert_eq!((rig.driver.life, told(&rig)), (life, orders), "at {signal}");
-                assert_eq!(rig.driver.is_over(), life == Life::Leaving, "{life:?}");
+                let config = Config::from_str("").expect("empty config parses");
+                let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+                for _ in 0..terminations {
+                    rig.driver.on_signal(SIGINT, now());
+                }
+                if actuator_ends {
+                    rig.drop_completion_sink();
+                }
+                assert_eq!(rig.driver.run().expect("nothing fails"), life);
             }
         }
-    }
 
-    /// Once a stop has begun a walk's answer starts no run, which the actuator would drop: none is
-    /// handed over, and none is said. What falls due is taken still, here the deadline of the burst
-    /// that waits: left, it would end every wait of the grace at once. With no stop begun the answer
-    /// runs.
-    #[test]
-    fn a_walks_answer_runs_nothing_once_a_stop_has_begun() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        for (stopping, runs) in [(false, 1), (true, 0)] {
+        /// A watcher whose drain fails ends the loop, which hands back what failed.
+        #[test]
+        fn a_watcher_whose_drain_fails_ends_the_loop() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
             let config = Config::from_str("").expect("empty config parses");
             let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-            let request = request("w", "/w");
-            let ms = Duration::from_millis;
-            let settle = SettleSpec { settle: ms(1), max_settle: ms(5) };
-            let mut harness = Harness::new(["/w/a"]);
-            harness.attach(WatchRequest {
-                parameters: WatchParameters { settle, ..request.parameters },
-                ..request
-            });
-            harness.read("w");
-            harness.edit(|disk| disk.write("/w/a", 1));
-            harness.advance_to_read("w");
-            let read = harness.request("w");
-            let (owner, correlation) = (read.owner, read.correlation);
-            let outcome = harness.disk().probe(read);
-            rig.driver.engine = harness.into_engine();
-            if stopping {
-                rig.driver.on_signal(SIGTERM, now());
-            }
-            rig.answer_sink
-                .send(ProbeResponse { owner, correlation, outcome })
-                .expect("the driver holds its end");
-            // The harness's clock starts at the wall's: the deadline falls inside the sleep.
-            std::thread::sleep(ms(10));
+            rig.driver.watcher.lend().inject_overflow();
+            rig.driver.watcher.lend().fail_next_drain(std::io::Error::other("unreadable"));
 
-            let log = MockLog::default();
-            tracing::subscriber::with_default(log.clone(), || tick(&mut rig));
+            let error = rig.driver.run().expect_err("the drain fails");
 
-            let said =
-                log.take_lines().iter().filter(|(_, l)| l.starts_with("watch_fired")).count();
-            assert_eq!((take_effects(&rig).len(), said), (runs, runs), "stopping = {stopping}");
-            assert_eq!(rig.driver.engine.next_due(), None, "left due, stopping = {stopping}");
+            assert_eq!(error.to_string(), "watcher drain failed: unreadable");
         }
-    }
-
-    /// After the driver observes a SIGINT, the `Reload` verb is refused with
-    /// [`ErrorCode::ShuttingDown`], as every mutating verb is. The reload refuses itself
-    /// ([`EngineDriver::reload`]); the rig holds no config file, so a reload let through would answer
-    /// `reload_refused`.
-    #[test]
-    fn ipc_reload_refused_mid_shutdown_with_shutting_down_code() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        rig.driver.on_signal(SIGINT, now());
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
-        match reply {
-            ResponsePayload::Err(RequestRefusal { code, error }) => {
-                assert_eq!(code, ErrorCode::ShuttingDown);
-                assert!(
-                    error.contains("shutting down"),
-                    "error carries the shutdown detail; got {error:?}",
-                );
-            }
-            other => panic!("expected Err(ErrorCode::ShuttingDown), got {other:?}"),
-        }
-    }
-
-    /// `Subscribe` is answered once a stop has begun, for it moves nothing of the engine's: an
-    /// operator can `specter tail` the stop.
-    #[test]
-    fn ipc_subscribe_allowed_mid_shutdown() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_started(config, config_path);
-
-        rig.driver.on_signal(SIGINT, now());
-        assert!(rig.driver.is_stopping(), "premise: a stop has begun");
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Subscribe { name: None, tags: Vec::new() },
-        );
-        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-    }
-
-    /// The loop ends with its actuator, though nothing else comes to end the wait, and says how far
-    /// the daemon had come: a step a termination. At the third it ends though its actuator never
-    /// does.
-    #[test]
-    fn the_loop_ends_with_its_actuator_or_at_a_third_termination() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        for (terminations, actuator_ends, life) in [
-            (0, true, Life::Running),
-            (1, true, Life::Stopping),
-            (2, true, Life::Killing),
-            (3, false, Life::Leaving),
-        ] {
-            let config = Config::from_str("").expect("empty config parses");
-            let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-            for _ in 0..terminations {
-                rig.driver.on_signal(SIGINT, now());
-            }
-            if actuator_ends {
-                rig.drop_completion_sink();
-            }
-            assert_eq!(rig.driver.run().expect("nothing fails"), life);
-        }
-    }
-
-    /// A watcher whose drain fails ends the loop, which hands back what failed.
-    #[test]
-    fn a_watcher_whose_drain_fails_ends_the_loop() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
-        rig.driver.watcher.lend().inject_overflow();
-        rig.driver.watcher.lend().fail_next_drain(std::io::Error::other("unreadable"));
-
-        let error = rig.driver.run().expect_err("the drain fails");
-
-        assert_eq!(error.to_string(), "watcher drain failed: unreadable");
     }
 
     mod clients {
