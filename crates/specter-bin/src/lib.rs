@@ -5,7 +5,7 @@
 //! parsed top-level `Cli` to the daemon (`app::run`) or to one of the operator-client handlers, and
 //! `main` is a thin wrapper over `clap::Parser::parse` + [`run`].
 
-// Bin is wiring: channels, signal pipeline, the driver loop. Any FFI need lives in the actor crates
+// Bin is wiring: channels, signal pipeline, the driver loop. An unsafe call lives in the actor crates
 // it composes (`sensor`, `actuator`), never here; `forbid` is the strictest level (cannot be locally
 // overridden by `#[allow]`), matching the discipline of `core` / `engine` / `config`.
 #![forbid(unsafe_code)]

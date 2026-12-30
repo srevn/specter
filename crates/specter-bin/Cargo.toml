@@ -26,13 +26,13 @@ crossbeam.workspace     = true
 compact_str.workspace   = true
 jiff.workspace          = true
 mio.workspace           = true
+nix.workspace           = true
 serde.workspace         = true
 serde_json.workspace    = true
 signal-hook.workspace   = true
 tracing.workspace       = true
 
 [dev-dependencies]
-nix.workspace      = true
 slotmap.workspace  = true
 tempfile.workspace = true
 specter-bin      = { path = ".", features = ["testkit"] }

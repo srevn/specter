@@ -1,5 +1,6 @@
 //! The signals the daemon takes ([`SignalPipe`]): SIGHUP to reload, SIGINT and SIGTERM to stop.
 
+use nix::sys::signal::SigSet;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::backend::SignalDelivery;
 use signal_hook::iterator::exfiltrator::SignalOnly;
@@ -17,7 +18,10 @@ pub(crate) struct SignalPipe {
 }
 
 impl SignalPipe {
-    /// Catch each signal the daemon takes: its handler stands as this returns.
+    /// Catch each signal the daemon takes, its handler standing as this returns, and block none. A
+    /// mask is handed on: by the daemon's parent to this thread, and by this one to each thread and
+    /// each command started from it. With SIGTERM in it the daemon would hear no stop, and a command
+    /// would run past its `timeout` to the SIGKILL a grace later.
     ///
     /// Once the pipe has dropped they are ignored, and end nothing: signal-hook takes no handler
     /// back out (signal-hook-registry `unregister`).
@@ -26,6 +30,8 @@ impl SignalPipe {
         let (read, write) = UnixStream::pair()?;
         let delivery =
             SignalDelivery::with_pipe(read, write, SignalOnly, [SIGHUP, SIGINT, SIGTERM])?;
+        // Behind the handlers: a signal that waits already would end the daemon ahead of them.
+        SigSet::empty().thread_set_mask()?;
         Ok(Self { delivery })
     }
 
@@ -39,5 +45,24 @@ impl SignalPipe {
 impl AsFd for SignalPipe {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.delivery.get_read().as_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SIGTERM, SignalPipe};
+    use nix::sys::signal::{SigSet, Signal, raise};
+
+    /// A daemon started with every signal blocked, and a SIGTERM waiting, reads that one, and blocks
+    /// none from there on.
+    #[test]
+    fn a_signal_that_waits_blocked_as_the_daemon_starts_is_read() {
+        SigSet::all().thread_set_mask().expect("every signal is blocked");
+        raise(Signal::SIGTERM).expect("it waits");
+
+        let mut signals = SignalPipe::new().expect("the signals are caught");
+
+        assert_eq!(signals.read(), [SIGTERM]);
+        assert_eq!(SigSet::thread_get_mask().expect("the mask reads"), SigSet::empty());
     }
 }

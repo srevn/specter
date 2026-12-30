@@ -6,7 +6,7 @@ use super::{
     ShowResponseSnapshot, ask, list, one_shot, one_watch_config, poll_status_until, spawn_specter,
     status, subscribe, wait_for_idle, wait_for_socket, watched_anchor,
 };
-use nix::sys::signal::Signal;
+use nix::sys::signal::{SigSet, Signal};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::iter;
@@ -116,6 +116,41 @@ actions = [{{ exec = [
     let [failed] = &failures[..] else { panic!("one run fails: {failures:?}") };
     assert_eq!([&failed["watch"], &failed["last"]["kind"]], ["stubborn", "stopped"]);
     assert!(!sb.socket.exists(), "the socket's file is gone");
+}
+
+// ---------- a parent's signal mask -----------------------------------
+
+/// A daemon started with every signal blocked hears its stop, and its command hears the one its
+/// `timeout` sends: it ends of its SIGTERM, short of the SIGKILL that a deaf one is sent a grace
+/// later.
+#[test]
+fn a_daemon_started_with_its_signals_blocked_hears_a_stop_as_its_commands_do() {
+    let sb = Sandbox::new();
+    let anchor = watched_anchor(&sb);
+    let config = format!(
+        r#"
+[[watch]]
+name    = "late"
+path    = "{path}"
+settle  = "50ms"
+actions = [{{ exec = ["/bin/sleep", "30"], timeout = "200ms" }}]
+"#,
+        path = anchor.display(),
+    );
+    fs::write(&sb.config, config).expect("write config");
+    // This thread's mask, which std hands on to the daemon.
+    SigSet::all().thread_set_mask().expect("every signal is blocked");
+    let daemon = spawn_specter(&sb, &["--no-config-watch"]);
+    wait_for_idle(&sb.socket);
+    let mut failures = subscribe(&sb.socket, r#"{"op":"subscribe","tags":["run_failed"]}"#);
+
+    fs::write(anchor.join("change"), "x").expect("write into the tree");
+    failures.next().expect("the command is stopped at its timeout");
+    daemon.terminate();
+
+    let log = sb.log_contents();
+    let stopped = log.contains("timeout elapsed; SIGTERM");
+    assert!(stopped && !log.contains("SIGKILL"), "the command is deaf to its SIGTERM:\n{log}");
 }
 
 // ---------- malformed / unknown request ------------------------------

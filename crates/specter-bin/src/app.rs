@@ -46,7 +46,8 @@ fn try_run(args: DaemonArgs) -> Result<ExitCode, String> {
         no_config_watch,
     } = args;
 
-    // Before anything else: a SIGHUP that met no handler would end the daemon it asks to reload.
+    // Before anything else: a SIGHUP that met no handler would end the daemon it asks to reload,
+    // and a thread started ahead of this would keep the signals that the daemon's parent blocked.
     let signals = SignalPipe::new().map_err(|error| format!("cannot catch signals: {error}"))?;
     let config =
         Loader::read(&config_path).map_err(|file| format!("config load failed:\n{file}"))?;
