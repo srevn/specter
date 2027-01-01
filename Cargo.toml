@@ -22,7 +22,7 @@ debug       = false
 slotmap     = "1"
 globset     = { version = "0.4", default-features = false }
 compact_str = { version = "0.10", features = ["serde"] }
-smallvec    = "1"
+smallvec    = "2"
 siphasher   = "1"
 
 # sensor / actuator
